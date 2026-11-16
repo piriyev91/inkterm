@@ -11,6 +11,7 @@ mod logging;
 mod macos;
 mod paste;
 mod select;
+mod shortcuts;
 
 use std::process::ExitCode;
 

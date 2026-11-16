@@ -1,0 +1,14 @@
+---
+source: crates/inkterm-term/tests/t_ref.rs
+expression: "replay(stringify! (hyperlinks)).expect(\"fixture\")"
+---
+size 3x30 cursor CursorState { row: Some(0), col: 12, shape: Block, visible: true, blinking: false } history 0
+modes InputModes { mouse: None, mouse_encoding: Default, bracketed_paste: false, focus_reporting: false, app_cursor: false, app_keypad: false, alternate_scroll: true, line_feed_new_line: false, alt_screen: false, reverse_video: false, kitty_flags: 0, modify_other_keys: 0 }
+pty replies ""
+events []
+--- screen
+00|link plain A|
+01||
+02||
+  r0 c0-3 fg=Foreground bg=Background [] link=https://example.com
+  r0 c11-11 fg=Foreground bg=Background [] link=https://a.example

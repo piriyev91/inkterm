@@ -1,0 +1,37 @@
+[package]
+name = "inkterm-term"
+description = "Inkterm terminal core wrapper (pre-parser, line identity, side stores)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Answers DECRQCRA (rectangle checksum) for the T-ESC harness only. Never enabled in the app
+# build: the report discloses screen content (SPEC 5.4, 10).
+esctest-harness = []
+
+[dependencies]
+alacritty_terminal.workspace = true
+parking_lot.workspace = true
+polling.workspace = true
+libc.workspace = true
+rustix.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+proptest.workspace = true
+criterion.workspace = true
+serde_json.workspace = true
+
+[[bin]]
+name = "esctest-harness"
+path = "src/bin/esctest_harness.rs"
+required-features = ["esctest-harness"]
+
+[[bench]]
+name = "snapshot"
+harness = false
+
+[lints]
+workspace = true

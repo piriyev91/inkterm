@@ -1,0 +1,13 @@
+---
+source: crates/inkterm-term/tests/t_ref.rs
+expression: "replay(stringify! (save_restore_cursor)).expect(\"fixture\")"
+---
+size 4x20 cursor CursorState { row: Some(1), col: 9, shape: Block, visible: true, blinking: false } history 0
+modes InputModes { mouse: None, mouse_encoding: Default, bracketed_paste: false, focus_reporting: false, app_cursor: false, app_keypad: false, alternate_scroll: true, line_feed_new_line: false, alt_screen: false, reverse_video: false, kitty_flags: 0, modify_other_keys: 0 }
+pty replies ""
+events []
+--- screen
+00|Y|
+01|  savedXZ|
+02||
+03|moved|

@@ -1,0 +1,261 @@
+# T-ESC known failures (SPEC 10): name | category | note. Categories: unsupported-report,
+# xterm-specific, core-limitation, not-in-scope. A test that starts passing is reported by
+# 'just esc'; move it to known-good.txt. Generated with 'just esc-lists', categorised by hand.
+BSTests.test_BS_AfterNoWrappedInlines | core-limitation | reverse wraparound (DECSET 45) is not implemented by the core
+BSTests.test_BS_AfterOneWrappedInline | core-limitation | reverse wraparound (DECSET 45) is not implemented by the core
+BSTests.test_BS_ReverseWrapGoesToBottom | core-limitation | reverse wraparound (DECSET 45) is not implemented by the core
+BSTests.test_BS_ReverseWrapStartingInDoWrapPosition | core-limitation | reverse wraparound (DECSET 45) is not implemented by the core
+BSTests.test_BS_ReverseWrapWithLeftRight | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+BSTests.test_BS_ReversewrapFromLeftEdgeToRightMargin | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+BSTests.test_BS_StopsAtLeftMargin | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+BSTests.test_BS_WrapsInWraparoundMode | core-limitation | reverse wraparound (DECSET 45) is not implemented by the core
+CHATests.test_CHA_RespectsOriginMode | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+CHTTests.test_CHT_IgnoresScrollingRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+CNLTests.test_CNL_StopsAtBottomLineWhenBegunBelowScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+CNLTests.test_CNL_StopsAtBottomMarginInScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+CPLTests.test_CPL_StopsAtTopLineWhenBegunAboveScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+CPLTests.test_CPL_StopsAtTopMarginInScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+CRTests.test_CR_MovesToLeftMarginWhenLeftOfLeftMarginInOriginMode | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+CRTests.test_CR_MovesToLeftMarginWhenRightOfLeftMargin | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+CRTests.test_CR_StaysPutWhenAtLeftMargin | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+CUBTests.test_CUB_AfterNoWrappedInlines | core-limitation | reverse wraparound (DECSET 45) is not implemented by the core
+CUBTests.test_CUB_AfterOneWrappedInline | core-limitation | reverse wraparound (DECSET 45) is not implemented by the core
+CUBTests.test_CUB_StopsAtLeftMarginInScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+CUFTests.test_CUF_StopsAtRightMarginInScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+CUPTests.test_CUP_RespectsOriginMode | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+ChangeColorTests.test_ChangeColor_CIELab | xterm-specific | X11 Xcms colour specifications (CIE*, TekHVC, RGBi) are an Xlib feature
+ChangeColorTests.test_ChangeColor_CIELuv | xterm-specific | X11 Xcms colour specifications (CIE*, TekHVC, RGBi) are an Xlib feature
+ChangeColorTests.test_ChangeColor_CIEXYZ | xterm-specific | X11 Xcms colour specifications (CIE*, TekHVC, RGBi) are an Xlib feature
+ChangeColorTests.test_ChangeColor_CIEuvY | xterm-specific | X11 Xcms colour specifications (CIE*, TekHVC, RGBi) are an Xlib feature
+ChangeColorTests.test_ChangeColor_CIExyY | xterm-specific | X11 Xcms colour specifications (CIE*, TekHVC, RGBi) are an Xlib feature
+ChangeColorTests.test_ChangeColor_RGBI | xterm-specific | X11 Xcms colour specifications (CIE*, TekHVC, RGBi) are an Xlib feature
+ChangeColorTests.test_ChangeColor_TekHVC | xterm-specific | X11 Xcms colour specifications (CIE*, TekHVC, RGBi) are an Xlib feature
+ChangeDynamicColorTests.test_ChangeDynamicColor_CIELab | xterm-specific | X11 Xcms colour specifications (CIE*, TekHVC, RGBi) are an Xlib feature
+ChangeDynamicColorTests.test_ChangeDynamicColor_CIELuv | xterm-specific | X11 Xcms colour specifications (CIE*, TekHVC, RGBi) are an Xlib feature
+ChangeDynamicColorTests.test_ChangeDynamicColor_CIEXYZ | xterm-specific | X11 Xcms colour specifications (CIE*, TekHVC, RGBi) are an Xlib feature
+ChangeDynamicColorTests.test_ChangeDynamicColor_CIEuvY | xterm-specific | X11 Xcms colour specifications (CIE*, TekHVC, RGBi) are an Xlib feature
+ChangeDynamicColorTests.test_ChangeDynamicColor_CIExyY | xterm-specific | X11 Xcms colour specifications (CIE*, TekHVC, RGBi) are an Xlib feature
+ChangeDynamicColorTests.test_ChangeDynamicColor_RGBI | xterm-specific | X11 Xcms colour specifications (CIE*, TekHVC, RGBi) are an Xlib feature
+ChangeDynamicColorTests.test_ChangeDynamicColor_TekHVC | xterm-specific | X11 Xcms colour specifications (CIE*, TekHVC, RGBi) are an Xlib feature
+ChangeSpecialColorTests.test_ChangeSpecialColor_CIELab | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+ChangeSpecialColorTests.test_ChangeSpecialColor_CIELuv | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+ChangeSpecialColorTests.test_ChangeSpecialColor_CIEXYZ | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+ChangeSpecialColorTests.test_ChangeSpecialColor_CIEuvY | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+ChangeSpecialColorTests.test_ChangeSpecialColor_CIExyY | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+ChangeSpecialColorTests.test_ChangeSpecialColor_Hash12 | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+ChangeSpecialColorTests.test_ChangeSpecialColor_Hash3 | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+ChangeSpecialColorTests.test_ChangeSpecialColor_Hash6 | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+ChangeSpecialColorTests.test_ChangeSpecialColor_Hash9 | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+ChangeSpecialColorTests.test_ChangeSpecialColor_Multiple | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+ChangeSpecialColorTests.test_ChangeSpecialColor_Multiple2 | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+ChangeSpecialColorTests.test_ChangeSpecialColor_RGB | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+ChangeSpecialColorTests.test_ChangeSpecialColor_RGBI | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+ChangeSpecialColorTests.test_ChangeSpecialColor_TekHVC | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+DA2Tests.test_DA2_0 | xterm-specific | the core reports DA1 VT102 and its own DA2 version, not xterm VT525 levels
+DA2Tests.test_DA2_NoParameter | xterm-specific | the core reports DA1 VT102 and its own DA2 version, not xterm VT525 levels
+DATests.test_DA_0 | xterm-specific | the core reports DA1 VT102 and its own DA2 version, not xterm VT525 levels
+DATests.test_DA_NoParameter | xterm-specific | the core reports DA1 VT102 and its own DA2 version, not xterm VT525 levels
+DCHTests.test_DCH_DeleteAllWithMargins | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DCHTests.test_DCH_DoesNothingOutsideLeftRightMargin | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DCHTests.test_DCH_RespectsMargins | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECALNTests.test_DECALN_ClearsMargins | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECALNTests.test_DECALN_MovesCursorHome | core-limitation | the core does not home the cursor or reset margins on DECALN (kept: the upstream T-REF fixture decaln_reset encodes it)
+DECBITests.test_DECBI_Basic | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECBITests.test_DECBI_LeftOfMargin | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECBITests.test_DECBI_Scrolls | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECBITests.test_DECBI_WholeScreenScrolls | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECCRATests.test_DECCRA_defaultValuesInDest | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECCRATests.test_DECCRA_defaultValuesInSource | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECCRATests.test_DECCRA_destinationPartiallyOffscreen | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECCRATests.test_DECCRA_ignoresMargins | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECCRATests.test_DECCRA_nonOverlappingSourceAndDest | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECCRATests.test_DECCRA_overlappingSourceAndDest | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECCRATests.test_DECCRA_overlyLargeSourceClippedToScreenSize | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECCRATests.test_DECCRA_respectsOriginMode | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECDCTests.test_DECDC_CursorWithinTopBottom | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECDCTests.test_DECDC_DefaultParam | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECDCTests.test_DECDC_DeleteAll | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECDCTests.test_DECDC_DeleteAllWithLeftRightMargins | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECDCTests.test_DECDC_DeleteWithLeftRightMargins | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECDCTests.test_DECDC_ExplicitParam | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECDSRTests.test_DECDSR_DECCKSR | unsupported-report | VT420 extended DSR reports are not answered
+DECDSRTests.test_DECDSR_DECMSR | unsupported-report | VT420 extended DSR reports are not answered
+DECDSRTests.test_DECDSR_DSRDECLocatorStatus | unsupported-report | VT420 extended DSR reports are not answered
+DECDSRTests.test_DECDSR_DSRDataIntegrity | unsupported-report | VT420 extended DSR reports are not answered
+DECDSRTests.test_DECDSR_DSRKeyboard | unsupported-report | VT420 extended DSR reports are not answered
+DECDSRTests.test_DECDSR_DSRMultipleSessionStatus | unsupported-report | VT420 extended DSR reports are not answered
+DECDSRTests.test_DECDSR_DSRPrinterPort | unsupported-report | VT420 extended DSR reports are not answered
+DECDSRTests.test_DECDSR_DSRUDKLocked | unsupported-report | VT420 extended DSR reports are not answered
+DECDSRTests.test_DECDSR_LocatorType | unsupported-report | VT420 extended DSR reports are not answered
+DECERATests.test_DECERA_basic | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECERATests.test_DECERA_defaultArgs | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECERATests.test_DECERA_ignoresMargins | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECERATests.test_DECERA_overlyLargeSourceClippedToScreenSize | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECERATests.test_DECERA_respectsOriginMode | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECFITests.test_DECFI_Basic | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECFITests.test_DECFI_RightOfMargin | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECFITests.test_DECFI_Scrolls | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECFITests.test_DECFI_WholeScreenScrolls | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECFRATests.test_DECFRA_basic | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECFRATests.test_DECFRA_defaultArgs | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECFRATests.test_DECFRA_ignoresMargins | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECFRATests.test_DECFRA_overlyLargeSourceClippedToScreenSize | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECFRATests.test_DECFRA_respectsOriginMode | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECICTests.test_DECIC_CursorWithinTopBottom | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECICTests.test_DECIC_DefaultParam | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECICTests.test_DECIC_ExplicitParam | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECICTests.test_DECIC_ScrollEntirelyOffRightEdge | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECICTests.test_DECIC_ScrollOffRightEdge | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECICTests.test_DECIC_ScrollOffRightMarginInScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECRCTests.test_SaveRestoreCursor_ResetsOriginMode | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECRQMTests.test_DECRQM_ANSI_EBM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_ANSI_FEAM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_ANSI_FETM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_ANSI_GATM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_ANSI_HEM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_ANSI_KAM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_ANSI_MATM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_ANSI_PUM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_ANSI_SATM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_ANSI_SRM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_ANSI_SRTM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_ANSI_TSM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_ANSI_TTM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_ANSI_VEM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_DEC_DECBKM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_DEC_DECCOLM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_DEC_DECHCCM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_DEC_DECHEBM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_DEC_DECLRMM | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECRQMTests.test_DECRQM_DEC_DECNRCM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_DEC_DECPEX | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_DEC_DECPFF | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQMTests.test_DECRQM_DEC_DECSCLM | unsupported-report | mode unknown to the core; DECRQM answers 0 (not recognised)
+DECRQSSTests.test_DECRQSS_DECSACE | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECRQSSTests.test_DECRQSS_DECSASD | unsupported-report | DECRQSS answers only m, SP q and r by design (SEC-1)
+DECRQSSTests.test_DECRQSS_DECSCA | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECRQSSTests.test_DECRQSS_DECSCL | unsupported-report | DECRQSS answers only m, SP q and r by design (SEC-1)
+DECRQSSTests.test_DECRQSS_DECSLPP | unsupported-report | DECRQSS answers only m, SP q and r by design (SEC-1)
+DECRQSSTests.test_DECRQSS_DECSLRM | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECRQSSTests.test_DECRQSS_DECSNLS | unsupported-report | DECRQSS answers only m, SP q and r by design (SEC-1)
+DECRQSSTests.test_DECRQSS_DECSSDT | unsupported-report | DECRQSS answers only m, SP q and r by design (SEC-1)
+DECSCLTests.test_DECSCL_Level2DoesntSupportDECRQM | not-in-scope | conformance levels (DECSCL) are not emulated
+DECSCLTests.test_DECSCL_Level4_SupportsDECSLRMDoesntSupportDECNCSM | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECSCLTests.test_DECSCL_Level5_SupportsDECNCSM | not-in-scope | 132-column switching resizes the window from the program
+DECSEDTests.test_DECSED_0 | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECSEDTests.test_DECSED_0_Protection | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECSEDTests.test_DECSED_0_WithScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECSEDTests.test_DECSED_0_WithScrollRegion_Protection | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECSEDTests.test_DECSED_1 | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECSEDTests.test_DECSED_1_Protection | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECSEDTests.test_DECSED_1_WithScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECSEDTests.test_DECSED_1_WithScrollRegion_Protection | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECSEDTests.test_DECSED_2 | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECSEDTests.test_DECSED_2_Protection | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECSEDTests.test_DECSED_2_WithScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECSEDTests.test_DECSED_2_WithScrollRegion_Protection | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECSEDTests.test_DECSED_DECSCA_2 | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECSEDTests.test_DECSED_Default | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECSEDTests.test_DECSED_Default_Protection | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECSELTests.test_DECSEL_0 | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECSELTests.test_DECSEL_0_Protection | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECSELTests.test_DECSEL_1 | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECSELTests.test_DECSEL_1_Protection | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECSELTests.test_DECSEL_2 | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECSELTests.test_DECSEL_2_Protection | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECSELTests.test_DECSEL_Default | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECSELTests.test_DECSEL_Default_Protection | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DECSELTests.test_DECSEL_IgnoresScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECSELTests.test_DECSEL_IgnoresScrollRegion_Protection | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECSERATests.test_DECSERA_basic | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECSERATests.test_DECSERA_defaultArgs | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECSERATests.test_DECSERA_doesNotRespectISOProtect | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECSERATests.test_DECSERA_ignoresMargins | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECSERATests.test_DECSERA_overlyLargeSourceClippedToScreenSize | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECSERATests.test_DECSERA_respectsOriginMode | core-limitation | VT420 rectangle / column editing is not implemented by the core
+DECSETTests.test_DECSET_ALTBUF | core-limitation | mode 47 does not keep the old alternate screen contents across re-entry (core swap_alt clears on entry), docs/DEVIATIONS.md D23
+DECSETTests.test_DECSET_Allow80To132 | not-in-scope | 132-column switching resizes the window from the program
+DECSETTests.test_DECSET_DECAWM_NoLineWrapOnTabWithLeftRightMargin | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECSETTests.test_DECSET_DECAWM_OffRespectsLeftRightMargin | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECSETTests.test_DECSET_DECAWM_OnRespectsLeftRightMargin | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECSETTests.test_DECSET_DECCOLM | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECSETTests.test_DECSET_DECLRMM | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECSETTests.test_DECSET_DECOM | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECSETTests.test_DECSET_DECOM_DECRQCRA | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECSETTests.test_DECSET_MoreFix | xterm-specific | xterm more(1) fix mode (DECSET 41)
+DECSETTests.test_DECSET_ReverseWraparoundLastCol_BS | core-limitation | reverse wraparound (DECSET 45) is not implemented by the core
+DECSETTests.test_DECSET_ReverseWraparound_BS | core-limitation | reverse wraparound (DECSET 45) is not implemented by the core
+DECSETTests.test_DECSET_ReverseWraparound_Multi | core-limitation | reverse wraparound (DECSET 45) is not implemented by the core
+DECSETTiteInhibitTests.test_SaveRestoreCursor_ResetsOriginMode | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DECSTRTests.test_DECSTR_DECSCA | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+DLTests.test_DL_ClearOutLeftRightAndTopBottomScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DLTests.test_DL_InLeftRightAndTopBottomScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DLTests.test_DL_InLeftRightScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+DLTests.test_DL_OutsideLeftRightScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+ECHTests.test_ECH_respectsISOProtection | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+EDTests.test_ED_1_WithScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+EDTests.test_ED_respectsISOProtection | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+ELTests.test_EL_respectsISOProtection | core-limitation | selective erase / character protection (DECSCA, SPA/EPA) is not implemented by the core
+FFTests.test_FF_MovesDoesNotScrollOutsideLeftRight | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+HPRTests.test_HPR_IgnoresOriginMode | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+HVPTests.test_HVP_RespectsOriginMode | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+ICHTests.test_ICH_IsNoOpWhenCursorBeginsOutsideScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+ICHTests.test_ICH_ScrollOffRightMarginInScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+ILTests.test_IL_RespectsScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+ILTests.test_IL_RespectsScrollRegion_Over | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+INDTests.test_IND_MovesDoesNotScrollOutsideLeftRight | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+LFTests.test_LF_MovesDoesNotScrollOutsideLeftRight | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+NELTests.test_NEL_MovesDoesNotScrollOutsideLeftRight | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+REPTests.test_REP_RespectsLeftRightMargins | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+RISTests.test_RIS_ResetDECCOLM | not-in-scope | 132-column switching resizes the window from the program
+RISTests.test_RIS_ResetTitleMode | unsupported-report | title reports are never answered (SEC-1)
+RITests.test_RI_MovesDoesNotScrollOutsideLeftRight | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+ResetSpecialColorTests.test_ResetSpecialColor_Dynamic | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+ResetSpecialColorTests.test_ResetSpecialColor_Multiple | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+ResetSpecialColorTests.test_ResetSpecialColor_Multiple2 | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+ResetSpecialColorTests.test_ResetSpecialColor_Single | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+ResetSpecialColorTests.test_ResetSpecialColor_Single2 | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
+SCORCTests.test_SaveRestoreCursor_ResetsOriginMode | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+SCORCTests.test_SaveRestoreCursor_WorksInLRM | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+SDTests.test_SD_BigScrollLeftRightAndTopBottomScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+SDTests.test_SD_LeftRightAndTopBottomScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+SDTests.test_SD_OutsideLeftRightScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+SDTests.test_SD_RespectsLeftRightScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+SMTests.test_SM_IRM_TruncatesAtRightMargin | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+SUTests.test_SU_BigScrollLeftRightAndTopBottomScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+SUTests.test_SU_LeftRightAndTopBottomScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+SUTests.test_SU_OutsideLeftRightScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+SUTests.test_SU_RespectsLeftRightScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+VPATests.test_VPA_IgnoresOriginMode | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+VPRTests.test_VPR_IgnoresOriginMode | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+VTTests.test_VT_MovesDoesNotScrollOutsideLeftRight | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
+XtermSaveTests.test_XtermSave_SaveResetState | xterm-specific | XTSAVE/XTRESTORE (CSI ? s / CSI ? r) are xterm extensions
+XtermSaveTests.test_XtermSave_SaveSetState | xterm-specific | XTSAVE/XTRESTORE (CSI ? s / CSI ? r) are xterm extensions
+XtermWinopsTests.test_XtermWinops_DECSLPP | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_Fullscreen | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_IconifyDeiconfiy | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_MaximizeWindow_Horizontally | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_MaximizeWindow_HorizontallyAndVertically | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_MaximizeWindow_Vertically | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_MoveToXY | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_MoveToXY_Defaults | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_PushIconAndWindow_PopIcon | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_PushIconAndWindow_PopIconAndWindow | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_PushIconAndWindow_PopWindow | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_PushIconThenWindowThenPopBoth | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_PushIcon_PopIcon | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_PushMultiplePopMultiple_Icon | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_PushMultiplePopMultiple_Window | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_PushWindow_PopWindow | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_ReportIconLabel | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_ReportWindowLabel | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_ResizeChars_BothParameters | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_ResizeChars_DefaultHeight | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_ResizeChars_DefaultWidth | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_ResizeChars_ZeroHeight | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_ResizeChars_ZeroWidth | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_ResizePixels_BothParameters | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_ResizePixels_OmittedHeight | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_ResizePixels_OmittedWidth | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_ResizePixels_ZeroHeight | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered
+XtermWinopsTests.test_XtermWinops_ResizePixels_ZeroWidth | not-in-scope | xterm window operations (programmatic move/resize/iconify, window reports) are not offered

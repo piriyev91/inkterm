@@ -1,0 +1,19 @@
+//! Inkterm renderer (SPEC 3, 5.6).
+//!
+//! - [`model`]: headless CPU model of the look (lamp field, ink-state map, contrast gates,
+//!   colour mapping, seeds). No GPU types.
+//! - [`text`], [`boxdraw`], [`atlas`]: shaping with the font fallback chain and glyph
+//!   rasterisation into our own atlases.
+//! - [`grid`]: the render-side cell model the application fills from its terminal snapshot.
+//! - [`content`]: pass A instance lists, rebuilt per damaged row.
+//! - [`gpu`]: the wgpu (Metal) renderer with pass A and pass B.
+#![deny(unsafe_code)]
+
+pub mod atlas;
+pub mod boxdraw;
+pub mod content;
+pub mod gpu;
+pub mod grid;
+pub mod model;
+pub mod scene;
+pub mod text;

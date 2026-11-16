@@ -1,0 +1,561 @@
+//! Plain data types of the public surface (SPEC 5.3 "Public surface").
+//!
+//! Nothing in here refers to `alacritty_terminal`; conversions live in `convert.rs`.
+
+use std::path::PathBuf;
+
+/// Grid size in cells plus the cell size in device pixels (for pixel reports and the PTY).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermSize {
+    /// Visible rows (at least 1).
+    pub rows: u16,
+    /// Columns (at least 1).
+    pub cols: u16,
+    /// Cell width in pixels.
+    pub cell_width: u16,
+    /// Cell height in pixels.
+    pub cell_height: u16,
+}
+
+impl TermSize {
+    /// A size with the given rows and columns and a nominal 8 x 16 pixel cell.
+    #[must_use]
+    pub fn new(rows: u16, cols: u16) -> Self {
+        Self {
+            rows,
+            cols,
+            cell_width: 8,
+            cell_height: 16,
+        }
+    }
+
+    /// Clamps rows and columns to at least one cell.
+    #[must_use]
+    pub(crate) fn sanitized(self) -> Self {
+        Self {
+            rows: self.rows.max(1),
+            cols: self.cols.max(1),
+            ..self
+        }
+    }
+}
+
+/// 24-bit colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl Rgb {
+    #[must_use]
+    pub const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+}
+
+/// Named colour slots (indices match the core's colour table, see [`NamedColor::index`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NamedColor {
+    Black,
+    Red,
+    Green,
+    Yellow,
+    Blue,
+    Magenta,
+    Cyan,
+    White,
+    BrightBlack,
+    BrightRed,
+    BrightGreen,
+    BrightYellow,
+    BrightBlue,
+    BrightMagenta,
+    BrightCyan,
+    BrightWhite,
+    Foreground,
+    Background,
+    Cursor,
+    DimBlack,
+    DimRed,
+    DimGreen,
+    DimYellow,
+    DimBlue,
+    DimMagenta,
+    DimCyan,
+    DimWhite,
+    BrightForeground,
+    DimForeground,
+}
+
+impl NamedColor {
+    /// Index into [`Snapshot::color_overrides`] (0..16 ANSI, 256.. special slots).
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Black => 0,
+            Self::Red => 1,
+            Self::Green => 2,
+            Self::Yellow => 3,
+            Self::Blue => 4,
+            Self::Magenta => 5,
+            Self::Cyan => 6,
+            Self::White => 7,
+            Self::BrightBlack => 8,
+            Self::BrightRed => 9,
+            Self::BrightGreen => 10,
+            Self::BrightYellow => 11,
+            Self::BrightBlue => 12,
+            Self::BrightMagenta => 13,
+            Self::BrightCyan => 14,
+            Self::BrightWhite => 15,
+            Self::Foreground => 256,
+            Self::Background => 257,
+            Self::Cursor => 258,
+            Self::DimBlack => 259,
+            Self::DimRed => 260,
+            Self::DimGreen => 261,
+            Self::DimYellow => 262,
+            Self::DimBlue => 263,
+            Self::DimMagenta => 264,
+            Self::DimCyan => 265,
+            Self::DimWhite => 266,
+            Self::BrightForeground => 267,
+            Self::DimForeground => 268,
+        }
+    }
+}
+
+/// Number of colour slots ([`Snapshot::color_overrides`] length).
+pub const COLOR_SLOTS: usize = 269;
+
+/// Cell colour as written by the program (not yet resolved against the palette).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Color {
+    Named(NamedColor),
+    Indexed(u8),
+    Rgb(Rgb),
+}
+
+/// Cell attribute bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct CellFlags(pub u16);
+
+impl CellFlags {
+    pub const BOLD: Self = Self(1 << 0);
+    pub const DIM: Self = Self(1 << 1);
+    pub const ITALIC: Self = Self(1 << 2);
+    pub const UNDERLINE: Self = Self(1 << 3);
+    pub const DOUBLE_UNDERLINE: Self = Self(1 << 4);
+    pub const UNDERCURL: Self = Self(1 << 5);
+    pub const DOTTED_UNDERLINE: Self = Self(1 << 6);
+    pub const DASHED_UNDERLINE: Self = Self(1 << 7);
+    pub const INVERSE: Self = Self(1 << 8);
+    pub const HIDDEN: Self = Self(1 << 9);
+    pub const STRIKEOUT: Self = Self(1 << 10);
+    /// First cell of a double-width character.
+    pub const WIDE_CHAR: Self = Self(1 << 11);
+    /// Second (empty) cell of a double-width character.
+    pub const WIDE_CHAR_SPACER: Self = Self(1 << 12);
+    /// Empty last cell left when a wide character wrapped to the next row.
+    pub const LEADING_WIDE_CHAR_SPACER: Self = Self(1 << 13);
+    /// The row continues on the next row (soft wrap); set on the last cell.
+    pub const WRAPLINE: Self = Self(1 << 14);
+
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self(0)
+    }
+
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    pub fn insert(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+}
+
+impl std::ops::BitOr for CellFlags {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
+}
+
+/// Which screen buffer a line belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Screen {
+    Primary,
+    Alternate,
+}
+
+/// Absolute line id (SPEC 5.3 "Line identity").
+///
+/// On the primary screen the value is stable while the row exists and never reused. On the
+/// alternate screen the value is the row index (its own id space).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LineId {
+    pub screen: Screen,
+    pub value: u64,
+}
+
+/// One rendered cell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cell {
+    /// Base character (`' '` for empty cells).
+    pub ch: char,
+    pub fg: Color,
+    pub bg: Color,
+    /// Underline colour (SGR 58) when set.
+    pub underline_color: Option<Color>,
+    pub flags: CellFlags,
+    /// Hyperlink id (0 = none); resolve with [`crate::Terminal::hyperlink`].
+    pub hyperlink: u32,
+    /// Zero-width characters (combining marks, ZWJ, variation selectors) attached to this cell
+    /// are `Snapshot::zerowidth[zw_start .. zw_start + zw_len]`.
+    pub zw_start: u32,
+    pub zw_len: u16,
+}
+
+impl Default for Cell {
+    fn default() -> Self {
+        Self {
+            ch: ' ',
+            fg: Color::Named(NamedColor::Foreground),
+            bg: Color::Named(NamedColor::Background),
+            underline_color: None,
+            flags: CellFlags::empty(),
+            hyperlink: 0,
+            zw_start: 0,
+            zw_len: 0,
+        }
+    }
+}
+
+/// Per viewport row metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineInfo {
+    pub id: LineId,
+    /// Bumped whenever the content of the row changes (SPEC 5.3 generation counter).
+    pub generation: u64,
+}
+
+/// Cursor shape (DECSCUSR).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CursorShape {
+    #[default]
+    Block,
+    Underline,
+    Beam,
+    HollowBlock,
+}
+
+/// Cursor state in viewport coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CursorState {
+    /// Viewport row; `None` when the cursor is scrolled out of view.
+    pub row: Option<usize>,
+    pub col: usize,
+    pub shape: CursorShape,
+    /// DECTCEM.
+    pub visible: bool,
+    pub blinking: bool,
+}
+
+/// Mouse tracking mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MouseMode {
+    #[default]
+    None,
+    /// Mode 9 (X10 compatibility, press only).
+    X10,
+    /// Mode 1000.
+    Click,
+    /// Mode 1002.
+    Drag,
+    /// Mode 1003.
+    Motion,
+}
+
+/// Mouse report encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MouseEncoding {
+    #[default]
+    Default,
+    /// Mode 1005.
+    Utf8,
+    /// Mode 1006.
+    Sgr,
+    /// Mode 1016.
+    SgrPixels,
+}
+
+/// Modes relevant to input encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct InputModes {
+    pub mouse: MouseMode,
+    pub mouse_encoding: MouseEncoding,
+    pub bracketed_paste: bool,
+    pub focus_reporting: bool,
+    pub app_cursor: bool,
+    pub app_keypad: bool,
+    pub alternate_scroll: bool,
+    pub line_feed_new_line: bool,
+    pub alt_screen: bool,
+    /// DECSCNM (mode 5): the whole screen is shown in reverse video.
+    pub reverse_video: bool,
+    /// Kitty keyboard progressive enhancement flags (top of the active screen's stack).
+    pub kitty_flags: u8,
+    /// `modifyOtherKeys` level (0, 1, 2).
+    pub modify_other_keys: u8,
+}
+
+/// Changed viewport rows since the previous snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Damage {
+    /// Everything (first snapshot, resize, viewport scroll, screen switch, palette change).
+    #[default]
+    Full,
+    /// Half-open row ranges, ascending, non-overlapping.
+    Rows(Vec<std::ops::Range<usize>>),
+}
+
+/// A point in viewport coordinates; `row` may be negative or beyond the viewport for ranges
+/// that extend out of view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ViewportPoint {
+    pub row: i64,
+    pub col: usize,
+}
+
+/// Selection kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionKind {
+    Simple,
+    Block,
+    Semantic,
+    Lines,
+}
+
+/// Which half of a cell a pointer is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+/// Selected range (inclusive) in viewport coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectionRange {
+    pub start: ViewportPoint,
+    pub end: ViewportPoint,
+    pub block: bool,
+}
+
+/// Search direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Forward,
+    Backward,
+}
+
+/// A search match (inclusive) in viewport coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchMatch {
+    pub start: ViewportPoint,
+    pub end: ViewportPoint,
+}
+
+/// Viewport scroll request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scroll {
+    /// Positive scrolls up into history.
+    Lines(i32),
+    PageUp,
+    PageDown,
+    Top,
+    Bottom,
+}
+
+/// Shell integration prompt mark kind (OSC 133).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptMarkKind {
+    /// `A`: prompt start.
+    PromptStart,
+    /// `B`: command input start.
+    CommandStart,
+    /// `C`: command output start.
+    OutputStart,
+    /// `D`: command finished, with the exit status if given.
+    CommandEnd(Option<i32>),
+}
+
+/// A prompt mark anchored at a line id and column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptMark {
+    pub kind: PromptMarkKind,
+    pub line: LineId,
+    pub col: usize,
+}
+
+/// Image placement (SPEC 4.8; populated from M5, always empty in M1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImagePlacement {
+    pub line: LineId,
+    pub col: usize,
+}
+
+/// Image protocol whose data was recognised and discarded (M1: images arrive in M5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageProtocol {
+    Kitty,
+    Sixel,
+    Iterm2,
+}
+
+/// Clipboard selector of OSC 52 (all map to the system clipboard, SEC-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardKind {
+    Clipboard,
+    Selection,
+}
+
+/// Events from the pane, in stream order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TermEvent {
+    Title(String),
+    ResetTitle,
+    Bell,
+    /// OSC 52 write.
+    ClipboardStore(ClipboardKind, String),
+    /// OSC 52 read request (only when reading is enabled, SEC-2).
+    ClipboardLoadRequest(ClipboardKind),
+    /// Working directory from OSC 7 or OSC 1337 `CurrentDir=`.
+    Cwd {
+        host: Option<String>,
+        path: String,
+    },
+    PromptMark(PromptMark),
+    CursorBlinkingChange,
+    MouseCursorDirty,
+    ImageDiscarded(ImageProtocol),
+    /// The child exited (`None`: status unknown, e.g. killed by a signal).
+    ChildExit(Option<i32>),
+    /// The pane stopped because of an internal fault (SEC-6); the message is for display.
+    Fault(String),
+}
+
+/// Effective palette used to answer colour queries (OSC 4/10/11/12) with the exact-mode colour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Palette {
+    pub foreground: Rgb,
+    pub background: Rgb,
+    pub cursor: Rgb,
+    /// ANSI 0..15.
+    pub ansi: [Rgb; 16],
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Self {
+            foreground: Rgb::new(0x2b, 0x25, 0x20),
+            background: Rgb::new(0xf2, 0xe8, 0xd5),
+            cursor: Rgb::new(0x2b, 0x25, 0x20),
+            ansi: [
+                Rgb::new(0x00, 0x00, 0x00),
+                Rgb::new(0xcd, 0x00, 0x00),
+                Rgb::new(0x00, 0xcd, 0x00),
+                Rgb::new(0xcd, 0xcd, 0x00),
+                Rgb::new(0x00, 0x00, 0xee),
+                Rgb::new(0xcd, 0x00, 0xcd),
+                Rgb::new(0x00, 0xcd, 0xcd),
+                Rgb::new(0xe5, 0xe5, 0xe5),
+                Rgb::new(0x7f, 0x7f, 0x7f),
+                Rgb::new(0xff, 0x00, 0x00),
+                Rgb::new(0x00, 0xff, 0x00),
+                Rgb::new(0xff, 0xff, 0x00),
+                Rgb::new(0x5c, 0x5c, 0xff),
+                Rgb::new(0xff, 0x00, 0xff),
+                Rgb::new(0x00, 0xff, 0xff),
+                Rgb::new(0xff, 0xff, 0xff),
+            ],
+        }
+    }
+}
+
+impl Palette {
+    /// Colour of slot `index` (0..256 indexed, 256 fg, 257 bg, 258 cursor, others derived).
+    #[must_use]
+    pub fn slot(&self, index: usize) -> Rgb {
+        match index {
+            0..=15 => self.ansi[index],
+            16..=231 => {
+                let i = index - 16;
+                let level = |v: usize| -> u8 {
+                    if v == 0 {
+                        0
+                    } else {
+                        u8::try_from(55 + v * 40).unwrap_or(u8::MAX)
+                    }
+                };
+                Rgb::new(level(i / 36), level((i / 6) % 6), level(i % 6))
+            }
+            232..=255 => {
+                let v = u8::try_from(8 + (index - 232) * 10).unwrap_or(u8::MAX);
+                Rgb::new(v, v, v)
+            }
+            257 => self.background,
+            258 => self.cursor,
+            259..=266 => self.ansi[index - 259],
+            // 256 foreground, 267 bright foreground, 268 dim foreground, out of range.
+            _ => self.foreground,
+        }
+    }
+}
+
+/// Terminal configuration (the parts the core needs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalConfig {
+    /// Scrollback lines (0..=1 000 000, FR-VT-3).
+    pub scrollback: usize,
+    pub palette: Palette,
+    /// Allow OSC 52 reads (off by default, SEC-2).
+    pub osc52_read: bool,
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            scrollback: 10_000,
+            palette: Palette::default(),
+            osc52_read: false,
+        }
+    }
+}
+
+/// Maximum scrollback (FR-VT-3).
+pub const MAX_SCROLLBACK: usize = 1_000_000;
+
+/// How to start the child process.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PtyOptions {
+    /// Profile `command` (program and arguments); `None` runs the user's login shell (FR-PTY-1).
+    pub command: Option<Vec<String>>,
+    pub cwd: Option<PathBuf>,
+    /// Profile `env` entries, applied last (FR-PTY-2).
+    pub env: Vec<(String, String)>,
+    /// Value of `INKTERM_PANE_ID`.
+    pub pane_id: u64,
+    /// UTF-8 locale for `LANG` when the app environment has none (e.g. `en_US.UTF-8`).
+    pub locale: Option<String>,
+}

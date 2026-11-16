@@ -1,0 +1,24 @@
+[package]
+name = "inkterm-render"
+description = "Inkterm renderer: lamp and ink model, glyph atlas, pass A, pass B"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+wgpu.workspace = true
+cosmic-text.workspace = true
+swash.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+winit.workspace = true
+image = { workspace = true, features = ["png", "webp"] }
+
+[[example]]
+name = "proto"
+path = "examples/proto/main.rs"
+
+[lints]
+workspace = true

@@ -1,0 +1,81 @@
+//! Renderable copy of a pane (SPEC 5.3 "Public surface", 5.5 snapshot budget).
+
+use crate::types::{
+    Cell, CursorState, Damage, ImagePlacement, InputModes, LineInfo, PromptMark, Rgb, SearchMatch,
+    SelectionRange,
+};
+
+/// Everything the renderer needs for one frame, copied under the pane lock.
+///
+/// Reuse one `Snapshot` per pane: [`crate::Terminal::snapshot_into`] overwrites it in place
+/// without reallocating once the vectors have grown to the grid size.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Snapshot {
+    pub rows: usize,
+    pub cols: usize,
+    /// `rows * cols` cells, row-major, viewport order.
+    pub cells: Vec<Cell>,
+    /// Zero-width characters referenced by [`Cell::zw_start`] / [`Cell::zw_len`].
+    pub zerowidth: Vec<char>,
+    /// One entry per viewport row.
+    pub lines: Vec<LineInfo>,
+    pub cursor: CursorState,
+    pub modes: InputModes,
+    /// Changed rows since the previous snapshot of this pane.
+    pub damage: Damage,
+    pub selection: Option<SelectionRange>,
+    /// Search matches intersecting the viewport.
+    pub search_matches: Vec<SearchMatch>,
+    pub focused_match: Option<SearchMatch>,
+    /// Rows scrolled back into history (0 = live view).
+    pub display_offset: usize,
+    pub history_size: usize,
+    /// Prompt marks on viewport rows.
+    pub prompt_marks: Vec<PromptMark>,
+    /// Image placements on viewport rows (from M5).
+    pub images: Vec<ImagePlacement>,
+    /// Colours set by OSC 4/10/11/12, indexed by colour slot (`None` = palette default).
+    pub color_overrides: Vec<Option<Rgb>>,
+}
+
+impl Snapshot {
+    /// Cell at a viewport position.
+    #[must_use]
+    pub fn cell(&self, row: usize, col: usize) -> Option<&Cell> {
+        if row >= self.rows || col >= self.cols {
+            return None;
+        }
+        self.cells.get(row * self.cols + col)
+    }
+
+    /// Zero-width characters attached to `cell`.
+    #[must_use]
+    pub fn zerowidth_of(&self, cell: &Cell) -> &[char] {
+        let start = cell.zw_start as usize;
+        self.zerowidth
+            .get(start..start + usize::from(cell.zw_len))
+            .unwrap_or_default()
+    }
+
+    /// Text of a viewport row (trailing blanks trimmed, wide-char spacers skipped).
+    #[must_use]
+    pub fn row_text(&self, row: usize) -> String {
+        use crate::types::CellFlags;
+        let mut out = String::new();
+        if row >= self.rows {
+            return out;
+        }
+        for cell in &self.cells[row * self.cols..(row + 1) * self.cols] {
+            if cell
+                .flags
+                .intersects(CellFlags::WIDE_CHAR_SPACER | CellFlags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            out.push(cell.ch);
+            out.extend(self.zerowidth_of(cell));
+        }
+        out.truncate(out.trim_end_matches(' ').len());
+        out
+    }
+}

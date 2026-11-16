@@ -1,0 +1,1106 @@
+//! The per-pane terminal engine: pre-parser -> `vte` processor -> handler wrapper -> `Term`,
+//! plus side stores, replies and snapshots. Used by the PTY thread and by the headless
+//! constructors; it never does I/O itself.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::Term;
+use alacritty_terminal::event::{Event, WindowSize};
+use alacritty_terminal::grid::{Dimensions, Scroll as CoreScroll};
+use alacritty_terminal::index::{
+    Column, Direction as CoreDirection, Line, Point, Side as CoreSide,
+};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::cell::{Cell as CoreCell, Flags};
+use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
+use alacritty_terminal::term::test::TermSize as CoreSize;
+use alacritty_terminal::term::{ClipboardType, Config, Osc52, TermMode};
+use alacritty_terminal::vte::ansi::{
+    Color as CoreColor, NamedColor as CoreNamed, Processor, Timeout,
+};
+
+use crate::convert;
+use crate::handler::{self, CoreState, StoredMark, Wrapper, line_index, to_i32};
+use crate::listener::{Listener, Pending};
+use crate::preparse::{PreEvent, PreParser, Sink};
+use crate::snapshot::Snapshot;
+use crate::types::{
+    COLOR_SLOTS, Cell, ClipboardKind, CursorState, Damage, Direction, InputModes, LineId, LineInfo,
+    MAX_SCROLLBACK, MouseEncoding, MouseMode, PromptMarkKind, Rgb, Screen, Scroll, SearchMatch,
+    SelectionKind, SelectionRange, Side, TermEvent, TermSize, TerminalConfig, ViewportPoint,
+};
+
+/// Synchronized output hold timeout (SPEC 5.3).
+pub(crate) const SYNC_TIMEOUT: Duration = Duration::from_millis(150);
+
+/// Processor timeout that is never pending: `vte` never buffers synchronized updates
+/// (audit impact 2; the pre-parser consumes mode 2026 anyway).
+#[derive(Debug, Default)]
+pub(crate) struct NeverSync;
+
+impl Timeout for NeverSync {
+    fn set_timeout(&mut self, _duration: Duration) {}
+
+    fn clear_timeout(&mut self) {}
+
+    fn pending_timeout(&self) -> bool {
+        false
+    }
+}
+
+/// Engine output, in stream order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Output {
+    /// Bytes for the PTY (reports).
+    Pty(Vec<u8>),
+    Event(TermEvent),
+}
+
+/// Search errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchError(pub String);
+
+impl std::fmt::Display for SearchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid search pattern: {}", self.0)
+    }
+}
+
+impl std::error::Error for SearchError {}
+
+type ClipboardFormatter = Arc<dyn Fn(&str) -> String + Sync + Send + 'static>;
+
+/// Hyperlink interner: (id, uri) -> small number. Bounded; old numbers stop resolving.
+#[derive(Debug, Default)]
+struct Hyperlinks {
+    by_key: HashMap<(String, String), u32>,
+    by_id: HashMap<u32, String>,
+    next: u32,
+}
+
+impl Hyperlinks {
+    const MAX: usize = 4096;
+
+    fn intern(&mut self, id: &str, uri: &str) -> u32 {
+        if let Some(&n) = self.by_key.get(&(id.to_owned(), uri.to_owned())) {
+            return n;
+        }
+        if self.by_key.len() >= Self::MAX {
+            self.by_key.clear();
+            self.by_id.clear();
+        }
+        self.next = self.next.wrapping_add(1).max(1);
+        self.by_key
+            .insert((id.to_owned(), uri.to_owned()), self.next);
+        self.by_id.insert(self.next, uri.to_owned());
+        self.next
+    }
+}
+
+/// What the previous snapshot showed, for damage.
+#[derive(Debug, Default)]
+struct Previous {
+    valid: bool,
+    rows: usize,
+    cols: usize,
+    display_offset: usize,
+    lines: Vec<LineInfo>,
+    overrides: Vec<Option<Rgb>>,
+}
+
+pub(crate) struct Engine {
+    term: Term<Listener>,
+    processor: Processor<NeverSync>,
+    pre: PreParser,
+    st: CoreState,
+    size: TermSize,
+    config: TerminalConfig,
+    sync_since: Option<Instant>,
+    clipboard_loads: VecDeque<(ClipboardKind, ClipboardFormatter)>,
+    hyperlinks: Hyperlinks,
+    previous: Previous,
+    search: Option<RegexSearch>,
+    focused: Option<Match>,
+    cwd: Option<(Option<String>, String)>,
+}
+
+fn core_config(config: &TerminalConfig, lines: usize) -> Config {
+    Config {
+        scrolling_history: config.scrollback.min(MAX_SCROLLBACK) + handler::headroom(lines),
+        kitty_keyboard: false,
+        osc52: if config.osc52_read {
+            Osc52::CopyPaste
+        } else {
+            Osc52::OnlyCopy
+        },
+        ..Config::default()
+    }
+}
+
+fn core_size(size: TermSize) -> CoreSize {
+    CoreSize::new(usize::from(size.cols), usize::from(size.rows))
+}
+
+pub(crate) fn window_size(size: TermSize) -> WindowSize {
+    WindowSize {
+        num_lines: size.rows,
+        num_cols: size.cols,
+        cell_width: size.cell_width,
+        cell_height: size.cell_height,
+    }
+}
+
+impl Engine {
+    pub(crate) fn new(size: TermSize, config: TerminalConfig) -> Self {
+        let size = size.sanitized();
+        let lines = usize::from(size.rows);
+        let listener = Listener::default();
+        let st = CoreState::new(lines, config.scrollback.min(MAX_SCROLLBACK), &listener);
+        let term = Term::new(core_config(&config, lines), &core_size(size), listener);
+        Self {
+            term,
+            processor: Processor::new(),
+            pre: PreParser::new(),
+            st,
+            size,
+            config,
+            sync_since: None,
+            clipboard_loads: VecDeque::new(),
+            hyperlinks: Hyperlinks::default(),
+            previous: Previous::default(),
+            search: None,
+            focused: None,
+            cwd: None,
+        }
+    }
+
+    /// Parses `bytes`. Outputs (replies and events) are appended to `out` in stream order.
+    pub(crate) fn advance(&mut self, bytes: &[u8], now: Instant, out: &mut Vec<Output>) {
+        self.st.tracker.begin_batch();
+        {
+            let Self {
+                pre,
+                processor,
+                term,
+                st,
+                size,
+                sync_since,
+                cwd,
+                ..
+            } = self;
+            let mut sink = Apply {
+                processor,
+                term,
+                st,
+                size: *size,
+                sync_since,
+                cwd,
+                now,
+            };
+            pre.feed(bytes, &mut sink);
+        }
+        self.check_consistency();
+        self.drain(out);
+    }
+
+    /// Ends an expired synchronized-output hold. Returns `true` if a hold ended.
+    pub(crate) fn tick(&mut self, now: Instant) -> bool {
+        if self.st.modes.sync
+            && self
+                .sync_since
+                .is_some_and(|since| now.duration_since(since) >= SYNC_TIMEOUT)
+        {
+            self.end_sync();
+            return true;
+        }
+        false
+    }
+
+    /// Deadline of the current synchronized-output hold.
+    pub(crate) fn sync_deadline(&self) -> Option<Instant> {
+        if self.st.modes.sync {
+            self.sync_since.map(|since| since + SYNC_TIMEOUT)
+        } else {
+            None
+        }
+    }
+
+    /// Snapshot publishing is held (between BSU and ESU).
+    pub(crate) fn hold_active(&self) -> bool {
+        self.st.modes.sync
+    }
+
+    fn end_sync(&mut self) {
+        self.st.modes.sync = false;
+        self.sync_since = None;
+    }
+
+    /// Debug assertion and recovery (SPEC 12 risk 12): the tracker must match the core.
+    fn check_consistency(&mut self) {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+        let total = self.term.grid().total_lines();
+        if self.st.tracker.len() != total {
+            debug_assert_eq!(
+                self.st.tracker.len(),
+                total,
+                "line tracker out of sync with the core"
+            );
+            // Conservative recovery: fresh ids, anchors dropped.
+            self.st.tracker.renumber(total);
+            self.st.marks.retain(|m| m.screen != Screen::Primary);
+        }
+    }
+
+    /// Moves queued items to `out`, resolving the core's callback events.
+    fn drain(&mut self, out: &mut Vec<Output>) {
+        let items: Vec<Pending> = self.st.queue.lock().drain(..).collect();
+        for item in items {
+            match item {
+                Pending::Reply(bytes) => out.push(Output::Pty(bytes)),
+                Pending::Event(event) => out.push(Output::Event(event)),
+                Pending::Core(event) => self.core_event(event, out),
+            }
+        }
+    }
+
+    fn core_event(&mut self, event: Event, out: &mut Vec<Output>) {
+        match event {
+            Event::PtyWrite(text) => out.push(Output::Pty(text.into_bytes())),
+            Event::TextAreaSizeRequest(format) => {
+                out.push(Output::Pty(format(window_size(self.size)).into_bytes()));
+            }
+            Event::ColorRequest(index, format) => {
+                let color = self.effective_color(index);
+                out.push(Output::Pty(format(convert::core_rgb(color)).into_bytes()));
+            }
+            Event::Title(title) => out.push(Output::Event(TermEvent::Title(title))),
+            Event::ResetTitle => out.push(Output::Event(TermEvent::ResetTitle)),
+            Event::Bell => out.push(Output::Event(TermEvent::Bell)),
+            Event::ClipboardStore(kind, text) => {
+                out.push(Output::Event(TermEvent::ClipboardStore(
+                    clipboard_kind(kind),
+                    text,
+                )));
+            }
+            Event::ClipboardLoad(kind, format) => {
+                if self.config.osc52_read {
+                    let kind = clipboard_kind(kind);
+                    if self.clipboard_loads.len() >= 16 {
+                        self.clipboard_loads.pop_front();
+                    }
+                    self.clipboard_loads.push_back((kind, format));
+                    out.push(Output::Event(TermEvent::ClipboardLoadRequest(kind)));
+                }
+            }
+            Event::CursorBlinkingChange => out.push(Output::Event(TermEvent::CursorBlinkingChange)),
+            Event::MouseCursorDirty => out.push(Output::Event(TermEvent::MouseCursorDirty)),
+            Event::Wakeup | Event::Exit | Event::ChildExit(_) => {}
+        }
+    }
+
+    /// Answers the oldest pending OSC 52 read with `text` (after the user confirmed, SEC-2).
+    pub(crate) fn answer_clipboard_load(&mut self, text: &str) -> Option<Vec<u8>> {
+        let (_, format) = self.clipboard_loads.pop_front()?;
+        Some(format(text).into_bytes())
+    }
+
+    /// Exact-mode colour of slot `index` (OSC override, else the configured palette).
+    fn effective_color(&self, index: usize) -> Rgb {
+        let colors = self.term.colors();
+        if index < COLOR_SLOTS
+            && let Some(c) = colors[index]
+        {
+            return convert::rgb(c);
+        }
+        self.config.palette.slot(index)
+    }
+
+    pub(crate) fn set_config(&mut self, config: TerminalConfig) {
+        let limit = config.scrollback.min(MAX_SCROLLBACK);
+        self.st.history_limit = limit;
+        self.config = config;
+        let lines = self.term.screen_lines();
+        if !self.term.mode().contains(TermMode::ALT_SCREEN) {
+            let mut wrapper = Wrapper {
+                term: &mut self.term,
+                st: &mut self.st,
+            };
+            wrapper.trim();
+        }
+        // `set_options` sends a title event; drop it (the title did not change).
+        self.term.set_options(core_config(&self.config, lines));
+        self.st.primary_max_history = limit + handler::headroom(lines);
+        if let Some(mut h) = self.st.hidden {
+            // `set_options` trims the hidden primary history too.
+            let max = self.st.primary_max_history;
+            if h.history > max {
+                let evicted = self.st.tracker.evict_front(h.history - max);
+                self.st.prune_marks(&evicted);
+                h.history = max;
+                self.st.hidden = Some(h);
+            }
+        }
+        self.st
+            .queue
+            .lock()
+            .retain(|p| !matches!(p, Pending::Core(Event::Title(_) | Event::ResetTitle)));
+        self.check_consistency();
+    }
+
+    /// Resizes the grid (reflow on a column change) keeping line identity (SPEC 5.3).
+    pub(crate) fn resize(&mut self, size: TermSize) {
+        let size = size.sanitized();
+        let old = self.size;
+        self.size = size;
+        // The hold ends on resize.
+        self.end_sync();
+        if old.rows == size.rows && old.cols == size.cols {
+            return;
+        }
+        self.st.tracker.begin_batch();
+        let new_lines = usize::from(size.rows);
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            // Rows first (replayed exactly on the hidden primary grid's ids), then columns
+            // (the hidden primary grid reflows: its ids are rebuilt when it returns).
+            if old.rows != size.rows {
+                self.term.resize(core_size(TermSize {
+                    cols: old.cols,
+                    ..size
+                }));
+                self.st.resize_hidden_rows(new_lines);
+            }
+            if old.cols != size.cols {
+                self.term.resize(core_size(size));
+                self.st.alt_resized = true;
+            }
+            self.st.tracker.alt_resize(new_lines);
+        } else {
+            // Rows first, then columns, as two core resizes: the row step keeps every id
+            // (exact), the column step reflows with anchors converted for that step alone.
+            if old.rows != size.rows {
+                self.resize_primary(TermSize {
+                    cols: old.cols,
+                    ..size
+                });
+            }
+            if old.cols != size.cols {
+                self.resize_primary(size);
+            }
+        }
+        self.st.region = (0, new_lines);
+        self.check_consistency();
+    }
+
+    fn resize_primary(&mut self, size: TermSize) {
+        let old_lines = self.term.screen_lines();
+        let new_lines = usize::from(size.rows);
+        let limit = self.st.history_limit;
+        let max = limit + handler::headroom(old_lines.max(new_lines));
+        self.term.grid_mut().update_history(max);
+        self.st.primary_max_history = max;
+        let cols_changed = self.term.columns() != usize::from(size.cols);
+        if cols_changed {
+            handler::save_marks_logical(&self.term, &mut self.st);
+        }
+        self.term.resize(core_size(size));
+        if cols_changed {
+            handler::rebuild_primary(&self.term, &mut self.st);
+        } else {
+            // Row-only: rows pushed into history keep their ids (they are at the top), rows
+            // discarded below the cursor retire theirs, added rows get fresh ids.
+            let total = self.term.grid().total_lines();
+            self.st.tracker.set_len_at_bottom(total);
+        }
+        let mut wrapper = Wrapper {
+            term: &mut self.term,
+            st: &mut self.st,
+        };
+        wrapper.trim();
+    }
+
+    fn alt(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    fn viewport_to_point(&self, p: ViewportPoint) -> Point {
+        let grid = self.term.grid();
+        let offset = i64::try_from(grid.display_offset()).unwrap_or(0);
+        let top = -i64::try_from(grid.history_size()).unwrap_or(0);
+        let bottom = i64::try_from(grid.screen_lines()).unwrap_or(1) - 1;
+        let line = (p.row - offset).clamp(top, bottom);
+        let col = p.col.min(grid.columns() - 1);
+        Point::new(Line(i32::try_from(line).unwrap_or(0)), Column(col))
+    }
+
+    fn point_to_viewport(&self, p: Point) -> ViewportPoint {
+        let offset = i64::try_from(self.term.grid().display_offset()).unwrap_or(0);
+        ViewportPoint {
+            row: i64::from(p.line.0) + offset,
+            col: p.column.0,
+        }
+    }
+
+    pub(crate) fn scroll(&mut self, scroll: Scroll) {
+        let s = match scroll {
+            Scroll::Lines(n) => CoreScroll::Delta(n),
+            Scroll::PageUp => CoreScroll::PageUp,
+            Scroll::PageDown => CoreScroll::PageDown,
+            Scroll::Top => CoreScroll::Top,
+            Scroll::Bottom => CoreScroll::Bottom,
+        };
+        self.term.scroll_display(s);
+    }
+
+    pub(crate) fn start_selection(&mut self, kind: SelectionKind, at: ViewportPoint, side: Side) {
+        let ty = match kind {
+            SelectionKind::Simple => SelectionType::Simple,
+            SelectionKind::Block => SelectionType::Block,
+            SelectionKind::Semantic => SelectionType::Semantic,
+            SelectionKind::Lines => SelectionType::Lines,
+        };
+        let point = self.viewport_to_point(at);
+        self.term.selection = Some(Selection::new(ty, point, core_side(side)));
+    }
+
+    pub(crate) fn update_selection(&mut self, to: ViewportPoint, side: Side) {
+        let point = self.viewport_to_point(to);
+        if let Some(selection) = self.term.selection.as_mut() {
+            selection.update(point, core_side(side));
+        }
+    }
+
+    pub(crate) fn clear_selection(&mut self) {
+        self.term.selection = None;
+    }
+
+    pub(crate) fn selection_text(&self) -> Option<String> {
+        self.term.selection_to_string()
+    }
+
+    pub(crate) fn set_search(&mut self, pattern: Option<&str>) -> Result<(), SearchError> {
+        self.focused = None;
+        self.search = match pattern {
+            None => None,
+            Some(p) => Some(RegexSearch::new(p).map_err(|e| SearchError(e.to_string()))?),
+        };
+        Ok(())
+    }
+
+    /// Moves to the next match from the focused match (or the cursor) and scrolls it into view.
+    pub(crate) fn search_next(&mut self, direction: Direction) -> Option<SearchMatch> {
+        let regex = self.search.as_mut()?;
+        let (origin, dir, side) = match (direction, &self.focused) {
+            (Direction::Forward, Some(m)) => (*m.end(), CoreDirection::Right, CoreSide::Right),
+            (Direction::Backward, Some(m)) => (*m.start(), CoreDirection::Left, CoreSide::Left),
+            (Direction::Forward, None) => (
+                self.term.grid().cursor.point,
+                CoreDirection::Right,
+                CoreSide::Left,
+            ),
+            (Direction::Backward, None) => (
+                self.term.grid().cursor.point,
+                CoreDirection::Left,
+                CoreSide::Right,
+            ),
+        };
+        let found = self.term.search_next(regex, origin, dir, side, None)?;
+        self.term.scroll_to_point(*found.start());
+        self.focused = Some(found.clone());
+        Some(SearchMatch {
+            start: self.point_to_viewport(*found.start()),
+            end: self.point_to_viewport(*found.end()),
+        })
+    }
+
+    pub(crate) fn hyperlink(&self, id: u32) -> Option<String> {
+        self.hyperlinks.by_id.get(&id).cloned()
+    }
+
+    pub(crate) fn cwd(&self) -> Option<(Option<String>, String)> {
+        self.cwd.clone()
+    }
+
+    pub(crate) fn evicted(&self) -> u64 {
+        self.st.tracker.evicted()
+    }
+
+    pub(crate) fn input_modes(&self) -> InputModes {
+        let mode = *self.term.mode();
+        let alt = mode.contains(TermMode::ALT_SCREEN);
+        let modes = &self.st.modes;
+        let mouse = if modes.x10_mouse {
+            MouseMode::X10
+        } else if mode.contains(TermMode::MOUSE_MOTION) {
+            MouseMode::Motion
+        } else if mode.contains(TermMode::MOUSE_DRAG) {
+            MouseMode::Drag
+        } else if mode.contains(TermMode::MOUSE_REPORT_CLICK) {
+            MouseMode::Click
+        } else {
+            MouseMode::None
+        };
+        let mouse_encoding = if modes.sgr_pixels {
+            MouseEncoding::SgrPixels
+        } else if mode.contains(TermMode::SGR_MOUSE) {
+            MouseEncoding::Sgr
+        } else if mode.contains(TermMode::UTF8_MOUSE) {
+            MouseEncoding::Utf8
+        } else {
+            MouseEncoding::Default
+        };
+        InputModes {
+            mouse,
+            mouse_encoding,
+            bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
+            focus_reporting: mode.contains(TermMode::FOCUS_IN_OUT),
+            app_cursor: mode.contains(TermMode::APP_CURSOR),
+            app_keypad: mode.contains(TermMode::APP_KEYPAD),
+            alternate_scroll: mode.contains(TermMode::ALTERNATE_SCROLL),
+            line_feed_new_line: mode.contains(TermMode::LINE_FEED_NEW_LINE),
+            alt_screen: alt,
+            reverse_video: modes.reverse_video,
+            kitty_flags: modes.kitty_flags(alt),
+            modify_other_keys: modes.modify_other_keys,
+        }
+    }
+
+    /// Line info of the row at core `line`.
+    fn line_info(&self, line: Line) -> LineInfo {
+        if self.alt() {
+            let row = line_index(line.0);
+            return LineInfo {
+                id: LineId {
+                    screen: Screen::Alternate,
+                    value: row as u64,
+                },
+                generation: self.st.tracker.alt_generation(row),
+            };
+        }
+        let hist = self.term.grid().history_size();
+        let index =
+            usize::try_from(i64::from(line.0) + i64::try_from(hist).unwrap_or(0)).unwrap_or(0);
+        let meta = self.st.tracker.get(index).unwrap_or(crate::lines::RowMeta {
+            id: u64::MAX,
+            generation: 0,
+        });
+        LineInfo {
+            id: LineId {
+                screen: Screen::Primary,
+                value: meta.id,
+            },
+            generation: meta.generation,
+        }
+    }
+
+    /// Copies the viewport into `s` (SPEC 5.5: the only work done under the renderer's lock).
+    pub(crate) fn snapshot_into(&mut self, s: &mut Snapshot) {
+        let Self {
+            term, hyperlinks, ..
+        } = self;
+        let grid = term.grid();
+        let rows = grid.screen_lines();
+        let cols = grid.columns();
+        let offset = grid.display_offset();
+        s.rows = rows;
+        s.cols = cols;
+        s.cells.clear();
+        s.cells.reserve(rows * cols);
+        s.zerowidth.clear();
+        let mut last_link: Option<(alacritty_terminal::term::cell::Hyperlink, u32)> = None;
+        for vrow in 0..rows {
+            let line = Line(to_i32(vrow) - to_i32(offset));
+            for cell in &grid[line][..] {
+                s.cells.push(convert_cell(
+                    cell,
+                    &mut s.zerowidth,
+                    hyperlinks,
+                    &mut last_link,
+                ));
+            }
+        }
+
+        s.lines.clear();
+        for vrow in 0..rows {
+            let line = Line(to_i32(vrow) - to_i32(offset));
+            let info = self.line_info(line);
+            s.lines.push(info);
+        }
+
+        let term = &self.term;
+        let grid = term.grid();
+        let cursor = grid.cursor.point;
+        let style = term.cursor_style();
+        let mode = *term.mode();
+        let vrow = i64::from(cursor.line.0) + i64::try_from(offset).unwrap_or(0);
+        s.cursor = CursorState {
+            row: usize::try_from(vrow).ok().filter(|&r| r < rows),
+            col: cursor.column.0,
+            shape: convert::cursor_shape(style.shape),
+            visible: mode.contains(TermMode::SHOW_CURSOR),
+            blinking: style.blinking,
+        };
+        s.modes = self.input_modes();
+        s.display_offset = offset;
+        s.history_size = grid.history_size();
+
+        s.selection = term
+            .selection
+            .as_ref()
+            .and_then(|sel| sel.to_range(term))
+            .map(|r| SelectionRange {
+                start: self.point_to_viewport(r.start),
+                end: self.point_to_viewport(r.end),
+                block: r.is_block,
+            });
+
+        self.snapshot_search(s);
+        self.snapshot_marks(s);
+        s.images.clear();
+
+        let colors = self.term.colors();
+        s.color_overrides.clear();
+        s.color_overrides
+            .extend((0..COLOR_SLOTS).map(|i| colors[i].map(convert::rgb)));
+
+        s.damage = self.damage(s);
+    }
+
+    fn snapshot_search(&mut self, s: &mut Snapshot) {
+        let (rows, cols, offset) = (s.rows, s.cols, s.display_offset);
+        s.search_matches.clear();
+        s.focused_match = None;
+        if self.search.is_some() {
+            let top = Point::new(Line(-to_i32(offset)), Column(0));
+            let bottom = Point::new(Line(to_i32(rows) - 1 - to_i32(offset)), Column(cols - 1));
+            let mut matches = Vec::new();
+            if let Some(regex) = self.search.as_mut() {
+                for m in
+                    RegexIter::new(top, bottom, CoreDirection::Right, &self.term, regex).take(1000)
+                {
+                    matches.push(m);
+                }
+            }
+            s.search_matches = matches
+                .iter()
+                .map(|m| SearchMatch {
+                    start: self.point_to_viewport(*m.start()),
+                    end: self.point_to_viewport(*m.end()),
+                })
+                .collect();
+            s.focused_match = self.focused.as_ref().map(|m| SearchMatch {
+                start: self.point_to_viewport(*m.start()),
+                end: self.point_to_viewport(*m.end()),
+            });
+        }
+    }
+
+    fn snapshot_marks(&self, s: &mut Snapshot) {
+        s.prompt_marks.clear();
+        if !self.st.marks.is_empty() {
+            let alt = self.alt();
+            let screen = if alt {
+                Screen::Alternate
+            } else {
+                Screen::Primary
+            };
+            let visible: std::collections::HashSet<u64> = s
+                .lines
+                .iter()
+                .filter(|l| l.id.screen == screen)
+                .map(|l| l.id.value)
+                .collect();
+            s.prompt_marks.extend(
+                self.st
+                    .marks
+                    .iter()
+                    .filter(|m| m.screen == screen && visible.contains(&m.id))
+                    .map(|m| m.public()),
+            );
+        }
+    }
+
+    fn damage(&mut self, s: &Snapshot) -> Damage {
+        let prev = &mut self.previous;
+        let full = !prev.valid
+            || prev.rows != s.rows
+            || prev.cols != s.cols
+            || prev.display_offset != s.display_offset
+            || prev.overrides != s.color_overrides;
+        let damage = if full {
+            Damage::Full
+        } else {
+            let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+            for (row, (a, b)) in prev.lines.iter().zip(&s.lines).enumerate() {
+                if a != b {
+                    match ranges.last_mut() {
+                        Some(r) if r.end == row => r.end = row + 1,
+                        _ => ranges.push(row..row + 1),
+                    }
+                }
+            }
+            Damage::Rows(ranges)
+        };
+        prev.valid = true;
+        prev.rows = s.rows;
+        prev.cols = s.cols;
+        prev.display_offset = s.display_offset;
+        prev.lines.clone_from(&s.lines);
+        prev.overrides.clone_from(&s.color_overrides);
+        damage
+    }
+
+    /// Forces the next snapshot to report full damage.
+    pub(crate) fn invalidate_damage(&mut self) {
+        self.previous.valid = false;
+    }
+
+    /// The core terminal (crate tests only).
+    #[cfg(test)]
+    pub(crate) fn term(&self) -> &Term<Listener> {
+        &self.term
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kitty_depth(&self) -> usize {
+        self.st.modes.kitty_depth(self.alt())
+    }
+
+    /// Every primary row as (id, text, wraps), oldest first (tests).
+    #[cfg(test)]
+    pub(crate) fn primary_rows(&self) -> Vec<(u64, String, bool)> {
+        let grid = self.term.grid();
+        let hist = grid.history_size();
+        (0..grid.total_lines())
+            .map(|index| {
+                let line = Line(to_i32(index) - to_i32(hist));
+                let row = &grid[line];
+                let mut text: String = row[..]
+                    .iter()
+                    .filter(|c| {
+                        !c.flags
+                            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                    })
+                    .map(|c| c.c)
+                    .collect();
+                text.truncate(text.trim_end().len());
+                let wraps = row[grid.last_column()].flags.contains(Flags::WRAPLINE);
+                let id = self.st.tracker.get(index).map_or(u64::MAX, |m| m.id);
+                (id, text, wraps)
+            })
+            .collect()
+    }
+
+    /// Prompt mark anchors as (row index from the oldest row, column) (tests).
+    #[cfg(test)]
+    pub(crate) fn mark_positions(&self) -> Vec<(usize, usize)> {
+        self.st
+            .marks
+            .iter()
+            .filter(|m| m.screen == Screen::Primary)
+            .filter_map(|m| self.st.tracker.index_of(m.id).map(|i| (i, m.col)))
+            .collect()
+    }
+}
+
+fn core_side(side: Side) -> CoreSide {
+    match side {
+        Side::Left => CoreSide::Left,
+        Side::Right => CoreSide::Right,
+    }
+}
+
+fn clipboard_kind(kind: ClipboardType) -> ClipboardKind {
+    match kind {
+        ClipboardType::Clipboard => ClipboardKind::Clipboard,
+        ClipboardType::Selection => ClipboardKind::Selection,
+    }
+}
+
+#[inline]
+fn convert_cell(
+    cell: &CoreCell,
+    zerowidth: &mut Vec<char>,
+    links: &mut Hyperlinks,
+    last_link: &mut Option<(alacritty_terminal::term::cell::Hyperlink, u32)>,
+) -> Cell {
+    let mut out = Cell {
+        // The core stores tab characters in the cells a tab spans (for copying); they render
+        // as blanks.
+        ch: if cell.c == '\t' { ' ' } else { cell.c },
+        fg: convert::color(cell.fg),
+        bg: convert::color(cell.bg),
+        underline_color: None,
+        flags: convert::flags(cell.flags),
+        hyperlink: 0,
+        zw_start: 0,
+        zw_len: 0,
+    };
+    if cell.extra.is_some() {
+        if let Some(zw) = cell.zerowidth() {
+            out.zw_start = u32::try_from(zerowidth.len()).unwrap_or(u32::MAX);
+            let n = zw.len().min(usize::from(u16::MAX));
+            out.zw_len = u16::try_from(n).unwrap_or(u16::MAX);
+            zerowidth.extend_from_slice(&zw[..n]);
+        }
+        out.underline_color = cell.underline_color().map(convert::color);
+        if let Some(link) = cell.hyperlink() {
+            let id = match last_link {
+                Some((prev, id)) if *prev == link => *id,
+                _ => {
+                    let id = links.intern(link.id(), link.uri());
+                    *last_link = Some((link, id));
+                    id
+                }
+            };
+            out.hyperlink = id;
+        }
+    }
+    out
+}
+
+/// Applies the pre-parser output: forwards to `vte`, handles consumed sequences.
+struct Apply<'a> {
+    processor: &'a mut Processor<NeverSync>,
+    term: &'a mut Term<Listener>,
+    st: &'a mut CoreState,
+    size: TermSize,
+    sync_since: &'a mut Option<Instant>,
+    cwd: &'a mut Option<(Option<String>, String)>,
+    now: Instant,
+}
+
+impl Sink for Apply<'_> {
+    fn forward(&mut self, bytes: &[u8]) {
+        let mut wrapper = Wrapper {
+            term: self.term,
+            st: self.st,
+        };
+        self.processor.advance(&mut wrapper, bytes);
+    }
+
+    fn event(&mut self, event: PreEvent) {
+        match event {
+            PreEvent::Sync(true) => {
+                // A nested BSU restarts nothing.
+                if !self.st.modes.sync {
+                    self.st.modes.sync = true;
+                    *self.sync_since = Some(self.now);
+                }
+            }
+            PreEvent::Sync(false) => {
+                self.st.modes.sync = false;
+                *self.sync_since = None;
+            }
+            PreEvent::SyncQuery => {
+                let state = if self.st.modes.sync { 1 } else { 2 };
+                self.st.reply(format!("\x1b[?2026;{state}$y").into_bytes());
+            }
+            PreEvent::XtVersion => {
+                self.st
+                    .reply(format!("\x1bP>|Inkterm {}\x1b\\", crate::VERSION).into_bytes());
+            }
+            PreEvent::CellSizeReport => {
+                let reply = format!("\x1b[6;{};{}t", self.size.cell_height, self.size.cell_width);
+                self.st.reply(reply.into_bytes());
+            }
+            PreEvent::Decrqss(request) => {
+                let reply = decrqss(self.term, self.st, request.as_deref());
+                self.st.reply(reply);
+            }
+            PreEvent::XtGetTcap(request) => {
+                for reply in crate::reports::xtgettcap(request.as_deref()) {
+                    self.st.reply(reply);
+                }
+            }
+            PreEvent::Osc7(url) => {
+                if let Some((host, path)) = crate::reports::parse_file_url(&url) {
+                    *self.cwd = Some((host.clone(), path.clone()));
+                    self.st.emit(TermEvent::Cwd { host, path });
+                }
+            }
+            PreEvent::CurrentDir(value) => {
+                if let Ok(path) = String::from_utf8(value)
+                    && !path.is_empty()
+                    && !path.chars().any(char::is_control)
+                {
+                    *self.cwd = Some((None, path.clone()));
+                    self.st.emit(TermEvent::Cwd { host: None, path });
+                }
+            }
+            PreEvent::Osc133(payload) => self.prompt_mark(&payload),
+            PreEvent::SoftReset => self.soft_reset(),
+            PreEvent::ExtendedCursorReport => {
+                // DECXCPR, same coordinates as the core's DSR 6. No page parameter: the core's
+                // DA2 does not claim a VT400 level.
+                let point = self.term.grid().cursor.point;
+                let reply = format!("\x1b[?{};{}R", point.line.0 + 1, point.column.0 + 1);
+                self.st.reply(reply.into_bytes());
+            }
+            PreEvent::ImageDiscarded(protocol) => self.st.emit(TermEvent::ImageDiscarded(protocol)),
+            PreEvent::Decrqcra(params) => {
+                #[cfg(feature = "esctest-harness")]
+                {
+                    let reply = crate::reports::decrqcra(self.term, self.st.region, &params);
+                    self.st.reply(reply);
+                }
+                #[cfg(not(feature = "esctest-harness"))]
+                let _ = params;
+            }
+        }
+    }
+}
+
+impl Apply<'_> {
+    /// DECSTR: modes, margins, attributes, charsets and the saved cursor back to their
+    /// defaults; the cursor position and the screen content stay.
+    fn soft_reset(&mut self) {
+        use alacritty_terminal::vte::ansi::{
+            Attr, CharsetIndex, Handler, Mode, NamedMode, NamedPrivateMode, PrivateMode,
+            StandardCharset,
+        };
+        let point = self.term.grid().cursor.point;
+        let mut w = Wrapper {
+            term: self.term,
+            st: self.st,
+        };
+        w.set_private_mode(PrivateMode::Named(NamedPrivateMode::ShowCursor));
+        w.unset_private_mode(PrivateMode::Named(NamedPrivateMode::Origin));
+        w.unset_private_mode(PrivateMode::Named(NamedPrivateMode::CursorKeys));
+        w.unset_mode(Mode::Named(NamedMode::Insert));
+        w.unset_keypad_application_mode();
+        w.set_scrolling_region(1, None);
+        w.terminal_attribute(Attr::Reset);
+        for index in [
+            CharsetIndex::G0,
+            CharsetIndex::G1,
+            CharsetIndex::G2,
+            CharsetIndex::G3,
+        ] {
+            w.configure_charset(index, StandardCharset::Ascii);
+        }
+        w.set_active_charset(CharsetIndex::G0);
+        let grid = self.term.grid_mut();
+        grid.cursor.point = point;
+        grid.cursor.input_needs_wrap = false;
+        grid.saved_cursor = alacritty_terminal::grid::Cursor::default();
+    }
+
+    fn prompt_mark(&mut self, payload: &[u8]) {
+        let mut parts = payload.split(|&b| b == b';');
+        let kind = match parts.next() {
+            Some(b"A") => PromptMarkKind::PromptStart,
+            Some(b"B") => PromptMarkKind::CommandStart,
+            Some(b"C") => PromptMarkKind::OutputStart,
+            Some(b"D") => {
+                let status = parts
+                    .next()
+                    .and_then(|s| std::str::from_utf8(s).ok())
+                    .and_then(|s| s.parse::<i32>().ok());
+                PromptMarkKind::CommandEnd(status)
+            }
+            _ => return,
+        };
+        let grid = self.term.grid();
+        let line = line_index(grid.cursor.point.line.0);
+        let col = grid.cursor.point.column.0;
+        let alt = self.term.mode().contains(TermMode::ALT_SCREEN);
+        let (screen, id) = if alt {
+            (Screen::Alternate, line as u64)
+        } else {
+            let index = grid.history_size() + line;
+            match self.st.tracker.get(index) {
+                Some(meta) => (Screen::Primary, meta.id),
+                None => return,
+            }
+        };
+        let mark = StoredMark {
+            kind,
+            screen,
+            id,
+            col,
+        };
+        self.st.add_mark(mark);
+        self.st.emit(TermEvent::PromptMark(mark.public()));
+    }
+}
+
+/// DECRQSS reply for the current state; the request text is never echoed (SEC-1).
+fn decrqss(term: &Term<Listener>, st: &CoreState, request: Option<&[u8]>) -> Vec<u8> {
+    let value = match request {
+        Some(b"m") => Some(format!("{}m", sgr_state(&term.grid().cursor.template))),
+        Some(b" q") => {
+            use alacritty_terminal::vte::ansi::CursorShape as S;
+            let style = term.cursor_style();
+            let base = match style.shape {
+                S::Block | S::HollowBlock | S::Hidden => 1,
+                S::Underline => 3,
+                S::Beam => 5,
+            };
+            let ps = if style.blinking { base } else { base + 1 };
+            Some(format!("{ps} q"))
+        }
+        Some(b"r") => Some(format!("{};{}r", st.region.0 + 1, st.region.1)),
+        _ => None,
+    };
+    match value {
+        Some(v) => format!("\x1bP1$r{v}\x1b\\").into_bytes(),
+        None => b"\x1bP0$r\x1b\\".to_vec(),
+    }
+}
+
+/// SGR parameters reproducing the cursor template.
+fn sgr_state(template: &CoreCell) -> String {
+    let mut out = String::from("0");
+    let f = template.flags;
+    let pairs = [
+        (Flags::BOLD, "1"),
+        (Flags::DIM, "2"),
+        (Flags::ITALIC, "3"),
+        (Flags::UNDERLINE, "4"),
+        (Flags::DOUBLE_UNDERLINE, "4:2"),
+        (Flags::UNDERCURL, "4:3"),
+        (Flags::DOTTED_UNDERLINE, "4:4"),
+        (Flags::DASHED_UNDERLINE, "4:5"),
+        (Flags::INVERSE, "7"),
+        (Flags::HIDDEN, "8"),
+        (Flags::STRIKEOUT, "9"),
+    ];
+    for (flag, code) in pairs {
+        if f.contains(flag) {
+            out.push(';');
+            out.push_str(code);
+        }
+    }
+    push_color(&mut out, template.fg, 30, 90, 38);
+    push_color(&mut out, template.bg, 40, 100, 48);
+    if let Some(c) = template.underline_color() {
+        push_color(&mut out, c, 0, 0, 58);
+    }
+    out
+}
+
+fn push_color(out: &mut String, color: CoreColor, base: u8, bright: u8, extended: u8) {
+    use std::fmt::Write;
+    match color {
+        CoreColor::Named(n) => {
+            let i = n as usize;
+            if base != 0 && i < 8 {
+                let _ = write!(out, ";{}", usize::from(base) + i);
+            } else if base != 0 && (8..16).contains(&i) {
+                let _ = write!(out, ";{}", usize::from(bright) + i - 8);
+            } else if !matches!(n, CoreNamed::Foreground | CoreNamed::Background) && i < 256 {
+                let _ = write!(out, ";{extended}:5:{i}");
+            }
+        }
+        CoreColor::Indexed(i) => {
+            let _ = write!(out, ";{extended}:5:{i}");
+        }
+        CoreColor::Spec(c) => {
+            let _ = write!(out, ";{extended}:2::{}:{}:{}", c.r, c.g, c.b);
+        }
+    }
+}

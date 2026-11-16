@@ -1,0 +1,1337 @@
+# Inkterm - Technical Specification
+
+Version 1.0 of the spec, 2026-11-16. Status: awaiting owner approval.
+
+Inkterm is a native macOS terminal emulator with the functional scope of Terminal.app / iTerm2
+core, rendered as typewriter text on a sheet of paper lit by a warm lamp that follows the cursor.
+
+This document is the single source of truth for the build. It is self-contained: the builder
+needs nothing else except the eight reference screenshots listed in section 3.1.
+
+Conventions: **MUST** = required for v1, **SHOULD** = required unless the builder documents a
+blocking reason in `docs/DEVIATIONS.md`, **MAY** = optional. "unverified - builder must check"
+marks a claim that was not confirmed against a primary source when this spec was written.
+
+---
+
+## 1. Goal and non-goals
+
+### 1.1 Goal
+
+A daily-driver terminal for macOS that:
+
+1. Is functionally complete and correct: login shell over a PTY, full xterm/VT emulation,
+   truecolor, scrollback, tabs, splits, search, selection, profiles, IME, mouse reporting, modern
+   protocols (kitty keyboard, OSC 8, OSC 52, OSC 133/7, image protocols).
+2. Looks like a typewriter page under a lamp: heavy slab typewriter type with imperfect ink, on
+   textured paper, in a dark scene where the only light is a warm cone centred on the cursor.
+3. Stays legible and fast: the skin never costs correctness, and one switch ("plain mode")
+   removes every legibility-affecting effect.
+
+### 1.2 Decisions already made (do not reopen)
+
+| Topic | Decision |
+|---|---|
+| Name | Inkterm (binary `inkterm`, bundle `Inkterm.app`, bundle id `dev.inkterm.Inkterm`) |
+| Platform | macOS only, Apple Silicon and Intel, minimum macOS 14 (see open question Q4) |
+| Language / stack | Rust, built from scratch on `alacritty_terminal` + `winit` + `wgpu` (section 5) |
+| Lamp behaviour | Follows the terminal cursor of the focused pane |
+| ANSI colours | Muted ink palette by default; exact colours available by setting |
+| Themes | `lamp` (dark, default) and `daylight`; light effect can be turned off; plain mode |
+| Extras in v1 | Shell integration, image protocols (Kitty, iTerm2 inline, Sixel), global hotkey drop-down window, typewriter sounds (default off) |
+| Distribution | Local `.app` bundle built with cargo + `just`; no signing, notarisation, DMG or updater |
+
+### 1.3 Non-goals for v1
+
+- Linux or Windows support; a `TERM` database entry of our own (we use `xterm-256color`).
+- tmux control mode (`tmux -CC`), triggers, scripting API, broadcast input, session recording.
+- Automatic shell-integration injection (scripts are shipped; the user sources them).
+- Kitty graphics animation and Unicode-placeholder placements; ReGIS; Tektronix.
+- Restoring scrollback content or running processes across restarts (layout and cwd only).
+- Full VoiceOver screen-reader support (see open question Q7).
+- Any network feature: no update check, telemetry, crash upload or font download.
+- Copying anything from the reference app (section 3.1): no name, icons, artwork, fonts shipped
+  by it, or sounds. The reference defines a mood, not assets.
+
+---
+
+## 2. Glossary
+
+- **Pane**: one terminal (PTY + grid). **Tab**: a tree of panes split horizontally/vertically.
+  **Window**: a native window holding tabs.
+- **Sheet**: the paper rectangle a pane is drawn on. **Desk**: the dark area around sheets.
+- **Lamp**: the light source model of section 3.3. **Ink**: the glyph rendering model of 3.5.
+- **Skin**: everything in section 3. **Plain mode**: skin reduced to flat paper + clean glyphs.
+
+---
+
+## 3. Visual design specification
+
+### 3.1 Reference
+
+Eight reference screenshots of an iOS typewriter notes app (reference only) are supplied by the
+owner at hand-off. **Builder rule:** at the very start copy them to
+`docs/reference/ref-1.webp ... ref-8.webp` in the repo (git-ignored: they are third-party
+screenshots and MUST NOT be committed or shipped). If they were not supplied, ask the owner.
+
+What the reference shows (all colours are eyeballed estimates; M0 tunes them side by side):
+
+- A dark, warm scene. Unlit areas are near-black brown, about `#120D0B` to `#1C1512`.
+- A sheet of paper with no visible own colour in the dark. Its only illumination is a warm,
+  pinkish-beige light that originates at the typing point near the bottom centre of the sheet
+  and spreads upward and outward. Peak lit paper is about `#E6C3B5`; mid falloff about
+  `#9A7468`; the far corners fall to about `#332622` and then into the scene black.
+- The light is a wide fan opening upward with a soft but visible side edge; it is far brighter
+  above the typing point than
+  below it, with a strong vignette toward the top corners of the sheet.
+- At the typing point: a small dark type-guide shaped like a serifed "I", and under it a small
+  dark lamp housing with two amber dots (about `#F2A33A`).
+- Text: heavy slab-serif typewriter face, ink colour about `#1A1210`, with uneven density from
+  glyph to glyph, slightly soft edges, small baseline and rotation irregularities. Text is
+  crisp and dark near the light and sinks into shadow far from it.
+- Chrome: a thin dark pill-shaped bar (about `#1E1815` on `#15100E`) with small cream icons
+  (about `#E9DFC8`) and a small cream counter in the top-right corner of the sheet.
+
+Verified facts about the reference app's feature set, used as inspiration for settings only:
+textured paper; imperfect ink with styles Fresh / Seasoned / Worn / Clean and adjustable
+darkness; mechanical sounds grouped by action; bell strength options; a night lamp with
+adjustable warmth, brightness and coverage; glow that fades into glowing ink in the dark.
+
+### 3.2 Scene and layout
+
+- The window content is one GPU surface. Background is the **desk**: `#0F0B0A` (lamp theme).
+- Each pane is a **sheet**: paper rectangle with 14 pt inner padding on all sides, corner radius
+  3 pt, and a 1 px darker edge (albedo x 0.85) to read as a paper edge.
+- Split dividers are 6 pt of desk between sheets; the draggable hit area is 10 pt.
+- All sheets in a window are lit by the same lamp, so light spills across dividers.
+- Colour math is done in linear light; output is sRGB. The final pass MUST apply ordered or
+  blue-noise dithering of +-0.5 LSB so dark gradients show no banding.
+
+### 3.3 Lamp model
+
+The lamp is a 2D light field evaluated per pixel in the post-process pass.
+
+The shape matches the reference: the lamp sits just below the typing line, throws almost
+nothing downward, and opens upward as a fan with a soft but visible side edge.
+
+Definitions (all lengths in points, window coordinates, y down):
+
+```
+origin o    = bottom-centre of the cursor cell of the focused pane + (0, drop * cell_height)
+w           = p - o
+theta       = angle between w and "up" (0,-1), 0..180 degrees
+cone        = 1 - smoothstep(half_angle - edge, half_angle + edge, theta)   # fan opening upward
+core        = exp(-(length(w) / (core_radius * cell_height))^2)             # round glow around the lamp
+band        = exp(-((p.y - cursor_row_centre_y) / (band_height * cell_height))^2)   # the row being edited
+shape       = max(cone, core, band)
+u           = ( w.x / rx,  w.y / (w.y < 0 ? ry : ry * below_ratio) )        # very short reach below
+d           = length(u)
+radial      = mix( exp(-2.0 * d*d), 1.0 / (1.0 + 4.0 * d*d), tail )
+f           = radial * (spill + (1.0 - spill) * shape)
+light       = ambient + brightness * flicker(t) * f
+v           = 1.0 - vignette * smoothstep(0.55, 1.15, r)    # r = normalised distance from window centre
+lit(p)      = lamp_colour * light * v                       # lamp_colour = (1,1,1) when the lamp is off or in plain mode
+pixel       = surface_colour(p) * lit(p)                    # paper and dark ink; emissive ink: see 3.5
+```
+
+Parameters, defaults and ranges (config keys in section 7):
+
+| Parameter | Default | Range | Meaning |
+|---|---|---|---|
+| `coverage` | 0.50 | 0..1 | maps linearly to `rx` = 260..900 pt; `ry = 0.8 * rx` |
+| `brightness` | 1.00 | 0.3..1.6 | peak intensity |
+| `warmth` | 0.55 | 0..1 | lamp colour from `#FFE9D6` (0) to `#FFB98A` (1), interpolated in linear RGB |
+| `ambient` | 0.16 | 0.05..0.6 | light floor everywhere |
+| `drop` | 3.5 | 0..6 | how far below the cursor cell the lamp sits, in cell heights |
+| `half_angle` | 76 | 40..90 | half opening angle of the fan, degrees from vertical |
+| `edge` | 12 | 2..30 | softness of the fan's side edge, degrees |
+| `core_radius` | 4.0 | 0..8 | radius of the round glow around the lamp, in cell heights (reaches the cursor row) |
+| `band_height` | 0.9 | 0..3 | half-height of the lit band along the cursor row, in cell heights; 0 disables the band |
+| `spill` | 0.06 | 0..0.3 | fraction of light leaking outside the fan |
+| `below_ratio` | 0.12 | 0.05..0.15 | vertical reach below the lamp relative to above |
+| `tail` | 0.35 | 0..1 | weight of the long soft tail |
+| `flicker` | 0.015 | 0..0.05 | amplitude of brightness noise; 0 disables |
+| `follow_ms` | 120 | 0..400 | time constant of the critically damped ease toward the cursor |
+| `unfocused_dim` | 0.85 | 0.5..1 | extra multiplier on sheets of unfocused panes |
+| `reading_mode` | true | bool | see "Reading mode" below |
+
+`vignette` is a theme property, not a lamp property (`appearance.vignette`, default 0.55 in the
+`lamp` theme and 0.15 in `daylight`, range 0..1).
+
+Why the band and the deep `drop`: the ink of a cell is either dark or emissive (3.5), so the
+row being edited must not straddle the fan edge. With these defaults the whole cursor row is
+lit by the band (dimming only with horizontal distance), the fan reaches the cursor row about
+32 columns to each side, and the 3 rows directly below the cursor sit inside the round glow.
+On the cursor row the dark/emissive switch point is about 80 columns from the cursor (100-column
+window at 15 pt: never reached), so typing and moving the cursor along a line never flips the
+ink of nearby cells. Rows further below the lamp are in shadow and use emissive ink. The owner
+tunes `half_angle`, `drop`, `core_radius` and `band_height` at the M0 review.
+
+Behaviour rules:
+
+- **Follow:** the lamp centre eases toward its target with a critically damped spring of time
+  constant `follow_ms`; no overshoot. A jump larger than 40% of the window diagonal crossfades
+  (150 ms) instead of sweeping.
+- **Flicker:** `flicker(t) = 1 + amp * n(t)`, where `n` is smooth noise in -1..1 with energy
+  between 2 and 9 Hz (two incommensurate sines plus value noise). Flicker frames are capped at
+  30 fps and stop entirely when the window is not visible or the app is inactive.
+- **Reading mode** (`lamp.reading_mode`, default on; an addition not requested by the owner,
+  see open question Q5): when no meaningful cursor exists, the lamp becomes a wide round light
+  so the whole sheet is readable: origin = centre of the focused sheet, `shape = 1`,
+  `below_ratio = 1`, `rx`/`ry` x 2.5. Triggers:
+  (a) the viewport is scrolled back so the cursor is off-screen; (b) the cursor has been hidden
+  (DECTCEM reset) for more than 500 ms; (c) the search overlay is open. Leaving reading mode
+  eases back over 200 ms.
+- **Focus:** when the window loses key status the scene dims to 70% over 200 ms.
+- **Dimming is a final multiplier, not part of the light.** Window-blur dim, `unfocused_dim`
+  and the visual-bell pulse are applied as one scalar at the very end of pass B, equally to
+  paper, dark ink and emissive ink (and washes and images). They are not part of `light`. The
+  ink-state map (3.5) and T-CONTRAST are computed from the undimmed, unpulsed, unflickered
+  light, so losing focus, focusing another pane or a bell never changes any cell's ink state
+  or the ratio between ink and paper.
+- **Light off:** `lamp.enabled = false` renders `light = 1.0` everywhere (no fan, no flicker,
+  no emissive ink) with **neutral white light**: `lamp_colour` is replaced by `(1, 1, 1)`, so
+  the paper shows its own albedo untinted. The same holds in plain mode. `warmth` only has an
+  effect while the lamp is on. The theme's paper, ink and vignette still apply; only plain mode (3.10)
+  also removes the vignette.
+
+### 3.4 Paper
+
+- Albedo, `lamp` theme: `#EADBD0`. `daylight` theme: `#EFE6D6`.
+- Texture is procedural (no bitmap asset needed): fibre noise = 4-octave fBm stretched 3:1
+  horizontally, amplitude +-2.5% luminance, plus fine grain +-1%. `paper.texture` scales the
+  amplitude 0..2 (default 1). The texture is anchored to the sheet (it does not scroll).
+- Cell background colours are **ink washes**: a non-default background colour is tone-mapped
+  (3.6) and multiplied into the paper at 55% strength, so it reads as a highlighter tint. The
+  default background is the bare paper.
+- Reverse video and block cursors use a solid ink block with paper-coloured glyphs.
+
+### 3.5 Ink model (glyph pass)
+
+Every glyph instance carries a 32-bit seed and is drawn with these perturbations:
+
+| Effect | Fresh | Seasoned (default) | Worn | Clean |
+|---|---|---|---|---|
+| Density (alpha multiplier range) | 0.94..1.00 | 0.90..1.00 | 0.78..0.96 | 1.00 |
+| Offset x / y (device px) | +-0.15 / +-0.20 | +-0.30 / +-0.45 | +-0.45 / +-0.70 | 0 |
+| Rotation (degrees) | +-0.2 | +-0.5 | +-0.9 | 0 |
+| Edge bleed (blur radius, device px) | 0.35 | 0.50 | 0.70 | 0 |
+| Ribbon texture (alpha noise inside the glyph) | 4% | 9% | 18% | 0 |
+
+Rules:
+
+- **Stable seed:** `seed = hash(absolute_line_id, column, codepoint, attrs)` where
+  `absolute_line_id` is stable while a line lives in scrollback. A cell that does not change
+  never changes its look: no shimmer on redraw, scroll, or resize without reflow.
+- **Geometry-critical glyphs are exempt** from offset, rotation and bleed, and are drawn
+  procedurally so they tile exactly: box drawing `U+2500..257F`, block elements `U+2580..259F`,
+  braille `U+2800..28FF`, legacy computing sextants, powerline `U+E0A0..E0B3`. They still take
+  the density perturbation at 30% strength.
+- `ink.darkness` (0.6..1.2, default 1.0) multiplies final ink alpha.
+- **Ink in shadow (emissive ink):** dark ink is lit like the paper (`ink * lit`), so on dark
+  paper it vanishes. With `ink.glow_in_shadow = true` (default) a cell in shadow draws its
+  glyphs as **emissive** ink instead: a pale warm cream (`#CDB9A6`, relative luminance about
+  0.50, hue-shifted toward the cell's ink colour, luminance never below 0.45) that is **not
+  multiplied by `lit`**.
+  - The choice is **binary per cell and driven by contrast**, never a blend. For each cell the
+    paper luminance `Yp` is evaluated at the cell centre (unflickered, undimmed, unpulsed
+    light per 3.3, eased lamp position, no paper texture) and `C_dark = (Yp + 0.05) / (Y_ink_lit + 0.05)` is compared
+    with `C_glow = (Y_glow + 0.05) / (Yp + 0.05)`, both for nominal ink at density 1.0. There
+    is no intermediate ink tone, so no band exists where ink and paper have equal luminance.
+  - **Ink-state map with hysteresis:** the decision is made on the CPU (one evaluation of the
+    lamp formula per visible cell, only when the lamp, layout or settings change) and uploaded
+    as a one-byte-per-cell texture per pane that pass B samples; pass A is not re-rendered. A
+    cell keeps its current state until the other state's contrast exceeds the current one by a
+    factor of **1.10** (`ink.glow_hysteresis`, range 1.0..1.25); a new or scrolled-in cell
+    starts in the better state. Together with
+    the cursor-row band of 3.3 this guarantees no ink flicker while typing.
+  - Worked numbers with the defaults (paper albedo Y 0.72, lamp colour Y 0.70, dark ink Y
+    0.007, `Y_glow` 0.50, `Yp = 0.504 * light * v`). A glyph pixel at density `a` has
+    luminance `(1 - a) * Yp + a * Y_ink`; contrast is the WCAG formula in linear light.
+    "Style minimum" is Seasoned at density 0.90:
+
+    | Place | `light * v` | `Yp` | Ink used | Contrast at density 1.0 | At style minimum 0.90 |
+    |---|---|---|---|---|---|
+    | Lamp origin (brightest point) | 1.16 | 0.585 | dark | 11.4:1 | 5.6:1 |
+    | Cursor cell (`d` about 0.14) | 1.11 | 0.559 | dark | 11.0:1 | 5.5:1 |
+    | Inside the fan at `d = 0.5` | 0.73 | 0.368 | dark | 7.8:1 | 4.6:1 |
+    | Switch point, fresh decision | 0.23 | 0.116 | either | 3.3:1 | 2.65:1 |
+    | Worst case with hysteresis (dark kept) | 0.21 | 0.108 | dark | 3.1:1 | 2.6:1 |
+    | Worst case with hysteresis (emissive kept) | 0.25 | 0.124 | emissive | 3.2:1 | 2.95:1 |
+    | Ambient only, window centre (`d = 2`) | 0.18 | 0.091 | emissive | 3.9:1 | 3.6:1 |
+    | Far corner (`v = 0.45`) | 0.07 | 0.035 | emissive | 6.4:1 | 5.9:1 |
+
+    Fresh (minimum 0.94) is better than Seasoned everywhere (5.5:1 at `d = 0.5`, 2.9:1 at the
+    switch point). Worn (minimum 0.78) is an explicitly reduced-legibility style: 3.1:1 at
+    `d = 0.5`, 2.1:1 in the worst hysteresis case. Daylight (paper Y 0.80, lamp off, vignette
+    0.15): 14.9:1 at the centre and 13.0:1 in the corners at density 1.0; 6.2:1 and 5.9:1 at
+    Seasoned minimum; 3.6:1 in the corners at Worn minimum. Plain mode in the lamp theme
+    (`light = 1`, neutral white light, Clean, paper Y 0.72): 13.5:1 everywhere. The daylight
+    numbers likewise assume neutral light (lamp off).
+  - The margins at the switch point are thin by construction (the nominal minimum is
+    `sqrt((Y_glow + 0.05) / (Y_ink + 0.05) / 1.10)`, about 3.1:1; 2.56:1 at Seasoned minimum,
+    which clears the 2.5:1 gate by more than the 2% model-vs-render tolerance). The builder recomputes this table in M0
+    with the final colours and records it in `docs/STACK.md`; if a gate of 3.11 is missed the
+    fix is a brighter emissive ink or a smaller hysteresis factor, never a lower gate.
+  - Coloured inks follow the same rule with their own luminance; the gates of 3.11 apply to
+    the default foreground.
+- **Strike animation (SHOULD):** a cell printed within 1 cell of the cursor fades its density
+  from 60% to 100% over 60 ms. Only the last 32 printed cells are tracked. Disabled under
+  reduced motion and in plain mode.
+- Bold = heavier font face plus density +6%; faint (SGR 2) = density x 0.6; italic = italic
+  face; underline styles (single, double, curly, dotted, dashed) and strikethrough are ink
+  strokes with the same density model. Blinking text (SGR 5/6) is **not rendered as blinking**
+  in v1: the core drops the attribute (unverified - M0 audit) and we do not mirror cell
+  attributes in a side store; such text is drawn steady.
+
+### 3.6 Colour mapping
+
+`colors.mode`:
+
+- `ink` (default):
+  - The 16 ANSI colours map to a fixed ink palette (lamp theme / daylight theme share it):
+
+    | Index | Name | Ink |  | Index | Name | Ink |
+    |---|---|---|---|---|---|---|
+    | 0 | black | `#1A1210` |  | 8 | bright black | `#5A4B44` |
+    | 1 | red | `#8E2B22` |  | 9 | bright red | `#B23A2E` |
+    | 2 | green | `#3E5B2C` |  | 10 | bright green | `#55793B` |
+    | 3 | yellow | `#8A6A1E` |  | 11 | bright yellow | `#A9862B` |
+    | 4 | blue | `#24406E` |  | 12 | bright blue | `#33589A` |
+    | 5 | magenta | `#6B2F5E` |  | 13 | bright magenta | `#8B4079` |
+    | 6 | cyan | `#245E63` |  | 14 | bright cyan | `#327E85` |
+    | 7 | white | `#6E5F56` |  | 15 | bright white | `#3A2E29` |
+
+    Default foreground = index 0 ink. "White" maps to dark neutral inks because the page is
+    light; this is intentional.
+  - 256-colour and truecolor **foregrounds** are tone-mapped in OKLab: hue kept, chroma x 0.75,
+    lightness remapped so that `L_out = 0.18 + 0.34 * L_in` (always dark enough for paper).
+  - **Backgrounds** are tone-mapped with hue kept, chroma x 0.6, `L_out = 0.62 + 0.30 * L_in`
+    and applied as a wash (3.4).
+  - Contrast guard: if the mapped foreground and the mapped background of one cell differ by
+    less than 0.30 in OKLab L, the foreground L is pushed away until they do.
+- `exact`: colours are used as sent; default background is the paper albedo and default
+  foreground is ink black; the lamp still multiplies everything unless disabled.
+
+Palette entries, default fg/bg, cursor and selection colours are overridable per theme in config.
+
+### 3.7 Typography
+
+- The grid is strictly monospace: one cell width, wide characters take two cells.
+- Bundled default font: **Courier Prime** (regular, bold, italic, bold italic), SIL OFL 1.1 -
+  unverified licence and metrics, builder must check and record in `assets/ASSETS.md`.
+- Other candidates the builder evaluates in M0 for a heavier, more "struck" look (each licence
+  and monospace metric is unverified - builder must check): Cutive Mono (OFL), IBM Plex Mono
+  (OFL), Monaspace Xenon (OFL), Special Elite (Apache-2.0; believed not strictly monospace, so
+  only usable if every advance is forced to the cell width without visual damage).
+- Fallback chain: configured family -> bundled font -> Menlo -> CoreText system fallback per
+  missing codepoint (CJK, emoji via Apple Color Emoji). Colour emoji are drawn without ink
+  perturbation except density.
+- Default size 15 pt, line height 1.25, letter spacing 0. Zoom changes size in 1 pt steps.
+- Ligatures: off by default; `font.ligatures = true` enables shaping across cells (SHOULD).
+
+### 3.8 Cursor
+
+- Shapes requested by the application (DECSCUSR 1..6) are always honoured: block, underline,
+  bar, each steady or blinking.
+- For the default shape (DECSCUSR 0) and `cursor.skin = "guide"` (default), the cursor is the
+  signature type-guide drawn **inside its cell only**: a serifed I-beam in ink colour and two
+  1.5 pt amber dots (`#F2A33A`) in the descender area. `cursor.skin = "classic"` draws a plain
+  block.
+- Unfocused pane: hollow outline. Blink period 1.2 s, off by default (`cursor.blink`).
+- The glyph under a block cursor is drawn in paper colour.
+
+### 3.9 Chrome
+
+- Title bar: transparent, unified with content, native traffic lights kept.
+- Tab bar (custom drawn, top, 30 pt): desk colour `#15100E`; inactive tab text cream `#E6DAC6`
+  at 60% opacity; active tab is a slightly lifted pill `#2A211D` with full-opacity text; close
+  button on hover; `+` button at the right; hidden when a window has one tab
+  (`window.tab_bar = "auto" | "always" | "never"`).
+- Quick bar (optional, bottom centre, 34 pt pill, `#1E1815`, toggled by shortcut): original
+  icons for lamp (click toggles; scroll or drag adjusts brightness; alt-drag coverage;
+  shift-drag warmth), ink style cycle, theme toggle, sound toggle, plain mode toggle, open
+  config. Icons MUST be drawn by the builder (simple vector shapes), not derived from the
+  reference.
+- Search overlay: pill at the top-right of the focused sheet, same styling.
+- Selection: translucent warm highlighter `#E8B45A` at 38% over paper; text keeps its ink.
+- Search matches: `#E8B45A` at 30%; current match at 60% with a 1 px ink outline.
+- Visual bell: whole-scene brightness pulse +25% for 120 ms through the final multiplier of
+  3.3 (skipped under reduced motion).
+- Scrollbar: 4 pt overlay, cream at 35%, appears while scrolling, fades after 800 ms.
+
+### 3.10 Themes
+
+- `lamp` (default): everything above.
+- `daylight`: desk `#CFC6B8`, paper `#EFE6D6`, lamp disabled by default (`light = 1`), theme
+  vignette 0.15 (kept with the lamp off, per 3.3), emissive ink never triggers. If the user
+  enables the lamp in daylight it acts as a gentle warm highlight: `ambient = 0.80`,
+  `brightness = 0.25`.
+- `appearance.follow_system = false` by default; when true, macOS Light selects `daylight` and
+  Dark selects `lamp`.
+- **Plain mode** (`appearance.plain = true`, also a menu item and shortcut) is the one switch
+  that removes **every** legibility-reducing effect, in either theme: ink style Clean, paper
+  texture 0, lamp darkness off (`light = 1` everywhere with neutral white light, so no fan,
+  no warm tint and no emissive ink),
+  vignette 0, flicker 0, strike animation off. Theme colours and `colors.mode` are unchanged.
+  The underlying settings are not modified; leaving plain mode restores them.
+
+### 3.11 Animation and accessibility
+
+- macOS "Reduce motion": flicker off, lamp follow becomes a 100 ms crossfade, strike animation
+  and visual-bell pulse off.
+- macOS "Increase contrast": ink style forced to Clean, vignette 0, and `ambient` raised until
+  `light >= 0.40` everywhere, which gives dark ink at least 4.5:1 on the whole sheet (emissive
+  ink then never triggers).
+- **Contrast requirements (suite T-CONTRAST).** Definition: contrast is computed **per cell
+  from the model**, not measured from rendered glyph pixels: `Yp` = paper luminance at the
+  cell centre from the lamp formula (no texture, flicker frozen at 1.0), ink = the cell's
+  chosen ink (dark lit, or emissive) blended over `Yp` at a given density, all in linear
+  light, ratio by the WCAG formula `(L_hi + 0.05) / (L_lo + 0.05)`. The CPU model used by the
+  test is the same code that builds the ink-state map, and a golden test checks that rendered
+  paper at cell centres matches the model within 2%. Scene: 100x30 window, default
+  foreground, cursor at the window centre, plus the same scene after the cursor has been swept
+  across the window (to exercise hysteresis). Bleed, ribbon texture, `ink.darkness` other than
+  1.0 and faint (SGR 2) are outside the definition.
+
+  | Gate | Where | Lamp theme, defaults | Daylight, and plain mode in either theme |
+  |---|---|---|---|
+  | G1: nominal ink, density 1.0 | inside the fan (`theta <= half_angle - edge`) within `d <= 0.5` | >= 7:1 | >= 7:1 everywhere |
+  | G1 | everywhere else on every sheet | >= 3.0:1 | |
+  | G2: style minimum density (Fresh, Seasoned, Clean) | inside the fan within `d <= 0.5` | >= 4.5:1 | >= 4.5:1 everywhere |
+  | G2 | everywhere else | >= 2.5:1 | |
+  | G2 for Worn (opt-in, documented as reduced legibility) | fan within `d <= 0.5` / elsewhere | >= 3.0:1 / >= 2.0:1 | >= 3.0:1 everywhere |
+
+  The defaults meet every gate (worked table in 3.5). The low floors outside the fan are a
+  deliberate trade for the lamp look; users who need more have plain mode and "Increase
+  contrast".
+- No animation may run while the window is occluded or minimised.
+
+---
+
+## 4. Functional requirements
+
+Each requirement is testable; the test plan (section 10) references these IDs.
+
+### 4.1 Process and PTY
+
+- **FR-PTY-1** Each pane spawns the user's login shell (from the directory service, fallback
+  `$SHELL`, fallback `/bin/zsh`) as a login shell on a new PTY, or the profile's `command`.
+- **FR-PTY-2** Environment: `TERM=xterm-256color`, `COLORTERM=truecolor`,
+  `TERM_PROGRAM=Inkterm`, `TERM_PROGRAM_VERSION=<version>`, `INKTERM_PANE_ID=<id>`; `LANG` set
+  to the user locale in UTF-8 if unset. Profile `env` entries are added last.
+- **FR-PTY-3** Window size (rows, cols, pixel size) is reported on spawn and on every resize
+  (SIGWINCH).
+- **FR-PTY-4** On child exit: pane closes if exit status is 0, otherwise stays open showing
+  `[process exited with status N]` until a key press (`on_exit = "close" | "hold" | "auto"`,
+  default `auto`).
+- **FR-PTY-5** Closing a pane, tab or window whose foreground process is not the shell asks for
+  confirmation, naming the process. Quit asks once for all.
+- **FR-PTY-6** New tabs and splits start in the working directory of the focused pane (from
+  OSC 7, fallback: the foreground process cwd via `proc_pidinfo`).
+
+### 4.2 Terminal emulation
+
+- **FR-VT-1** VT100/VT220/xterm emulation as provided by `alacritty_terminal`, including:
+  alternate screen (1049, 47, 1047), scroll regions, origin mode, autowrap, insert/replace,
+  tab stops, charsets (DEC special graphics), DECSC/DECRC, SGR complete (bold, faint, italic,
+  underline styles and colours, reverse, hidden, strike), 16/256/truecolor. SGR 5/6 (blink)
+  is accepted and drawn steady (3.5).
+- **FR-VT-2** Unicode: UTF-8, wide (East Asian) characters, combining marks, emoji including ZWJ
+  sequences and variation selectors, with width per the Unicode version of the pinned crates.
+- **FR-VT-3** Scrollback: default 10 000 lines, configurable 0..1 000 000; not used on the
+  alternate screen. Resize reflows wrapped lines.
+- **FR-VT-4** Modes: bracketed paste (2004), focus reporting (1004), application cursor/keypad,
+  synchronized output (2026), mouse modes 9, 1000, 1002, 1003 with encodings default, UTF-8
+  (1005), SGR (1006), SGR-pixel (1016).
+- **FR-VT-5** Reports answered: DA1, DA2, DSR 5/6, DECRQM, XTVERSION (`Inkterm <version>`),
+  XTGETTCAP for the common keys (SHOULD), window size reports CSI 14/16/18 t, colour queries
+  OSC 4/10/11/12 (reply with the **effective exact-mode colour**, not the tone-mapped one).
+  Title reporting (CSI 21 t) and DECRQSS echo of arbitrary strings are **not** answered
+  (security, section 8).
+- **FR-VT-6** OSC: 0/1/2 title, 4/104 palette, 10/11/12/110/111/112 dynamic colours, 7 cwd,
+  8 hyperlinks, 52 clipboard, 133 prompt marks, 1337 `File=` (inline images) and
+  `CurrentDir=`; unknown OSC are ignored silently.
+- **FR-VT-7** Kitty keyboard protocol: all five progressive enhancement flags, push/pop/query
+  stack per screen. `modifyOtherKeys` level 1 and 2 (SHOULD).
+- **FR-VT-8** DECSCUSR cursor shapes; DECTCEM show/hide; bell (BEL) triggers the configured
+  audio and/or visual bell and a Dock badge when the app is inactive.
+
+### 4.3 Input
+
+- **FR-IN-1** Key encoding is our own module with three encoders: legacy xterm, modifyOtherKeys
+  and kitty protocol; the active one follows terminal state.
+- **FR-IN-2** `option_as_meta = "none" | "left" | "right" | "both"` (default `left`): the chosen
+  Option key sends ESC-prefixed/Alt-modified keys; the other composes macOS characters.
+- **FR-IN-3** IME: marked (pre-edit) text is drawn inline at the cursor with an underline,
+  the candidate window is positioned at the cursor cell, commit sends UTF-8. Dead keys work.
+  Japanese, Chinese (Pinyin), Korean (2-Set) and the US-International dead-key layout MUST pass
+  the manual matrix (section 10).
+- **FR-IN-4** Paste: Cmd+V; wrapped in bracketed-paste markers when mode 2004 is set; line
+  endings converted to CR; protection rules of section 8.
+- **FR-IN-5** Mouse: when a mouse mode is active events go to the application; holding Shift
+  always forces local selection. Scroll wheel: scrolls scrollback; on the alternate screen
+  without mouse mode sends arrow keys (3 per notch, `scroll.alt_screen_arrows`).
+- **FR-IN-6** Drag and drop of files pastes shell-escaped paths separated by spaces; dropped text
+  is pasted with the same protection as FR-IN-4.
+- **FR-IN-7** Secure Keyboard Entry menu toggle (macOS `EnableSecureEventInput`), state shown in
+  the menu and persisted.
+
+### 4.4 Selection, clipboard, search, links
+
+- **FR-SEL-1** Drag = character selection; double-click = word (configurable word separators);
+  triple-click = line (logical, following wraps); Option-drag = rectangular block; Shift-click
+  extends; selection auto-scrolls at the edges and survives scrolling and new output until the
+  selected cells change.
+- **FR-SEL-2** Cmd+C copies as plain text (wrapped lines joined, trailing spaces trimmed); menu
+  item "Copy with styles" puts RTF/HTML with exact colours on the pasteboard (SHOULD).
+  `selection.copy_on_select` (default false).
+- **FR-SEA-1** Cmd+F opens search over screen + scrollback: literal or regex, case toggle,
+  all matches highlighted, Enter / Shift-Enter or Cmd+G / Cmd+Shift+G next / previous with
+  wrap, match counter, Esc closes and restores the viewport.
+- **FR-LNK-1** OSC 8 hyperlinks and auto-detected URLs (regex for the allowed schemes, section 8)
+  are underlined on Cmd-hover, show their target in a small overlay, and open on Cmd-click.
+
+### 4.5 Windows, tabs, splits
+
+- **FR-WIN-1** Multiple windows; native fullscreen; window size snaps to nothing (free pixel
+  resize, remaining pixels become padding); title from OSC 0/2 with fallback
+  `<process> - <cwd basename>`.
+- **FR-TAB-1** Tabs: new, close, next/previous, go to 1..9, reorder by drag, move tab to a new
+  window by dragging out (SHOULD), rename (double-click), activity dot on background output,
+  bell mark.
+- **FR-SPL-1** Splits: split right / down, any depth; focus moves by direction; divider drag and
+  keyboard resize; equalise; zoom (maximise) one pane and restore; close pane re-balances.
+- **FR-SPL-2** All panes of a window render in one surface; the lamp follows the focused pane.
+- **FR-WIN-2** Session restore (`window.restore = true`): on relaunch restore windows (frame,
+  fullscreen), tabs, split layout, per-pane profile and cwd. State is written atomically to
+  `~/Library/Application Support/Inkterm/session.json` on change (debounced 1 s) and on quit.
+
+### 4.6 Profiles and configuration
+
+- **FR-CFG-1** Configuration is a TOML file (section 7), loaded at start and live-reloaded on
+  change (debounced 200 ms). Invalid config never crashes: the last good config stays active and
+  an in-window banner shows file, line and message.
+- **FR-CFG-2** Profiles: named override sets (font, colours, theme, lamp, ink, command, env,
+  cwd, scrollback). "New tab/window with profile" menu; a default profile.
+- **FR-CFG-3** Menu "Settings..." (Cmd+,) opens the config file in the default editor, creating
+  a fully commented default file if none exists. `inkterm --print-default-config` prints it.
+- **FR-CFG-4** Font zoom Cmd+= / Cmd+- / Cmd+0 per window, not persisted.
+- **FR-CFG-5** CLI: `inkterm [--config PATH] [--profile NAME] [--working-directory DIR]
+  [-e CMD ARGS...]`, `--version`, `--help`.
+- **FR-CFG-6** Single instance. Launches through LaunchServices (Finder, Dock, `open`) reach the
+  running app as Apple Events (reopen / open-document), which is the native path and needs no
+  socket. The `inkterm` CLI run directly from a shell forwards its request to the running
+  instance over one **Unix domain socket** at `$TMPDIR/inkterm-<uid>/ipc.sock` (directory mode
+  0700, socket mode 0600, peer uid verified with `getpeereid`, stale socket detected and
+  replaced), then exits; if no instance is running it becomes the instance. The protocol is a
+  single length-prefixed JSON request (max 64 KiB) with one verb, `new_window` (cwd, profile,
+  command); anything else is rejected and the connection closed.
+- **FR-CFG-7** Opening a folder: `open -a Inkterm <dir>`, dropping a folder on the Dock icon,
+  and the Finder services "New Inkterm Window at Folder" / "New Inkterm Tab at Folder"
+  (declared under `NSServices` in `Info.plist`) open a pane with that working directory. A
+  file path opens its parent directory. Opened files are **never executed**.
+
+### 4.7 Shell integration
+
+- **FR-SH-1** OSC 133 A/B/C/D marks are recorded per line: prompt start, command start, output
+  start, command end with exit status. alacritty_terminal support for OSC 133 is unverified -
+  builder must check; if absent it is handled in our pre-parser (5.4).
+- **FR-SH-2** With marks present: jump to previous / next prompt; select last command output;
+  copy last command output; a 3 pt ink mark in the left padding per prompt, red ink when the
+  command failed; "command finished" notification (user notification centre) when a command
+  ran longer than `shell_integration.notify_after_s` (default 30) and the pane is not focused.
+- **FR-SH-3** OSC 7 (and OSC 1337 CurrentDir) set the pane cwd used by FR-PTY-6 and titles. Only
+  `file://` URLs whose host is empty, `localhost` or the local hostname are accepted.
+- **FR-SH-4** Integration scripts for zsh, bash and fish ship in the bundle
+  (`Contents/Resources/shell-integration/`); `inkterm shell-integration <shell>` prints the line
+  to add to the rc file. Nothing is injected automatically.
+
+### 4.8 Image protocols
+
+alacritty_terminal is believed to have no image support (unverified - builder must check), so
+images are an own layer (5.4).
+
+- **FR-IMG-1** Kitty graphics: transmit `a=t`, transmit+display `a=T`, put `a=p`, delete `a=d`
+  (all, by id, by position, at cursor), query `a=q` with correct replies; formats `f=24`,
+  `f=32`, `f=100` (PNG); medium `t=d` (direct, chunked `m=1`), zlib `o=z`; placement keys
+  `x,y,w,h,c,r,X,Y,z,C`; ids `i`, `I`, `p`. Media `t=f`, `t=t`, `t=s` are implemented but
+  **disabled by default** (`images.kitty_file_transfer = false`, section 8). Animation and
+  Unicode placeholders are not implemented and are answered with `ENOTSUP`-style errors.
+- **FR-IMG-2** iTerm2 inline images: OSC 1337 `File=` with `inline=1`, `width`, `height`
+  (cells, px, %, auto), `preserveAspectRatio`; multipart `MultipartFile` / `FilePart` /
+  `FileEnd`. `inline=0` (download) is ignored.
+- **FR-IMG-3** Sixel: DCS q with colour registers (256, configurable to 1024), raster
+  attributes, repeat, both aspect modes; sixel scrolling mode (DECSDM) honoured; cursor
+  placement after the image per xterm behaviour.
+- **FR-IMG-4** Images are anchored to grid cells, scroll with the text into scrollback, are
+  clipped by the sheet, erased by the same operations that erase their cells, and are lit by the
+  lamp (multiplied by `lit(p)`), without ink perturbation. Formats decoded: PNG, JPEG, GIF
+  (first frame), WebP, BMP.
+
+### 4.9 Hotkey window
+
+- **FR-HK-1** The hotkey window is **disabled by default** (`hotkey_window.enabled = false`,
+  because the default key `ctrl+grave` is also the terminal toggle of popular editors). When
+  enabled, a system-wide hotkey (`hotkey_window.key`) toggles a
+  dedicated borderless window that slides down from the top of the screen under the mouse
+  (animation 150 ms, instant under reduced motion), `height = 45%`, full width, floating above
+  other windows, present on all Spaces, own profile (`hotkey_window.profile`).
+- **FR-HK-2** It keeps its session between shows, hides on the hotkey, and optionally on focus
+  loss (`hide_on_blur = true`). The hotkey works when Inkterm is in the background but running.
+  Registration MUST NOT require the Accessibility permission (Carbon `RegisterEventHotKey` via
+  a crate - unverified, builder must check). A registration failure is shown as a banner.
+- **FR-HK-3** The hotkey window MUST appear over another application's fullscreen Space
+  without switching Spaces. Plan (AppKit through `objc2`, since winit does not offer this -
+  unverified): the hotkey window is an `NSPanel`-style window with the non-activating panel
+  style mask, collection behaviour `canJoinAllSpaces | fullScreenAuxiliary | stationary`,
+  a floating/status window level, `hidesOnDeactivate = false`, and it becomes key without
+  activating the app in the usual way; the app's activation policy stays `regular`. If winit
+  cannot host its view in such a panel, the hotkey window is created directly with AppKit and
+  shares the renderer through a `CAMetalLayer`-backed view. A 2-day spike at the start of M5
+  proves this; the fallback (window shown on the current desktop Space only, with a Space
+  switch when a fullscreen app is frontmost) needs owner approval via `docs/DEVIATIONS.md`.
+
+### 4.10 Sounds
+
+- **FR-SND-1** Off by default (`sound.enabled = false`). When on, **user key input** (not
+  program output) plays: `key` for printable keys, `space`, `return` (carriage), `backspace`;
+  BEL plays `bell` when `bell.audio = true` regardless of `sound.enabled`.
+- **FR-SND-2** Each action has at least 4 variants chosen at random without immediate repeat,
+  with +-4% pitch and +-2 dB gain variation; polyphony limit 8 voices; key-to-sound latency
+  at most 20 ms; `sound.volume` 0..1 (default 0.5); bell strength `soft | medium | strong`.
+  Key repeat plays at most 12 sounds per second.
+- **FR-SND-3** Sounds are muted while Secure Keyboard Entry is on only if
+  `sound.mute_on_secure_input = true` (default true: typing rhythm of secrets is not audible).
+- **FR-SND-4** Assets are original: synthesised by a build-time tool in the repo or CC0
+  recordings with provenance in `assets/ASSETS.md` (open question Q3). The audio device is
+  opened lazily on first use and closed after 30 s of silence.
+
+### 4.11 Menus and standard behaviour
+
+- **FR-MENU-1** Native menu bar: Inkterm (About, Settings, Secure Keyboard Entry, Hide, Quit),
+  Shell (New Window, New Tab, New ... with Profile, Split Right, Split Down, Export Text As...,
+  Print..., Close), Edit (Copy,
+  Paste, Paste Escaped, Select All, Find..., Clear Buffer, Clear Scrollback), View (theme,
+  plain mode, lamp on/off, quick bar, zoom, fullscreen, jump to prompt), Window (minimise, zoom,
+  tab navigation, pane navigation, bring all to front), Help.
+- **FR-MENU-2** Every keybinding in section 6 is rebindable in config; menu items show the
+  effective shortcut.
+- **FR-MENU-3** Context menu on right-click or Ctrl-click (Shift+right-click while the
+  application has a mouse mode active; otherwise the click goes to the application): Copy,
+  Paste, Select All, Open Link / Copy Link (on a link), Reveal in Finder (on a detected path,
+  SHOULD), Select Command Output (with shell integration), Split Right, Split Down, Clear
+  Buffer, Export Text..., Close Pane.
+- **FR-MENU-4** Export Text (Shell > Export Text As..., Cmd+S): saves the focused pane's
+  scrollback + screen, or the selection if one exists, as UTF-8 plain text through a standard
+  save panel (wrapped lines joined, trailing spaces trimmed, no escape sequences).
+- **FR-MENU-5** Print (Shell > Print..., Cmd+P): prints the selection or the whole buffer
+  through the standard macOS print panel as clean dark text on white in the configured font;
+  the lamp, paper and ink effects are not printed. Colours print only when `colors.mode =
+  "exact"` is chosen in the print accessory option (SHOULD).
+
+---
+
+## 5. Architecture
+
+### 5.1 Stack
+
+Versions are the latest known on 2026-11-16; **verify at start** against crates.io and the
+crates' current docs, then pin exactly in `Cargo.lock` and record in `docs/STACK.md`.
+
+| Concern | Crate | Version | Notes |
+|---|---|---|---|
+| VT parser, grid, scrollback, selection, regex search, tty | `alacritty_terminal` | 0.26.0 | Apache-2.0. Use its `tty` module (not `portable-pty`), `Term`, and its `vte` re-export (`alacritty_terminal::vte`, no separate `vte` dependency); do **not** use its `EventLoop` (5.3). API is not semver-stable: wrap it |
+| Window, events | `winit` | 0.30.x | IME events and Option-as-Alt support unverified - builder must check |
+| GPU | `wgpu` | 30.x | Metal backend only |
+| Shaping, rasterising | `cosmic-text`, `swash` | 0.19.x, 0.2.x | Own glyph atlas; do **not** use `glyphon` (the glyph pass must be ours) |
+| Native menus | `muda` | 0.21.x | |
+| AppKit gaps | `objc2` 0.6.x, `objc2-app-kit` 0.3.x, `objc2-foundation` 0.3.x | see names | NSTextInputClient work, secure input, notifications, fullscreen details |
+| Clipboard | `arboard` | 3.7.x | Styled copy may need direct NSPasteboard |
+| Audio | `rodio` | 0.23.x | |
+| Global hotkey | `global-hotkey` | latest | unverified - builder must check that it needs no Accessibility permission |
+| Config | `serde`, `toml`, `notify` | latest | |
+| Images | `image` (PNG, JPEG, GIF, WebP, BMP only), own sixel decoder | latest | decode limits, section 8 |
+| Errors, logs | `thiserror`, `anyhow` (binary only), `tracing` | latest | logs to `~/Library/Logs/Inkterm/`, never terminal content at info level |
+| Tests | `insta` (snapshots), `proptest`, `cargo-fuzz`, `criterion` | latest | |
+
+Adding a dependency beyond this table requires a line in `docs/STACK.md` with licence and
+reason. Licences MUST be MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0 or OFL (fonts); `cargo deny`
+enforces it.
+
+### 5.2 Workspace layout
+
+```
+inkterm/
+  Cargo.toml                 # workspace
+  justfile
+  crates/
+    inkterm-term/            # terminal core: wrapper trait, pre-parser, images, shell marks
+    inkterm-input/           # key and mouse encoders (pure, no windowing types)
+    inkterm-render/          # atlas, glyph pass, post-process, golden-image harness
+    inkterm-config/          # schema, defaults, validation, reload
+    inkterm-audio/           # sound bank, mixer front-end
+    inkterm-app/             # binary: windows, tabs, splits, menus, IME, hotkey, session
+  assets/                    # fonts, sounds, shell-integration, icon, ASSETS.md
+  shaders/                   # *.wgsl
+  tests/                     # ref streams, golden images, esctest known-good list
+  fuzz/
+  docs/                      # STACK.md, DEVIATIONS.md, TESTING.md, reference/ (git-ignored)
+```
+
+`inkterm-term`, `inkterm-input` and `inkterm-config` MUST NOT depend on winit, wgpu or AppKit,
+so they are testable headless.
+
+### 5.3 Terminal core wrapper
+
+**What is used from the core.** `alacritty_terminal`'s `EventLoop` is **not** used (it owns
+the read loop and leaves no place for the pre-parser). We use its `tty` module to create the
+PTY and child (`tty::Pty`), its `Term` as the grid/state, and the ANSI processor from the
+crate's own re-export `alacritty_terminal::vte` (never a separately versioned `vte`
+dependency), driven by **our own read loop**: read PTY -> pre-parser (5.4) ->
+`Processor::advance` into a handler -> `Term`. Our loop therefore also owns what the upstream
+loop did: PTY write queue and back-pressure, resize, child-exit detection and wakeup
+coalescing. Exact type and method names are unverified - builder must check against the
+pinned version.
+
+**Synchronized output (mode 2026) - the processor never buffers.** The upstream processor
+buffers the byte stream internally between BSU and ESU (unverified - M0 audit). That would
+make pre-parser side events (images, OSC 133, OSC 7) run ahead of the grid and see a stale
+cursor. Therefore:
+
+- The pre-parser **consumes** the synchronized-update controls itself: `CSI ? 2026 h` / `l`
+  (when 2026 shares a sequence with other modes, it is removed and the rest is forwarded) and
+  the legacy `DCS = 1 s` / `DCS = 2 s`. The processor never sees them, so it parses every byte
+  immediately and side events are applied in exact stream order with the true cursor.
+- We keep the 2026 state ourselves and answer `DECRQM` for it.
+- Only **snapshot publishing to the renderer** is held: between BSU and ESU the grid keeps
+  updating but no wakeup/snapshot is delivered. The hold ends at ESU, after a **150 ms**
+  timeout, on resize, or when the pane is closed; nested BSU restarts nothing, a second ESU
+  is ignored. User scrolling during a hold shows the last published snapshot.
+- If the pinned version offers a supported way to disable its internal buffering (for example
+  a custom timeout type), using it is acceptable as long as the three properties above hold;
+  record the choice in `docs/STACK.md`.
+
+**Line identity (the core exposes neither ids nor generations).** The handler passed to the
+processor is a thin delegating wrapper around `Term` that observes operations before
+forwarding them:
+
+- `evicted`: count of rows dropped from the old end of history. A row enters history when a
+  line feed, wrap or scroll-up moves the top row of the main screen out while the scroll
+  region starts at row 0 and the alternate screen is not active; the wrapper counts these
+  (`pushed`), and `evicted += pushed - growth of history size`.
+- **Absolute line id** of a physical row = `evicted + index of the row counted from the oldest
+  history row`. It is stable while the row exists and never reused. The alternate screen has
+  its own id space (row index).
+- **Generation counter** per row: bumped for every row the core reports as damaged after a
+  parse batch (with the damaged column span when the core provides it - unverified), and for
+  every row touched by an erase, insert/delete-line or scroll inside a region. Counters live
+  in a ring aligned with the row ids.
+- **Reflow** (column count change) renumbers rows. Ink seeds may change (allowed by 3.5), but
+  anchors must survive: before the resize every anchor (image placement, prompt mark,
+  selection) is converted to (logical line ordinal, cell offset within the logical line),
+  where a logical line is a run of soft-wrapped rows; after the resize it is converted back.
+  An image that no longer fits the new width is dropped.
+- **Row-only resize** (line count change, same columns) does not reflow but moves rows across
+  the history boundary: shrinking pushes top rows of the screen into history (and may evict
+  the oldest), growing pulls rows back out of history. The wrapper computes the moved row
+  count from the history size and cursor position before and after the resize, adjusts
+  `evicted` exactly as for scrolling, and keeps every id attached to its row (ids never change
+  in a row-only resize).
+- Clear history (`CSI 3 J`), RIS and scrollback-size changes drop the anchors in the removed
+  range.
+- A property test validates the tracking: random streams with unique line tags, random
+  resizes of all three kinds (rows only - shrink and grow, columns only, both), with full and
+  non-full history; the ids recovered from the tags must match the tracked ids (suite T-SEED / T-PRE).
+
+**Public surface.** `inkterm-term` exposes one trait-shaped API (`Terminal`) and plain data
+types; nothing from `alacritty_terminal` leaks out of the crate. Minimum surface: create(size, scrollback, pty
+options); write input bytes; resize; a **snapshot** call returning renderable cells for the
+viewport (char, fg, bg, flags, hyperlink id, absolute line id), cursor (position, shape,
+visibility), modes relevant to input (mouse mode and encoding, bracketed paste, app cursor,
+kitty keyboard flags, alt screen), damage (changed line ranges), selection range, search
+matches, image placements, prompt marks; scroll viewport; selection operations; search
+operations; event stream (title, bell, clipboard store/load request, cwd, child exit, wakeup,
+PTY write-back for reports).
+
+### 5.4 Pre-parser (protocol layer above the VT core)
+
+Bytes read from the PTY pass through a small streaming state machine **before** the VT parser:
+
+- It recognises complete OSC, DCS and APC strings **and tokenises CSI sequences** (parameters,
+  private markers, intermediates, final byte), correctly handling ST, BEL termination, CAN/SUB
+  aborts and sequences split across reads.
+- **Explicit consume list.** A sequence is consumed only if it is on this list; everything
+  else is forwarded byte-identical. Each entry is either "ours" unconditionally or "ours only
+  if the M0 audit shows the core lacks it" (marked *audit*):
+
+  | Sequence | Handling |
+  |---|---|
+  | `CSI ? 2026 h/l`, `DCS = 1 s`, `DCS = 2 s` | ours (5.3, synchronized output) |
+  | `CSI ? 2026 $ p` (DECRQM) | ours |
+  | APC `G` (kitty graphics), sixel DCS, OSC 1337 | ours |
+  | OSC 133 | *audit* |
+  | OSC 7 | *audit* |
+  | `CSI > q` (XTVERSION) | *audit*; reply `DCS > | Inkterm <version> ST` |
+  | `CSI ? 1016 h/l` and its DECRQM (SGR-pixel mouse) | *audit*; state kept in our mode store |
+  | `CSI 14 t`, `CSI 16 t`, `CSI 18 t` (size reports) | *audit* per report |
+  | `DCS $ q ... ST` (DECRQSS) | *audit*; ours answers only `m` (SGR), ` q` (DECSCUSR), `r` (DECSTBM) from current state, anything else gets the "invalid request" reply; the request text is never echoed (SEC-1) |
+  | `DCS + q ... ST` (XTGETTCAP) | *audit*; fixed table |
+  | Kitty keyboard `CSI > u`, `CSI < u`, `CSI = u`, `CSI ? u` | *audit*; forwarded if the core tracks the flag stack |
+  | `CSI ... * y` (DECRQCRA) | consumed and answered **only** under `cfg(feature = "esctest-harness")`; otherwise forwarded (and ignored by the core) |
+
+  Replies generated by consumed sequences go through the same ordered PTY write queue as the
+  core's own replies.
+- **UTF-8 awareness:** the stream is UTF-8, so the bytes `0x80..0x9F` are continuation bytes
+  of multi-byte characters and MUST NOT be interpreted as 8-bit C1 controls (`0x9B` CSI,
+  `0x9D` OSC, `0x90` DCS, `0x9F` APC, `0x9C` ST). Only the 7-bit forms (`ESC [`, `ESC ]`,
+  `ESC P`, `ESC _`, `ESC \`) introduce and terminate sequences. The pre-parser tracks UTF-8
+  state across read boundaries; a test feeds text whose encodings contain those bytes (for
+  example `U+00DB`, `U+015D`, CJK) inside and outside sequences.
+- **DCS discrimination:** a DCS is sixel only when its final byte is `q` with **no
+  intermediate bytes** (`ESC P <params> q`). `ESC P $ q` (DECRQSS) and `ESC P + q` (XTGETTCAP)
+  and every other DCS are not sixel and are forwarded to the core (or answered per FR-VT-5).
+- Consumed sequences become typed events applied to side stores **at the exact stream
+  position**: the parser is advanced up to the sequence first, then the event is applied with
+  the then-current cursor position.
+- Image placement reserves cells by moving the core's cursor exactly as the protocol specifies
+  (feeding the equivalent cursor movement / line feeds to the core), and registers the
+  placement in an `ImageStore` keyed by absolute line id + column (5.3). The store drops
+  placements whose lines leave scrollback or whose cells are overwritten or erased, detected
+  through the per-row generation counters and damaged column spans of 5.3; when the span is
+  unknown the placement is dropped (never draw a stale image).
+- Hard limits (section 8) are enforced here; an over-limit sequence is discarded in O(1) memory.
+
+**M0 capability audit (written to `docs/STACK.md`).** For the pinned `alacritty_terminal`, by
+reading its source and by test: does it handle OSC 7, OSC 133, XTVERSION, mode 1016 and its
+DECRQM, `CSI 14/16/18 t`, DECRQSS, XTGETTCAP, the kitty keyboard flag stack, DECRQCRA; does
+its processor buffer synchronized updates and can that be disabled; does `Term` keep SGR
+blink; what damage information it exposes (rows, column spans); how row-only resize moves rows
+to and from history. Anything handled natively is removed from the consume list, not
+duplicated.
+
+### 5.5 Threading model
+
+| Thread | Work |
+|---|---|
+| Main | AppKit / winit event loop, menus, IME, input encoding, layout, rendering submission |
+| PTY I/O, one per pane (our own loop, 5.3) | read PTY -> pre-parser -> ANSI processor -> VT core under a fair mutex; write queue to PTY; synchronized-output snapshot hold and its 150 ms timeout; posts a coalesced wakeup to the main thread |
+| Image decode pool (2 threads) | decode with limits and a 2 s timeout; results posted back |
+| Audio | owned by rodio; main thread only enqueues |
+| Config watcher | file events -> parsed config -> main thread |
+
+Rules: the renderer holds a pane's lock only to copy a snapshot (target under 0.3 ms for a
+200x60 grid); no blocking I/O or decoding on the main thread; a PTY flood must not starve
+input: the PTY thread yields the lock at least every 64 KiB parsed or 2 ms.
+
+### 5.6 Render pipeline
+
+Per frame, per window:
+
+1. **Collect:** for each visible pane take a snapshot if damaged; rebuild that pane's instance
+   buffers only for damaged lines.
+2. **Pass A - content (offscreen, linear, premultiplied):** target A holds two layers:
+   (A1) washes: cell backgrounds, selection, search highlights, images; (A2) ink: glyph
+   instances from the atlas with per-instance seed, colour, style, plus procedural box/block
+   glyphs, underlines, cursor. Ink perturbation (3.5) is applied in the glyph shader; bleed is a
+   small separable blur baked per glyph-style into the atlas at rasterisation time (preferred,
+   cheaper) or a shader-side blur - builder picks after measuring.
+3. **Pass B - post-process (to the swapchain):** paper albedo + texture, composite washes and
+   ink, lamp, vignette, flicker, per-cell lit dark ink or emissive ink read from the ink-state map
+   (3.5; a small per-pane texture updated on the CPU, so a lamp move never forces pass A to
+   re-render), desk outside sheets, chrome
+   overlays (tab bar, quick bar, search, banners, scrollbar), dither.
+4. **Present** with vsync; ProMotion displays run at their native rate when frames are needed.
+
+Frame scheduling: redraw only on damage, cursor blink, lamp motion, animations or flicker.
+With flicker on, pass A is **not** re-rendered when only the lamp changed: pass B reuses
+target A. Atlas: one grayscale-alpha texture array for text, one RGBA for colour emoji; LRU
+eviction; keyed by (font id, glyph id, size, subpixel bucket (4 in x), style); atlas overflow
+re-creates a larger page up to 4 pages of 2048x2048, then evicts.
+
+HiDPI: all layout in points; rasterisation at the backing scale; moving a window between
+displays with different scales rebuilds the atlas without a visible glitch longer than 1 frame.
+
+### 5.7 Data flow
+
+```
+key/mouse/IME -> inkterm-input encoder -> PTY write queue -> child process
+child output  -> PTY read -> pre-parser -> VT core (grid) + side stores (images, marks, cwd)
+                                   -> wakeup -> main: snapshot -> pass A -> pass B -> present
+reports (DA, DSR, kitty query, graphics replies) -> PTY write queue
+```
+
+### 5.8 App bundle
+
+`just bundle` produces `target/release/Inkterm.app` with `Info.plist` (bundle id, version,
+`NSHighResolutionCapable`, minimum system version, `LSApplicationCategoryType` developer
+tools), an original app icon (`.icns` generated from an SVG drawn by the builder), bundled
+fonts, sounds and shell-integration scripts. Universal binary (arm64 + x86_64) via `lipo`.
+Ad-hoc code signature only (`codesign -s -`), needed for Apple Silicon to run it.
+
+---
+
+## 6. Default keybindings (macOS)
+
+| Action | Shortcut |
+|---|---|
+| New window / new tab | Cmd+N / Cmd+T |
+| Close pane (then tab, then window) | Cmd+W |
+| Close window | Cmd+Shift+W |
+| Split right / split down | Cmd+D / Cmd+Shift+D |
+| Focus pane by direction | Cmd+Opt+Arrow |
+| Next / previous pane | Cmd+] / Cmd+[ |
+| Resize pane | Cmd+Ctrl+Arrow |
+| Zoom pane toggle | Cmd+Shift+Enter |
+| Equalise panes | Cmd+Ctrl+= |
+| Next / previous tab | Cmd+Shift+] / Cmd+Shift+[ (also Ctrl+Tab / Ctrl+Shift+Tab) |
+| Go to tab 1..8 / last tab | Cmd+1..8 / Cmd+9 |
+| Copy / paste | Cmd+C / Cmd+V |
+| Paste escaped (as one line) | Cmd+Opt+V |
+| Select all | Cmd+A |
+| Find / next / previous | Cmd+F / Cmd+G / Cmd+Shift+G |
+| Clear buffer (screen + scrollback) | Cmd+K |
+| Export text / print | Cmd+S / Cmd+P |
+| Context menu | Right-click or Ctrl-click |
+| Scroll line / page / top / bottom | Cmd+Up, Cmd+Down / PageUp, PageDown (Shift+ when app uses them) / Cmd+Home / Cmd+End |
+| Jump to previous / next prompt | Cmd+Shift+Up / Cmd+Shift+Down |
+| Select last command output | Cmd+Shift+A |
+| Zoom in / out / reset | Cmd+= / Cmd+- / Cmd+0 |
+| Fullscreen | Cmd+Ctrl+F |
+| Settings (open config) | Cmd+, |
+| Toggle lamp | Cmd+L |
+| Toggle theme lamp/daylight | Cmd+Shift+L |
+| Toggle plain mode | Cmd+Shift+P |
+| Toggle quick bar | Cmd+Shift+B |
+| Toggle hotkey window (global; only when `hotkey_window.enabled = true`) | Ctrl+grave (backtick key) |
+| Quit | Cmd+Q |
+
+Cmd+L and others shadow nothing the shell needs (Cmd is never sent to the PTY in legacy mode).
+With the kitty protocol active, shortcuts bound in Inkterm are still consumed by Inkterm.
+
+---
+
+## 7. Configuration schema
+
+File: `$XDG_CONFIG_HOME/inkterm/inkterm.toml`, default `~/.config/inkterm/inkterm.toml`.
+All keys optional; unknown keys produce a warning banner, not an error.
+
+```toml
+[general]
+default_profile = "default"
+confirm_close_running = true
+on_exit = "auto"                 # close | hold | auto
+
+[window]
+columns = 100
+rows = 30
+padding = 14                     # pt, sheet inner padding
+tab_bar = "auto"                 # auto | always | never
+quick_bar = false
+restore = true
+new_tab_cwd = "inherit"          # inherit | home
+
+[appearance]
+theme = "lamp"                   # lamp | daylight
+follow_system = false
+plain = false
+# vignette = 0.55                # theme default: lamp 0.55, daylight 0.15
+
+[lamp]
+enabled = true
+coverage = 0.50
+brightness = 1.00
+warmth = 0.55
+ambient = 0.16
+drop = 3.5
+half_angle = 76
+edge = 12
+core_radius = 4.0
+band_height = 0.9
+spill = 0.06
+below_ratio = 0.12
+tail = 0.35
+flicker = 0.015
+follow_ms = 120
+unfocused_dim = 0.85
+reading_mode = true
+
+[paper]
+color = "#EADBD0"                # per theme default if omitted
+texture = 1.0
+
+[ink]
+style = "seasoned"               # fresh | seasoned | worn | clean
+darkness = 1.0
+glow_in_shadow = true
+glow_hysteresis = 1.10
+strike_animation = true
+
+[colors]
+mode = "ink"                     # ink | exact
+# foreground, background, cursor, selection, and palette = ["#..", x16] may be set
+
+[font]
+family = "Courier Prime"
+size = 15.0
+line_height = 1.25
+letter_spacing = 0.0
+ligatures = false
+bold_is_bright = false
+
+[cursor]
+skin = "guide"                   # guide | classic
+blink = false
+
+[scrollback]
+lines = 10000
+
+[scroll]
+multiplier = 3
+alt_screen_arrows = true
+
+[input]
+option_as_meta = "left"          # none | left | right | both
+
+[selection]
+copy_on_select = false
+word_separators = " \t\"'`()[]{}<>|,;:"
+
+[paste]
+confirm_multiline = true
+confirm_control_chars = true
+
+[clipboard]
+osc52_write = true
+osc52_read = false
+osc52_max_bytes = 1048576
+
+[links]
+schemes = ["http", "https", "mailto", "file"]
+detect_urls = true
+
+[bell]
+audio = true
+visual = true
+strength = "medium"              # soft | medium | strong
+
+[sound]
+enabled = false
+volume = 0.5
+mute_on_secure_input = true
+
+[shell_integration]
+notify_after_s = 30
+prompt_marks = true
+
+[images]
+enabled = true
+kitty_file_transfer = false
+max_pixels = 67108864            # per image (64 MP)
+max_dimension = 16384
+memory_limit_mb = 320            # per pane, LRU eviction
+sixel_color_registers = 256
+
+[hotkey_window]
+enabled = false                  # off by default: the default key collides with other apps' shortcuts
+key = "ctrl+grave"
+height = 0.45
+hide_on_blur = true
+profile = "default"
+
+[keybindings]
+# "cmd+shift+d" = "split_down"   # action names are listed by `inkterm --list-actions`
+
+[profiles.default]
+# command = ["/bin/zsh", "-l"]
+# cwd = "~"
+# env = { KEY = "value" }
+# any of [appearance] [lamp] [paper] [ink] [colors] [font] [cursor] [scrollback] may be nested here
+```
+
+Validation: every numeric key is clamped to its documented range with a warning; an invalid
+type or enum value rejects the whole reload (FR-CFG-1).
+
+---
+
+## 8. Security requirements
+
+Terminal output is untrusted input. Each item is a MUST with a test.
+
+- **SEC-1 No reporting of attacker-controlled strings.** Title report (CSI 21 t), icon label
+  report, DECRQSS reflection of invalid input, and font/keyboard-layout queries are not
+  answered. Answerback (ENQ) is empty. XTGETTCAP answers only from a fixed table.
+- **SEC-2 OSC 52.** Write allowed up to `osc52_max_bytes` and only to the system clipboard
+  (`c`/`p`/`s` all map to it); **read is off by default** and, when enabled, each read shows a
+  confirmation naming the pane. Invalid base64 is ignored.
+- **SEC-3 Paste protection.** The end-of-paste marker `ESC[201~` and all other C0/C1 control
+  characters except TAB, LF, CR are stripped from pasted text when bracketed paste is active.
+  A confirmation sheet showing the text (control characters made visible) appears when
+  (a) the paste has more than one line and bracketed paste is not active, or (b) it contains
+  control characters. Applies to Cmd+V, drag-and-drop, services and middle-click.
+- **SEC-4 Links.** Only schemes in `links.schemes` are clickable. Opening needs Cmd-click and
+  shows the full target beforehand; `file://` only for the local host and is revealed in
+  Finder rather than executed; no link is ever opened without a click.
+- **SEC-5 Images.** Limits of `[images]` enforced before allocation (header inspection, then
+  decoder limits); decode off the main thread with a 2 s timeout; decoders restricted to the
+  listed formats; sixel bounded by the same pixel limits. Kitty `t=f/t/s` disabled by default;
+  when enabled: regular files only, no symlinks outside `$TMPDIR` for `t=t`, never device
+  files, size limit applied, and deletion of `t=t` files only inside `$TMPDIR`.
+- **SEC-6 Sequence limits.** OSC payload max 1 MiB (images: streamed to the decoder with the
+  image limits), DCS/APC max per the image limits, title max 4096 bytes, hyperlink URI max
+  2083 bytes and id max 250 bytes, parameters capped per the VT core. Over-limit input is
+  dropped without unbounded buffering. No input can cause a panic: PTY threads run under
+  `catch_unwind` and a parser fault closes only that pane with a visible message.
+- **SEC-7 No network.** The app opens no network sockets (no `AF_INET` / `AF_INET6`, no DNS).
+  The only socket is the local IPC Unix socket of FR-CFG-6, restricted to the same uid. No
+  updater, telemetry, remote fonts or crash upload. A test runs the app under a sandbox
+  profile that denies network access and asserts normal operation.
+- **SEC-8 Notifications and titles** are plain text, length-capped, control characters removed.
+- **SEC-9 Secure Keyboard Entry** as FR-IN-7.
+- **SEC-10 Files.** Session and log files are created with mode 0600 in user-only directories.
+  Logs never contain terminal content, pasted text or clipboard data unless
+  `INKTERM_LOG=trace` is set explicitly.
+- **SEC-11 Environment hygiene.** The child gets no Inkterm-internal file descriptors (all
+  CLOEXEC) and no build-machine paths.
+- **SEC-12 Supply chain.** `cargo deny check licenses bans sources` (offline) runs in
+  `just check`; advisory checks (`cargo audit`, `cargo deny check advisories`) need the network
+  and run in the separate `just audit`, at least at the end of every milestone;
+  `Cargo.lock` is committed; no build script downloads anything.
+- **SEC-13 `unsafe`** only in `inkterm-app` AppKit glue and where a dependency requires it,
+  each block with a `// SAFETY:` comment; `#![forbid(unsafe_code)]` in `inkterm-input`,
+  `inkterm-config`, `inkterm-audio`.
+
+---
+
+## 9. Performance budgets
+
+Reference machine: Apple Silicon M1, built-in Retina display, release build, default config,
+one window, 200x60 grid unless stated. Measured by `just bench` and recorded in
+`docs/PERF.md` per milestone.
+
+| Metric | Budget |
+|---|---|
+| Key latency (p99): key event received -> frame containing the echoed character submitted for present, measured against the fixed local echo program `tests/tools/echo-loop` (raw mode, writes each byte back immediately), never against the user's shell | <= 8 ms |
+| Frame CPU time, full-screen damage (pass A + B encode) | <= 4 ms |
+| Frame CPU time, lamp-only change (pass B only) | <= 1 ms |
+| GPU time per frame at 2x scale | <= 4 ms |
+| Throughput: `cat` of a 100 MB mixed ASCII/UTF-8 file to completion | >= 40 MB/s, UI responsive (no frame gap > 100 ms) |
+| Idle CPU, static screen, flicker off, cursor blink off | <= 0.3% of one core, 0 frames rendered |
+| Idle CPU, flicker on (30 fps) | <= 3% of one core |
+| Occluded or minimised window | 0 frames rendered |
+| Memory, one pane, 10 000 lines scrollback | <= 150 MB RSS |
+| Memory per additional pane (10 000 lines) | <= 40 MB |
+| Cold start: process launch to first frame containing the first output of `tests/tools/echo-loop` used as the profile command (the user's shell and rc files are excluded) | <= 400 ms |
+| Resize (live drag) | reflow + redraw within one frame for 10 000 lines; no blank frames |
+| Sound latency | <= 20 ms |
+
+---
+
+## 10. Test plan
+
+All automated tests run headless under `just check`. `docs/TESTING.md` lists every suite, how
+to run it and how to update snapshots.
+
+| Suite | What | Covers |
+|---|---|---|
+| T-REF | Alacritty-style ref tests: recorded PTY byte streams replayed into `inkterm-term`, grid + cursor + modes snapshot compared. Import the upstream fixtures (licence permitting) and add our own for every bug fixed | FR-VT-* |
+| T-ESC | `esctest2` against a headless harness, see "T-ESC harness" below | FR-VT-* |
+| T-VTT | `vttest` manual checklist with expected screenshots, run at M1, M3, M6 | FR-VT-* |
+| T-PRE | Pre-parser unit + property tests: any byte stream split at any offsets yields identical events and identical forwarded bytes; non-consumed input is byte-identical | 5.4, SEC-6 |
+| T-FUZZ | `cargo-fuzz` targets: PTY stream into pre-parser + core with interleaved resizes; kitty graphics parser; sixel decoder; iTerm2 OSC 1337; key encoder; config parser. Corpus checked in. Gate: 30 CPU-minutes per target without crash at M6, 2 minutes per target in `just check-long` | SEC-5, SEC-6 |
+| T-KEY | Table tests for the three key encoders: every key x modifier combination against expected bytes (legacy from xterm docs, kitty from the protocol spec tables); mouse encoders for all modes/encodings | FR-IN-1, FR-VT-7 |
+| T-GOLD | Golden-image render tests on the wgpu headless/Metal path with shader time, flicker and animation frozen: default scene, each ink style, both themes, plain mode, colour table, box drawing alignment, wide/emoji, selection, search, split spill, reading mode, cursor shapes, images. Tolerance: per-channel delta <= 2 on 99.9% of pixels | section 3 |
+| T-CONTRAST | Gates G1 and G2 of 3.11, computed per cell from the model for every ink style and both themes, static and after a cursor sweep; plus the model-vs-render paper check | 3.11, 3.5 |
+| T-SEED | Property test: redrawing, scrolling and resizing without reflow never change the seed of an unchanged cell | 3.5 |
+| T-CFG | Schema round-trip, defaults snapshot, clamping, invalid file keeps last good config, reload applies without restart | FR-CFG-* |
+| T-SEC | One test per SEC item (title report unanswered, OSC 52 read denied, paste sanitising, link scheme filter, image limits, oversize sequences, file modes) | section 8 |
+| T-IMG | Protocol conformance for kitty graphics (using kitty's documented examples), iTerm2 and sixel sample files; placement, scroll, erase, memory eviction | FR-IMG-* |
+| T-SH | OSC 133/7 streams -> marks, jump targets, cwd; scripts tested in zsh, bash, fish via PTY harness | FR-SH-* |
+| T-LAYOUT | Split tree operations, resize distribution, session save/restore round-trip | FR-SPL-*, FR-WIN-2 |
+| T-BENCH | `criterion` + scripted throughput/latency runs against section 9 | section 9 |
+| T-APP (manual matrix) | Real applications: zsh, bash, fish, vim, neovim (truecolor theme, mouse, kitty keyboard), tmux (splits, mouse, copy mode), htop, less, man, ssh to a remote host, git (log, diff, add -p), fzf, lazygit, emacs -nw, mc; emoji, CJK, combining, RTL text display, powerline prompt, `kitty +kitten icat`, `imgcat`, `img2sixel`, `chafa` | all |
+| T-IME (manual matrix) | Japanese (Hiragana -> Kanji), Pinyin, Korean 2-Set, US-International dead keys, Option-as-Meta left/right, emoji picker (Ctrl+Cmd+Space), dictation text | FR-IN-2, FR-IN-3 |
+| T-SOAK | 8-hour run: 4 panes with continuous output, periodic resize, tab open/close; no crash, RSS growth < 5% after the first hour | section 9 |
+
+`just check` = `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo test --workspace`, T-ESC, `cargo deny check licenses bans sources`. It MUST pass fully
+offline on a clean checkout after `just setup` (which runs `cargo fetch` and fetches the pinned
+test tools). `just audit` = `cargo audit` + `cargo deny check advisories`; it needs the network,
+is not part of `just check`, and is run and recorded at the end of every milestone.
+
+**T-ESC harness.** `esctest2` (Python) is not vendored: `just setup` fetches it at a pinned
+commit into the git-ignored `tools/esctest2/` (licence and current invocation flags unverified -
+builder must check). The harness is a headless test binary in `inkterm-term`
+(`esctest-harness`): it creates a PTY, runs esctest2 as the child, and drives the master side
+with exactly the production path (pre-parser -> VT core -> report write-back) at a fixed 80x24.
+esctest2 reads the screen through DECRQCRA (rectangle checksum), which the shipped app does not
+answer (it discloses screen content); the harness answers it from the grid under a
+`cfg(feature = "esctest-harness")` that is never enabled in the app build (a test asserts
+this). Results are compared with two checked-in lists:
+
+- `tests/esctest/known-good.txt`: every test listed MUST pass; a regression fails `just check`.
+- `tests/esctest/known-fail.txt`: non-blocking; each entry carries a reason category
+  (`unsupported-report`, `xterm-specific`, `core-limitation`, `not-in-scope`). Tests that need
+  reports Inkterm deliberately does not implement (other DECRQCRA-style disclosure reports,
+  title reports, DECRQSS reflection) belong here permanently. A test that starts passing is
+  reported so it can be promoted.
+
+The first known-good list is produced in M1; the M6 gate is that every `known-fail` entry has a
+reviewed reason and no entry is in category `core-limitation` without a note in
+`docs/DEVIATIONS.md`. If `tools/esctest2` is missing, `just check` fails with a message to run
+`just setup`.
+
+Definition of "bug-free" for sign-off: all automated suites green, every manual matrix row
+passed and recorded with date in `docs/TESTING.md`, zero open defects of severity "wrong output,
+data loss, crash, hang or security", and every fixed bug has a regression test.
+
+---
+
+## 11. Milestones
+
+Work strictly in order. Each milestone ends with: `just check` green, the demo checklist
+performed and recorded, `docs/PERF.md` updated, and an owner review before the next starts.
+
+### M0 - Look prototype (go/no-go on the aesthetic)
+
+- **Deliverables:** repo scaffold (workspace, `justfile`, `cargo deny` config, docs skeleton);
+  crate/API verification written to `docs/STACK.md` (versions, IME support in winit, global
+  hotkey permission model, and the full capability audit of the pinned `alacritty_terminal`
+  listed in 5.4); a standalone example in `inkterm-render` that draws a static 100x30 screen of
+  sample shell text with pass A + pass B, parameters adjustable live by keys, cursor movable
+  with arrows; font candidates rendered side by side. Optionally a Ghostty custom-shader sketch
+  (it exposes cursor uniforms) if that is faster for tuning.
+- **Acceptance:** side-by-side image of the prototype and reference screenshots 4 and 8 shows
+  matching mood (owner judges); contrast requirements of 3.11 met on the prototype output;
+  frame budgets of pass B met; final defaults for section 3 tables and the font recorded.
+- **Demo:** move the cursor and watch the lamp follow; switch ink styles; toggle themes, plain
+  mode, flicker; resize the window.
+
+### M1 - Terminal core on screen
+
+- **Deliverables:** `inkterm-term` wrapper over the pinned core with the tty; window with one
+  pane; glyph atlas with fallback and procedural box glyphs; legacy key encoder; resize;
+  scrollback by wheel; clean (un-skinned) rendering path; T-REF harness; T-ESC harness with
+  the first known-good list.
+- **Acceptance:** T-REF green; vttest sections 1, 2, 8 match expected; vim, less, htop usable;
+  `cat` throughput budget met; no frame rendered when idle.
+- **Demo:** shell session, `vim`, `htop`, resize while `yes` runs, 100 MB `cat`.
+
+### M2 - Skin
+
+- **Deliverables:** full section 3: lamp with follow, reading mode, focus dim; paper; ink model
+  with stable seeds; colour mapping both modes; both themes; plain mode; cursor skins;
+  reduced-motion and increase-contrast handling; T-GOLD, T-CONTRAST, T-SEED.
+- **Acceptance:** golden suite green; contrast requirements met; frame budgets met with
+  flicker on; no shimmer of static text (T-SEED); box drawing in `tmux`/`mc` tiles with no gaps.
+- **Demo:** typing at a prompt; `vim` with a colour scheme; `htop` (hidden cursor -> reading
+  mode); scrollback reading; theme and plain toggles.
+
+### M3 - Interaction and protocols
+
+- **Deliverables:** selection (all kinds), clipboard, paste protection, search overlay, mouse
+  reporting all modes, focus events, bracketed paste, OSC 8 + URL detection, OSC 52, kitty
+  keyboard + modifyOtherKeys encoders, synchronized output, colour queries, drag-and-drop;
+  T-KEY, T-SEC (items available so far).
+- **Acceptance:** T-KEY green; neovim with kitty keyboard works (e.g. distinguishes Ctrl+I from
+  Tab); tmux and vim mouse work; all SEC tests for implemented features green.
+- **Demo:** select/copy/paste scenarios, multi-line paste confirmation, search with regex,
+  Cmd-click links, mouse in tmux.
+
+### M4 - Application shell
+
+- **Deliverables:** tabs, splits in one surface with lamp spill, native menus, custom tab bar,
+  quick bar, profiles, config file with live reload and banner, font config and zoom, IME via
+  NSTextInputClient work as needed, Option-as-Meta, Secure Keyboard Entry, close confirmations,
+  CLI flags, single instance over the IPC socket and Apple Events (FR-CFG-6), opening folders
+  and Finder services (FR-CFG-7), context menu, Export Text, Print, session restore, `.app`
+  bundle with icon.
+- **Acceptance:** T-CFG, T-LAYOUT green; T-IME matrix passed; relaunch restores a 2-window,
+  5-tab, nested-split layout with cwds; every menu item works and shows its shortcut.
+- **Demo:** build a layout, quit, relaunch; edit config while running; type Japanese and Korean.
+
+### M5 - Extras
+
+- **Deliverables:** shell integration (marks, jumps, select output, notifications, scripts for
+  zsh/bash/fish), image protocols (kitty, iTerm2, sixel) with the image store and limits,
+  hotkey drop-down window, sounds with the sound bank and `assets/ASSETS.md`.
+- **Acceptance:** T-IMG, T-SH green; `kitty +kitten icat`, `imgcat`, `img2sixel` display
+  correctly, scroll and erase correctly; memory cap enforced; hotkey works from another app
+  without any permission prompt; sound latency budget met; sounds default off.
+- **Demo:** prompt jumps and failed-command marks; images in scrollback; hotkey window over a
+  fullscreen app; typing with sound on.
+
+### M6 - Hardening
+
+- **Deliverables:** full fuzzing gate, T-SOAK, complete T-APP matrix, vttest complete pass,
+  all performance budgets verified, universal binary, `README.md` (build, install, config,
+  shell integration, troubleshooting), final `docs/DEVIATIONS.md`.
+- **Acceptance:** the "bug-free" definition of section 10 is met; all budgets of section 9 met
+  and recorded; `just bundle` on a clean checkout produces a working `Inkterm.app`.
+- **Demo:** owner uses Inkterm as the only terminal for one working day; defects found are
+  fixed with regression tests before sign-off.
+
+---
+
+## 12. Risks and mitigations
+
+| # | Risk | Mitigation |
+|---|---|---|
+| 1 | IME, dead keys, Option-as-Meta and marked text through winit are incomplete or buggy on macOS | Verify in M0; budget direct `NSTextInputClient` implementation on the view via `objc2` in M4; T-IME matrix is a hard gate |
+| 2 | Native feel: tabs, splits, menus, fullscreen and settings are all own code | Keep chrome minimal and custom-drawn; use `muda` for menus; settings = TOML + quick bar; manual UX checklist per milestone |
+| 3 | Key and mouse encoders are reimplemented (they live in the Alacritty binary, not the crate - unverified) | Pure crate `inkterm-input` with exhaustive table tests against the specs; cross-check outputs against Alacritty/kitty in T-APP |
+| 4 | `alacritty_terminal` API churn; missing graphics / OSC 133 | Exact version pin; wrapper trait; pre-parser layer; audit in M0 recorded in `docs/STACK.md`; upgrade only as a planned task with T-REF + T-ESC as the safety net |
+| 5 | Image placement tracking against a grid we do not own (reflow, erase, scroll) | Anchor by absolute line id + generation counters; conservative rule: when unsure, drop the placement rather than draw a stale image; T-IMG property tests |
+| 6 | Legibility: dark text far from the lamp, ink effects on small sizes | Emissive ink in shadow with a contrast-driven per-cell switch, ambient floor, reading mode, contrast tests as gates, plain mode, perturbations scaled down below 12 pt |
+| 7 | Power: flicker forces continuous redraw | Pass B-only redraw, 30 fps cap, stop when inactive/occluded, flicker amplitude 0 under reduced motion, budgets in section 9 |
+| 8 | Golden-image tests flaky across GPUs / OS versions | Freeze time; tolerance thresholds; goldens generated and verified on the owner's machine class; software-independent checks (contrast, seeds) separate from pixel goldens |
+| 9 | Typewriter fonts are often not truly monospace or lack coverage | Decide in M0 with metrics checks; procedural box/powerline glyphs; fallback chain |
+| 10 | Scope: the feature list is large for one builder | Strict milestone order with gates; SHOULD items may be deferred only via `docs/DEVIATIONS.md` and owner approval |
+| 11 | Hotkey window over another app's fullscreen Space: needs panel behaviour winit does not provide, and macOS changes this area between releases | FR-HK-3 plan through `objc2` (non-activating panel, `canJoinAllSpaces` + `fullScreenAuxiliary`, floating level, activation policy unchanged); 2-day spike first in M5; documented fallback needs owner approval |
+| 12 | Line identity is derived by observing the core, not provided by it; a missed scroll path desynchronises image anchors, prompt marks and ink seeds | Delegating handler with a property test against tagged streams (5.3); conservative drop of anchors on any inconsistency; debug assertion comparing tracked and actual history size after every batch |
+| 13 | winit 0.30 owns the `NSApplication` delegate, so open-document / reopen Apple Events (FR-CFG-6, FR-CFG-7) and `NSServices` (Finder services) are not delivered to us by winit (unverified - builder must check) | Do not replace winit's delegate. Register Apple Event handlers directly with `NSAppleEventManager` (`kAEOpenDocuments`, `kAEReopenApplication`, `kAEGetURL`) and set `NSApp.servicesProvider` to our own object, both through `objc2`, after winit has finished launching; spike in M4 before building on it; fallback for folders is the IPC socket via a small `open`-style helper, recorded in `docs/DEVIATIONS.md` |
+
+---
+
+## 13. Rules for the builder
+
+1. Work milestone by milestone in order; do not start the next before the owner's review.
+2. Before designing any subsystem, verify the relevant crate versions and APIs against current
+   official documentation (training knowledge may be stale) and note findings in
+   `docs/STACK.md`. Resolve every "unverified - builder must check" item touching that subsystem.
+3. Never state that something works without having run it: `just check` output for code,
+   recorded manual checklist for interactive behaviour. Report failures verbatim.
+4. No commits, pushes, tags or remote creation without the owner's explicit approval each time.
+   The repo is local (`git init` is allowed). Commit messages follow Conventional Commits.
+   **No AI attribution anywhere** (no co-author trailers, no "generated with" lines) in commits,
+   code, docs or the app.
+5. Everything written to files is English: code, comments, docs, commit messages.
+6. No secrets, personal paths (other than the documented default locations), or third-party
+   assets without a recorded compatible licence. Reference screenshots stay git-ignored.
+7. No network access at runtime. Build-time network is allowed only for `cargo fetch` of
+   pinned crates, `just setup` (pinned test tools such as esctest2) and `just audit`.
+8. Deviations from this spec are written to `docs/DEVIATIONS.md` with reason and impact, and
+   need owner approval when they touch a MUST.
+9. Every bug fixed gets a regression test in the suite that would have caught it.
+10. Keep modules small and testable headless; no `unwrap`/`expect` on data derived from PTY
+    input, config or files; clippy pedantic warnings are reviewed, not blanket-allowed.
+11. Do not install system-wide tools or change system settings without asking; needed tools
+    (`just`, `cargo-deny`, `cargo-fuzz`, `esctest2`, `vttest`) are listed first and installed
+    after the owner agrees.
+
+---
+
+## 14. Open questions for the owner
+
+Defaults below are what the builder does if no answer is given before the relevant milestone.
+
+| # | Question | Default | Needed by |
+|---|---|---|---|
+| Q1 | Is TOML + quick bar enough, or is a full graphical Preferences window required? | TOML + quick bar | M4 |
+| Q2 | Global hotkey for the drop-down window, and whether it should be on by default | Ctrl+grave, feature off by default | M5 |
+| Q3 | Sounds: synthesised by a tool in the repo, or CC0 recordings (needs downloading samples)? | Synthesised | M5 |
+| Q4 | Minimum macOS version | macOS 14 | M0 |
+| Q5 | Reading mode (3.3) was added by the spec author, not requested: keep the wide reading light when the cursor is hidden, scrolled away or search is open? | Keep, on by default (`lamp.reading_mode`) | M2 |
+| Q6 | Should scrollback text be restored after relaunch (privacy and disk trade-off)? | No, layout and cwd only | M4 |
+| Q7 | Is VoiceOver support needed in v1? | No | M4 |
+| Q8 | Font: clean Courier Prime, or a heavier/more distressed face if M0 finds a truly monospace one? | Decide at the M0 review | M0 |

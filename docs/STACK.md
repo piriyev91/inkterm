@@ -1,0 +1,707 @@
+# Inkterm - Stack
+
+Verification date: 2026-11-16 (M0, step "crate/API verification").
+Method: versions and licences from the crates.io API (`https://crates.io/api/v1/crates/<name>`);
+API facts from the published crate sources fetched with `cargo fetch` into the local registry
+(`~/.cargo/registry/src/index.crates.io-*/<crate>-<version>/`), cited below as
+`<crate>-<version>/<path>:<line>`. A scratch crate with every dependency below pinned exactly
+(`=x.y.z`) resolved and passed `cargo check` on aarch64-apple-darwin, including a probe that
+names `alacritty_terminal::{tty, vte, Term}`, `winit::platform::macos::{OptionAsAlt,
+WindowExtMacOS}`, `wgpu::Backends::METAL`, `cosmic_text::FontSystem`,
+`swash::scale::ScaleContext`, `global_hotkey::GlobalHotKeyManager` and `muda::Menu`.
+Compile-checked only: nothing here has been run interactively yet (IME, hotkey, panel).
+
+The alacritty_terminal capability audit is the section "alacritty_terminal capability audit"
+below (merged from the former `docs/STACK-audit.md`).
+
+## Toolchain
+
+| Item | Value |
+|---|---|
+| rustc / cargo | 1.98.1 (Homebrew, rustc 2026-09-01, cargo 2026-08-05) |
+| Host | macOS 27, arm64 (Darwin 27.0.0) |
+| Edition | 2024 |
+| Workspace `rust-version` | 1.90 (highest MSRV in the table: `muda` 1.90; next `cosmic-text` 1.89) |
+
+Note: `cargo fetch` of `libloading` fails on this network (the download is truncated at
+16 KiB). Workaround used: fetch the `.crate` in two HTTP range requests, verify its SHA-256
+against the crates.io index / `Cargo.lock`, and place it in
+`~/.cargo/registry/cache/index.crates.io-*/`. Two versions were fetched this way, both with
+checksums matching the index:
+
+| Version | Published | SHA-256 | Pulled by |
+|---|---|---|---|
+| 0.8.9 | 2025-09-21 | `d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55` | `wgpu-hal` 30.0.2 (`libloading = "0.8"`); the only version in the workspace `Cargo.lock` |
+| 0.9.1 | 2026-11-13 (3 days old at verification) | `a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10` | only `x11rb` 0.14.0 (`>=0.8.0, <0.10.0`), the X11 backend of the winit 0.31.0-beta.4 probe crate used during API verification; not in the workspace graph |
+
+The workspace resolves to libloading 0.8.9 only, without downgrading any pinned crate
+(`cargo tree -i libloading`: wgpu-hal is the sole user). `libloading` is ISC.
+
+## Pinned versions
+
+Licences are the SPDX strings published on crates.io for that exact version.
+
+| Crate | Version | Licence | MSRV | Notes |
+|---|---|---|---|---|
+| alacritty_terminal | 0.26.0 | Apache-2.0 | 1.85 | Exposes `tty`, `Term`, `vte` re-export; depends on `vte 0.15.0` (features `std`, `ansi`) |
+| winit | 0.30.13 | Apache-2.0 | 1.70 | Latest stable. 0.31.0-beta.4 (2026-10-24) exists; see API fact 1 |
+| wgpu | 30.0.2 | MIT OR Apache-2.0 | 1.87 | Released 2026-11-12. `default-features = false`, features `metal`, `wgsl`, `std`, `parking_lot` |
+| cosmic-text | 0.19.0 | MIT OR Apache-2.0 | 1.89 | `default-features = false`, features `std`, `swash` (drops `fontconfig`). Shapes with `harfrust` |
+| swash | 0.2.10 | Apache-2.0 OR MIT | - | Same version cosmic-text uses (unified) |
+| muda | 0.21.2 | Apache-2.0 OR MIT | 1.90 | Dev-depends on winit 0.30 |
+| objc2 | 0.6.5 | MIT | 1.71 | |
+| objc2-app-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 1.71 | |
+| objc2-foundation | 0.3.2 | MIT | 1.71 | |
+| arboard | 3.7.0 | MIT OR Apache-2.0 | 1.71 | |
+| rodio | 0.23.0 | MIT OR Apache-2.0 | 1.87 | Pulls cpal 0.18.2 |
+| global-hotkey | 0.10.0 | Apache-2.0 OR MIT | 1.77 | Released 2026-11-09 |
+| serde | 1.0.229 | MIT OR Apache-2.0 | 1.56 | |
+| toml | 1.2.1+spec-1.1.0 | MIT OR Apache-2.0 | 1.76 | Major version is 1.x now (spec says "latest") |
+| notify | 8.2.2 | **CC0-1.0** | 1.88 | 9.0.0-rc.9 exists, not stable. Licence not in the spec allow-list, see deviations |
+| image | 0.25.10 | MIT OR Apache-2.0 | 1.88 | `default-features = false`, features `png`, `jpeg`, `gif`, `webp`, `bmp` |
+| thiserror | 2.0.21 | MIT OR Apache-2.0 | 1.77 | |
+| anyhow | 1.0.104 | MIT OR Apache-2.0 | 1.68 | binary crate only |
+| tracing | 0.1.44 | MIT | 1.65 | |
+| insta | 1.49.0 | Apache-2.0 | 1.66 | dev |
+| proptest | 1.12.0 | MIT OR Apache-2.0 | 1.88 | dev |
+| criterion | 0.8.2 | Apache-2.0 OR MIT | 1.86 | dev |
+| parking_lot | 0.12.5 | MIT OR Apache-2.0 | - | M1, `inkterm-term`: `FairMutex` around each pane's engine (already in the graph via alacritty_terminal) |
+| polling | 3.11.0 | Apache-2.0 OR MIT | - | M1, `inkterm-term`: the PTY thread's poller (same version the core's `tty` registers with) |
+| libc | 0.2.191 | MIT OR Apache-2.0 | - | M1, `inkterm-term`: `getpwuid_r` for the login shell (FR-PTY-1) |
+| rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | - | M1, `inkterm-term`: features `std`, `termios` (`tcsetwinsize`), `process` (`getuid`) |
+| serde_json | 1.0.154 | MIT OR Apache-2.0 | - | M1, dev: loads the upstream ref fixtures (T-REF) |
+
+### Compatibility of the resolved graph (aarch64-apple-darwin, 451 packages locked)
+
+- `raw-window-handle`: a single version, 0.6.2, shared by winit 0.30.13 and wgpu 30.0.2.
+- cosmic-text does not depend on wgpu at all (only `glyphon` does, which we do not use), so
+  there is no wgpu version constraint from text.
+- `vte`: a single version, 0.15.0, only through alacritty_terminal. No direct `vte` dependency.
+- Duplicates worth knowing (compile time / binary size only, no conflict):
+  - `objc2` 0.5.3 + `objc2-app-kit`/`objc2-foundation` 0.2.2 come only from winit 0.30.13;
+    everything else (muda, arboard, global-hotkey, wgpu-hal, cpal, our code) uses objc2 0.6.5 /
+    0.3.2. Consequence: objects obtained from winit 0.30 (e.g. the `NSView` behind
+    `raw-window-handle`) must be passed to our objc2 0.6 code as raw pointers, not as winit's
+    typed `Retained<...>`. winit 0.31 uses objc2 0.6 and removes this duplicate.
+  - `skrifa` 0.40 (cosmic-text) + 0.44 (swash); `read-fonts`/`font-types` likewise.
+  - `smol_str` 0.2 (winit) + 0.3 (cosmic-text); `syn` 2 + 3; `bitflags` 1 + 2.
+- Licences in the full graph: all MIT / Apache-2.0 / BSD / ISC / Zlib / MPL-2.0 or dual with
+  one of those, except: `notify` (CC0-1.0 only) and `unicode-ident` (`(MIT OR Apache-2.0) AND
+  Unicode-3.0`), both need allow-list entries in `deny.toml`; `self_cell` is `Apache-2.0 OR
+  GPL-2.0-only` (we take Apache-2.0).
+
+## Verified API facts
+
+### 1. winit on macOS (IME, Option-as-Alt, dead keys, NSTextInputClient, delegate, panel)
+
+Version decision: winit 0.31 is **not** released; latest is 0.31.0-beta.4 (2026-10-24,
+MSRV 1.86). Recommendation: pin **0.30.13** now (stable; muda's own dev-dependency; the M0
+prototype does not need panel or delegate features). Re-evaluate at the start of M4: if 0.31.0
+stable is out by then, migrate before the application shell is written, because 0.31 solves
+risks 11 and 13 directly (see below). The 0.30 -> 0.31 API change is large (trait-object
+windows, new IME request API), so do it once, early, not mid-M4.
+
+Facts for 0.30.13:
+
+- IME events exist: `WindowEvent::Ime(Ime::Enabled | Preedit(String, Option<(usize, usize)>) |
+  Commit(String) | Disabled)`. `Window::set_ime_allowed` (`winit-0.30.13/src/window.rs:1283`)
+  must be called with `true`, otherwise `interpretKeyEvents` is never called
+  (`src/platform_impl/macos/view.rs:466`, `keyDown:` guarded by `ime_allowed`).
+  `Window::set_ime_cursor_area(position, size)` (`src/window.rs:1248`) is implemented on macOS
+  (`src/platform_impl/macos/window_delegate.rs:1553`) and is what `firstRectForCharacterRange`
+  returns, converted to screen coordinates (`view.rs:377-391`), so the candidate window can be
+  placed at the cursor cell. `set_ime_purpose` is a no-op on macOS (`window_delegate.rs:1570`).
+  Preedit cursor range is converted from UTF-16 to UTF-8 byte offsets and clamped
+  (`view.rs:314-332`).
+- `NSTextInputClient` is implemented by `WinitView` (`view.rs:243`) but **not fully**:
+  `selectedRange` always returns `{NSNotFound, 0}` (`view.rs:263-267`),
+  `validAttributesForMarkedText` returns an empty array (`view.rs:355-358`),
+  `attributedSubstringForProposedRange` returns `None` (`view.rs:361-368`),
+  `characterIndexForPoint` returns 0 (`view.rs:371-374`), and the `replacementRange` arguments
+  of `setMarkedText`/`insertText` are ignored (`view.rs:276`, `view.rs:394`, both with
+  `TODO`). Effects: no reconversion, no IME access to surrounding text, no
+  replacement-range edits. Basic Japanese/Chinese/Korean composition and commit are supported;
+  whether the T-IME matrix passes must be checked by running it (risk 1 stays open).
+- Option-as-Alt: `WindowExtMacOS::set_option_as_alt(OptionAsAlt)` (`src/platform/macos.rs:161`)
+  with `OptionAsAlt::{OnlyLeft, OnlyRight, Both, None}` (`macos.rs:518-533`), also settable at
+  build time via `WindowAttributesExtMacOS`. Implementation replaces the `NSEvent` with one whose
+  characters are `charactersIgnoringModifiers` when the chosen Option key is held without
+  Ctrl/Cmd (`view.rs:1109-1135`). This maps 1:1 to FR-IN-2 `option_as_meta`
+  (`left`/`right`/`both`/`none`); the other Option key still composes.
+- Dead keys: the logical key of a dead key is reported as `Key::Dead(Option<char>)`
+  (`src/platform_impl/macos/event.rs:87`). With IME allowed, AppKit's text input system turns a
+  dead key into marked text and the composed character into `insertText`, i.e. the app sees
+  `Ime::Preedit("´")` then `Ime::Commit("é")`. FR-IN-3 therefore rides on the IME path; to be
+  confirmed with US-International in the manual matrix.
+- `NSApplication` delegate: winit 0.30 **does** install its own delegate
+  (`src/platform_impl/macos/event_loop.rs:240`, `app.setDelegate(...)`), class
+  `WinitApplicationDelegate`, which implements only `applicationDidFinishLaunching:` and
+  `applicationWillTerminate:` (`src/platform_impl/macos/app_state.rs:63-73`). It also overrides
+  `-[NSApplication sendEvent:]` (`src/platform_impl/macos/app.rs:69`). So `application:openURLs:`,
+  `applicationShouldHandleReopen:` etc. are not delivered: risk 13 is **confirmed** for 0.30.
+  The spec's mitigation (Apple Event handlers on `NSAppleEventManager` + `servicesProvider`,
+  installed after launch) is compatible with this code; it is not yet run.
+- Panel: winit 0.30 windows are always class `WinitWindow`, a subclass of `NSWindow`
+  (`src/platform_impl/macos/window.rs:100-102`); there is no panel option. A `CAMetalLayer`
+  view can live in an `NSPanel` we create ourselves: wgpu's Metal backend accepts any
+  `NSView` through `RawWindowHandle::AppKit` (`wgpu-hal-30.0.2/src/metal/mod.rs:166-169`, calls
+  `raw_window_metal::Layer::from_ns_view`, `raw-window-metal-1.1.0/src/lib.rs:402`, which only
+  requires an `NSView` on the main thread). So the FR-HK-3 fallback ("AppKit panel +
+  `CAMetalLayer`-backed view") is feasible with wgpu; keyboard/IME for that view would then be
+  ours (own `NSTextInputClient`), since winit does not own it.
+
+Facts for 0.31.0-beta.4 (for the M4 decision, `winit-appkit-0.31.0-beta.4/`):
+
+- Winit "guarantees that it will not register an application delegate"; the app registers its
+  own (`src/lib.rs:8-63`, includes an `application:openURLs:` example). Resolves risk 13.
+- `WindowAttributesMacOS::with_panel(bool)`: `NSPanel` with the `NonactivatingPanel` style mask
+  (`src/lib.rs:502-512`, class `WinitPanel` at `src/window.rs:389-404`, which also overrides
+  `canBecomeKeyWindow`), plus `with_fullscreen_auxiliary` / `set_fullscreen_auxiliary`
+  (`src/lib.rs:207`, `src/lib.rs:520`). Covers most of FR-HK-3 without our own window.
+- Uses objc2 0.6 and raw-window-handle 0.6 (same as the rest of the stack).
+- IME API is reworked (`Window::request_ime_update(ImeRequest)`, `ImeCapabilities`,
+  `Ime::DeleteSurrounding`; `winit-core-0.31.0-beta.4/src/window.rs:1420`, `src/event.rs:1073`);
+  `NSTextInputClient` is still on the winit view (`winit-appkit .../src/view.rs:238`).
+
+### 2. global-hotkey: Carbon `RegisterEventHotKey`, no Accessibility permission
+
+Confirmed for 0.10.0. Ordinary key combinations are registered with Carbon
+`RegisterEventHotKey` (`global-hotkey-0.10.0/src/platform_impl/macos/mod.rs:118`) after
+`InstallEventHandler` on `GetApplicationEventTarget()` (`mod.rs:59`); the FFI links
+`Carbon.framework` (`ffi.rs:92`, declarations at `ffi.rs:105-122`). This API needs no
+Accessibility permission. Exception: **media keys** (`Code::Media*`, `is_media_key`, `mod.rs:147`,
+`mod.rs:536`) use a `CGEventTapCreate` tap (`mod.rs:213`), which does need permission and
+returns `Error::FailedToWatchMediaKeyEvent` when it fails. Inkterm must reject media keys as
+`hotkey_window.key`. Registration errors are returned from `register` (OSStatus included,
+`mod.rs:134`), which feeds the FR-HK-2 banner. The handler runs on the main run loop, which
+winit drives.
+
+### 3. muda with winit
+
+muda 0.21.2 (2026-10-08) is the latest. It is built and tested against winit 0.30 (its
+`[dev-dependencies] winit = "0.30"`). On macOS `Menu::init_for_nsapp()` simply calls
+`NSApplication::setMainMenu` (`muda-0.21.2/src/platform_impl/macos/mod.rs:168-172`), so it
+works with winit's `NSApplication`; build the event loop with
+`EventLoopBuilderExtMacOS::with_default_menu(false)` so winit does not install its own menu.
+README "Note for winit or tao users" (`README.md:135-150`): forward `MenuEvent`s through
+`MenuEvent::set_event_handler` + `EventLoopProxy` so the loop wakes on menu activation.
+
+### 4. wgpu: latest and Metal-only features
+
+wgpu 30.0.2 (2026-11-12) is the latest. Default features are
+`std, parking_lot, dx12, metal, gles, vulkan, wgsl, webgpu` (`wgpu-30.0.2/Cargo.toml`,
+`[features]`). Metal only:
+
+```toml
+wgpu = { version = "=30.0.2", default-features = false, features = ["metal", "wgsl", "std", "parking_lot"] }
+```
+
+and create the instance with `backends: wgpu::Backends::METAL`. `std` must be kept explicitly
+when default features are off. This combination resolved and compiled in the scratch crate.
+
+### 5. cosmic-text + swash: shaping/fallback in cosmic-text, own rasterisation via swash
+
+Yes, supported by the public API (cosmic-text 0.19.0, swash 0.2.10):
+
+- Shaping is done by `harfrust` inside cosmic-text (`cosmic-text-0.19.0/Cargo.toml:132`,
+  `src/shape.rs:89-94`). Results: `ShapeLine` (`src/shape.rs:1193`) or `Buffer::layout_runs`
+  (`src/buffer.rs:1134`) give `LayoutGlyph`s with font id, glyph id and position;
+  `LayoutGlyph::physical(offset, scale)` (`src/layout.rs:89`) yields a `CacheKey`
+  (`src/glyph_cache.rs:19`) with subpixel bin.
+- `FontSystem::get_font(id, weight)` (`src/font/system.rs:302`) returns the `Font`, and
+  `Font::as_swash()` (`src/font/mod.rs:111`, feature `swash`) returns a `swash::FontRef`. With
+  our own `swash::scale::ScaleContext` + `Render` we rasterise into our own atlas;
+  cosmic-text's `SwashCache` (`src/swash.rs:132`) is optional and can be ignored.
+- swash is the same version on both sides (cosmic-text requires `swash ^0.2.6`), so the
+  `FontRef` type is shared.
+- Font fallback in cosmic-text is **not** CoreText cascade lists: on macOS it is a static
+  name list (`src/font/fallback/macos.rs:30` `common_fallback`: ".SF NS", "Menlo",
+  "Apple Color Emoji", "Geneva", "Arial Unicode MS"; plus per-script lists at line 61) applied
+  over fonts loaded by `fontdb` from the system font directories. See deviation D3.
+
+### 6. Font licences and monospace metrics
+
+Fonts were downloaded into the scratchpad only (google/fonts `main` and githubnext/monaspace
+`main`, release v1.400); not added to the project. Advance widths were read from `hmtx` via
+`cmap` with a small parser. Zero advances on combining marks (U+0300 block) are expected and
+not counted as defects.
+
+| Font | Licence (file) | Styles available | Monospace result | Coverage notes |
+|---|---|---|---|---|
+| Courier Prime | SIL OFL 1.1 (`ofl/courierprime/OFL.txt`, "Copyright 2015 The Courier Prime Project Authors") | Regular, Bold, Italic, Bold Italic | Strict: every mapped glyph 1228/2048 em, `post.isFixedPitch = 1`, PANOSE monospaced, all 4 styles | 383 code points; no box drawing, no block elements, no Powerline -> procedural glyphs + fallback needed |
+| Cutive Mono | SIL OFL 1.1 (`ofl/cutivemono/OFL.txt`) | Regular only | Nearly: 1240/2048 for ASCII and Latin-1, but U+00B7 MIDDLE DOT has advance 165; `post.isFixedPitch = 0` | 447 code points; no box/blocks; no bold or italic face (bold would be synthetic) |
+| IBM Plex Mono | SIL OFL 1.1 (`ofl/ibmplexmono/OFL.txt`, RFN "Plex") | full family | Strict: 600/1000 em, `isFixedPitch = 1` | 930 code points; full box drawing and block elements; no Powerline |
+| Monaspace Xenon | SIL OFL 1.1 (repo `LICENSE`, RFN "Monaspace", incl. "Xenon") | full family (static OTF), plus variable | Strict: every mapped glyph 1240/2000 em, `isFixedPitch = 1` | 2460 code points; box drawing, blocks, 38 Powerline PUA glyphs; ships texture-healing `calt`, which must stay off with ligatures off |
+| Special Elite | Apache-2.0 (`apache/specialelite/LICENSE.txt`) | Regular only | **Proportional**: dozens of distinct ASCII advances (402 to 1429 / 2048 em), `isFixedPitch = 0` | 368 code points; no box/blocks; no bold/italic |
+
+Reserved Font Names (Plex, Monaspace, Courier Prime per OFL) only matter if we modify and
+redistribute a font; we bundle unmodified files.
+
+## alacritty_terminal capability audit (version 0.26.0)
+
+- Audited crate: `alacritty_terminal = "=0.26.0"` (latest on crates.io as of 2026-11-16, `cargo search`),
+  re-exported parser `alacritty_terminal::vte` = `vte 0.15.0`. Edition 2024, MSRV 1.85.
+- Paths below: `at/` = `~/.cargo/registry/src/index.crates.io-*/alacritty_terminal-0.26.0/src/`,
+  `vte/` = `~/.cargo/registry/src/index.crates.io-*/vte-0.15.0/src/`.
+- Test program: `Term<Capture>` driven by `alacritty_terminal::vte::ansi::Processor`, with an
+  `EventListener` that records every `Event` (`PtyWrite` replies, and the callback events
+  `TextAreaSizeRequest` / `ColorRequest` / `ClipboardLoad` evaluated with a fixed input). It lives
+  outside the repo (session scratchpad `audit/src/main.rs`, output in `audit/out.txt`) and is not
+  part of the project.
+
+### Capability table
+
+| # | Item | Native? | Evidence | Consume list |
+|---|---|---|---|---|
+| 1 | OSC 7 (cwd) | No | `vte/ansi.rs:1349-1525` `osc_dispatch` has no `b"7"` arm, falls to `unhandled`; test: no event | **keep** (ours) |
+| 2 | OSC 133 (prompt marks) | No | same match, no `b"133"` arm; test: no event | **keep** (ours) |
+| 3 | XTVERSION `CSI > q` | No | `vte/ansi.rs:1711` only `('q', [b' '])` (DECSCUSR); test `CSI > q`, `CSI > 0 q`: no reply | **keep** (ours, `DCS > \| Inkterm <v> ST`) |
+| 4 | Mode 1016 (SGR-pixel) + DECRQM | No | `vte/ansi.rs:898-918` `PrivateMode::new` has no 1016 -> `Unknown`, ignored by `at/term/mod.rs:1934`; test `CSI ?1016h CSI ?1016$p` -> `CSI ?1016;0$y` (not recognised) | **keep** (ours, mode store + DECRQM reply 1/2) |
+| 5a | `CSI 14 t` | Yes (via event) | `vte/ansi.rs:1739-1745` -> `at/term/mod.rs:2259` emits `Event::TextAreaSizeRequest(fn(WindowSize))` -> `CSI 4;{lines*cell_h};{cols*cell_w} t`; test: `ESC[4;432;720t` for 24x80, 9x18 cells | **remove**; the listener must evaluate the callback and push the reply into the ordered PTY write queue |
+| 5b | `CSI 16 t` | No | no arm for 16 (`vte/ansi.rs:1739-1745`); test: no event | **keep** (ours, `CSI 6;cell_h;cell_w t`) |
+| 5c | `CSI 18 t` | Yes | `at/term/mod.rs:2268` `PtyWrite("ESC[8;{lines};{cols}t")`; test: `ESC[8;24;80t` | **remove** |
+| 5d | `CSI 21 t` (title report) | Not answered (good) | `vte/ansi.rs:1739-1745` -> `unhandled`; test: only `Title` event, no reply | nothing to do (SEC rule holds natively) |
+| 6 | DECRQSS `DCS $ q` | No | `vte/ansi.rs:1311-1327` `hook`/`put`/`unhook` only log - no DCS is handled at all; test `DCS $qm ST`, `DCS $qr ST`: no reply | **keep** (ours, `m`, ` q`, `r` only, never echo) |
+| 7 | XTGETTCAP `DCS + q` | No | same (`hook` unhandled); test `DCS +q544e ST`: no reply | **keep** (ours, fixed table) |
+| 8 | Kitty keyboard flag stack | Yes, per screen, **gated and buggy** | `vte/ansi.rs:1746-1764`; `at/term/mod.rs:1275-1330` (push/pop/report/set), stacks `keyboard_mode_stack` / `inactive_keyboard_mode_stack` swapped in `swap_alt` `at/term/mod.rs:726`. Only active when `Config::kitty_keyboard = true` (default false: test -> no reply). Test (enabled): push 1 -> `?1u`, push 5 -> `?5u`, enter 1049 -> `?0u`, alt push 3 -> `?3u`, leave alt -> `?5u`, pop -> `?1u`, pop 5 -> `?0u`. **Bug A:** `CSI = 8;2 u` changes `TermMode` but not the stack top, so `CSI ? u` still reports `?3u` (`at/term/mod.rs:1323-1329` + `1029-1039`). **Bug B (DoS):** push beyond 4096 entries calls `self.title_stack.remove(0)` instead of trimming the keyboard stack (`at/term/mod.rs:1295-1301`); with an empty title stack it **panics** (test: 4097 x `CSI > 1 u` -> `removal index (is 0) should be < len (is 0)`) | **forward**, but guard in the handler wrapper (see Spec impact 3) |
+| 9 | DECRQCRA `CSI ... * y` | No | no `('y', [b'*'])` arm in `csi_dispatch` (`vte/ansi.rs:1558-1769`); test: no reply | keep as specified (only under `esctest-harness`) |
+| 10 | Sync updates (2026) buffered inside `Processor` | Yes, buffers; disable-able | `vte/ansi.rs:36` `SYNC_UPDATE_TIMEOUT = 150 ms`, `:39` buffer cap `0x20_0000` (2 MiB, overflow ends the sync), `:298-312` `advance` diverts to `advance_sync` while `Timeout::pending_timeout()`; BSU detected in `csi_dispatch` `:1603-1612` for **any** `CSI ? ...2026... h` (also combined), ESU/extension inside the buffer only for the exact 8 bytes `ESC[?2026h/l` (`:400-418`). `StdSyncHandler` (`:443-470`) **never expires on its own**: `pending_timeout()` is `timeout.is_some()`; the caller must poll `sync_timeout().sync_timeout()` (an `Instant`) and call `Processor::stop_sync(handler)` (`:315`). Test (std): after BSU+`abc` grid empty, 3 bytes buffered; 200 ms later + `d` still buffered; ESU flushes `abcd`; DECRQM 2026 sent during sync is answered only at ESU and says `?2026;2$y` (reset) - `at/term/mod.rs:2084` always reports Reset. Legacy `DCS = 1 s` is not recognised (test: printed immediately). **Disable:** `Processor<T: Timeout>` is generic; a custom `Timeout` whose `pending_timeout()` returns `false` turns buffering off (test `Processor<NoSync>`: BSU+`abc` visible at once, 0 bytes buffered). `Term` treats `SyncUpdate` set/unset as no-op (`at/term/mod.rs:1992, 2041`) | **keep** consuming `CSI ?2026 h/l`, `DCS =1/2 s`, DECRQM 2026 (ours). Additionally use a never-pending `Timeout` (belt and braces) |
+| 11 | SGR 5/6 blink kept in cell flags | No | `vte/ansi.rs:1844-1845` parses `Attr::BlinkSlow/BlinkFast`, but `at/term/mod.rs:1881-1930` `terminal_attribute` ignores them and `at/term/cell.rs` `Flags` (u16) has no BLINK bit; test: `ESC[1;5mA` -> `Flags(BOLD)` only | n/a (blink is drawn steady anyway, see Spec impact 6) |
+| 12 | Damage info | Yes: per viewport line, one inclusive column span | `at/term/mod.rs:137-215` `LineDamageBounds { line, left, right }`, `TermDamage::{Full, Partial(TermDamageIterator)}`, `Term::damage(&mut self)` `:458`, `Term::reset_damage()` `:489`. Span is a min/max union per line (gaps included), old and new cursor cells are always added, lines are viewport indices, any scroll (LF at bottom, region scroll `:762, :789`), display-offset change, alt swap, resize, colour change or insert mode -> `Full`. Test: writes -> `[{0,0,0} (old cursor), {2,3,8}, {9,4,20}]`; LF at bottom -> `Full`; `EL 2` -> `{4,0,79}` | n/a; spans usable for image invalidation only when `Partial`, `Full` must be treated as "span unknown" |
+| 13 | Row-only resize | Yes (no reflow), rules below | `at/term/mod.rs:655-711` `Term::resize` -> `at/grid/resize.rs:14-96`. **Shrink** (`shrink_lines` `:72-96`): only `max(0, cursor_line + 1 - new_lines)` top rows are scrolled into history (`scroll_up` -> `increase_scroll_limit`, evicting the oldest row when history is full); **all rows below the cursor that no longer fit are discarded** (`raw.rotate` + `shrink_visible_lines`). **Grow** (`grow_lines` `:43-65`): `from_history = min(history_size, added)` rows are pulled out of history (cursor moves down by that), the remaining `added - from_history` rows are new blank rows at the bottom. Test: 5->3 rows, history 4->6 (2 pushed, cursor (4)->(2)); 3->7, history 6->2; 7->12, history 2->0, 3 blank rows at the bottom; full history cap 3: 5->3 evicts L1, L2; cursor on row 1 with text on row 5: 6->3 drops row 5 (`A5`) entirely, no history growth | n/a (wrapper rule, see Spec impact 4) |
+| 14a | DA1 / DA2 | Yes | `vte/ansi.rs:1572` -> `at/term/mod.rs:1257-1272`; test DA1 -> `ESC[?6c`, DA2 -> `ESC[>0;2600;1c`; DA3 `ESC[=c` -> nothing | DA1 not on list; see Spec impact 7 (sixel bit) |
+| 14b | DSR 5/6 | Yes | `at/term/mod.rs:1332-1345`; test `ESC[0n`, `ESC[3;7R` | - |
+| 14c | DECRQM | Yes, ANSI and DEC | `vte/ansi.rs:1703-1710` -> `at/term/mod.rs:2046-2096, 2135-2150`; replies `CSI ? Ps;Pm $ y` with 0 (unknown), 1, 2; test `?2004` -> 1, `?1049` -> 2, `?9999` -> 0, `?9` -> 0, `?1047` -> 0, ANSI `4` -> 1, `20` -> 2, `99` -> 0; `?2026` always 2 | keep DECRQM 2026 and 1016 ours; all others native |
+| 14d | OSC 4 / 10 / 11 / 12 queries | Yes (via event) | `vte/ansi.rs:1366-1391, 1422-1454` -> `at/term/mod.rs:1675` `Event::ColorRequest(index, fn(Rgb) -> String)`; index 0..255, 256 fg, 257 bg, 258 cursor; reply `OSC n;rgb:rrrr/gggg/bbbb` with the request's terminator; test OK | - (listener supplies the effective exact-mode colour) |
+| 14e | OSC 52 | Yes, policy-gated | `vte/ansi.rs:1483-1494` -> `at/term/mod.rs:1705-1740`; `Config::osc52` default `OnlyCopy`; test store -> `ClipboardStore(Clipboard, "hello")`, load ignored by default, with `CopyPaste` -> `ClipboardLoad(cb, fn)` | - |
+| 14f | OSC 8 | Yes | `vte/ansi.rs:1393-1420` -> `Term::set_hyperlink` `at/term/mod.rs:1874`; per cell `Cell::hyperlink()` (`at/term/cell.rs:219`); test OK | - |
+| 14g | modifyOtherKeys `CSI > 4 ; n m` / `CSI ? 4 m` | Parsed, not implemented | `vte/ansi.rs:1685-1700` calls `set_modify_other_keys` / `report_modify_other_keys`, which are default no-ops (`vte/ansi.rs:723, 728`), `Term` does not override; test: no reply | new item, see Spec impact 8 |
+| 14h | Alt screen 47 / 1047, mouse mode 9 | No | not in `PrivateMode::new` (`vte/ansi.rs:898-918`); only 1049 swaps screens | new item, see Spec impact 9 |
+| 16 | PTY fds CLOEXEC; child exit | CLOEXEC yes (non-atomic on macOS); exit via SIGCHLD self-pipe | `tty::new` (`at/tty/unix.rs:195`) uses `rustix_openpty::openpty`, which on macOS calls `libc::openpty` and then sets `FD_CLOEXEC` with `fcntl` (`rustix-openpty-0.2.0/src/lib.rs:60-107`): a window exists where a concurrent `fork` in another thread inherits the fds. Master set `O_NONBLOCK` (`:439`). Child: `setsid`, `TIOCSCTTY`, closes master/slave, resets SIGCHLD/HUP/INT/QUIT/TERM/ALRM (`:248-275`). Exit: `signal_hook::low_level::pipe::register(SIGCHLD, UnixStream)` (`:278-286`, process-global handler, one per Pty); `EventedPty::next_child_event(&mut self)` (`:382-404`) reads one byte from the pipe and `child.try_wait()` -> `ChildEvent::Exited(Option<ExitStatus>)`. Without `EventLoop`: `EventedReadWrite::register(&Arc<polling::Poller>, ...)` (`:328-346`) adds the PTY file (key 0) and the signal pipe (key 1, level) to a `polling::Poller`; or call `next_child_event()` after each read/EOF. `Drop for Pty` sends SIGHUP and **blocks in `child.wait()`** (`:309-320`) | - |
+
+### API names (0.26.0)
+
+- Crate root: `alacritty_terminal::{Term, Grid, vte}`; modules `event`, `event_loop` (unused), `grid`,
+  `index`, `selection`, `sync`, `term`, `thread`, `tty`, `vi_mode`.
+- PTY: `tty::new(config: &tty::Options, window_size: event::WindowSize, window_id: u64) -> io::Result<tty::Pty>`;
+  `tty::from_fd(config, window_id, master: OwnedFd, slave: OwnedFd)`;
+  `tty::Options { shell: Option<tty::Shell>, working_directory: Option<PathBuf>, drain_on_exit: bool, env: HashMap<String, String> }`;
+  `tty::Shell::new(program: String, args: Vec<String>)`; `tty::setup_env()` (sets process-wide `TERM`/`COLORTERM`
+  via `env::set_var` - do not call it; set env through `Options::env`);
+  `Pty::child(&self) -> &Child`, `Pty::file(&self) -> &File`;
+  traits `tty::EventedReadWrite { register, reregister, deregister, reader, writer }`,
+  `tty::EventedPty::next_child_event(&mut self) -> Option<tty::ChildEvent>`, `tty::ChildEvent::Exited(Option<ExitStatus>)`;
+  resize: `event::OnResize::on_resize(&mut self, WindowSize)` (TIOCSWINSZ; `die!` on failure).
+- `event::WindowSize { num_lines: u16, num_cols: u16, cell_width: u16, cell_height: u16 }`.
+- `event::EventListener { fn send_event(&self, event: Event) }`; `event::VoidListener`;
+  `event::Event::{MouseCursorDirty, Title(String), ResetTitle, ClipboardStore(ClipboardType, String),
+  ClipboardLoad(ClipboardType, Arc<dyn Fn(&str) -> String>), ColorRequest(usize, Arc<dyn Fn(Rgb) -> String>),
+  PtyWrite(String), TextAreaSizeRequest(Arc<dyn Fn(WindowSize) -> String>), CursorBlinkingChange, Wakeup,
+  Bell, Exit, ChildExit(ExitStatus)}`.
+- `Term::new<D: Dimensions>(config: term::Config, dimensions: &D, event_proxy: T) -> Term<T>`;
+  `term::Config { scrolling_history: usize, default_cursor_style, vi_mode_cursor_style, semantic_escape_chars,
+  kitty_keyboard: bool, osc52: term::Osc52 }` (`Osc52::{Disabled, OnlyCopy (default), OnlyPaste, CopyPaste}`);
+  `Term::set_options(Config)`; `Term::resize<S: Dimensions>(S)`; `Term::mode() -> &TermMode`;
+  `Term::grid() / grid_mut()`; `Term::renderable_content() -> RenderableContent { display_iter, selection,
+  cursor, display_offset, colors, mode }`; `Term::colors()`, `Term::cursor_style()`, `Term::swap_alt()`, `Term::exit()`.
+  `term::test::TermSize::new(columns, screen_lines)` implements `Dimensions` (public, usable in production).
+- Parser: `vte::ansi::Processor<T: Timeout = StdSyncHandler>`; `Processor::new()`;
+  `Processor::advance<H: Handler>(&mut self, handler: &mut H, bytes: &[u8])`; `stop_sync(&mut self, &mut H)`;
+  `sync_timeout(&self) -> &T`; `sync_bytes_count()`; trait `vte::ansi::Timeout { set_timeout(Duration),
+  clear_timeout(), pending_timeout() -> bool }` (requires `Default`); trait `vte::ansi::Handler` (implemented by
+  `impl<T: EventListener> Handler for Term<T>`, `at/term/mod.rs:1059`; every method has a default, so a
+  delegating wrapper must forward each one explicitly).
+- `grid::Dimensions { total_lines(), screen_lines(), columns(), last_column(), topmost_line(), bottommost_line(),
+  history_size() }` (implemented by `Term` and `Grid`); `Grid::display_offset()`, `Grid::cursor` (pub field),
+  `Grid::update_history(usize)`, `Grid::clear_history()`; indexing `grid[Line(i32)][Column(usize)]`,
+  history rows are negative `Line`s down to `topmost_line()`.
+- Viewport: `Term::scroll_display(&mut self, grid::Scroll)` with `Scroll::{Delta(i32), PageUp, PageDown, Top, Bottom}`.
+- Damage: `Term::damage(&mut self) -> TermDamage<'_>`, `Term::reset_damage()`,
+  `term::TermDamage::{Full, Partial(TermDamageIterator)}`, `term::LineDamageBounds { line, left, right }`.
+- Selection: `selection::Selection::new(SelectionType, Point, index::Side)`, `update(Point, Side)`,
+  `rotate`, `is_empty`, `include_all`, `to_range(&Term) -> Option<SelectionRange>`;
+  `SelectionType::{Simple, Block, Semantic, Lines}`; `Term::selection: Option<Selection>` (pub field);
+  `Term::selection_to_string()`, `Term::bounds_to_string(start, end)`.
+- Search: `term::search::RegexSearch::new(&str) -> Result<RegexSearch, Box<BuildError>>`;
+  `Term::search_next(&self, &mut RegexSearch, origin: Point, index::Direction, Side, max_lines: Option<usize>)
+  -> Option<Match>` (`Match = RangeInclusive<Point>`); `regex_search_left/right(&mut RegexSearch, start, end)`;
+  `term::search::RegexIter::new(start, end, Direction, &Term, &mut RegexSearch)`; also `bracket_search`,
+  `semantic_search_left/right`, `inline_search_left/right`, `line_search_left/right`.
+
+### Spec impact
+
+1. **5.4 consume list, final state for 0.26.0.** Remove `CSI 14 t` and `CSI 18 t` (native; 14 needs the
+   `TextAreaSizeRequest` callback answered by our listener). Keep everything else marked *audit*:
+   OSC 133, OSC 7, XTVERSION, `CSI ?1016 h/l` + its DECRQM, `CSI 16 t`, DECRQSS, XTGETTCAP are all
+   absent from the core. Kitty keyboard stays forwarded (core tracks a per-screen stack), with the guard in item 3.
+2. **5.3 sync output.** The assumption "processor buffers between BSU and ESU" is correct, but details differ:
+   the 150 ms timeout is **not** enforced by the core (`StdSyncHandler` never expires; the upstream
+   `EventLoop` polls `sync_timeout()` and calls `stop_sync`); BSU is also detected inside combined
+   `CSI ? ...;2026 h`; legacy `DCS = 1/2 s` is not supported; DECRQM 2026 always answers "reset" and is
+   delayed until ESU while buffering. A supported off-switch exists: `Processor<T: Timeout>` with a custom
+   `Timeout` whose `pending_timeout()` returns `false`. Recommendation: keep consuming 2026 in the pre-parser
+   (as specified) **and** instantiate `Processor<NeverSync>`, so a 2026 that slips through (e.g. a split
+   combined sequence) can never stall the grid. Record in `docs/STACK.md`.
+3. **FR-VT-7 kitty keyboard.** Native stack works per screen only with `Config::kitty_keyboard = true`
+   (must be set). Two upstream defects: (a) `CSI > u` pushed past 4096 entries panics when the title stack
+   is empty (`title_stack.remove(0)` typo) - a **remote DoS by any program** (SEC); (b) `CSI = flags ; mode u`
+   does not update the stack top, so `CSI ? u` reports stale flags. The spec's "forwarded if the core tracks
+   the flag stack" is not enough: the delegating `Handler` wrapper (5.3) must intercept
+   `push_keyboard_mode` / `pop_keyboard_modes` / `set_keyboard_mode` / `report_keyboard_mode`, keep its own
+   per-screen stacks (bounded, oldest dropped), and drive `Term` only via `set_keyboard_mode(mode, Replace)`;
+   or the pre-parser consumes these sequences. Either way the core's push path must never be reached.
+4. **5.3 row-only resize.** "Shrinking pushes top rows into history" is only partly true: the core pushes
+   exactly `max(0, cursor_line + 1 - new_lines)` rows into history (evicting oldest if full) and **discards**
+   rows below the cursor that no longer fit (their content is lost, not moved). Growing pulls
+   `min(history_size, added)` rows from history and appends `added - pulled` blank rows at the bottom.
+   The wrapper must: count `pushed = max(0, cursor_line + 1 - new_lines)`, `evicted += pushed - growth of
+   history`, and **retire the ids (and anchors: images, prompt marks) of the discarded bottom rows**; new
+   bottom rows on grow get fresh ids. The T-SEED property test must include "cursor not on the last row".
+   On the alt screen `Term::resize` resizes without reflow and with no history.
+5. **5.3 damage / generation counters.** Damage is per viewport line with one inclusive `left..=right`
+   union span; any scroll, alt swap, resize or display-offset change yields `TermDamage::Full` with no
+   per-line info, and the old/new cursor cells are always reported. So "bump generation for every row the
+   core reports as damaged" degrades to "all visible rows" on `Full`; the wrapper's own observation of
+   scroll / erase / insert-delete-line operations is required, as the spec already lists. Damage is
+   viewport-relative (`line` index), must be read before `reset_damage()`, and `Term::damage` takes
+   `&mut self`.
+6. **3.5 / FR-VT-1 blink.** `Term` drops SGR 5/6: there is no blink bit in `Flags` (u16 bitflags, all bits
+   but one used). "Accepted and drawn steady" is satisfied trivially (rendered as normal text). If the
+   look ever needs to know blink cells, the wrapper must record it from `terminal_attribute(Attr::BlinkSlow/
+   BlinkFast/CancelBlink)` itself.
+7. **FR-VT-5 DA1.** Core answers `CSI ? 6 c` (VT102, no attributes). If sixel (4.8) is advertised, DA1 must
+   carry `4` (e.g. `CSI ? 62 ; 4 ; 22 c`), so DA1 (`CSI c` / `CSI 0 c`) must be added to the consume list.
+   DA2 reports `CSI > 0 ; 2600 ; 1 c` (alacritty_terminal version), acceptable or consume if Inkterm wants
+   its own version there.
+8. **FR-VT-7 modifyOtherKeys.** Parsed by vte but `Term` implements neither set nor report (no-op defaults):
+   the wrapper `Handler` must implement `set_modify_other_keys` / `report_modify_other_keys` itself and keep
+   the level in our mode store (the input encoder has no `TermMode` bit for it).
+9. **FR-VT-1 / FR-VT-4 modes not in the core.** Alternate screen `47` and `1047` (only `1049` exists),
+   mouse mode `9` (X10) and `1016` are unknown to the core (DECRQM answers 0). Either add `47/1047` and `9`
+   to the consume list (47/1047 implemented by calling `Term::swap_alt` without cursor save/restore) or
+   drop them from FR-VT-1/FR-VT-4 in `docs/DEVIATIONS.md`.
+10. **5.3 child exit / PTY.** No `child_watcher`: `tty::Pty` installs a process-global SIGCHLD handler
+    (signal-hook self-pipe, one registration per pane) and exposes `EventedPty::next_child_event()` plus
+    `EventedReadWrite::register` for a `polling::Poller` (keys 0 = PTY, 1 = child event). Our read loop can
+    reuse that or call `next_child_event()` on EOF/EIO. `Drop for Pty` sends SIGHUP then **blocks** in
+    `waitpid` - drop panes off the main thread. CLOEXEC on the PTY fds is set non-atomically on macOS
+    (fork race with other threads); avoid spawning other processes concurrently with pane creation, or
+    accept and document the race. Do not call `tty::setup_env()` (process-global `set_var`, sets
+    `TERM=alacritty` when that terminfo exists); set `TERM`/`COLORTERM`/`TERM_PROGRAM` via `Options::env`.
+    The child also gets `ALACRITTY_WINDOW_ID` and `WINDOWID` env vars unconditionally.
+11. **5.3 "exact names unverified".** Resolved by the API list above; `Processor::advance` takes the
+    handler first (`advance(&mut handler, bytes)`), and `Term`'s replies arrive only through
+    `EventListener::send_event` on the parser thread, so the listener must enqueue them in stream order
+    into the single PTY write queue (including the three callback events).
+
+## M1 terminal core decisions (`inkterm-term`, 2026-11-16)
+
+Built against the audit above; every item was exercised by a test (docs/TESTING.md).
+
+- **Read loop.** One thread per pane (`pane.rs`): `polling::Poller` with the PTY master and the
+  core's SIGCHLD self-pipe registered through `EventedReadWrite::register` (one `unsafe` call
+  required by that API, `// SAFETY:` in place; key 0 = PTY, key 1 = child), level-triggered,
+  writable interest only while the write queue is non-empty. Read 64 KiB at a time, at most
+  1 MiB per wake before servicing writes. Child exit: `EventedPty::next_child_event` on key 1
+  or on EOF/EIO (retried for up to 100 ms when the SIGCHLD byte trails the EOF).
+- **Lock and yield.** The engine sits in a `parking_lot::FairMutex`; one lock acquisition parses
+  at most 64 KiB, and `FairMutexGuard::bump` hands the lock to a waiter whenever 2 ms have
+  passed (checked every 4 KiB) (SPEC 5.5).
+- **Processor.** `Processor<NeverSync>`: a `Timeout` whose `pending_timeout()` is always `false`,
+  so `vte` never buffers (audit impact 2). The pre-parser still consumes 2026 itself.
+- **Write queue.** One ordered `VecDeque<u8>` for input and every reply (core `PtyWrite`, the
+  `TextAreaSizeRequest` / `ColorRequest` callbacks resolved at drain time with the current size
+  and the exact-mode palette colour, our pre-parser and wrapper replies). Back-pressure: input and
+  reply bytes are counted separately; replies are dropped only while more than 1 MiB of
+  *replies* is queued (a program flooding queries without reading cannot grow memory; a large
+  paste never causes a dropped reply); input beyond 16 MiB queued is refused with `QueueFull`.
+- **Resize.** The grid is resized under the lock on the caller's thread; the PTY gets
+  `TIOCSWINSZ` through `rustix::termios::tcsetwinsize` on a dup of the master. The core's
+  `OnResize::on_resize` is not used: it calls `std::process::exit(1)` when the ioctl fails.
+  Rows and columns are applied as two core resizes (rows first, the same order the core uses)
+  so the row step keeps every id exactly and only the column step reflows. On the alternate
+  screen the same split is used: the row step is replayed on the hidden primary grid's ids
+  (D22), the column step marks them for a rebuild.
+- **Drop.** `Terminal::drop` only sets a flag and wakes the poller; the pane thread drops the
+  `Pty`, whose `Drop` sends SIGHUP and blocks in `waitpid`, so the main thread never blocks
+  (test: a child ignoring SIGHUP).
+- **Wakeups.** One `AtomicBool` per pane: the callback runs once until the owner acknowledges
+  with `snapshot_into` or `take_events`. No snapshot wakeup is posted while a synchronized
+  update holds publishing; `snapshot_into` returns `false` then.
+- **Fault isolation.** The pane thread body runs under `catch_unwind`; a panic posts
+  `TermEvent::Fault(message)` and stops only that pane (SEC-6). `parking_lot` locks do not
+  poison, so the last grid stays readable.
+- **Environment and child (FR-PTY-1/2, SEC-11).** `Options::env` only (never
+  `tty::setup_env`): `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=Inkterm`,
+  `TERM_PROGRAM_VERSION`, `INKTERM_PANE_ID`, `LANG` (app locale, else `en_US.UTF-8`) when the
+  app has none, profile `env` last. The core sets `ALACRITTY_WINDOW_ID` / `WINDOWID`
+  unconditionally, so every command runs through `/usr/bin/env -u ALACRITTY_WINDOW_ID -u
+  WINDOWID ...`. Default command: `/usr/bin/login -flp <user> /bin/zsh -fc 'exec -a "$0" "$1"'
+  -<name> <shell>` (`-q` when `~/.hushlogin` exists), shell from `getpwuid_r` (directory
+  service), then `$SHELL`, then `/bin/zsh`. The core sets `FD_CLOEXEC` after `openpty`
+  non-atomically, so PTY creation is serialised by a process-wide lock; all other fds are
+  created by std / polling / rustix with close-on-exec. Test: the child lists its fds with
+  `lsof`; only stdio (and lsof's own pipes) appear.
+  Residual risk: `SPAWN_LOCK` only serialises this crate's own spawns. `rustix-openpty` sets
+  `FD_CLOEXEC` on the new master/slave after `openpty` returns, so a `fork` by any other code
+  in the process (another crate, a future helper process) racing with pane creation can still
+  inherit those two fds. Today nothing else in Inkterm forks; any future spawn site must take
+  the same lock (or the PTY creation must move to an atomic `posix_openpt(O_CLOEXEC)` path).
+- **History headroom (line identity).** The core's primary history limit is the user's
+  scrollback plus `2 * lines + 16`; after every handler call history above the user's limit is
+  trimmed (`Grid::update_history(limit)` then `update_history(limit + headroom)`, cheap: the
+  core's storage keeps up to 1000 cached rows). So history growth across one call equals the
+  rows pushed, exactly, without mirroring the core's scroll paths; the trim is the eviction.
+- **Line ids.** Explicit per-row ids from a monotonic counter in a `VecDeque` aligned with the
+  core's rows (history oldest first, then screen), see docs/DEVIATIONS.md D20. The wrapper
+  mirrors the core's private scroll region (DECSTBM, resize, RIS, DECCOLM) to place fresh rows
+  at the end of the scrolled region. Generation = batch stamp of the last content change,
+  set by the wrapper per operation (not from `Term::damage`, which always adds the cursor cells).
+- **Reflow anchors.** Prompt marks are converted to (logical line, offset) before a column
+  change and back afterwards; logical lines before and after are aligned by a content hash
+  (prefix, suffix, then lines unique on both sides in order), because the core's reflow can
+  drop rows at either end, clamp the cursor, and occasionally merge two logical lines through a
+  stale wrap flag (found by the property test). Unmatched anchors are dropped.
+- **Consume list as implemented.** Pre-parser: `CSI ? 2026 h/l` (also inside lists; the rest
+  is forwarded rebuilt), `DCS = 1 s` / `DCS = 2 s`, `CSI ? 2026 $ p`, `CSI > q` / `CSI > 0 q`,
+  `CSI 16 t`, DECSTR `CSI ! p` and DECXCPR `CSI ? 6 n` (D28), DECRQSS (`m`, ` q`, `r`; otherwise `DCS 0 $ r ST`, never echoed), XTGETTCAP
+  (fixed table: `TN name Co colors RGB Tc Ms Ss Se Smulx Setulc Sync kbs`; unknown names get
+  `DCS 0 + r ST` without echo), OSC 7, OSC 133, OSC 1337 (`File=`... discarded, `CurrentDir=`
+  as cwd), kitty APC and sixel DCS (discarded in O(1) memory until M5), DECRQCRA only with
+  `esctest-harness`; plus every other DCS and SOS/PM/APC (D18). Size limits: OSC 1 MiB,
+  title 4096, OSC 8 URI 2083 / id 250, CSI buffered up to 256 bytes (longer ones pass through),
+  DCS header 64, DECRQSS 64, XTGETTCAP 4096, cwd 8192, OSC 133 4096. Removed per audit:
+  `CSI 14 t` and `CSI 18 t` (core). Handler wrapper (same stream position, simpler than
+  re-tokenising): modes 5 (DECSCNM), 9, 66 (DECNKM), 1016, 47, 1047, 1048 and their DECRQM, the kitty keyboard stack
+  (32 entries per screen, oldest dropped; the core's push path is never reached),
+  `modifyOtherKeys` set/report (`CSI > 4 ; n m`).
+- **T-ESC harness (SPEC 10).** esctest2 (github.com/ThomasDickey/esctest2, commit
+  `2798f12149a19c3295e9b4853ab2da4b2eff1b2b`, 2026-09-13, GPL-2.0) is fetched by `just setup`
+  into the git-ignored `tools/esctest2/`. It is a separate Python process (run with `python3`
+  from `PATH`; checked with Python 3.14), never linked, vendored or shipped, so its licence does
+  not reach Inkterm. Invocation (verified in `esctest/escargs.py` at that commit):
+  `esctest.py --expected-terminal=xterm --xterm-checksum=334 --max-vt-level=5 --timeout=0.3
+  --no-print-logs --v=2 --include=<regex> --logfile=<file>`; results are read from the log
+  file (`Run test:` / `Passed.` / `*** TEST ... FAILED` / `Fails as expected` / `Skipped`).
+  `--xterm-checksum=334` selects xterm's current DECRQCRA convention: the plain 16-bit sum of
+  the characters, erased cells counting as spaces. The harness binary `esctest-harness`
+  (`required-features = ["esctest-harness"]`) starts esctest2 with `Terminal::spawn` at 80x24,
+  i.e. through the production path; only the feature adds the DECRQCRA reply (honouring
+  DECOM). esctest2 asks to resize to 25x80 with `CSI 8 t` in every reset; the core ignores
+  it, so all tests run at 24 rows, as specified. A full run takes about 25 s.
+- **Measured (release, Apple M5).** `snapshot_into` 200x60 with mixed SGR, wide and combining
+  cells: 72 us (budget 300 us). Parse throughput of the whole pipeline (pre-parser, processor,
+  wrapper, core, 10 000 lines scrollback, 200x60): 114 MiB/s (`cargo bench -p inkterm-term`).
+
+## M1 renderer and application decisions (`inkterm-render`, `inkterm-app`, 2026-11-16)
+
+- **Render model.** `inkterm-render` has no `inkterm-term` types: `inkterm_render::grid`
+  (`GridRow` of `GridCell` with colours, flags, zero-width characters and the line id;
+  `GridCursor`) is filled by `inkterm-app/src/convert.rs` from the snapshot. Dim colour slots
+  become faint, `LEADING_WIDE_CHAR_SPACER` and wide spacers draw only their background,
+  alternate-screen line ids get bit 63 so seeds never collide with primary ids.
+- **Damage.** `Renderer::row_mut(row)` marks one row; `content.rs` keeps per-row instance lists
+  (washes, ink, knockouts) and rebuilds only marked rows, then concatenates all rows plus the
+  cursor overlay into one instance buffer (one upload; at 200x60 about 0.8 MB). The cursor is
+  an overlay rebuilt each prepared frame, so moving it never rebuilds a row. Layout, look or
+  font changes mark every row.
+- **Shaping and fallback.** `TextSystem::with_chain(bundled, configured, size, scale)` loads
+  the system fonts once plus the bundled Courier Prime (compiled in with `include_bytes!`).
+  A cell is shaped as one cluster; per family of the chain the result is accepted only if
+  every glyph is from that family; otherwise cosmic-text's fallback is used. Shaping results
+  are cached per (char | cluster, bold, italic, wide). Synthetic bold (embolden) when the face
+  is not bold, synthetic italic (14 degree skew) for chain faces without italic. A scale change
+  (`Renderer::set_font_size`) recomputes metrics without reloading fonts.
+- **Rasterisation and atlas.** Key per SPEC 5.6: font id, glyph id, pixel size, subpixel
+  bucket (4 in x), synthetic bold/italic, weight, plus the ink style (bleed). swash sources in
+  order: colour outline, colour bitmap, outline, bitmap; `Content::Color` goes to the RGBA
+  atlas (`Rgba8UnormSrgb`), masks to the `R8Unorm` atlas; both are `texture_2d_array`s of
+  2048² pages, grown on demand to 4 layers (GPU copy of old layers) and then evicted per page
+  (D29). Atlas layer travels in bits 16..24 of the instance flags; `FLAG_COLOR` makes pass A
+  sample the colour atlas (density only, no ribbon or darkness). Procedural glyphs (box,
+  blocks, braille, sextants, Powerline `E0B0..E0B3`) and patterned underlines (curly, dotted,
+  dashed; one cell, tiling) are rasterised by `boxdraw.rs` into the mask atlas.
+- **Clean path.** M1 renders `Look { plain: true, .. }` (D30) through the same pass A / pass B;
+  the ink-state map is all "dark" and uploaded on resize only. `FrameParams::clean` gives the
+  static pass B inputs.
+- **Frame scheduling.** `Terminal::spawn` gets a wakeup closure that sends
+  `UserEvent::Wakeup` through winit's `EventLoopProxy` (it is `Send + Sync` in 0.30.13). On a
+  wakeup the app drains `take_events` and calls `request_redraw`; `RedrawRequested` copies the
+  snapshot (`snapshot_into`), converts the damaged rows, and renders only if a row, the cursor,
+  the layout or focus changed. `ControlFlow::Wait` otherwise (timers only for the measurement
+  flags). Verified: 0 frames over 5 s at an idle prompt (docs/PERF.md).
+- **Surface.** Metal-only instance, `Bgra8Unorm` (pass B encodes sRGB and dithers),
+  `AutoVsync`, frame latency 2, `Opaque` alpha. `Device::on_uncaptured_error` logs wgpu
+  validation errors instead of panicking. `Outdated`/`Lost` reconfigure and redraw;
+  `Occluded`/`Timeout` skip the frame (or, with `--render-occluded`, render offscreen at 60 Hz,
+  D35).
+- **Layout.** `Geometry::fit` (desk margin 8 pt D9, padding 14 pt, remaining pixels centred).
+  The initial window is sized for 80x24 from the primary monitor's scale before the window
+  exists, so fonts load once. Every change of rows, columns or cell size calls
+  `Terminal::resize` (rows, columns, pixel size: FR-PTY-3); `ScaleFactorChanged` re-rasterises
+  at the new scale.
+- **Keyboard.** `WindowAttributesExtMacOS::with_option_as_alt(OptionAsAlt::OnlyLeft)` matches
+  `option_as_meta = "left"`; `keys::map_key` builds `inkterm_input::Key` from winit's logical
+  key (Shift and composing Option, not Ctrl), `key_without_modifiers` as `base`, and the US/ANSI
+  character of the physical `KeyCode` as `physical_base`; keypad keys by physical code when
+  `location == Numpad`; dead keys are left to IME. Option sides come from winit's
+  `lalt_state`/`ralt_state` (filled from `NX_DEVICE*ALTKEYMASK` on macOS). The protocol follows
+  the snapshot modes (kitty flags, `modifyOtherKeys`). `set_ime_allowed(true)`;
+  `Ime::Commit` is written as UTF-8; pre-edit drawing is M4. Cmd+Q quits (winit's default menu
+  also has Quit); other Cmd shortcuts are ignored until M3/M4. A key press scrolls the viewport
+  back to the bottom.
+- **Mouse.** Wheel: line deltas count 3 lines per notch, pixel deltas `px / cell_h` lines,
+  accumulated with sign reset; `wheel_action` routes to scrollback (`Scroll::Lines`), alternate
+  screen arrows (`alt_screen_wheel_arrows`, one notch = 3 lines), or reports (`encode_mouse`,
+  one wheel press per notch). Button presses, releases and motion (cell changes, every pixel in
+  SGR-Pixels) are reported when a mouse mode is on; Shift suppresses reports (selection is M3).
+- **Child exit (FR-PTY-4).** `TermEvent::ChildExit(Some(0))` closes the window with `auto`;
+  other statuses and `Fault` hold with an overlay message until a key (D32).
+- **Titles.** OSC 0/2 titles go to `Window::set_title` after removing control characters and
+  capping at 256 characters (SEC-8); logged only at `trace` (SEC-10).
+- **Logging.** Own subscriber (D36). Events of other crates are capped at `warn` unless `INKTERM_LOG=trace` (winit's debug lines contain whole queued window events, which can include typed text: SEC-10). Info-level lines carry only metadata: start, font chain,
+  grid size, startup and first-frame milliseconds, child exit status, frame count at the end.
+  Each frame is a `debug` line (`frame=N rows=<rebuilt> pass_a_us=...`), which is the frame
+  counter used for the idle check.
+- **Dependencies added to `inkterm-app`.** `winit`, `wgpu`, `tracing` (default features, which
+  adds `tracing-attributes`, MIT, already a crates.io crate of the tracing project), `image`
+  with `png` (already pinned). No new crates in `inkterm-render`. No `unsafe` in either crate.
+
+## Spec deviations proposed
+
+- **D1 - winit version and risks 11/13 (section 5.1, 4.9 FR-HK-3, 12 risk 11 and 13).**
+  Verified: winit 0.30 installs its own app delegate and has no panel support; 0.31 (beta)
+  installs no delegate and offers `with_panel` + `with_fullscreen_auxiliary`. Proposed change:
+  table entry "winit 0.30.13 pinned; migrate to 0.31.x stable at the start of M4 if released
+  by then"; risk 13 text "confirmed for 0.30 (event_loop.rs:240); removed by 0.31";
+  FR-HK-3 add "with winit 0.31 the panel is a winit window (`with_panel(true)`)". If 0.31 is
+  not stable by M4, the spec's current objc2 plans stand (both verified as feasible).
+- **D2 - IME through winit is partial (FR-IN-3, risk 1).** `selectedRange`,
+  `attributedSubstringForProposedRange`, `characterIndexForPoint` are stubs and replacement
+  ranges are ignored in winit 0.30. Proposed change to risk 1: "winit's NSTextInputClient is a
+  partial implementation (no reconversion/surrounding text); budget the own
+  `NSTextInputClient` view in M4 as likely, not optional, if any T-IME case fails". No change
+  to the MUST.
+- **D3 - Font fallback (section 3.7).** cosmic-text does not use CoreText per-codepoint
+  fallback; it uses `fontdb` plus static macOS name lists. Proposed change: "Fallback chain:
+  configured family -> bundled font -> Menlo -> cosmic-text/fontdb fallback (static
+  per-script lists including Apple Color Emoji); a CoreText `CTFontCreateForString` lookup
+  through objc2 (`objc2-core-text`, already in the graph via arboard/muda) is added only if
+  the CJK/emoji test cases miss glyphs".
+- **D4 - Licence allow-list (section 5.1).** `notify` 8.2.2 is CC0-1.0 only and
+  `unicode-ident` requires Unicode-3.0. Proposed change: add `CC0-1.0` and `Unicode-3.0` to
+  the allowed licences for code (both permissive; Unicode-3.0 covers data tables), with this
+  reason recorded in `deny.toml`.
+- **D5 - Version cells in 5.1.** wgpu "30.x" -> 30.0.2 with the explicit feature set of
+  fact 4; `toml` is 1.x (1.2.1); `notify` stays on 8.2.2 (9.0 is still RC); add the MSRV floor
+  `rust-version = "1.90"`. Everything else in the table matches the verified latest versions.
+- **D6 - Global hotkey (FR-HK-2).** Mark as verified: global-hotkey 0.10.0 uses Carbon
+  `RegisterEventHotKey`; add "media keys are not accepted as `hotkey_window.key` because the
+  crate registers them with a CGEventTap that needs the Accessibility permission".
+- **D7 - Fonts (section 3.7, Q8).** Courier Prime licence and strict monospace are verified for
+  all four styles; it lacks box drawing/blocks/Powerline, so procedural glyphs are required,
+  not optional. Special Elite is proportional (confirmed) and single-style: propose dropping
+  it from the candidate list. Cutive Mono is single-style with one off-width glyph (U+00B7):
+  usable only with forced cell advance and synthetic bold. IBM Plex Mono and Monaspace Xenon
+  are strictly monospace OFL families and remain valid candidates.
+
+## Contrast table
+
+Recomputed in M0 with the final colours by the model that also builds the ink-state map
+(`crates/inkterm-render/src/model/`), printed by
+`cargo test -p inkterm-render --test t_contrast contrast_table -- --nocapture`.
+Scene: 100x30 window at 2x (Courier Prime 15 pt, cells 18 x 38 px), cursor at column 50,
+row 15, defaults of SPEC 3.3. Luminances are computed per channel (`Y(albedo x lamp colour)`)
+rather than as a product of luminances: paper `Y(#EADBD0 x lamp)` = 0.5160 (spec estimate
+0.504), dark ink `Y(#1A1210 x lamp)` = 0.0051, emissive ink `Y` = 0.5029 (cream `#CDB9A6`
+hue-shifted toward the default ink by half its OKLab a/b, see `model::look::emissive_for`).
+The vignette distance `r` is normalised per axis by the window half size (corners at
+`r = sqrt(2)`, `v = 0.45`), which is the reading that reproduces the spec's "far corner
+v = 0.45".
+
+| Place | `light * v` | `Yp` | Ink used | Contrast at density 1.0 | At Seasoned minimum 0.90 |
+|---|---|---|---|---|---|
+| Lamp origin (brightest point) | 1.160 | 0.599 | dark | 11.6:1 | 5.63:1 |
+| Cursor cell (`d` = 0.16) | 1.092 | 0.564 | dark | 11.0:1 | 5.51:1 |
+| Inside the fan at `d` = 0.5 | 0.729 | 0.376 | dark | 7.9:1 | 4.69:1 |
+| Switch point, fresh decision | 0.229 | 0.118 | either | 3.3:1 | 2.68:1 |
+| Worst case with hysteresis 1.10 (dark kept) | 0.214 | 0.110 | dark | 3.1:1 | 2.58:1 |
+| Worst case with hysteresis 1.10 (emissive kept) | 0.245 | 0.127 | emissive | 3.1:1 | 2.92:1 |
+| Ambient only (`d` = 2, `v` = 1) | 0.181 | 0.093 | emissive | 3.9:1 | 3.57:1 |
+| Corner cell (0,0), `v` = 0.45 | 0.125 | 0.065 | emissive | 4.8:1 | 4.44:1 |
+
+Other themes (dark ink, density 1.0 / Seasoned 0.90 / Fresh 0.94 / Worn 0.78):
+
+| Scene | `Yp` | 1.0 | Seasoned | Fresh | Worn |
+|---|---|---|---|---|---|
+| Daylight, window centre | 0.798 | 14.9:1 | 6.23:1 | 8.13:1 | 3.67:1 |
+| Daylight, corner cell (`v` = 0.85) | 0.678 | 13.0:1 | 5.92:1 | 7.57:1 | 3.57:1 |
+| Plain mode, lamp theme (everywhere) | 0.727 | 13.7:1 | 6.03:1 | 7.76:1 | 3.61:1 |
+
+### Preset "ref" (tuned toward the reference, docs/DEVIATIONS.md D17)
+
+coverage 0.22, brightness 1.5, ambient 0.05, half_angle 52, edge 7, tail 0.20, drop 2.5,
+core_radius 3.0, lamp-theme vignette 0.80; other parameters as the spec.
+
+| Place | `light * v` | `Yp` | Ink used | Contrast at density 1.0 | At Seasoned minimum 0.90 |
+|---|---|---|---|---|---|
+| Lamp origin (brightest point) | 1.550 | 0.800 | dark | 14.7:1 | 6.20:1 |
+| Cursor cell (`d` = 0.18) | 1.443 | 0.745 | dark | 13.9:1 | 6.06:1 |
+| Inside the fan at `d` = 0.5 | 0.928 | 0.479 | dark | 9.7:1 | 5.18:1 |
+| Switch point, fresh decision | 0.229 | 0.118 | either | 3.3:1 | 2.68:1 |
+| Worst case with hysteresis 1.10 (dark kept) | 0.214 | 0.110 | dark | 3.1:1 | 2.58:1 |
+| Worst case with hysteresis 1.10 (emissive kept) | 0.245 | 0.127 | emissive | 3.1:1 | 2.92:1 |
+| Ambient only (`d` = 2, `v` = 1) | 0.068 | 0.035 | emissive | 6.5:1 | 5.95:1 |
+| Corner cell (0,0), `v` = 0.20 | 0.013 | 0.007 | emissive | 9.7:1 | 8.84:1 |
+
+Daylight and plain mode are unaffected by the preset (same numbers as above).
+
+### T-CONTRAST results
+
+`crates/inkterm-render/tests/t_contrast.rs`, minimum per region over all 3000 cells. "After
+sweep" is the final scene after the cursor sweep (SPEC 3.11), hysteresis history kept.
+
+| Look | G1 fan / else (>= 7 / 3) | G2 fan / else (>= 4.5 / 2.5; Worn >= 3 / 2) | Result |
+|---|---|---|---|
+| spec, cursor at centre (1x and 2x) | 7.96 / 3.29 | Fresh 5.62 / 2.89, Seasoned 4.69 / 2.68, Worn 3.14 / 2.19 | pass |
+| spec, after sweep | 7.96 / 3.13 | Fresh 5.62 / 2.78, Seasoned 4.69 / 2.59, Worn 3.14 / 2.13 | pass |
+| ref, cursor at centre (1x and 2x) | 9.67 / 3.29 | Fresh 6.36 / 2.89, Seasoned 5.18 / 2.68, Worn 3.33 / 2.19 | pass |
+| ref, after sweep | 9.67 / 3.13 | Fresh 6.36 / 2.80, Seasoned 5.18 / 2.60, Worn 3.33 / 2.14 | pass |
+| daylight (all styles) and plain mode, both presets, both scenes | >= 13.04 everywhere (>= 7) | Seasoned 5.92, Worn 3.57 (>= 4.5 / 3) | pass |
+
+Every gate holds with margin for the emissive switch and hysteresis (worst 3.13:1 against
+3.0:1, 2.59:1 against 2.5:1), so neither a brighter emissive ink nor a smaller hysteresis
+factor is needed. Non-gating diagnostic (ignored test): taking the minimum over every frame
+of the sweep, i.e. with the cursor next to a window edge, the spec preset's fan cells drop to
+G1 4.24:1 because of the vignette (docs/DEVIATIONS.md D8, owner option). The model-vs-render
+check (`tests/model_vs_render.rs`) finds a worst relative paper error of 0.09% (gate 2%)
+over all cells in four scenes.
+
+## M0 build notes (wgpu 30.0.2 API facts met while building)
+
+- `RequestAdapterOptions` has a new required field `apply_limit_buckets` (set `false`).
+- `VertexState::buffers` is `&[Option<VertexBufferLayout>]`; `PipelineLayoutDescriptor` has
+  `bind_group_layouts: &[Option<&BindGroupLayout>]` and `immediate_size` (no push-constant
+  ranges); `RenderPipelineDescriptor` and `RenderPassDescriptor` have `multiview_mask`.
+- `Surface::get_current_texture()` returns the enum `CurrentSurfaceTexture`
+  (`Success`, `Suboptimal`, `Timeout`, `Occluded`, `Outdated`, `Lost`, ...), and presenting is
+  `Queue::present(SurfaceTexture)`, not `SurfaceTexture::present()`.
+- `InstanceDescriptor::new_without_display_handle()` replaces `Default`; `Device::poll` takes
+  `PollType::wait_indefinitely()`.
+- WGSL (naga 30): `meta` is a reserved word.
+- Timestamp queries (`Features::TIMESTAMP_QUERY`) are available on the Apple M5, but
+  beginning/end-of-pass samples of a full-screen pass come back out of order (end before
+  begin) on this tile-based GPU, so pass B GPU time is measured as wall time of back-to-back
+  frames instead (docs/PERF.md).
+- Uncaptured wgpu validation errors panic by default; the M1 renderer installs an error
+  handler (`Device::on_uncaptured_error`) that logs and drops the frame instead.
+
+## Advisories (`just audit`, 2026-11-16, end of M0)
+
+`cargo audit` (advisory-db with 1509 advisories, 271 crates in `Cargo.lock`): no
+vulnerabilities; one warning. `cargo deny check advisories` reports the same item as an error,
+so `just audit` currently fails:
+
+| Advisory | Crate | Kind | Path | Assessment |
+|---|---|---|---|---|
+| RUSTSEC-2026-0192 (2026-06-28) | `ttf-parser` 0.25.1 | unmaintained (no fix available) | `fontdb` 0.23.0 <- `cosmic-text` 0.19.0 (pinned) | Font parsing of bundled and system fonts only (no font download, SEC-7). No safe upgrade exists in the pinned graph. Proposal for the owner: accept with an `ignore` entry in `deny.toml` that names this advisory and the reason, and re-check when cosmic-text moves `fontdb` off `ttf-parser`. Not added without approval. |

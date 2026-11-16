@@ -50,6 +50,7 @@ use crate::keys::{self, WheelAccumulator};
 use crate::macos;
 use crate::paste;
 use crate::select::{self, Clicks};
+use crate::shortcuts::{self, Shortcut};
 
 /// Messages from other threads to the event loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -780,12 +781,9 @@ impl Running {
 
     /// Cmd+L: lamp on / off.
     fn toggle_lamp(&mut self) {
-        let on = self
-            .look
-            .lamp_enabled
-            .unwrap_or(self.look.theme.theme().lamp_enabled_default);
-        self.look.lamp_enabled = Some(!on);
+        let notice = shortcuts::toggle_lamp(&mut self.look);
         self.apply_look();
+        self.show_notice(notice);
     }
 
     /// Cmd+Shift+L: lamp / daylight theme (the lamp switch returns to the theme default).
@@ -796,6 +794,10 @@ impl Running {
         };
         self.look.lamp_enabled = None;
         self.apply_look();
+        self.show_notice(match self.look.theme {
+            ThemeKind::Daylight => " daylight theme (Cmd+Shift+L: lamp theme) ",
+            ThemeKind::Lamp => " lamp theme ",
+        });
     }
 
     /// Cmd+Option+Shift+1 / 2 / 9 / 0: lamp cone candidate a / b / spec / default (D52,
@@ -864,6 +866,11 @@ impl Running {
     fn toggle_plain(&mut self) {
         self.look.plain = !self.look.plain;
         self.apply_look();
+        self.show_notice(if self.look.plain {
+            " plain mode on (Cmd+Shift+P or Cmd+L: back to the lamp) "
+        } else {
+            " plain mode off "
+        });
     }
 
     /// The macOS accessibility display options changed.
@@ -1556,49 +1563,25 @@ impl Running {
                 if self.cmd_named_key(&event.logical_key, mods.shift()) {
                     return false;
                 }
+                // Matched on the layout-independent shortcut character (Latin letter of
+                // the key, or its US position on non-Latin layouts and with Option).
                 let base = event.key_without_modifiers();
-                if let WKey::Character(s) = &base {
-                    // Temporary comparison shortcuts until the M4 quick bar and menus:
-                    // Cmd+Option+Shift + S soft lamp, 1 / 2 / 9 / 0 lamp cone a / b / spec /
-                    // default, M lamp model, G bottom gates, B cursor blink.
-                    if mods.shift() && mods.alt() {
-                        if !event.repeat {
-                            match s.to_ascii_lowercase().as_str() {
-                                "s" => self.toggle_soft_lamp(),
-                                "1" => self.set_lamp_candidate(LampCandidate::A),
-                                "2" => self.set_lamp_candidate(LampCandidate::B),
-                                "9" => self.set_lamp_candidate(LampCandidate::Spec),
-                                "0" => self.set_lamp_candidate(LampCandidate::Default),
-                                "m" => self.cycle_lamp_model(),
-                                "g" => self.cycle_bottom_gates(),
-                                "b" => self.toggle_blink(),
-                                _ => {}
-                            }
-                        }
-                        return false;
+                let ch = keys::shortcut_char(&base, event.physical_key);
+                let action = ch.and_then(|c| shortcuts::resolve(c, mods));
+                tracing::debug!(
+                    ?ch,
+                    ?action,
+                    logical = ?event.logical_key,
+                    physical = ?event.physical_key,
+                    "cmd shortcut"
+                );
+                if let Some(action) = action
+                    && (action.repeats() || !event.repeat)
+                {
+                    if action == Shortcut::Quit {
+                        return true;
                     }
-                    match (s.to_ascii_lowercase().as_str(), mods.shift()) {
-                        ("q", _) => return true,
-                        ("c", false) => self.copy_selection(),
-                        ("v", false) => self.paste_clipboard(),
-                        ("a", false) => self.select_all(),
-                        ("k", false) => {
-                            // Clear buffer (SCR-10, Alacritty): history, then ^L so the
-                            // shell clears the screen and redraws its prompt.
-                            self.term.clear_selection();
-                            self.term.clear_history();
-                            self.write(b"\x0c");
-                            self.selection_changed();
-                        }
-                        ("f", _) if mods.ctrl() && !event.repeat => self.toggle_fullscreen(),
-                        ("=" | "+", _) => self.zoom(Some(ZOOM_STEP)),
-                        ("-", false) => self.zoom(Some(-ZOOM_STEP)),
-                        ("0", false) => self.zoom(None),
-                        ("l", false) if !event.repeat => self.toggle_lamp(),
-                        ("l", true) if !event.repeat => self.toggle_theme(),
-                        ("p", true) if !event.repeat => self.toggle_plain(),
-                        _ => {}
-                    }
+                    self.run_shortcut(action);
                 }
                 return false;
             }
@@ -1632,6 +1615,36 @@ impl Running {
             self.write(&bytes);
         }
         false
+    }
+
+    /// Runs an app shortcut (everything but Quit, which the caller handles).
+    fn run_shortcut(&mut self, action: Shortcut) {
+        match action {
+            Shortcut::Quit => {}
+            Shortcut::Copy => self.copy_selection(),
+            Shortcut::Paste => self.paste_clipboard(),
+            Shortcut::SelectAll => self.select_all(),
+            Shortcut::ClearBuffer => {
+                // Clear buffer (SCR-10, Alacritty): history, then ^L so the shell clears the
+                // screen and redraws its prompt.
+                self.term.clear_selection();
+                self.term.clear_history();
+                self.write(b"\x0c");
+                self.selection_changed();
+            }
+            Shortcut::Fullscreen => self.toggle_fullscreen(),
+            Shortcut::ZoomIn => self.zoom(Some(ZOOM_STEP)),
+            Shortcut::ZoomOut => self.zoom(Some(-ZOOM_STEP)),
+            Shortcut::ZoomReset => self.zoom(None),
+            Shortcut::ToggleLamp => self.toggle_lamp(),
+            Shortcut::ToggleTheme => self.toggle_theme(),
+            Shortcut::TogglePlain => self.toggle_plain(),
+            Shortcut::ToggleSoftLamp => self.toggle_soft_lamp(),
+            Shortcut::LampCandidate(c) => self.set_lamp_candidate(c),
+            Shortcut::CycleLampModel => self.cycle_lamp_model(),
+            Shortcut::CycleBottomGates => self.cycle_bottom_gates(),
+            Shortcut::ToggleBlink => self.toggle_blink(),
+        }
     }
 
     /// Cmd + named key (SCR-8, KEY-3, SCR-11 owner decision). Returns `true` when handled.

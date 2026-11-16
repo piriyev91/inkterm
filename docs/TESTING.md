@@ -211,7 +211,16 @@ they do not collide with Cmd+S (export), Cmd+0 / Cmd+= / Cmd+- (zoom) or Cmd+1..
 | Cmd+Option+Shift+S | soft lamp on / off (fan model, D55) |
 | Cmd+Option+Shift+1 / 2 / 9 / 0 | fan cone candidate a / b / spec / default (D52) |
 
-Plus the existing Cmd+L (lamp), Cmd+Shift+L (theme), Cmd+Shift+P (plain mode). Each change is
-logged (`lamp model`, `bottom gates` with the floor, `cursor blink`). Not tested with a
+Plus the existing Cmd+L (lamp), Cmd+Shift+L (theme), Cmd+Shift+P (plain mode). Every Cmd
+shortcut is resolved by `keys::shortcut_char` (the layout's Latin character, else the US
+position of the physical key: Russian and other non-Latin layouts, Option-produced characters)
+and `shortcuts::resolve`; `shortcuts::tests::every_binding_resolves_on_every_layout` checks the
+whole table on US, Azerbaijani, Turkish-Q and Russian layouts, including the Option-produced
+characters; `non_shortcuts_stay_unbound` adds Cmd+Shift+= (base `+`) and AZERTY Cmd+0 (base
+`a` grave, physical fallback). Cmd+L in plain mode leaves plain mode with the lamp on, and
+every lamp, theme or plain-mode toggle shows a short notice on the last row
+(`cmd_l_from_every_state_gives_a_visible_lamp_change`). Every Cmd key is logged at debug level
+(`cmd shortcut`, with the logical and physical key). Each change is logged (`lamp model`,
+`bottom gates` with the floor, `cursor blink`). Not tested with a
 keyboard in this session (no person at the display); `cargo test -p inkterm-app` covers the
 option parsing only.

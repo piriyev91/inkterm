@@ -68,6 +68,28 @@ pub fn us_char(code: KeyCode) -> Option<char> {
     letters.iter().find(|(k, _)| *k == code).map(|(_, c)| *c)
 }
 
+/// The character an app shortcut (Cmd+...) is matched on: the layout's unmodified character
+/// when it is printable ASCII (US, Azerbaijani, Turkish and other Latin layouts, AZERTY,
+/// Dvorak: the key labelled L is Cmd+L, as in macOS menus), otherwise the US character of the
+/// physical key (Russian and other non-Latin layouts, Option-produced characters such as `µ`
+/// or `Â`, layout letters such as `ı` or `ə`). Lowercase. Mirrors Ghostty's binding lookup
+/// (physical key and unshifted codepoint) and macOS's Latin fallback for key equivalents.
+#[must_use]
+pub fn shortcut_char(base: &WKey, physical: PhysicalKey) -> Option<char> {
+    if let WKey::Character(s) = base {
+        let mut it = s.chars();
+        if let (Some(c), None) = (it.next(), it.next())
+            && c.is_ascii_graphic()
+        {
+            return Some(c.to_ascii_lowercase());
+        }
+    }
+    match physical {
+        PhysicalKey::Code(code) => us_char(code),
+        PhysicalKey::Unidentified(_) => None,
+    }
+}
+
 fn keypad(code: KeyCode) -> Option<KeypadKey> {
     use KeyCode as K;
     Some(match code {

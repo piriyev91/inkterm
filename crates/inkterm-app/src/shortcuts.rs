@@ -42,6 +42,16 @@ pub enum Shortcut {
     CycleBottomGates,
     /// Cmd+Option+Shift+B (temporary).
     ToggleBlink,
+    /// Cmd+F: open the search overlay (FR-SEA-1).
+    Find,
+    /// Cmd+G: next match.
+    FindNext,
+    /// Cmd+Shift+G: previous match.
+    FindPrev,
+    /// Cmd+Option+R: regex on / off (search open).
+    SearchRegex,
+    /// Cmd+Option+C: case-sensitive on / off (search open).
+    SearchCase,
 }
 
 impl Shortcut {
@@ -58,6 +68,8 @@ impl Shortcut {
                 | Self::ZoomIn
                 | Self::ZoomOut
                 | Self::ZoomReset
+                | Self::FindNext
+                | Self::FindPrev
         )
     }
 }
@@ -87,6 +99,13 @@ pub fn resolve(c: char, mods: Modifiers) -> Option<Shortcut> {
     if ctrl {
         return (c == 'f' && !alt).then_some(Shortcut::Fullscreen);
     }
+    if alt && !shift {
+        return match c {
+            'r' => Some(Shortcut::SearchRegex),
+            'c' => Some(Shortcut::SearchCase),
+            _ => None,
+        };
+    }
     Some(match (c, shift) {
         ('q', _) => Shortcut::Quit,
         ('c', false) => Shortcut::Copy,
@@ -99,6 +118,9 @@ pub fn resolve(c: char, mods: Modifiers) -> Option<Shortcut> {
         ('l', false) => Shortcut::ToggleLamp,
         ('l', true) => Shortcut::ToggleTheme,
         ('p', true) => Shortcut::TogglePlain,
+        ('f', false) => Shortcut::Find,
+        ('g', false) => Shortcut::FindNext,
+        ('g', true) => Shortcut::FindPrev,
         _ => return None,
     })
 }
@@ -150,6 +172,7 @@ mod tests {
                 K::KeyM => 'ь',
                 K::KeyG => 'п',
                 K::KeyB => 'и',
+                K::KeyR => 'к',
                 _ => us,
             },
             // Azerbaijani / Turkish-Q: Latin letters on these keys as on US (ı, ə, ş, ç, ğ,
@@ -175,6 +198,8 @@ mod tests {
             (K::Digit9, true) => '·',
             (K::Digit0, true) => '‚',
             (K::KeyM, false) => 'µ',
+            (K::KeyR, false) => '®',
+            (K::KeyC, false) => 'ç',
             _ => '∂',
         }
     }
@@ -199,6 +224,11 @@ mod tests {
             (K::KeyL, CMD, Shortcut::ToggleLamp),
             (K::KeyL, CMD | s, Shortcut::ToggleTheme),
             (K::KeyP, CMD | s, Shortcut::TogglePlain),
+            (K::KeyF, CMD, Shortcut::Find),
+            (K::KeyG, CMD, Shortcut::FindNext),
+            (K::KeyG, CMD | s, Shortcut::FindPrev),
+            (K::KeyR, CMD | a, Shortcut::SearchRegex),
+            (K::KeyC, CMD | a, Shortcut::SearchCase),
             (K::KeyS, dbg, Shortcut::ToggleSoftLamp),
             (K::Digit1, dbg, Shortcut::LampCandidate(LampCandidate::A)),
             (K::Digit2, dbg, Shortcut::LampCandidate(LampCandidate::B)),

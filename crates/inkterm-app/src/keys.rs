@@ -1,8 +1,8 @@
 //! winit keyboard and mouse events -> `inkterm-input` types (SPEC FR-IN-1, FR-IN-2, FR-IN-5).
 
 use inkterm_input::{
-    Key, KeyEvent, KeyEventKind, KeyModes, KeyboardProtocol, KeypadKey, KittyFlags, Modifiers,
-    ModifyOtherKeysLevel, MouseEncoding, MouseMode, NamedKey,
+    Key, KeyEvent, KeyEventKind, KeyModes, KeyboardProtocol, KeypadKey, KittyFlags, MediaKey,
+    ModifierKey, Modifiers, ModifyOtherKeysLevel, MouseEncoding, MouseMode, NamedKey,
 };
 use inkterm_term::InputModes;
 use winit::event::{ElementState, Modifiers as WinitModifiers};
@@ -155,8 +155,105 @@ fn named(n: WNamed) -> Option<NamedKey> {
         WNamed::F22 => NamedKey::F(22),
         WNamed::F23 => NamedKey::F(23),
         WNamed::F24 => NamedKey::F(24),
+        WNamed::F25 => NamedKey::F(25),
+        WNamed::F26 => NamedKey::F(26),
+        WNamed::F27 => NamedKey::F(27),
+        WNamed::F28 => NamedKey::F(28),
+        WNamed::F29 => NamedKey::F(29),
+        WNamed::F30 => NamedKey::F(30),
+        WNamed::F31 => NamedKey::F(31),
+        WNamed::F32 => NamedKey::F(32),
+        WNamed::F33 => NamedKey::F(33),
+        WNamed::F34 => NamedKey::F(34),
+        WNamed::F35 => NamedKey::F(35),
+        WNamed::ContextMenu => NamedKey::Menu,
+        WNamed::CapsLock => NamedKey::CapsLock,
+        WNamed::ScrollLock => NamedKey::ScrollLock,
+        WNamed::NumLock => NamedKey::NumLock,
+        WNamed::PrintScreen => NamedKey::PrintScreen,
+        WNamed::Pause => NamedKey::Pause,
+        WNamed::MediaPlay => NamedKey::Media(MediaKey::Play),
+        WNamed::MediaPause => NamedKey::Media(MediaKey::Pause),
+        WNamed::MediaPlayPause => NamedKey::Media(MediaKey::PlayPause),
+        WNamed::MediaStop => NamedKey::Media(MediaKey::Stop),
+        WNamed::MediaFastForward => NamedKey::Media(MediaKey::FastForward),
+        WNamed::MediaRewind => NamedKey::Media(MediaKey::Rewind),
+        WNamed::MediaTrackNext => NamedKey::Media(MediaKey::TrackNext),
+        WNamed::MediaTrackPrevious => NamedKey::Media(MediaKey::TrackPrevious),
+        WNamed::MediaRecord => NamedKey::Media(MediaKey::Record),
+        WNamed::AudioVolumeDown => NamedKey::Media(MediaKey::LowerVolume),
+        WNamed::AudioVolumeUp => NamedKey::Media(MediaKey::RaiseVolume),
+        WNamed::AudioVolumeMute => NamedKey::Media(MediaKey::MuteVolume),
         _ => return None,
     })
+}
+
+/// The modifier key of a modifier-only event (kitty "report all keys", flag 8), by side.
+fn modifier_key(n: WNamed, location: KeyLocation) -> Option<ModifierKey> {
+    let right = location == KeyLocation::Right;
+    Some(match (n, right) {
+        (WNamed::Shift, false) => ModifierKey::LeftShift,
+        (WNamed::Shift, true) => ModifierKey::RightShift,
+        (WNamed::Control, false) => ModifierKey::LeftControl,
+        (WNamed::Control, true) => ModifierKey::RightControl,
+        (WNamed::Alt, false) => ModifierKey::LeftAlt,
+        (WNamed::Alt, true) => ModifierKey::RightAlt,
+        (WNamed::Super | WNamed::Meta, false) => ModifierKey::LeftSuper,
+        (WNamed::Super | WNamed::Meta, true) => ModifierKey::RightSuper,
+        (WNamed::Hyper, false) => ModifierKey::LeftHyper,
+        (WNamed::Hyper, true) => ModifierKey::RightHyper,
+        (WNamed::AltGraph, _) => ModifierKey::IsoLevel3Shift,
+        _ => return None,
+    })
+}
+
+/// Physical keys whose press Inkterm consumed (Cmd shortcuts, Esc that closed the search or
+/// returned the lamp, keys typed into the search field): their releases are swallowed too, so
+/// with kitty flag 2 the application never sees a release without a press.
+#[derive(Debug, Default, Clone)]
+pub struct Consumed(Vec<PhysicalKey>);
+
+impl Consumed {
+    /// The press of `key` was consumed.
+    pub fn press(&mut self, key: PhysicalKey) {
+        if !self.0.contains(&key) {
+            self.0.push(key);
+        }
+    }
+
+    /// A release of `key`: `true` = swallow it (its press was consumed).
+    pub fn release(&mut self, key: PhysicalKey) -> bool {
+        if let Some(i) = self.0.iter().position(|k| *k == key) {
+            self.0.swap_remove(i);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Modifier state after a modifier key's press or release (kitty reports the state that
+/// results from the event).
+#[must_use]
+pub fn modifiers_after(before: Modifiers, key: &Key, pressed: bool) -> Modifiers {
+    let Key::Named(NamedKey::Modifier(m)) = key else {
+        return before;
+    };
+    let bit = match m {
+        ModifierKey::LeftShift | ModifierKey::RightShift => Modifiers::SHIFT,
+        ModifierKey::LeftControl | ModifierKey::RightControl => Modifiers::CTRL,
+        ModifierKey::LeftAlt => Modifiers::LEFT_ALT,
+        ModifierKey::RightAlt => Modifiers::RIGHT_ALT,
+        ModifierKey::LeftSuper | ModifierKey::RightSuper => Modifiers::SUPER,
+        ModifierKey::LeftHyper | ModifierKey::RightHyper => Modifiers::HYPER,
+        ModifierKey::LeftMeta | ModifierKey::RightMeta => Modifiers::META,
+        ModifierKey::IsoLevel3Shift | ModifierKey::IsoLevel5Shift => return before,
+    };
+    if pressed {
+        before | bit
+    } else {
+        Modifiers::from_bits_truncate(before.bits() & !bit.bits())
+    }
 }
 
 /// The encoder key for a winit key event's parts. `logical` heeds Shift and composing Option
@@ -189,7 +286,9 @@ pub fn map_key(
             base: ' ',
             physical_base: Some(' '),
         }),
-        WKey::Named(n) => named(*n).map(Key::Named),
+        WKey::Named(n) => named(*n)
+            .or_else(|| modifier_key(*n, location).map(NamedKey::Modifier))
+            .map(Key::Named),
         WKey::Character(s) => {
             let first = s.chars().next()?;
             Some(Key::Character {
@@ -352,7 +451,24 @@ mod tests {
             Some(Key::Character { ref text, .. }) if text == " "
         ));
         assert_eq!(k(WKey::Dead(Some('´')), KeyCode::KeyE, std), None);
-        assert_eq!(k(WKey::Named(WNamed::Shift), KeyCode::ShiftLeft, std), None);
+        // Modifier keys map to kitty modifier keys (the encoder drops them unless kitty
+        // "report all keys" is on).
+        assert_eq!(
+            k(WKey::Named(WNamed::Shift), KeyCode::ShiftLeft, std),
+            Some(Key::Named(NamedKey::Modifier(ModifierKey::LeftShift)))
+        );
+        assert_eq!(
+            k(
+                WKey::Named(WNamed::Alt),
+                KeyCode::AltRight,
+                KeyLocation::Right
+            ),
+            Some(Key::Named(NamedKey::Modifier(ModifierKey::RightAlt)))
+        );
+        assert_eq!(
+            k(WKey::Named(WNamed::F35), KeyCode::F35, std),
+            Some(Key::Named(NamedKey::F(35)))
+        );
     }
 
     #[test]
@@ -383,5 +499,110 @@ mod tests {
         assert_eq!(w.take(-0.5, 1.0), 0);
         assert_eq!(w.take(-0.6, 1.0), -1);
         assert_eq!(w.take(9.0, 3.0), 3);
+    }
+
+    /// M3 acceptance: with kitty flags 1 (disambiguate) Ctrl+I and Tab are different keys
+    /// through the app's own mapping path (winit parts -> `map_key` -> `key_event` ->
+    /// `key_modes` from the terminal's kitty stack -> `encode_key`); in the legacy protocol
+    /// both are HT. Releases and repeats are sent only with flag 2; modifier-only keys report
+    /// the state after the event; Cmd never reaches the encoder (app shortcut).
+    #[test]
+    fn kitty_disambiguates_ctrl_i_from_tab() {
+        use inkterm_input::{OptionAsMeta, encode_key};
+        use inkterm_term::{TermSize, Terminal, TerminalConfig};
+        use winit::keyboard::KeyCode as K;
+        let t = Terminal::headless(TermSize::new(4, 20), TerminalConfig::default());
+        let enc = |t: &Terminal, logical: WKey, code: K, mods: Modifiers, state, repeat| {
+            let key = map_key(
+                &logical,
+                &logical,
+                PhysicalKey::Code(code),
+                KeyLocation::Standard,
+            )
+            .expect("key");
+            let pressed = state == ElementState::Pressed;
+            let mods = modifiers_after(mods, &key, pressed);
+            let ev = key_event(key, mods, state, repeat);
+            encode_key(&ev, &key_modes(&t.input_modes()), OptionAsMeta::Left)
+        };
+        let ctrl_i = |t: &Terminal| {
+            enc(
+                t,
+                WKey::Character("i".into()),
+                K::KeyI,
+                Modifiers::CTRL,
+                ElementState::Pressed,
+                false,
+            )
+        };
+        let tab = |t: &Terminal| {
+            enc(
+                t,
+                WKey::Named(WNamed::Tab),
+                K::Tab,
+                Modifiers::NONE,
+                ElementState::Pressed,
+                false,
+            )
+        };
+        // Legacy: indistinguishable.
+        assert_eq!(ctrl_i(&t), Some(b"\t".to_vec()));
+        assert_eq!(tab(&t), Some(b"\t".to_vec()));
+        // Kitty flags 1 (CSI > 1 u): Ctrl+I is CSI 105;5u, Tab stays HT.
+        t.feed(b"\x1b[>1u");
+        assert_eq!(ctrl_i(&t), Some(b"\x1b[105;5u".to_vec()));
+        assert_eq!(tab(&t), Some(b"\t".to_vec()));
+        assert_ne!(ctrl_i(&t), tab(&t));
+        // Releases only with flag 2 (report event types).
+        let rel = |t: &Terminal| {
+            enc(
+                t,
+                WKey::Character("a".into()),
+                K::KeyA,
+                Modifiers::NONE,
+                ElementState::Released,
+                false,
+            )
+        };
+        assert_eq!(rel(&t), None);
+        t.feed(b"\x1b[>3u");
+        assert!(
+            rel(&t).is_some_and(|b| b.ends_with(b":3u")),
+            "{:?}",
+            rel(&t)
+        );
+        // Modifier-only key (flag 8, report all keys): Shift press carries Shift in its state.
+        t.feed(b"\x1b[>11u");
+        let shift = enc(
+            &t,
+            WKey::Named(WNamed::Shift),
+            K::ShiftLeft,
+            Modifiers::NONE,
+            ElementState::Pressed,
+            false,
+        );
+        assert!(
+            shift.is_some_and(|b| b.windows(2).any(|w| w == b";2")),
+            "Shift state reported"
+        );
+    }
+
+    #[test]
+    fn consumed_presses_swallow_their_releases() {
+        use winit::keyboard::KeyCode as K;
+        let esc = PhysicalKey::Code(K::Escape);
+        let l = PhysicalKey::Code(K::KeyL);
+        let mut c = Consumed::default();
+        // Esc closed the search, Cmd+L toggled the lamp (Cmd lifted before L).
+        c.press(esc);
+        c.press(l);
+        c.press(l);
+        assert!(c.release(esc));
+        assert!(c.release(l), "L released after Cmd: still Inkterm's");
+        assert!(!c.release(l), "only once");
+        assert!(
+            !c.release(PhysicalKey::Code(K::KeyA)),
+            "other releases go to the app"
+        );
     }
 }

@@ -251,14 +251,14 @@ pub fn hold_position(
     }
 }
 
-/// Removes control characters and caps the length of a window title (SEC-8).
+/// Title byte cap (SEC-6 / SEC-8 display text).
+pub const TITLE_MAX_BYTES: usize = 1024;
+
+/// Removes control and bidi override characters and caps the length of a window title
+/// (SEC-8; `inkterm_term::sanitize_text`).
 #[must_use]
 pub fn sanitize_title(title: &str) -> String {
-    title
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(256)
-        .collect()
+    inkterm_term::sanitize_text(title, TITLE_MAX_BYTES)
 }
 
 #[cfg(test)]
@@ -583,6 +583,7 @@ mod tests {
     #[test]
     fn titles_are_sanitised() {
         assert_eq!(sanitize_title("a\x07b\u{9b}c\nd"), "abcd");
-        assert_eq!(sanitize_title(&"x".repeat(5000)).len(), 256);
+        assert_eq!(sanitize_title(&"x".repeat(5000)).len(), TITLE_MAX_BYTES);
+        assert_eq!(sanitize_title("a\u{202E}b"), "ab", "bidi override removed");
     }
 }

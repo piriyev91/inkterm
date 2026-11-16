@@ -33,6 +33,32 @@ change). Run it with `cargo test -p inkterm-render --test t_contrast -- --ignore
 | T-BENCH (core) | `crates/inkterm-term/benches/snapshot.rs` | `cargo bench -p inkterm-term` | `snapshot_into` 200x60 (budget 0.3 ms) and parse throughput; results in docs/STACK.md "M1 terminal core decisions" |
 | `esctest-harness` feature | `cargo clippy -p inkterm-term --all-targets --features esctest-harness` | - | DECRQCRA compiled only with the feature (`decrqca_only_with_the_harness_feature` checks both builds) |
 
+## Suites of the terminal core (`inkterm-term`, M3)
+
+| Suite | Where | Run | Notes |
+|---|---|---|---|
+| M3 protocols | `crates/inkterm-term/tests/m3_protocols.rs` | `cargo test -p inkterm-term --test m3_protocols` | OSC 52: `c`/`p`/`s`/empty selector all to the system clipboard, `osc52_max_bytes`, 512 KiB write and the exact 786 432-byte default boundary, invalid base64 / UTF-8 / selector ignored, write disabled, read as an event answered only through `answer_clipboard_load` (declined, read turned off). OSC 8 id/URI in `Snapshot::hyperlinks`, URI 2083 / id 250 limits; URL detection over a wrapped row with its cell range, a URL followed by 100 KiB of `]` (regression: was quadratic, now under 100 ms release / 500 ms debug), detection overlapping an OSC 8 run skipped, scheme list, `file://` local host only, OSC 8 with a disallowed scheme. OSC 4/10/11/12 queries with `set_palette`, overrides, 104 (one / all) and 110/111/112 resets, 256-colour cube. Focus reports with 1004 only; mouse modes 9/1000/1002/1003 and encodings 1005/1006/1016. Search: literal vs regex, case toggle, matches spanning wrapped rows (absolute line ids), next/previous wrap with the counter, focus and counter stable while new output scrolls the matches into history |
+
+## T-SEC (core items available at M3)
+
+One test per SEC item the core enforces, through the public API:
+`crates/inkterm-term/tests/t_sec.rs`, run with `cargo test -p inkterm-term --test t_sec`.
+App-side items (SEC-3 paste sanitising, SEC-7 no network, SEC-9 secure keyboard entry, SEC-10
+file modes) and SEC-5 images (M5) are tested in their crates when they land.
+
+| Test | SEC item | Checks |
+|---|---|---|
+| `sec1_title_report_is_unanswered` | SEC-1 | after setting a title and icon: `CSI 21 t`, `CSI 20 t`, ENQ, DA3 give no bytes; DECRQSS and XTGETTCAP of unknown names reply "invalid" without echo |
+| `sec2_osc52_read_denied_by_default` | SEC-2 | `OSC 52 ; c ; ?` and `; p ; ?` produce no reply and no request event with the default config; a later `answer_clipboard_load` writes nothing |
+| `sec2_osc52_write_limit_and_invalid_base64` | SEC-2 | writes over `osc52_max_bytes` and invalid base64 give no clipboard event |
+| `sec4_link_scheme_filter` | SEC-4, SEC-6 | `check_link`: allowed `http`/`https`/`mailto`/`file`, refused `javascript:`, `ftp`, custom schemes, hostless `http:`, whitespace and control characters, remote `file://` hosts, relative `file:`, URIs over 2083 bytes, `file` when not in the scheme list |
+| `sec6_oversize_osc_and_dcs_are_dropped` | SEC-6 | title over 4096 bytes, OSC 52 and an unknown OSC over 1 MiB, DECRQSS over its limit (no echo), a 2 MiB sixel DCS: all dropped, no panic, the text after each prints |
+| `sec6_hyperlink_limits` | SEC-6 | OSC 8 URI of 2084+ bytes and id of 251 bytes start no link (snapshot and link detection) |
+| `sec8_title_and_notification_text_is_sanitised` | SEC-8 | title events carry no bidi override; `sanitize_text` removes C0/C1 controls and bidi override / isolate characters and caps the length |
+
+Older SEC-1 / SEC-6 checks remain in `src/tests/engine.rs` (`sec1_unanswered_reports`,
+`sec6_oversized_strings_are_dropped_without_panic`) and the pre-parser unit tests.
+
 ## Suites of the renderer and application (M1)
 
 | Suite | Where | Run | Notes |
@@ -123,6 +149,8 @@ a `script(1)` recording of vttest's output): `docs/m1/vttest-s1-cursor-frame.png
 | Cursor blink (D57) | `crates/inkterm-render/src/model/blink.rs`, `src/content.rs`; `crates/inkterm-app/src/convert.rs`, `src/cli.rs`; `crates/inkterm-term/src/tests/engine.rs` | `cargo test -p inkterm-render --lib blink`, `cargo test -p inkterm-app blink`, `cargo test -p inkterm-term cursor_blink` | State machine with a frozen clock: default blinks (500 ms hold, 600 ms off / on), every deadline lands on a phase change and no extra update changes anything, typing shows the cursor at once and pauses, idle timeout (optional, default none) ends with the cursor on and no deadline, unfocused / hidden / occluded / Reduce motion steady and visible, application request overrides `cursor.blink` both ways. Cell level: a blink phase rebuilds no row, only the I-beam instance comes and goes. End to end (headless `Terminal` -> snapshot -> inputs -> overlay): DECSCUSR 0-6, RIS, mode 12 set / reset (including `cnorm` on the default cursor) and the phase sequence of the guide cursor, steady hollow when unfocused. Not covered by T-GOLD (a blink phase is the existing cursor goldens with and without the overlay) |
 | Interaction pulled forward (D58) | `crates/inkterm-app/src/paste.rs`, `src/select.rs`, `src/convert.rs`, `src/cli.rs`; `crates/inkterm-term/src/tests/engine.rs` | `cargo test -p inkterm-app`, `cargo test -p inkterm-term --lib` | Paste: bracketed wrapping, C0/C1 stripping (ESC, the end marker, BEL, NUL, DEL, C1 CSI), TAB/LF/CR kept, unbracketed single line sent, multi-line and CR refused, empty refused; dropped paths shell-escaped. Selection: click counting (single / double / triple, cycle, timeout, other cell), cell side, auto-scroll direction; viewport spans for the highlighter (multi-row, clipped select-all); word selection with SPEC 7 separators; line selection joins wrapped lines and trims trailing spaces. Engine: `clear_history` (Cmd+K) drops history and keeps the screen, `jump_to_prompt` moves between OSC 133 `A` marks and reports `false` without marks. CLI: 100x30, copy-on-select, bell and `--select` flags. Screenshot of the highlighter: `docs/m2/selection.png` (`target/release/inkterm --render-occluded --focus on --cols 60 --rows 12 --select 1,6-3,14 --shot-after 2500 docs/m2/selection.png -e /bin/sh -c 'printf ...; sleep 10'`; `--select R1,C1-R2,C2` selects viewport cells before the shot). Not automated (needs a person at the keyboard and mouse): drag gestures, NSAlert on close, NSBeep, Dock bounce, key repeat without the accent chooser, pointer hiding, IME candidate position, font zoom, fullscreen |
 | Bottom lamp model (SPEC 3.3.2 / 3.3.3) | `crates/inkterm-render/tests/t_contrast.rs` (`bottom_gates_everywhere`), `tests/model_vs_render.rs`, `tests/t_gold.rs`, `src/skin.rs` (`bottom_model_fixture_rests_in_the_padding_and_follows_x_only`), `crates/inkterm-app/src/cli.rs` | `cargo test -p inkterm-render` | Default (no floor, Q17): relaxed regression floors G1 1.80, G2 1.80 (Worn 1.70) with the worst cells printed and no ink flips (`bottom_relaxed_gates`); strict gates (`--lamp-gates strict`) G1 >= 7, G2 >= 4.5 (Worn 3.0) on every cell with zero emissive cells: cursor centre and four corners, reading mode, fixture carried over the window; prints the computed floor and per-style minima with their cells (docs/STACK.md). Model-vs-render with floor and tint (four bottom scenes). Goldens: every lamp-lit scene re-rendered for the bottom model (margin 0, I-beam, fixture), new `fan_default`, `fan_desk_margin`, `bottom_floor_off`, `bottom_desk_margin`, `bottom_cursor_corner`. Skin: fixture rests in the bottom padding, typing down the page never moves it vertically, band follows the row, clamp at the first / last column, carry hook detaches 1.5 cell heights below the pointer and returns. The fan tests (`spec` rows of T-CONTRAST, D52 candidates, kink test, crossfade) now set `lamp.model = fan` explicitly. Comparison images: `tests/tools/bottom/compare.sh` -> `docs/reference/compare-bottom-mock9.png` and `-closeup.png`; sampled dE against the mock in docs/STACK.md "Mock match" |
+| T-LAMP (carry, M3) | `crates/inkterm-app/src/carry.rs`, `crates/inkterm-render/src/skin.rs` (`carry_grab_follow_and_eased_return`), `src/model/geometry.rs` (`resting_fixture_never_intersects_the_grid`), `tests/t_gold.rs` (`carried`, `carried_fan`) | `cargo test -p inkterm-app carry`, `cargo test -p inkterm-render` | Option+click on / off the lit area, past 4 pt (rectangle), mouse mode (Option to the app, Shift+Option carries), Ctrl / Cmd precedence, disabled (plain / lamp off), mouse while held (local, nothing forwarded, re-grab no-op, rectangle keeps the lamp), keys (modifier-only, Cmd shortcut, delivered key, Esc consumed, ending shortcuts, paste, end); skin: grab crossfade by the 40% rule, pointer motion never crossfades, return is a continuous sweep, reduced-motion crossfades; resting fixture never intersects a grid cell (6-48 pt, 1x / 2x, margins, odd window sizes). Not yet: pane switch and config reload (no splits / config before M4) |
+| Paste, search, links (M3) | `crates/inkterm-app/src/paste.rs`, `src/search.rs`, `src/shortcuts.rs`, `src/convert.rs` | `cargo test -p inkterm-app` | SEC-3 plan: bracketed without controls sent, with controls confirmed and stripped; unbracketed single line sent, any line break or control confirmed (LF / CRLF -> CR); controls made visible; search matches mapped from line ids to viewport marks and following new output, bar text (invalid regex, counter, cap); link ranges clipped to the viewport; title sanitising (bidi). Interactive parts (alerts, Cmd-hover, typing into the search bar) are not automated |
 | Cursor shapes, look flags | `crates/inkterm-app/src/convert.rs`, `src/cli.rs`; `crates/inkterm-term/src/tests/engine.rs` | `cargo test -p inkterm-app`, `-p inkterm-term` | DECSCUSR 1-6 honoured, DECSCUSR 0 gives the skin (guide / classic), hidden cursor; `cursor_style_requested` follows DECSCUSR and RIS; CLI look flags, `INKTERM_LOOK_PRESET` and its override |
 
 ### M2 screenshots (`just shots-m2`)
@@ -172,13 +200,25 @@ None yet (first manual matrices are at M1 / M2).
 ## T-KEY
 
 Plain table tests (no snapshots) for `inkterm-input`; expected bytes are built in the tests
-from the xterm "Control Sequences" document (sections "PC-Style Function Keys", "Mouse
-Tracking" with "Extended coordinates"), each table citing its section, plus hand-written
-literal strings as anchors. Run with `cargo test -p inkterm-input`.
+from the protocol documents, never from encoder helpers, each table citing its source, plus
+literal strings as anchors. Run with `cargo test -p inkterm-input` (about 1 s in debug).
+
+Sources: xterm "Control Sequences" (sections "PC-Style Function Keys", "Mouse Tracking" with
+"Extended coordinates"); the kitty keyboard protocol specification
+(https://sw.kovidgoyal.net/kitty/keyboard-protocol/: "Functional key definitions" table,
+"Modifiers" bit field, "Event types", "Key codes", "Text as code points"); xterm's published
+modifyOtherKeys output for an Apple US keyboard
+(https://invisible-island.net/xterm/modified-keys-us-apple.html, cells stored verbatim with
+attribution in `crates/inkterm-input/tests/data/xterm-modified-keys-us-apple.tsv`) and xterm
+`input.c` for back-tab. Cross-checks: kitty's own expectations (`kitty_tests/keys.py`,
+`test_encode_key_event`, expected strings only) and Ghostty's encoder tests (MIT,
+`src/input/key_encode.zig`, cited by test name).
 
 | File | Covers | Combinations |
 |---|---|---|
-| `crates/inkterm-input/tests/t_key.rs` | legacy encoder: Enter, Tab, Backspace, Escape, arrows, Home/End, Insert/Delete, PageUp/PageDown, F1-F24, 18 keypad keys, 48 US-layout character keys; every modifier set (Shift, Ctrl, left/right Option, Cmd) x `option_as_meta` none/left/right/both x DECCKM x DECKPAM x press/repeat/release; composed and non-Latin text, Ctrl with the physical US/ANSI letter (`physical_base`); Cmd and release send nothing; modifyOtherKeys/kitty dispatch falls back to legacy until M3 | 110 592 generated + 65 literal |
+| `crates/inkterm-input/tests/t_key.rs` | legacy encoder: Enter, Tab, Backspace, Escape, arrows, Home/End, Insert/Delete, PageUp/PageDown, F1-F24, 18 keypad keys, 48 US-layout character keys; every Mac modifier set (Shift, Ctrl, left/right Option, Cmd) x `option_as_meta` none/left/right/both x DECCKM x DECKPAM x press/repeat/release; composed and non-Latin text, Ctrl with the physical US/ANSI letter (`physical_base`); Cmd and release send nothing; Caps Lock, Num Lock, Hyper and Meta change nothing; kitty with no flag is legacy; Menu `CSI 29 ~`, lock/media/modifier keys and F25+ send nothing | 110 592 generated + 65 literal |
+| `crates/inkterm-input/tests/t_key_kitty.rs` | kitty protocol: all 82 functional keys of the spec table (Escape, Enter, Tab, Backspace, editing and cursor keys, F1-F35, lock keys, Print Screen, Pause, Menu, 13 media keys, 14 modifier keys) x all 512 modifier sets (Shift, Ctrl, left/right Option, Cmd = Super, Hyper, Meta, Caps Lock, Num Lock) x press/repeat/release x flags 0b1, 0b11, 0b1111, 0b11111 x Option side x DECCKM/DECKPAM; 18 keypad keys; 48 US text keys with shifted alternates and 32 Russian keys with shifted and base-layout alternates, associated text, every `option_as_meta`; flags without disambiguate equal legacy for presses; literal kitty / Ghostty / spec cases | about 3.7 M generated + 78 literal |
+| `crates/inkterm-input/tests/t_key_mok.rs` | modifyOtherKeys levels 1 and 2: all 8 xterm modifier rows of the 48 US keys and of Escape, Return, Tab, BackSpace against xterm's table (CSI 27 cells exact, other cells = legacy output) x `option_as_meta` x Option side x DECCKM/DECKPAM x press/repeat/release, Cmd sends nothing; cursor, editing, function and keypad keys equal legacy for all 512 modifier sets; level 1 vs 2 literals incl. the Emacs bindings from modified-keys.html and Ghostty cases | about 960 000 generated + 29 literal |
 | `crates/inkterm-input/tests/t_mouse.rs` | mouse modes 9/1000/1002/1003 x encodings default/1005/1006/1016 x press/release/motion of 9 buttons (incl. wheel 64-67, buttons 128/129) and bare motion x every modifier set x positions at the 223 and 2015 limits; wheel routing (report / alt-screen arrows / scrollback); 3 arrow keys per notch under DECCKM on and off | 157 696 generated + 18 literal |
 
 Encoding decisions pinned by these tables:
@@ -190,13 +230,30 @@ Encoding decisions pinned by these tables:
   text for the other). The expectation is written from the ctlseqs parameter table, not from
   the encoder's rule.
 - Shift+Tab sends bare `CSI Z` whatever else is held (Ctrl too), ESC-prefixed for a Meta
-  Option, as legacy xterm (input.c, `XK_ISO_Left_Tab`); the parameterised `CSI 1 ; m Z` is
-  left to the M3 modifyOtherKeys / kitty encoders.
+  Option, as legacy xterm (input.c, `XK_ISO_Left_Tab`). No encoder sends `CSI 1 ; m Z` (xterm
+  never does): modified back-tab is `CSI 27 ; m ; 9 ~` at modifyOtherKeys level 2 and
+  `CSI 9 ; m u` in kitty.
 - Mouse positions beyond the encoding limit (223 default, 2015 UTF-8) drop the event, as
   alacritty does; xterm clamps and sends a NUL past-end byte instead.
-
-The kitty and modifyOtherKeys tables (from the kitty protocol spec and xterm's
-modifyOtherKeys description) are added with those encoders in M3.
+- modifyOtherKeys: only the `CSI 27 ; m ; code ~` form (`formatOtherKeys: 1`, `CSI code ; m u`,
+  is an xterm resource without a control sequence and is not supported). The code is the
+  produced (shifted) character, the key class comes from the layout's base character; Alt is
+  only an Option key acting as Meta. Two deliberate differences from the us-apple table, both
+  pinned: Shift+Tab is `XK_ISO_Left_Tab` (`CSI Z`; the table synthesises Tab+Shift as
+  `CSI 27 ; 2 ; 9 ~`), and Backspace reports code 127 (the DEL it sends) or 8 with Ctrl, where
+  the table's xterm sent BS for both.
+- kitty (following kitty's `key_encoding.c` where the spec is open): the press event type `:1`
+  is never written; a key that types text sends the text on press and repeat (release is
+  `CSI u`) unless "report all keys"; Enter/Tab/Backspace send their legacy byte on press and
+  repeat and no release without "report all keys"; Caps Lock/Num Lock bits are in every `CSI`
+  form (Ctrl+a with Caps Lock is `CSI 97;69u`) but never turn text into an escape code;
+  DECCKM/DECKPAM do not change `CSI` forms; only flags 0b100/0b10000 alone are legacy mode
+  (legacy encoder for presses); "report event types" without disambiguate sends `CSI` forms for
+  functional keys (F1 `CSI P`, Up `CSI A` under DECCKM) except unmodified Escape (ESC) and
+  Enter/Tab/Backspace, keypad keys as their main-keyboard keys, and legacy bytes for Ctrl/Option
+  text keys; the Alt bit is set for either Option, but a composing Option neither forces an
+  escape code nor suppresses associated text or counts for the shifted alternate; Cmd is Super
+  (bit 8) once disambiguated and sends nothing otherwise.
 
 ## Temporary comparison shortcuts (until the M4 quick bar and menus)
 

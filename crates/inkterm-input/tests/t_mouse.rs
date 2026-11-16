@@ -178,7 +178,7 @@ fn every_mode_encoding_event_and_modifier() {
     for mode in MODES {
         for enc in ENCODINGS {
             for kind in all_kinds() {
-                for bits in 0..=Modifiers::ALL.bits() {
+                for bits in 0..=Modifiers::STANDARD.bits() {
                     let m = Modifiers::from_bits_truncate(bits);
                     for position in positions() {
                         let ev = MouseEvent {

@@ -1,8 +1,8 @@
 //! Renderable copy of a pane (SPEC 5.3 "Public surface", 5.5 snapshot budget).
 
 use crate::types::{
-    Cell, CursorState, Damage, ImagePlacement, InputModes, LineInfo, PromptMark, Rgb, SearchMatch,
-    SelectionRange,
+    Cell, CursorState, Damage, HyperlinkInfo, ImagePlacement, InputModes, LineInfo, PromptMark,
+    Rgb, SearchMatch, SelectionRange,
 };
 
 /// Everything the renderer needs for one frame, copied under the pane lock.
@@ -44,6 +44,9 @@ pub struct Snapshot {
     pub images: Vec<ImagePlacement>,
     /// Colours set by OSC 4/10/11/12, indexed by colour slot (`None` = palette default).
     pub color_overrides: Vec<Option<Rgb>>,
+    /// OSC 8 hyperlinks referenced by [`Cell::hyperlink`] in this snapshot (id and URI,
+    /// SEC-6 limits applied), in order of first appearance.
+    pub hyperlinks: Vec<HyperlinkInfo>,
 }
 
 impl Snapshot {
@@ -54,6 +57,15 @@ impl Snapshot {
             return None;
         }
         self.cells.get(row * self.cols + col)
+    }
+
+    /// The OSC 8 hyperlink of `cell`, if any.
+    #[must_use]
+    pub fn hyperlink_of(&self, cell: &Cell) -> Option<&HyperlinkInfo> {
+        if cell.hyperlink == 0 {
+            return None;
+        }
+        self.hyperlinks.iter().find(|h| h.number == cell.hyperlink)
     }
 
     /// Zero-width characters attached to `cell`.

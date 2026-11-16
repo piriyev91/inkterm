@@ -102,8 +102,9 @@ fn encode_named(key: NamedKey, state: ModState, modes: KeyModes) -> Option<Vec<u
     Some(match key {
         NamedKey::Enter => with_meta(state.meta, b"\r"),
         // Back-tab (ctlseqs `CSI Ps Z`): legacy xterm (input.c, `XK_ISO_Left_Tab`) sends bare
-        // `CSI Z` whatever else is held (Ctrl too), ESC-prefixed for Meta. Parameterised
-        // `CSI 1 ; m Z` belongs to modifyOtherKeys / kitty only.
+        // `CSI Z` whatever else is held (Ctrl too), ESC-prefixed for Meta. Modified back-tab is
+        // reported only by modifyOtherKeys level 2 (`CSI 27 ; m ; 9 ~`) and kitty (`CSI 9 ; m u`);
+        // xterm never sends a parameterised `CSI 1 ; m Z`.
         NamedKey::Tab if state.shift => with_meta(state.meta, b"\x1b[Z"),
         NamedKey::Tab => with_meta(state.meta, b"\t"),
         NamedKey::Backspace if state.ctrl => with_meta(state.meta, b"\x08"),
@@ -120,6 +121,16 @@ fn encode_named(key: NamedKey, state: ModState, modes: KeyModes) -> Option<Vec<u
         NamedKey::PageUp => tilde_key(5, param),
         NamedKey::PageDown => tilde_key(6, param),
         NamedKey::F(n) => return function_key(n, param),
+        // xterm `decfuncvalue`: `XK_Menu` is 29 (also kitty's legacy table, terminfo kf16).
+        NamedKey::Menu => tilde_key(29, param),
+        // No legacy encoding (xterm sends nothing for lock, media and bare modifier keys).
+        NamedKey::CapsLock
+        | NamedKey::ScrollLock
+        | NamedKey::NumLock
+        | NamedKey::PrintScreen
+        | NamedKey::Pause
+        | NamedKey::Media(_)
+        | NamedKey::Modifier(_) => return None,
     })
 }
 

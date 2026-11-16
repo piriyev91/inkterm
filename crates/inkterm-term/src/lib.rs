@@ -13,6 +13,7 @@ mod convert;
 mod engine;
 mod handler;
 mod lines;
+mod links;
 mod listener;
 mod logical;
 mod modes;
@@ -28,6 +29,7 @@ mod types;
 mod tests;
 
 pub use engine::SearchError;
+pub use links::{check_link, sanitize_text};
 pub use pane::QueueFull;
 pub use snapshot::Snapshot;
 pub use terminal::Terminal;

@@ -493,6 +493,74 @@ Built against the audit above; every item was exercised by a test (docs/TESTING.
   cells: 72 us (budget 300 us). Parse throughput of the whole pipeline (pre-parser, processor,
   wrapper, core, 10 000 lines scrollback, 200x60): 114 MiB/s (`cargo bench -p inkterm-term`).
 
+## M3 terminal core decisions (`inkterm-term`, 2026-11-16)
+
+Additive public API only (no existing item changed or removed); tests in docs/TESTING.md
+"Suites of the terminal core (M3)" and "T-SEC".
+
+- **OSC 52 (SEC-2).** Still parsed and base64-decoded by the core (`Term::clipboard_store`,
+  invalid base64 and non-UTF-8 dropped there). The core's `Osc52` mode is derived from
+  `TerminalConfig::osc52_write` / `osc52_read`; on top, the engine drops stores over
+  `osc52_max_bytes` (decoded; default 786 432, the most that fits in 1 MiB of base64) and maps
+  every selector to `ClipboardKind::Clipboard`. The pre-parser caps an OSC 52 at the base64
+  length of `osc52_max_bytes` (at most the SEC-6 1 MiB) plus 16 bytes for `52;` and the
+  selector, so an over-limit write is dropped while it streams in (D60). Reads stay a
+  `ClipboardLoadRequest` event; the core's reply closure is queued (16 at most) and only
+  `Terminal::answer_clipboard_load` writes a reply, `deny_clipboard_load` drops it, turning
+  reading off clears the queue.
+- **Hyperlinks (FR-LNK-1, SEC-6).** `Snapshot::hyperlinks` lists `HyperlinkInfo { number, id,
+  uri }` for every link referenced by viewport cells (`Snapshot::hyperlink_of`). `id` is `None`
+  for the core-generated `<n>_alacritty` ids. The 2083 / 250 byte limits are checked by the
+  pre-parser and again in the handler wrapper (`set_hyperlink`).
+- **URL detection.** `Terminal::detect_links(&LinkPolicy)` runs the core's `RegexSearch` /
+  `RegexIter` over the viewport widened to whole logical lines (`line_search_left/right`), so a
+  URL soft-wrapped over rows is one match, as Alacritty's hints do; the URL character class is
+  Alacritty's default hint regex (Apache-2.0). Prefixes are `scheme://` for authority schemes
+  (`http`, `https`, `ftp`, `git`, `ssh`, ...) and `scheme:` otherwise; trailing sentence
+  punctuation and unbalanced `)` / `]` are trimmed (linear: bracket counts are taken once).
+  A candidate longer than 2083 bytes is skipped before trimming (a bound on its cell count
+  first, so a 200 000-character run is never turned into a string); a candidate overlapping
+  any OSC 8 cell is skipped. The compiled detector is cached per scheme
+  set. Results carry viewport cell ranges (inclusive), the URI and a `LinkTarget` from
+  `check_link` (scheme allowed, no whitespace/controls, 2083 bytes, `file:` only for an empty
+  host, `localhost` or `LinkPolicy::local_hosts`; the core does not look up the host name, the
+  app passes it). OSC 8 runs with an allowed scheme are listed first; detected text inside an
+  OSC 8 run is skipped (D62).
+- **Colour queries (FR-VT-5).** The core's `ColorRequest` callback is resolved at drain time
+  with the effective colour: OSC override if set, else `TerminalConfig::palette`, which the app
+  replaces with `Terminal::set_palette` (exact-mode colours). `Terminal::color(slot)` exposes
+  the same value. OSC 104/110/111/112 are the core's `reset_color`.
+- **Focus (FR-VT-4).** `Terminal::focus_changed(bool)` queues `CSI I` / `CSI O` as a reply only
+  while mode 1004 is set (`InputModes::focus_reporting`).
+- **Mouse (FR-VT-4).** `InputModes` already had everything the encoder needs: `mouse`
+  (9/1000/1002/1003, last one set wins, 9 cleared by the others and vice versa), `mouse_encoding`
+  (1005/1006/1016, 1016 cleared by 1005/1006), `alternate_scroll`, `alt_screen`; the cell size
+  for 1016 is the app's. Nothing added.
+- **Search (FR-SEA-1).** `set_search_query(SearchQuery { pattern, regex, case_sensitive })`:
+  a literal is regex-escaped; the case mode is an inline `(?i)` / `(?-i)` that overrides the
+  core's smart case (plain `set_search` keeps smart case). The focused match is stored as a
+  `LineRange` of absolute line ids and converted back through the line tracker, so it survives
+  new output; next/previous start one cell past the focused match and wrap around the buffer
+  (`Term::search_next` with no line limit). `search_viewport_matches` returns viewport matches
+  in line ids (widened to whole logical lines, at most 1000); `search_status` counts matches
+  over screen and scrollback (at most 10 000, `capped` beyond) with the focused index, cached
+  until the next output batch, resize, config change or history clear (D63). Snapshot search
+  matches now also include matches that start above or end below the viewport.
+- **SEC-8.** `sanitize_text(text, max_bytes)` removes C0/C1 controls and bidi override /
+  isolate characters (U+202A..U+202E, U+2066..U+2069) and caps the UTF-8 length in bytes on a
+  character boundary; title events are passed through it in the core (4096 bytes, the SEC-6
+  title limit, same unit as the pre-parser). The app's own title cap
+  stays its choice.
+- **New public items.** Types `LinePoint`, `LineRange`, `SearchQuery`, `SearchStatus`,
+  `HyperlinkInfo`, `DetectedLink`, `LinkSource`, `LinkPolicy`, `LinkTarget`; constants
+  `SEARCH_COUNT_MAX`, `OSC52_MAX_BYTES_DEFAULT`; functions `check_link`, `sanitize_text`;
+  fields `TerminalConfig::osc52_write`, `TerminalConfig::osc52_max_bytes`,
+  `Snapshot::hyperlinks`; methods `Snapshot::hyperlink_of`, `Terminal::{set_search_query,
+  search_next_range, search_focused, search_viewport_matches, search_status, hyperlink_info,
+  detect_links, set_palette, color, focus_changed, deny_clipboard_load,
+  pending_clipboard_loads}`. Behaviour change of an existing method: `search_next` no longer
+  re-finds the focused match.
+
 ## M1 renderer and application decisions (`inkterm-render`, `inkterm-app`, 2026-11-16)
 
 - **Render model.** `inkterm-render` has no `inkterm-term` types: `inkterm_render::grid`
@@ -1079,3 +1147,51 @@ midway | strict), `docs/m2/bottom-default.png`, `docs/m2/bottom-strict.png`,
 `bottom_floor_off` scene became `bottom_strict` (the default is now floor-off).
 Defaults for the spec: `lamp.bottom.floor = 0`, `ink.darkness = 1.2`, bottom model without
 emissive ink (`ink.glow_in_shadow` has no effect with `lamp.model = "bottom"`).
+
+## M3-C app wiring (2026-11-16, uncommitted)
+
+- **Lamp carry** (`inkterm-app/src/carry.rs`, pure state machine): Option (either key) +
+  mouse-down on the lit area (cells whose ink state is dark; the whole sheet with the bottom
+  model), mouse-up within 4 pt grabs; past 4 pt it becomes a rectangular (block) selection
+  from the press point; with a mouse mode only Shift+Option grabs and plain Option+click is
+  reported; Ctrl / Cmd never carry; plain mode / lamp off disable it. While held: no mouse
+  event is forwarded, local gestures as without a mouse mode, the wheel scrolls scrollback only,
+  reading-mode triggers are suspended, closed-hand pointer (open hand over the lit area while
+  the carry modifiers are held). Release: a key delivered to the PTY (delivered), Esc
+  (consumed), paste, Cmd+L / Cmd+Shift+L / Cmd+Shift+P / Cmd+V / Cmd+F / lamp-model switch;
+  ends on focus loss, occlusion, lamp off or plain mode. Skin transitions
+  (`skin::Transition`): the grab follows the 40% crossfade rule, pointer motion never
+  crossfades, the return is always a sweep (reduced motion: 100 ms crossfade for grab and
+  return, the lamp sits at the pointer). Bottom model: the fixture detaches 1.5 cell heights
+  below the pointer (glow no longer clipped to the bottom padding); fan model: the source moves.
+  Not done: Ctrl-click context menu while held (no context menu before M4); config keys
+  `lamp.carry` / `carry_modifier` (no config before M4; carry is on).
+- **Mouse reporting:** modes 9 / 1000 / 1002 / 1003 with 1005 / 1006 / 1016 through
+  `inkterm_input::encode_mouse` (unchanged M2 path) with the carry gate in front; Shift forces
+  local selection, Shift+Option drag is a local rectangle; the wheel is reported in a mouse
+  mode. Not verified against vim / tmux in a real window: injecting mouse or key events needs
+  the Accessibility permission, which this session does not have.
+- **Paste confirmation (SEC-3):** `paste::plan` sends single-line text and bracketed text
+  without controls directly and asks first (app-modal `NSAlert`, first 24 lines / 2000
+  characters, control characters as control pictures, line ends as `⏎`) for unbracketed text
+  with a line break or any text with C0 / C1 controls other than TAB / LF / CR; the interim
+  refusal is gone. Applies to Cmd+V and drag-and-drop; services and middle-click paste do not
+  exist yet. Confirmed unbracketed text is sent with LF -> CR and its controls as they are.
+- **Rectangular selection:** Option+drag past 4 pt (`SelectionKind::Block`), highlighted per
+  row, copied by Cmd+C / copy-on-select (core `selection_to_string`).
+- **Term APIs wired:** focus events through `Terminal::focus_changed`; OSC 52 store to the
+  clipboard, OSC 52 read asks (`NSAlert` naming the pane's program and window; "Don't Allow"
+  is the default) then `answer_clipboard_load` / `deny_clipboard_load`; colour queries answer
+  with the exact-mode colours (`set_palette`: xterm 16, ink foreground and cursor, theme paper
+  background), re-synced on look changes; titles via `sanitize_text` (1024-byte cap, bidi
+  controls removed).
+- **Search** (Cmd+F, interim UI): the bar is drawn in reverse video on the top row (query,
+  `n/total` counter with `+` when capped at 10 000, `[.*]` regex Cmd+Option+R, `[Aa]` case
+  Cmd+Option+C) until the M4 overlay layer draws the 3.9 pill; typing edits the query (IME
+  commits too), Enter / Cmd+G = older match, Shift+Enter / Cmd+Shift+G = newer, Esc closes and
+  restores the viewport; all viewport matches #E8B45A at 30%, the focused one at 55% (the wash
+  strength caps 60%) with a 1 px ink outline; reading-mode light while open; Cmd+F ends a carry.
+- **Links:** Cmd-hover runs `detect_links` (OSC 8 and detected URLs, scheme filter, this
+  machine's host name in `local_hosts`), underlines the link and shows its target on the last
+  row; Cmd-click opens it with `/usr/bin/open -- URL`, `file://` targets with
+  `open -R -- PATH` (revealed, never executed).

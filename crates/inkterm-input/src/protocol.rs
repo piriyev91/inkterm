@@ -1,13 +1,17 @@
 //! Keyboard protocol selection: which encoder handles a key event (SPEC FR-IN-1).
 //!
-//! The terminal mode state picks the protocol; [`encode_key`] dispatches on it. Legacy xterm
-//! encoding is implemented now (M1). modifyOtherKeys (levels 1 and 2) and the kitty keyboard
-//! protocol arrive in M3 as further [`KeyEncoder`] implementations selected in [`encoder_for`];
-//! until then they fall back to the legacy encoder, which is what a terminal without those
-//! protocols sends.
+//! The terminal mode state picks the protocol; [`encode_key`] dispatches on it through
+//! [`encoder_for`]: legacy xterm ([`LegacyEncoder`]), xterm modifyOtherKeys levels 1 and 2
+//! ([`ModifyOtherKeysEncoder`]) and the kitty keyboard protocol ([`KittyEncoder`]; kitty with no
+//! flag set is defined to be legacy encoding). Application shortcuts are consumed before any
+//! encoder runs (SPEC 6).
+
+use std::ops::{BitOr, BitOrAssign};
 
 use crate::key::{KeyEvent, OptionAsMeta};
+use crate::kitty::KittyEncoder;
 use crate::legacy::LegacyEncoder;
+use crate::modify_other::ModifyOtherKeysEncoder;
 
 /// modifyOtherKeys level (xterm `CSI > 4 ; Pv m`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -51,6 +55,26 @@ impl KittyFlags {
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
+
+    /// True if every flag of `other` is set in `self`.
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl BitOr for KittyFlags {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl BitOrAssign for KittyFlags {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
 }
 
 /// The active keyboard protocol, from terminal state.
@@ -59,9 +83,9 @@ pub enum KeyboardProtocol {
     /// Legacy xterm encoding.
     #[default]
     Legacy,
-    /// xterm modifyOtherKeys (M3).
+    /// xterm modifyOtherKeys.
     ModifyOtherKeys(ModifyOtherKeysLevel),
-    /// Kitty keyboard protocol with the flags on top of the current screen's stack (M3).
+    /// Kitty keyboard protocol with the flags on top of the current screen's stack.
     Kitty(KittyFlags),
 }
 
@@ -92,13 +116,10 @@ pub trait KeyEncoder {
 #[must_use]
 pub fn encoder_for(protocol: KeyboardProtocol) -> &'static dyn KeyEncoder {
     match protocol {
-        // M3 splits this arm: `ModifyOtherKeys(level)` gets its own encoder, and
-        // `Kitty(flags)` with non-empty flags the kitty encoder (kitty with no flags is defined
-        // to be legacy encoding and stays here). Those encoders own the parameterised forms
-        // legacy does not send, e.g. modified back-tab `CSI 1 ; m Z` (legacy: bare `CSI Z`).
-        KeyboardProtocol::Legacy
-        | KeyboardProtocol::ModifyOtherKeys(_)
-        | KeyboardProtocol::Kitty(_) => &LegacyEncoder,
+        KeyboardProtocol::ModifyOtherKeys(_) => &ModifyOtherKeysEncoder,
+        // Kitty with no flag set is defined to be legacy encoding.
+        KeyboardProtocol::Kitty(flags) if !flags.is_empty() => &KittyEncoder,
+        KeyboardProtocol::Legacy | KeyboardProtocol::Kitty(_) => &LegacyEncoder,
     }
 }
 

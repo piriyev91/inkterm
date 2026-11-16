@@ -4,12 +4,14 @@
 
 mod a11y;
 mod app;
+mod carry;
 mod cli;
 mod convert;
 mod keys;
 mod logging;
 mod macos;
 mod paste;
+mod search;
 mod select;
 mod shortcuts;
 

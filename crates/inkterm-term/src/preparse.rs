@@ -40,6 +40,8 @@ const XTGETTCAP_MAX: usize = 4096;
 const CWD_MAX: usize = 8192;
 /// OSC 133 limit.
 const OSC133_MAX: usize = 4096;
+/// Room for `52;` and the selector characters on top of the base64 payload.
+const OSC52_SELECTOR_ROOM: usize = 16;
 /// Longest OSC command number / OSC 1337 key looked at for classification.
 const OSC_PREFIX_MAX: usize = 32;
 
@@ -149,6 +151,8 @@ pub(crate) struct PreParser {
     /// The escape started as the terminator of a string: `Some(true)` if that string was
     /// consumed (its `ESC \` is dropped too), `Some(false)` if it was forwarded.
     after_string: Option<bool>,
+    /// OSC 52 payload limit (from `clipboard.osc52_max_bytes`, never above `OSC_MAX`).
+    osc52_cap: usize,
 }
 
 impl Default for PreParser {
@@ -168,7 +172,16 @@ impl PreParser {
             hold: Vec::new(),
             esc_intermediates: false,
             after_string: None,
+            osc52_cap: OSC_MAX + OSC52_SELECTOR_ROOM,
         }
+    }
+
+    /// Sets the OSC 52 limit: the base64 length of `max_decoded` bytes, capped at the SEC-6
+    /// 1 MiB OSC payload, plus room for `52;` and the selector. A longer OSC 52 is dropped
+    /// while it streams in (no unbounded buffering).
+    pub(crate) fn set_osc52_max(&mut self, max_decoded: usize) {
+        let encoded = max_decoded.div_ceil(3).saturating_mul(4).min(OSC_MAX);
+        self.osc52_cap = encoded + OSC52_SELECTOR_ROOM;
     }
 
     /// Feeds bytes; output goes to `sink` in stream order.
@@ -555,6 +568,7 @@ impl PreParser {
         let (cap, hyperlink) = match number {
             b"0" | b"1" | b"2" => (TITLE_MAX, false),
             b"8" => (HYPERLINK_URI_MAX + HYPERLINK_ID_MAX + 512, true),
+            b"52" => (self.osc52_cap, false),
             _ => (OSC_MAX, false),
         };
         self.state = State::Osc(OscKind::Forward { cap, hyperlink });
@@ -1099,7 +1113,7 @@ mod tests {
         assert_eq!(run(&uri), vec![fwd(b"ok")]);
         let osc = [
             b"\x1b]52;c;".as_slice(),
-            &vec![b'A'; OSC_MAX + 10],
+            &vec![b'A'; OSC_MAX + OSC52_SELECTOR_ROOM],
             b"\x07ok",
         ]
         .concat();

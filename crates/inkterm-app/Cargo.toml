@@ -1,0 +1,25 @@
+[package]
+name = "inkterm-app"
+description = "Inkterm application: windows, tabs, splits, menus, IME, hotkey, session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "inkterm"
+path = "src/main.rs"
+
+[dependencies]
+inkterm-term.workspace = true
+inkterm-input.workspace = true
+inkterm-config.workspace = true
+inkterm-audio.workspace = true
+inkterm-render.workspace = true
+winit.workspace = true
+wgpu.workspace = true
+tracing.workspace = true
+image = { workspace = true, features = ["png"] }
+
+[lints]
+workspace = true

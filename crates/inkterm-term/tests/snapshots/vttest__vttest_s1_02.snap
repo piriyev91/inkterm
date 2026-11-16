@@ -1,0 +1,29 @@
+---
+source: crates/inkterm-term/tests/vttest.rs
+expression: text
+---
+cursor Some(14) 13
+00|********************************************************************************|
+01|*++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++*|
+02|*+                                                                            +*|
+03|*+                                                                            +*|
+04|*+                                                                            +*|
+05|*+                                                                            +*|
+06|*+                                                                            +*|
+07|*+                                                                            +*|
+08|*+                                  EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE+*|
+09|*+                                  E|
+10|                                    EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE+*|
+11| The screen should be cleared,  and hader of *'s and +'s around the edge,   and|
+12|exactly in the                        middle  there should be a frame of E's aro|
+13|und this  text                        with  one (1) free position around it.|
+14|Push <RETURN>                                             EEEEEEEEEEEEEEEEEEEE+*|
+15|                                                          EEEEEEEEEEEEEEEEEEEE+*|
+16|*+                                                                            +*|
+17|*+                                                                            +*|
+18|*+                                                                            +*|
+19|*+                                                                            +*|
+20|*+                                                                            +*|
+21|*+                                                                            +*|
+22|++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++ *|
+23|********************************************************************************|

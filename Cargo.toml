@@ -1,0 +1,82 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/inkterm-term",
+    "crates/inkterm-input",
+    "crates/inkterm-config",
+    "crates/inkterm-audio",
+    "crates/inkterm-render",
+    "crates/inkterm-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+# Exact pins verified in docs/STACK.md. A crate only compiles what it lists itself.
+[workspace.dependencies]
+alacritty_terminal = "=0.26.0"
+winit = "=0.30.13"
+wgpu = { version = "=30.0.2", default-features = false, features = ["metal", "wgsl", "std", "parking_lot"] }
+cosmic-text = { version = "=0.19.0", default-features = false, features = ["std", "swash"] }
+swash = "=0.2.10"
+muda = "=0.21.2"
+objc2 = "=0.6.5"
+objc2-app-kit = "=0.3.2"
+objc2-foundation = "=0.3.2"
+arboard = "=3.7.0"
+rodio = "=0.23.0"
+global-hotkey = "=0.10.0"
+serde = "=1.0.229"
+toml = "=1.2.1"
+notify = "=8.2.2"
+image = { version = "=0.25.10", default-features = false }
+thiserror = "=2.0.21"
+anyhow = "=1.0.104"
+tracing = "=0.1.44"
+insta = "=1.49.0"
+proptest = "=1.12.0"
+criterion = "=0.8.2"
+# Terminal core (inkterm-term, M1); all already in the graph through alacritty_terminal.
+parking_lot = "=0.12.5"
+polling = "=3.11.0"
+libc = "=0.2.191"
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "termios", "process"] }
+serde_json = "=1.0.154"
+
+inkterm-term = { path = "crates/inkterm-term" }
+inkterm-input = { path = "crates/inkterm-input" }
+inkterm-config = { path = "crates/inkterm-config" }
+inkterm-audio = { path = "crates/inkterm-audio" }
+inkterm-render = { path = "crates/inkterm-render" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# No unwrap/expect outside tests (SPEC 13.10). Tests are exempted in clippy.toml.
+unwrap_used = "warn"
+expect_used = "warn"
+undocumented_unsafe_blocks = "warn"
+# Reviewed pedantic exceptions (each one is a deliberate decision, not a blanket allow):
+# - Rendering math converts between pixel counts (u32/usize) and f32 coordinates on almost
+#   every line; values are bounded by texture limits (<= 16384), far inside f32 precision.
+cast_precision_loss = "allow"
+# - f32 -> u32/u8 conversions are of clamped, non-negative pixel values and colour channels.
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+# - Colour and geometry code uses conventional short names (r, g, b, x, y, w, h, u, v).
+many_single_char_names = "allow"
+similar_names = "allow"
+
+[profile.release]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# Dependencies (font rasteriser, shader compiler) are unusably slow unoptimised.
+opt-level = 2

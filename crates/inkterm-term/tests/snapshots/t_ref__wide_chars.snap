@@ -1,0 +1,70 @@
+---
+source: crates/inkterm-term/tests/t_ref.rs
+expression: "replay(stringify! (wide_chars)).expect(\"fixture\")"
+---
+size 4x10 cursor CursorState { row: Some(3), col: 4, shape: Block, visible: true, blinking: false } history 1
+modes InputModes { mouse: None, mouse_encoding: Default, bracketed_paste: false, focus_reporting: false, app_cursor: false, app_keypad: false, alternate_scroll: true, line_feed_new_line: false, alt_screen: false, reverse_video: false, kitty_flags: 0, modify_other_keys: 0 }
+pty replies ""
+events []
+--- screen
+00|中文中文中|
+01|文|
+02|日本語テキ|
+03|スト|
+  r0 c0-0 fg=Foreground bg=Background [wide]
+  r0 c1-1 fg=Foreground bg=Background [spacer]
+  r0 c2-2 fg=Foreground bg=Background [wide]
+  r0 c3-3 fg=Foreground bg=Background [spacer]
+  r0 c4-4 fg=Foreground bg=Background [wide]
+  r0 c5-5 fg=Foreground bg=Background [spacer]
+  r0 c6-6 fg=Foreground bg=Background [wide]
+  r0 c7-7 fg=Foreground bg=Background [spacer]
+  r0 c8-8 fg=Foreground bg=Background [wide]
+  r0 c9-9 fg=Foreground bg=Background [spacer+wrap]
+  r1 c0-0 fg=Foreground bg=Background [wide]
+  r1 c1-1 fg=Foreground bg=Background [spacer]
+  r2 c0-0 fg=Foreground bg=Background [wide]
+  r2 c1-1 fg=Foreground bg=Background [spacer]
+  r2 c2-2 fg=Foreground bg=Background [wide]
+  r2 c3-3 fg=Foreground bg=Background [spacer]
+  r2 c4-4 fg=Foreground bg=Background [wide]
+  r2 c5-5 fg=Foreground bg=Background [spacer]
+  r2 c6-6 fg=Foreground bg=Background [wide]
+  r2 c7-7 fg=Foreground bg=Background [spacer]
+  r2 c8-8 fg=Foreground bg=Background [wide]
+  r2 c9-9 fg=Foreground bg=Background [spacer+wrap]
+  r3 c0-0 fg=Foreground bg=Background [wide]
+  r3 c1-1 fg=Foreground bg=Background [spacer]
+  r3 c2-2 fg=Foreground bg=Background [wide]
+  r3 c3-3 fg=Foreground bg=Background [spacer]
+--- top of history
+00|a中文b|
+01|中文中文中|
+02|文|
+03|日本語テキ|
+  r0 c1-1 fg=Foreground bg=Background [wide]
+  r0 c2-2 fg=Foreground bg=Background [spacer]
+  r0 c3-3 fg=Foreground bg=Background [wide]
+  r0 c4-4 fg=Foreground bg=Background [spacer]
+  r1 c0-0 fg=Foreground bg=Background [wide]
+  r1 c1-1 fg=Foreground bg=Background [spacer]
+  r1 c2-2 fg=Foreground bg=Background [wide]
+  r1 c3-3 fg=Foreground bg=Background [spacer]
+  r1 c4-4 fg=Foreground bg=Background [wide]
+  r1 c5-5 fg=Foreground bg=Background [spacer]
+  r1 c6-6 fg=Foreground bg=Background [wide]
+  r1 c7-7 fg=Foreground bg=Background [spacer]
+  r1 c8-8 fg=Foreground bg=Background [wide]
+  r1 c9-9 fg=Foreground bg=Background [spacer+wrap]
+  r2 c0-0 fg=Foreground bg=Background [wide]
+  r2 c1-1 fg=Foreground bg=Background [spacer]
+  r3 c0-0 fg=Foreground bg=Background [wide]
+  r3 c1-1 fg=Foreground bg=Background [spacer]
+  r3 c2-2 fg=Foreground bg=Background [wide]
+  r3 c3-3 fg=Foreground bg=Background [spacer]
+  r3 c4-4 fg=Foreground bg=Background [wide]
+  r3 c5-5 fg=Foreground bg=Background [spacer]
+  r3 c6-6 fg=Foreground bg=Background [wide]
+  r3 c7-7 fg=Foreground bg=Background [spacer]
+  r3 c8-8 fg=Foreground bg=Background [wide]
+  r3 c9-9 fg=Foreground bg=Background [spacer+wrap]

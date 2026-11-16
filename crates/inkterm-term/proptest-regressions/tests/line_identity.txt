@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 3a0b72112478ed12f4bf2f1329feac2450f94f67a9e4ad49ee1f4af32b0b2ee9 # shrinks to rows = 2, cols = 10, scrollback = 20, ops = [Line { pad: 5 }, Up(1), Line { pad: 0 }, Cols(11)]
+cc 7b72d4a55d21066da3cb10bb3d5741c4d39b94ce6d73521956ccdfc465cf7d2a # shrinks to rows = 2, cols = 6, scrollback = 0, ops = [Rows(6), Filler(3), Cols(8), Line { pad: 23 }, Up(5), Cols(6)]
+cc 3dab0b26ad5b8570d3dc5fe3c71729fa7f48e4cf12f44de3b6783fde5bb23dcf # shrinks to rows = 3, cols = 6, scrollback = 20, ops = [Line { pad: 1 }, Clear, Line { pad: 0 }, Line { pad: 25 }, Both(7, 23), Up(2), Both(2, 6), Both(2, 19), Line { pad: 0 }, Cols(6)]
+cc a59d9174b308db0bb40dc47a15b4623b8e5fa7e74ae1a935227b166a46fe66b5 # shrinks to rows = 2, cols = 6, scrollback = 3, ops = [Cols(18), Line { pad: 0 }, Both(3, 6), Line { pad: 0 }, Line { pad: 0 }, Line { pad: 7 }, Up(2), Cols(12), Line { pad: 0 }, Line { pad: 0 }, Line { pad: 0 }]

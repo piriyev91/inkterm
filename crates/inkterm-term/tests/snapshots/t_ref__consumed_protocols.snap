@@ -1,0 +1,13 @@
+---
+source: crates/inkterm-term/tests/t_ref.rs
+expression: "replay(stringify! (consumed_protocols)).expect(\"fixture\")"
+---
+size 4x30 cursor CursorState { row: Some(1), col: 7, shape: Block, visible: true, blinking: false } history 0
+modes InputModes { mouse: None, mouse_encoding: Default, bracketed_paste: false, focus_reporting: false, app_cursor: false, app_keypad: false, alternate_scroll: true, line_feed_new_line: false, alt_screen: false, reverse_video: false, kitty_flags: 0, modify_other_keys: 0 }
+pty replies "\u{1b}P1$r0m\u{1b}\\\u{1b}P>|Inkterm 0.1.0\u{1b}\\"
+events ["Cwd { host: None, path: \"/tmp\" }", "PromptMark(PromptMark { kind: PromptStart, line: LineId { screen: Primary, value: 0 }, col: 0 })", "PromptMark(PromptMark { kind: CommandStart, line: LineId { screen: Primary, value: 0 }, col: 2 })", "ImageDiscarded(Kitty)", "ImageDiscarded(Sixel)"]
+--- screen
+00|$ ls|
+01|outdone|
+02||
+03||

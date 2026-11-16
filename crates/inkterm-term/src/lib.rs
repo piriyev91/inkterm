@@ -1,0 +1,37 @@
+//! Terminal core wrapper over `alacritty_terminal` (SPEC 5.3, 5.4, 5.5).
+//!
+//! The crate exposes [`Terminal`] and plain data types; nothing from `alacritty_terminal`
+//! leaks out. Data flow per pane: PTY -> [`preparse`] (protocol layer) -> `vte` processor ->
+//! [`handler`] wrapper (line identity, modes the core lacks) -> core `Term`.
+//!
+//! This crate must never depend on winit, wgpu or AppKit (SPEC 5.2). `unsafe` is denied
+//! except two audited spots: the passwd lookup (`sys.rs`) and registering the PTY with the
+//! poller (`pane.rs`, required by the dependency's API).
+#![deny(unsafe_code)]
+
+mod convert;
+mod engine;
+mod handler;
+mod lines;
+mod listener;
+mod logical;
+mod modes;
+mod pane;
+mod preparse;
+mod reports;
+mod snapshot;
+mod sys;
+mod terminal;
+mod types;
+
+#[cfg(test)]
+mod tests;
+
+pub use engine::SearchError;
+pub use pane::QueueFull;
+pub use snapshot::Snapshot;
+pub use terminal::Terminal;
+pub use types::*;
+
+/// Crate version, used for `XTVERSION` and `TERM_PROGRAM_VERSION`.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

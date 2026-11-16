@@ -1,0 +1,725 @@
+//! Font loading, cell shaping with a fallback chain (cosmic-text) and glyph rasterisation
+//! (swash) into bitmaps for our own atlas (SPEC 3.7, 5.6). `glyphon` is deliberately not used.
+//!
+//! Fallback chain (SPEC 3.7): configured family -> bundled family (Courier Prime) -> Menlo ->
+//! cosmic-text's own fallback over the system fonts (docs/DEVIATIONS.md D3). A cell is shaped
+//! as one cluster (base character plus its zero-width characters), so combining marks, ZWJ
+//! sequences and variation selectors reach the shaper together.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use cosmic_text::{
+    Attrs, Buffer, CacheKeyFlags, Family, Font, FontSystem, Metrics, Shaping, Style, Weight, fontdb,
+};
+use swash::scale::image::Content;
+use swash::scale::{Render, ScaleContext, Source, StrikeWith};
+use swash::zeno::{Angle, Format, Transform, Vector};
+
+/// Line height factor (SPEC 3.7).
+pub const LINE_HEIGHT: f32 = 1.25;
+/// Family name of the bundled default font.
+pub const BUNDLED_FAMILY: &str = "Courier Prime";
+/// System monospace fallback (SPEC 3.7).
+pub const SYSTEM_MONO: &str = "Menlo";
+/// Subpixel positions per pixel in x (SPEC 5.6: "subpixel bucket (4 in x)").
+pub const SUBPIXEL_BUCKETS: u8 = 4;
+
+/// Errors from font setup.
+#[derive(Debug, thiserror::Error)]
+pub enum TextError {
+    /// The configured family has no usable face.
+    #[error("font family {0:?} not found or has no 'M' glyph")]
+    FamilyNotFound(String),
+}
+
+/// A font family to load from memory.
+#[derive(Debug, Clone)]
+pub struct FontFamily {
+    /// Family name as stored in the font files (used for matching).
+    pub family: String,
+    /// Raw font files (regular, bold, ...).
+    pub files: Vec<Arc<Vec<u8>>>,
+}
+
+/// The bundled Courier Prime family (regular, bold, italic, bold italic; SIL OFL 1.1,
+/// `assets/ASSETS.md`), compiled into the binary so no runtime path is needed.
+#[must_use]
+pub fn bundled_family() -> FontFamily {
+    let files: [&'static [u8]; 4] = [
+        include_bytes!("../../../assets/fonts/courier-prime/CourierPrime-Regular.ttf"),
+        include_bytes!("../../../assets/fonts/courier-prime/CourierPrime-Bold.ttf"),
+        include_bytes!("../../../assets/fonts/courier-prime/CourierPrime-Italic.ttf"),
+        include_bytes!("../../../assets/fonts/courier-prime/CourierPrime-BoldItalic.ttf"),
+    ];
+    FontFamily {
+        family: BUNDLED_FAMILY.to_owned(),
+        files: files.iter().map(|f| Arc::new(f.to_vec())).collect(),
+    }
+}
+
+/// A rasterised glyph positioned relative to its anchor, in device px.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlyphBitmap {
+    /// Width.
+    pub width: u32,
+    /// Height.
+    pub height: u32,
+    /// Left edge relative to the anchor.
+    pub left: i32,
+    /// Top edge relative to the anchor.
+    pub top: i32,
+    /// Coverage (`width * height` bytes) or, for colour glyphs, straight sRGB RGBA
+    /// (`width * height * 4` bytes).
+    pub data: Vec<u8>,
+}
+
+/// A rasterised glyph and whether it is a colour image (emoji).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlyphImage {
+    /// Bitmap; anchor = pen position on the baseline.
+    pub bitmap: GlyphBitmap,
+    /// RGBA colour image instead of a coverage mask.
+    pub color: bool,
+}
+
+/// One glyph of a shaped cell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlacedGlyph {
+    /// Font face.
+    pub font_id: fontdb::ID,
+    /// Glyph in that face.
+    pub glyph_id: u16,
+    /// Weight used to fetch the face.
+    pub weight: Weight,
+    /// Pen x relative to the cell's left edge (px, fractional).
+    pub x: f32,
+    /// Baseline offset (px, positive = down).
+    pub y: f32,
+    /// Bold requested but the face is not bold: embolden when rasterising.
+    pub synthetic_bold: bool,
+    /// Italic requested but the face has none: skew when rasterising.
+    pub fake_italic: bool,
+}
+
+/// Rasterisation key of a font glyph (SPEC 5.6: font id, glyph id, size, subpixel bucket,
+/// style). The atlas key adds the ink style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RasterKey {
+    /// Font face.
+    pub font_id: fontdb::ID,
+    /// Glyph id.
+    pub glyph_id: u16,
+    /// `f32` bits of the pixel size.
+    pub size_bits: u32,
+    /// Subpixel bucket in x (0..4).
+    pub subpx: u8,
+    /// Synthetic bold.
+    pub synthetic_bold: bool,
+    /// Synthetic italic.
+    pub fake_italic: bool,
+    /// Weight used to fetch the face.
+    pub weight: u16,
+}
+
+/// Cell metrics of the primary font, device px.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellMetrics {
+    /// Cell width (integer px).
+    pub cell_w: u32,
+    /// Cell height (integer px).
+    pub cell_h: u32,
+    /// Baseline offset from the cell top.
+    pub baseline: f32,
+    /// Descent below the baseline.
+    pub descent: f32,
+    /// Font size in px.
+    pub size_px: f32,
+    /// Backing scale factor.
+    pub scale: f32,
+}
+
+/// Shaping cache flags.
+const SHAPE_BOLD: u8 = 1;
+const SHAPE_ITALIC: u8 = 2;
+const SHAPE_WIDE: u8 = 4;
+
+/// Shaped cell: its glyphs (empty = nothing to draw).
+pub type Shaped = Arc<[PlacedGlyph]>;
+
+/// Font system + shaper + rasteriser for one font chain at one size and scale.
+pub struct TextSystem {
+    fs: FontSystem,
+    /// Fallback chain of family names; the first is the grid font.
+    chain: Vec<String>,
+    ctx: ScaleContext,
+    buffer: Buffer,
+    size_pt: f32,
+    metrics: CellMetrics,
+    single: HashMap<(char, u8), Shaped>,
+    clusters: HashMap<(String, u8), Shaped>,
+    scratch: String,
+}
+
+impl std::fmt::Debug for TextSystem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextSystem")
+            .field("chain", &self.chain)
+            .field("metrics", &self.metrics)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TextSystem {
+    /// Loads `family` (plus system fonts for fallback) at `size_pt` and `scale`; `family` is
+    /// the grid font, followed by Menlo and cosmic-text's fallback.
+    ///
+    /// # Errors
+    /// [`TextError::FamilyNotFound`] when the family cannot shape `M`.
+    pub fn new(family: &FontFamily, size_pt: f32, scale: f32) -> Result<Self, TextError> {
+        Self::with_chain(family, None, size_pt, scale)
+    }
+
+    /// Loads the bundled `family` and the system fonts; the chain is `configured` (if it
+    /// exists on the system or in `family`) -> `family` -> Menlo -> cosmic-text fallback.
+    /// A configured family that cannot be found is skipped (and reported by
+    /// [`TextSystem::skipped`]).
+    ///
+    /// # Errors
+    /// [`TextError::FamilyNotFound`] when neither the configured nor the bundled family can
+    /// shape `M`.
+    pub fn with_chain(
+        family: &FontFamily,
+        configured: Option<&str>,
+        size_pt: f32,
+        scale: f32,
+    ) -> Result<Self, TextError> {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        for f in &family.files {
+            db.load_font_source(fontdb::Source::Binary(f.clone()));
+        }
+        let fs = FontSystem::new_with_locale_and_db("en-US".to_owned(), db);
+        let mut chain = Vec::new();
+        for name in configured
+            .into_iter()
+            .chain([family.family.as_str(), SYSTEM_MONO])
+        {
+            if !chain.iter().any(|c: &String| c.eq_ignore_ascii_case(name)) {
+                chain.push(name.to_owned());
+            }
+        }
+        let mut this = Self {
+            buffer: Buffer::new_empty(Metrics::new(1.0, 1.0)),
+            fs,
+            chain,
+            ctx: ScaleContext::new(),
+            size_pt,
+            metrics: CellMetrics {
+                cell_w: 1,
+                cell_h: 1,
+                baseline: 0.0,
+                descent: 0.0,
+                size_px: 1.0,
+                scale,
+            },
+            single: HashMap::new(),
+            clusters: HashMap::new(),
+            scratch: String::new(),
+        };
+        // Drop chain entries that cannot shape 'M' in their own family (unknown configured
+        // family, Menlo missing). The bundled family must work.
+        let names = std::mem::take(&mut this.chain);
+        for name in names {
+            if this.family_has_glyph(&name, 'M') {
+                this.chain.push(name);
+            } else if name == family.family {
+                return Err(TextError::FamilyNotFound(name));
+            }
+        }
+        this.set_size(size_pt, scale)?;
+        Ok(this)
+    }
+
+    /// The active fallback chain (families that exist), grid font first.
+    #[must_use]
+    pub fn chain(&self) -> &[String] {
+        &self.chain
+    }
+
+    /// Changes the size or backing scale without reloading fonts; clears shaping caches.
+    ///
+    /// # Errors
+    /// [`TextError::FamilyNotFound`] when the grid font cannot shape `M` (should not happen
+    /// after construction).
+    pub fn set_size(&mut self, size_pt: f32, scale: f32) -> Result<(), TextError> {
+        let size_px = size_pt * scale;
+        let line_px = (size_pt * LINE_HEIGHT * scale).round().max(1.0);
+        self.buffer = Buffer::new(&mut self.fs, Metrics::new(size_px, line_px));
+        self.size_pt = size_pt;
+        self.single.clear();
+        self.clusters.clear();
+        let primary = self.chain.first().cloned().unwrap_or_default();
+        let m = self
+            .shape_family("M", &primary, false, false)
+            .and_then(|g| g.first().cloned())
+            .ok_or_else(|| TextError::FamilyNotFound(primary.clone()))?;
+        let font = self
+            .fs
+            .get_font(m.font_id, m.font_weight)
+            .ok_or_else(|| TextError::FamilyNotFound(primary.clone()))?;
+        let sw = font.as_swash();
+        let fm = sw.metrics(&[]).scale(size_px);
+        let advance = sw
+            .glyph_metrics(&[])
+            .scale(size_px)
+            .advance_width(m.glyph_id);
+        let cell_w = advance.round().max(1.0) as u32;
+        let top_pad = ((line_px - (fm.ascent + fm.descent)) * 0.5).max(0.0);
+        self.metrics = CellMetrics {
+            cell_w,
+            cell_h: line_px as u32,
+            baseline: (top_pad + fm.ascent).round(),
+            descent: fm.descent,
+            size_px,
+            scale,
+        };
+        Ok(())
+    }
+
+    /// Point size.
+    #[must_use]
+    pub fn size_pt(&self) -> f32 {
+        self.size_pt
+    }
+
+    /// Cell metrics.
+    #[must_use]
+    pub fn metrics(&self) -> CellMetrics {
+        self.metrics
+    }
+
+    /// Grid font family name.
+    #[must_use]
+    pub fn family(&self) -> &str {
+        self.chain.first().map_or("", String::as_str)
+    }
+
+    fn family_has_glyph(&mut self, family: &str, ch: char) -> bool {
+        let mut s = [0u8; 4];
+        self.buffer = Buffer::new(&mut self.fs, Metrics::new(16.0, 20.0));
+        self.shape_family(ch.encode_utf8(&mut s), family, false, false)
+            .is_some_and(|g| self.all_from(&g, family))
+    }
+
+    /// Shapes `text` with `family` as the requested family (cosmic-text may substitute its own
+    /// fallback). `None` when nothing or a missing glyph (id 0) comes out.
+    fn shape_family(
+        &mut self,
+        text: &str,
+        family: &str,
+        bold: bool,
+        italic: bool,
+    ) -> Option<Vec<cosmic_text::LayoutGlyph>> {
+        let attrs = Attrs::new()
+            .family(Family::Name(family))
+            .weight(if bold { Weight::BOLD } else { Weight::NORMAL })
+            .style(if italic { Style::Italic } else { Style::Normal });
+        self.buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        self.buffer.shape_until_scroll(&mut self.fs, false);
+        let glyphs: Vec<_> = self
+            .buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter().cloned())
+            .collect();
+        (!glyphs.is_empty() && glyphs.iter().all(|g| g.glyph_id != 0)).then_some(glyphs)
+    }
+
+    fn all_from(&self, glyphs: &[cosmic_text::LayoutGlyph], family: &str) -> bool {
+        glyphs.iter().all(|g| {
+            self.fs.db().face(g.font_id).is_some_and(|f| {
+                f.families
+                    .iter()
+                    .any(|(n, _)| n.eq_ignore_ascii_case(family))
+            })
+        })
+    }
+
+    /// Shapes one cell: `base` plus the zero-width characters `zw`, `bold`/`italic` faces,
+    /// in a box of one or two (`wide`) cells. Cached; returns an empty slice when no font of
+    /// the chain or the system fallback has the glyphs.
+    pub fn shape_cell(
+        &mut self,
+        base: char,
+        zw: &[char],
+        bold: bool,
+        italic: bool,
+        wide: bool,
+    ) -> Shaped {
+        let flags = (u8::from(bold) * SHAPE_BOLD)
+            | (u8::from(italic) * SHAPE_ITALIC)
+            | (u8::from(wide) * SHAPE_WIDE);
+        if zw.is_empty() {
+            if let Some(s) = self.single.get(&(base, flags)) {
+                return s.clone();
+            }
+        } else {
+            self.scratch.clear();
+            self.scratch.push(base);
+            self.scratch.extend(zw);
+            if let Some(s) = self.clusters.get(&(self.scratch.clone(), flags)) {
+                return s.clone();
+            }
+        }
+        let mut text = String::with_capacity(4 * (1 + zw.len()));
+        text.push(base);
+        text.extend(zw);
+        let shaped = self.shape_uncached(&text, bold, italic, wide);
+        if zw.is_empty() {
+            self.single.insert((base, flags), shaped.clone());
+        } else {
+            self.clusters.insert((text, flags), shaped.clone());
+        }
+        shaped
+    }
+
+    fn shape_uncached(&mut self, text: &str, bold: bool, italic: bool, wide: bool) -> Shaped {
+        let chain = self.chain.clone();
+        let mut chosen = None;
+        for family in &chain {
+            if let Some(g) = self.shape_family(text, family, bold, italic)
+                && self.all_from(&g, family)
+            {
+                chosen = Some(g);
+                break;
+            }
+        }
+        if chosen.is_none() {
+            // cosmic-text's own fallback over the system fonts (CJK, emoji, symbols).
+            let primary = chain.first().cloned().unwrap_or_default();
+            chosen = self.shape_family(text, &primary, bold, italic);
+        }
+        let Some(glyphs) = chosen else {
+            return Arc::from(Vec::new());
+        };
+        let m = self.metrics;
+        let box_w = m.cell_w as f32 * if wide { 2.0 } else { 1.0 };
+        let advance: f32 = glyphs.iter().map(|g| g.w).sum();
+        // Glyphs with the cell advance sit at the cell origin; others (fallback fonts, wide
+        // characters) are centred in their box.
+        let mut offset = (box_w - advance) * 0.5;
+        if offset.abs() < 0.5 {
+            offset = 0.0;
+        }
+        let placed: Vec<PlacedGlyph> = glyphs
+            .iter()
+            .map(|g| {
+                let face_weight = self.fs.db().face(g.font_id).map_or(400, |f| f.weight.0);
+                let face_italic = self
+                    .fs
+                    .db()
+                    .face(g.font_id)
+                    .is_some_and(|f| f.style != fontdb::Style::Normal);
+                PlacedGlyph {
+                    font_id: g.font_id,
+                    glyph_id: g.glyph_id,
+                    weight: g.font_weight,
+                    x: offset + g.x + g.x_offset * g.font_size,
+                    y: -(g.y_offset * g.font_size),
+                    synthetic_bold: bold && face_weight < 600,
+                    fake_italic: g.cache_key_flags.contains(CacheKeyFlags::FAKE_ITALIC)
+                        || (italic && !face_italic && self.is_text_face(g.font_id)),
+                }
+            })
+            .collect();
+        Arc::from(placed)
+    }
+
+    /// Faces of the chain get a synthetic italic; system fallback faces (emoji, CJK) do not.
+    fn is_text_face(&self, id: fontdb::ID) -> bool {
+        self.fs.db().face(id).is_some_and(|f| {
+            f.families
+                .iter()
+                .any(|(n, _)| self.chain.iter().any(|c| c.eq_ignore_ascii_case(n)))
+        })
+    }
+
+    /// Splits a pen x into its integer part and subpixel bucket.
+    #[must_use]
+    pub fn subpixel(x: f32) -> (i32, u8) {
+        let n = f32::from(SUBPIXEL_BUCKETS);
+        let q = (x * n).round();
+        let whole = (q / n).floor();
+        let bucket = (q - whole * n) as u8 % SUBPIXEL_BUCKETS;
+        (whole as i32, bucket)
+    }
+
+    /// Rasterisation key of a placed glyph at its subpixel bucket.
+    #[must_use]
+    pub fn raster_key(&self, g: &PlacedGlyph, subpx: u8) -> RasterKey {
+        RasterKey {
+            font_id: g.font_id,
+            glyph_id: g.glyph_id,
+            size_bits: self.metrics.size_px.to_bits(),
+            subpx,
+            synthetic_bold: g.synthetic_bold,
+            fake_italic: g.fake_italic,
+            weight: g.weight.0,
+        }
+    }
+
+    /// Rasterises a glyph with the style's edge bleed baked in (coverage masks only).
+    /// The bitmap's anchor is the integer pen position on the baseline. `None` for blank
+    /// glyphs.
+    pub fn rasterize(&mut self, key: &RasterKey, bleed_px: f32) -> Option<GlyphImage> {
+        let font: Arc<Font> = self.fs.get_font(key.font_id, Weight(key.weight))?;
+        let sw = font.as_swash();
+        let size = self.metrics.size_px;
+        let mut scaler = self.ctx.builder(sw).size(size).hint(false).build();
+        let frac = f32::from(key.subpx) / f32::from(SUBPIXEL_BUCKETS);
+        let sources = [
+            Source::ColorOutline(0),
+            Source::ColorBitmap(StrikeWith::BestFit),
+            Source::Outline,
+            Source::Bitmap(StrikeWith::BestFit),
+        ];
+        let mut render = Render::new(&sources);
+        render.format(Format::Alpha).offset(Vector::new(frac, 0.0));
+        if key.synthetic_bold {
+            render.embolden(size * 0.035);
+        }
+        if key.fake_italic {
+            render.transform(Some(Transform::skew(
+                Angle::from_degrees(14.0),
+                Angle::from_degrees(0.0),
+            )));
+        }
+        let img = render.render(&mut scaler, key.glyph_id)?;
+        let p = img.placement;
+        if p.width == 0 || p.height == 0 {
+            return None;
+        }
+        let color = img.content == Content::Color;
+        let bmp = GlyphBitmap {
+            width: p.width,
+            height: p.height,
+            left: p.left,
+            top: -p.top,
+            data: img.data,
+        };
+        if color {
+            let expected = (p.width * p.height * 4) as usize;
+            if bmp.data.len() != expected {
+                return None;
+            }
+            return Some(GlyphImage {
+                bitmap: fit_color(bmp, self.metrics),
+                color: true,
+            });
+        }
+        if img.content != Content::Mask || bmp.data.len() != (p.width * p.height) as usize {
+            return None;
+        }
+        Some(GlyphImage {
+            bitmap: if bleed_px > 0.0 {
+                blur(&bmp, bleed_px)
+            } else {
+                bmp
+            },
+            color: false,
+        })
+    }
+}
+
+/// Scales a colour bitmap (embedded emoji strikes come in fixed sizes) down so it is at most
+/// one cell high, keeping it on the baseline.
+fn fit_color(bmp: GlyphBitmap, m: CellMetrics) -> GlyphBitmap {
+    let max_h = m.cell_h as f32;
+    if bmp.height as f32 <= max_h * 1.05 {
+        return bmp;
+    }
+    let s = max_h / bmp.height as f32;
+    let nw = ((bmp.width as f32 * s).round() as u32).max(1);
+    let nh = ((bmp.height as f32 * s).round() as u32).max(1);
+    let mut out = vec![0u8; (nw * nh * 4) as usize];
+    let (sw, sh) = (bmp.width as f32 / nw as f32, bmp.height as f32 / nh as f32);
+    for y in 0..nh {
+        for x in 0..nw {
+            let (x0, x1) = (
+                (x as f32 * sw) as u32,
+                (((x + 1) as f32 * sw).ceil() as u32),
+            );
+            let (y0, y1) = (
+                (y as f32 * sh) as u32,
+                (((y + 1) as f32 * sh).ceil() as u32),
+            );
+            let mut acc = [0f32; 4];
+            let mut n = 0f32;
+            for sy in y0..y1.min(bmp.height) {
+                for sx in x0..x1.min(bmp.width) {
+                    let i = ((sy * bmp.width + sx) * 4) as usize;
+                    let a = f32::from(bmp.data[i + 3]) / 255.0;
+                    // Average premultiplied, store straight.
+                    for (c, slot) in acc.iter_mut().take(3).enumerate() {
+                        *slot += f32::from(bmp.data[i + c]) * a;
+                    }
+                    acc[3] += a;
+                    n += 1.0;
+                }
+            }
+            let o = ((y * nw + x) * 4) as usize;
+            if n > 0.0 && acc[3] > 0.0 {
+                for c in 0..3 {
+                    out[o + c] = (acc[c] / acc[3]).round().clamp(0.0, 255.0) as u8;
+                }
+                out[o + 3] = (acc[3] / n * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    GlyphBitmap {
+        width: nw,
+        height: nh,
+        left: (bmp.left as f32 * s).round() as i32,
+        top: (bmp.top as f32 * s).round() as i32,
+        data: out,
+    }
+}
+
+/// Separable Gaussian blur with sigma = `radius` px; grows the bitmap by the kernel radius.
+#[must_use]
+pub fn blur(src: &GlyphBitmap, radius: f32) -> GlyphBitmap {
+    let k = (radius * 3.0).ceil().max(1.0) as i32;
+    let weights: Vec<f32> = (-k..=k)
+        .map(|i| (-(i * i) as f32 / (2.0 * radius * radius)).exp())
+        .collect();
+    let sum: f32 = weights.iter().sum();
+    let weights: Vec<f32> = weights.iter().map(|w| w / sum).collect();
+    let (w, h) = (
+        i32::try_from(src.width).unwrap_or(0),
+        i32::try_from(src.height).unwrap_or(0),
+    );
+    let (nw, nh) = (w + 2 * k, h + 2 * k);
+    let get = |x: i32, y: i32| -> f32 {
+        if x < 0 || y < 0 || x >= w || y >= h {
+            0.0
+        } else {
+            f32::from(src.data[(y * w + x) as usize])
+        }
+    };
+    let mut tmp = vec![0.0f32; (nw * h) as usize];
+    for y in 0..h {
+        for x in 0..nw {
+            let mut acc = 0.0;
+            for (j, wt) in (-k..=k).zip(&weights) {
+                acc += wt * get(x - k + j, y);
+            }
+            tmp[(y * nw + x) as usize] = acc;
+        }
+    }
+    let mut out = vec![0u8; (nw * nh) as usize];
+    for y in 0..nh {
+        for x in 0..nw {
+            let mut acc = 0.0;
+            for (j, wt) in (-k..=k).zip(&weights) {
+                let sy = y - k + j;
+                if sy >= 0 && sy < h {
+                    acc += wt * tmp[(sy * nw + x) as usize];
+                }
+            }
+            out[(y * nw + x) as usize] = acc.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    GlyphBitmap {
+        width: nw as u32,
+        height: nh as u32,
+        left: src.left - k,
+        top: src.top - k,
+        data: out,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blur_preserves_mass() {
+        let src = GlyphBitmap {
+            width: 3,
+            height: 3,
+            left: 0,
+            top: 0,
+            data: vec![0, 0, 0, 0, 255, 0, 0, 0, 0],
+        };
+        let b = blur(&src, 0.5);
+        let mass: u32 = b.data.iter().map(|&v| u32::from(v)).sum();
+        assert!((240..=270).contains(&mass), "{mass}");
+        assert_eq!(b.left, -2);
+    }
+
+    #[test]
+    fn subpixel_buckets() {
+        assert_eq!(TextSystem::subpixel(3.0), (3, 0));
+        assert_eq!(TextSystem::subpixel(3.26), (3, 1));
+        assert_eq!(TextSystem::subpixel(3.5), (3, 2));
+        assert_eq!(TextSystem::subpixel(3.9), (4, 0));
+        assert_eq!(TextSystem::subpixel(-0.25), (-1, 3));
+    }
+
+    fn system() -> TextSystem {
+        TextSystem::with_chain(&bundled_family(), None, 15.0, 2.0).unwrap()
+    }
+
+    #[test]
+    fn chain_and_metrics() {
+        let ts = system();
+        assert_eq!(ts.family(), BUNDLED_FAMILY);
+        let m = ts.metrics();
+        assert_eq!((m.cell_w, m.cell_h), (18, 38));
+    }
+
+    #[test]
+    fn unknown_configured_family_is_skipped() {
+        let ts =
+            TextSystem::with_chain(&bundled_family(), Some("No Such Font 123"), 15.0, 1.0).unwrap();
+        assert_eq!(ts.family(), BUNDLED_FAMILY);
+    }
+
+    #[test]
+    fn fallback_finds_box_drawing_cjk_and_emoji() {
+        let mut ts = system();
+        assert_eq!(ts.shape_cell('A', &[], false, false, false).len(), 1);
+        // Courier Prime has no box drawing: Menlo (or the system fallback) supplies it.
+        assert!(
+            !ts.shape_cell('\u{2524}', &[], false, false, false)
+                .is_empty()
+        );
+        assert!(
+            !ts.shape_cell('\u{4e2d}', &[], false, false, true)
+                .is_empty()
+        );
+        let emoji = ts.shape_cell('\u{1F600}', &[], false, false, true);
+        assert!(!emoji.is_empty());
+        let key = ts.raster_key(&emoji[0], 0);
+        let img = ts.rasterize(&key, 0.0).unwrap();
+        assert!(img.color, "emoji must rasterise as a colour image");
+        assert!(img.bitmap.height <= ts.metrics().cell_h + 2);
+    }
+
+    #[test]
+    fn combining_mark_is_shaped_with_its_base() {
+        let mut ts = system();
+        let g = ts.shape_cell('e', &['\u{0301}'], false, false, false);
+        assert!(!g.is_empty());
+        for p in g.iter() {
+            assert!(p.x > -5.0 && p.x < 18.0, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn wide_glyph_is_centred_in_two_cells() {
+        let mut ts = system();
+        let g = ts.shape_cell('\u{4e2d}', &[], false, false, true);
+        assert!(g[0].x >= 0.0 && g[0].x < 18.0, "{:?}", g[0]);
+    }
+}

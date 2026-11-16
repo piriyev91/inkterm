@@ -20,6 +20,17 @@ winit.workspace = true
 wgpu.workspace = true
 tracing.workspace = true
 image = { workspace = true, features = ["png"] }
+# AppKit: accessibility options (SPEC 3.11), beep, alert, defaults; `unsafe` only in
+# src/a11y.rs and src/macos.rs.
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["NSWorkspace", "NSAccessibility", "NSGraphics", "NSAlert", "NSApplication", "NSResponder", "NSRunningApplication", "NSButton", "NSControl", "NSView"] }
+objc2-foundation = { workspace = true, features = ["NSNotification", "NSOperation", "NSString", "block2", "NSUserDefaults", "NSDictionary", "NSValue", "NSArray"] }
+# Clipboard: Cmd+C / Cmd+V (FR-IN-4).
+arboard.workspace = true
+block2.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
 
 [lints]
 workspace = true

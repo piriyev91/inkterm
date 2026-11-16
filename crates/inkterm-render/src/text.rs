@@ -6,7 +6,7 @@
 //! as one cluster (base character plus its zero-width characters), so combining marks, ZWJ
 //! sequences and variation selectors reach the shaper together.
 
-use std::collections::HashMap;
+use crate::fxhash::FxHashMap;
 use std::sync::Arc;
 
 use cosmic_text::{
@@ -100,6 +100,9 @@ pub struct PlacedGlyph {
     pub synthetic_bold: bool,
     /// Italic requested but the face has none: skew when rasterising.
     pub fake_italic: bool,
+    /// Outline emboldening in 1/64 device px: the requested weight is heavier than the face
+    /// found, plus the configured extra (`--font-embolden`).
+    pub embolden_64: u16,
 }
 
 /// Rasterisation key of a font glyph (SPEC 5.6: font id, glyph id, size, subpixel bucket,
@@ -120,7 +123,58 @@ pub struct RasterKey {
     pub fake_italic: bool,
     /// Weight used to fetch the face.
     pub weight: u16,
+    /// Outline emboldening in 1/64 device px.
+    pub embolden_64: u16,
 }
+
+/// Font weight of normal text (`font.weight`); bold text uses at least 700 and 300 more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FontWeight {
+    /// 400.
+    #[default]
+    Regular,
+    /// 500.
+    Medium,
+    /// 600.
+    Semibold,
+    /// 700.
+    Bold,
+}
+
+impl FontWeight {
+    /// CSS weight.
+    #[must_use]
+    pub fn value(self) -> u16 {
+        match self {
+            Self::Regular => 400,
+            Self::Medium => 500,
+            Self::Semibold => 600,
+            Self::Bold => 700,
+        }
+    }
+
+    /// Weight of bold (SGR 1) text.
+    #[must_use]
+    pub fn bold_value(self) -> u16 {
+        (self.value() + 300).clamp(700, 900)
+    }
+
+    /// Parses `regular` / `medium` / `semibold` / `bold`.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "regular" => Some(Self::Regular),
+            "medium" => Some(Self::Medium),
+            "semibold" => Some(Self::Semibold),
+            "bold" => Some(Self::Bold),
+            _ => None,
+        }
+    }
+}
+
+/// Synthetic emboldening per 100 weight units missing in the face, in points (applied as
+/// outline dilation at the backing scale; medium on a regular-only face: 0.5 px at 2x).
+pub const EMBOLDEN_PT_PER_100: f32 = 0.25;
 
 /// Cell metrics of the primary font, device px.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -156,9 +210,12 @@ pub struct TextSystem {
     buffer: Buffer,
     size_pt: f32,
     metrics: CellMetrics,
-    single: HashMap<(char, u8), Shaped>,
-    clusters: HashMap<(String, u8), Shaped>,
+    single: FxHashMap<(char, u8), Shaped>,
+    clusters: FxHashMap<(String, u8), Shaped>,
     scratch: String,
+    weight: FontWeight,
+    /// Extra emboldening of every text glyph in points.
+    embolden_pt: f32,
 }
 
 impl std::fmt::Debug for TextSystem {
@@ -223,9 +280,11 @@ impl TextSystem {
                 size_px: 1.0,
                 scale,
             },
-            single: HashMap::new(),
-            clusters: HashMap::new(),
+            single: FxHashMap::default(),
+            clusters: FxHashMap::default(),
             scratch: String::new(),
+            weight: FontWeight::Regular,
+            embolden_pt: 0.0,
         };
         // Drop chain entries that cannot shape 'M' in their own family (unknown configured
         // family, Menlo missing). The bundled family must work.
@@ -287,6 +346,21 @@ impl TextSystem {
         Ok(())
     }
 
+    /// Sets the weight of normal text and an extra emboldening in points (0..1); clears the
+    /// shaping caches (the caller clears the atlas).
+    pub fn set_weight(&mut self, weight: FontWeight, embolden_pt: f32) {
+        self.weight = weight;
+        self.embolden_pt = embolden_pt.clamp(0.0, 1.0);
+        self.single.clear();
+        self.clusters.clear();
+    }
+
+    /// Weight of normal text and the extra emboldening in points.
+    #[must_use]
+    pub fn weight(&self) -> (FontWeight, f32) {
+        (self.weight, self.embolden_pt)
+    }
+
     /// Point size.
     #[must_use]
     pub fn size_pt(&self) -> f32 {
@@ -321,9 +395,17 @@ impl TextSystem {
         bold: bool,
         italic: bool,
     ) -> Option<Vec<cosmic_text::LayoutGlyph>> {
+        let wanted = if bold {
+            self.weight.bold_value()
+        } else {
+            self.weight.value()
+        };
+        // Ask for a weight the family really has (CSS matching); a weight it lacks would
+        // send cosmic-text to another family. The difference is synthesised when rasterising.
+        let weight = self.nearest_weight(family, wanted);
         let attrs = Attrs::new()
             .family(Family::Name(family))
-            .weight(if bold { Weight::BOLD } else { Weight::NORMAL })
+            .weight(Weight(weight))
             .style(if italic { Style::Italic } else { Style::Normal });
         self.buffer.set_text(text, &attrs, Shaping::Advanced, None);
         self.buffer.shape_until_scroll(&mut self.fs, false);
@@ -333,6 +415,47 @@ impl TextSystem {
             .flat_map(|run| run.glyphs.iter().cloned())
             .collect();
         (!glyphs.is_empty() && glyphs.iter().all(|g| g.glyph_id != 0)).then_some(glyphs)
+    }
+
+    /// CSS font-weight matching inside one family: the wanted weight if present; for 400 and
+    /// 500 the next lighter, then heavier; above 500 the next heavier, then lighter. `wanted`
+    /// when the family has no face (cosmic-text's own fallback decides).
+    fn nearest_weight(&self, family: &str, wanted: u16) -> u16 {
+        let mut weights: Vec<u16> = self
+            .fs
+            .db()
+            .faces()
+            .filter(|f| {
+                f.families
+                    .iter()
+                    .any(|(n, _)| n.eq_ignore_ascii_case(family))
+            })
+            .map(|f| f.weight.0)
+            .collect();
+        if weights.is_empty() || weights.contains(&wanted) {
+            return wanted;
+        }
+        weights.sort_unstable();
+        weights.dedup();
+        let lighter = weights.iter().rev().find(|w| **w < wanted).copied();
+        let heavier = weights.iter().find(|w| **w > wanted).copied();
+        let pick = if wanted <= 500 {
+            lighter.or(heavier)
+        } else {
+            heavier.or(lighter)
+        };
+        pick.unwrap_or(wanted)
+    }
+
+    #[cfg(test)]
+    fn all_from_ids(&self, ids: &[fontdb::ID], family: &str) -> bool {
+        ids.iter().all(|id| {
+            self.fs.db().face(*id).is_some_and(|f| {
+                f.families
+                    .iter()
+                    .any(|(n, _)| n.eq_ignore_ascii_case(family))
+            })
+        })
     }
 
     fn all_from(&self, glyphs: &[cosmic_text::LayoutGlyph], family: &str) -> bool {
@@ -415,6 +538,27 @@ impl TextSystem {
             .iter()
             .map(|g| {
                 let face_weight = self.fs.db().face(g.font_id).map_or(400, |f| f.weight.0);
+                let wanted = if bold {
+                    self.weight.bold_value()
+                } else {
+                    self.weight.value()
+                };
+                let text_face = self.is_text_face(g.font_id);
+                // Bold below 600 is emboldened by swash's synthetic bold; other missing weight
+                // (medium on a regular-only face) by outline dilation, text faces only.
+                let missing = if bold && face_weight < 600 {
+                    wanted.saturating_sub(700)
+                } else {
+                    wanted.saturating_sub(face_weight)
+                };
+                let embolden_pt = if text_face {
+                    f32::from(missing) / 100.0 * EMBOLDEN_PT_PER_100 + self.embolden_pt
+                } else {
+                    0.0
+                };
+                let embolden_64 = (embolden_pt * m.scale * 64.0)
+                    .round()
+                    .clamp(0.0, f32::from(u16::MAX)) as u16;
                 let face_italic = self
                     .fs
                     .db()
@@ -428,7 +572,8 @@ impl TextSystem {
                     y: -(g.y_offset * g.font_size),
                     synthetic_bold: bold && face_weight < 600,
                     fake_italic: g.cache_key_flags.contains(CacheKeyFlags::FAKE_ITALIC)
-                        || (italic && !face_italic && self.is_text_face(g.font_id)),
+                        || (italic && !face_italic && text_face),
+                    embolden_64,
                 }
             })
             .collect();
@@ -465,6 +610,7 @@ impl TextSystem {
             synthetic_bold: g.synthetic_bold,
             fake_italic: g.fake_italic,
             weight: g.weight.0,
+            embolden_64: g.embolden_64,
         }
     }
 
@@ -485,8 +631,14 @@ impl TextSystem {
         ];
         let mut render = Render::new(&sources);
         render.format(Format::Alpha).offset(Vector::new(frac, 0.0));
-        if key.synthetic_bold {
-            render.embolden(size * 0.035);
+        let extra = f32::from(key.embolden_64) / 64.0;
+        let embolden = if key.synthetic_bold {
+            size * 0.035
+        } else {
+            0.0
+        } + extra;
+        if embolden > 0.0 {
+            render.embolden(embolden);
         }
         if key.fake_italic {
             render.transform(Some(Transform::skew(
@@ -655,6 +807,32 @@ mod tests {
         let mass: u32 = b.data.iter().map(|&v| u32::from(v)).sum();
         assert!((240..=270).contains(&mass), "{mass}");
         assert_eq!(b.left, -2);
+    }
+
+    #[test]
+    fn weights_use_real_faces_and_synthesise_the_rest() {
+        let mut t = TextSystem::with_chain(&bundled_family(), None, 15.0, 2.0).unwrap();
+        let regular = t.shape_cell('a', &[], false, false, false)[0];
+        for (w, face, emboldened) in [
+            (FontWeight::Medium, 400, true),
+            (FontWeight::Semibold, 700, false),
+            (FontWeight::Bold, 700, false),
+        ] {
+            t.set_weight(w, 0.0);
+            let g = t.shape_cell('a', &[], false, false, false)[0];
+            assert!(
+                t.all_from_ids(&[g.font_id], BUNDLED_FAMILY),
+                "{w:?} left the family"
+            );
+            assert_eq!(g.weight.0, face, "{w:?}");
+            assert_eq!(g.embolden_64 > 0, emboldened, "{w:?}");
+            assert!(
+                (g.x - regular.x).abs() < 1e-6,
+                "{w:?} keeps the cell position"
+            );
+        }
+        t.set_weight(FontWeight::Regular, 0.3);
+        assert!(t.shape_cell('a', &[], false, false, false)[0].embolden_64 > 0);
     }
 
     #[test]

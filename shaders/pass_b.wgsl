@@ -19,10 +19,15 @@ struct Post {
     pose_a: vec4<f32>,     // origin x, origin y, cursor row centre y, reading (0/1)
     pose_b: vec4<f32>,
     centre: vec4<f32>,     // window centre x, y, half width, half height
-    glow: vec4<f32>,       // unused rgb, emissive allowed (0/1)
+    glow: vec4<f32>,       // emissive luminance override (0 = default), soft lamp (0/1), soft reach band px, emissive allowed (0/1)
     fin: vec4<f32>,        // final dim multiplier, dither (0/1), encode sRGB (0/1), dots on (0/1)
     dots: vec4<f32>,       // dot 1 x, y, dot 2 x, y (px)
     amber: vec4<f32>,      // amber rgb, dot radius px
+    strike_n: vec4<f32>,   // number of strike cells, unused
+    bottom: vec4<f32>,     // bottom model (0/1), light floor, vignette radius factor, paper tint (0/1)
+    fixture: vec4<f32>,    // fixture centre x, y (px), font size px, drawn (0/1)
+    fixture2: vec4<f32>,   // bottom padding top y, bottom y (px), desk visible (0/1), flicker multiplier
+    strikes: array<vec4<f32>, 32>, // col, row, density, unused (SPEC 3.5 strike animation)
 };
 
 @group(0) @binding(0) var<uniform> u: Post;
@@ -83,6 +88,20 @@ fn emissive_for(ink: vec3<f32>) -> vec3<f32> {
     let cream = to_oklab(CREAM);
     let il = to_oklab(ink);
     var lab = vec3<f32>(cream.x, cream.y + EMISSIVE_HUE_SHIFT * il.y, cream.z + EMISSIVE_HUE_SHIFT * il.z);
+    if (u.glow.x > 0.0) {
+        // Explicit luminance: bisection on OKLab L (model::look::emissive_for_y).
+        var lo = 0.0;
+        var hi = 1.0;
+        for (var i = 0u; i < 20u; i++) {
+            let mid = 0.5 * (lo + hi);
+            if (luminance(from_oklab(vec3<f32>(mid, lab.y, lab.z))) < u.glow.x) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        return from_oklab(vec3<f32>(hi, lab.y, lab.z));
+    }
     var rgb = from_oklab(lab);
     for (var i = 0; i < 8; i++) {
         if (luminance(rgb) >= EMISSIVE_MIN_Y) {
@@ -100,27 +119,38 @@ fn lamp_f(pose: vec4<f32>, p: vec2<f32>) -> f32 {
     var rx = u.lamp1.z;
     var ry_up = u.lamp1.w;
     var ry_down = u.lamp1.w * u.lamp3.y;
+    let soft = u.glow.y > 0.5;
     if (pose.w > 0.5) {
         rx = rx * READING_RADIUS_SCALE;
         ry_up = ry_up * READING_RADIUS_SCALE;
         ry_down = ry_up;
     } else {
-        let theta = atan2(abs(w.x), -w.y);
+        // Angle from "up". Not atan2: Metal's atan2(|x|, -0.0) on the lamp's own row came back
+        // as a negative angle, which opened the fan along that whole pixel row.
+        let theta = acos(clamp(-w.y / max(length(w), 1e-6), -1.0, 1.0));
         let cone = 1.0 - smoothstep(u.lamp2.x - u.lamp2.y, u.lamp2.x + u.lamp2.y, theta);
         var core = 0.0;
-        if (u.lamp2.z > 0.0) {
+        if (u.lamp2.z > 0.0 && (cone < 1.0 || soft)) {
             let q = length(w) / u.lamp2.z;
             core = exp(-(q * q));
         }
         var band = 0.0;
-        if (u.lamp2.w > 0.0) {
+        if (u.lamp2.w > 0.0 && (cone < 1.0 || soft)) {
             let q = (p.y - pose.z) / u.lamp2.w;
             band = exp(-(q * q));
         }
-        shape = max(cone, max(core, band));
+        if (soft) {
+            // Smooth union (D55): no kink where two terms cross.
+            shape = 1.0 - (1.0 - cone) * (1.0 - core) * (1.0 - band);
+        } else {
+            shape = max(cone, max(core, band));
+        }
     }
     var ry = ry_down;
-    if (w.y < 0.0) {
+    if (soft) {
+        // Reach blends from above to below over +-band (D55): no horizon ledge.
+        ry = mix(ry_up, ry_down, smoothstep(-u.glow.z, u.glow.z, w.y));
+    } else if (w.y < 0.0) {
         ry = ry_up;
     }
     let uu = vec2<f32>(w.x / rx, w.y / ry);
@@ -144,8 +174,29 @@ fn lamp_light(p: vec2<f32>) -> f32 {
 
 fn vignette(p: vec2<f32>) -> f32 {
     let q = (p - u.centre.xy) / u.centre.zw;
-    return 1.0 - u.desk.w * smoothstep(0.55, 1.15, length(q));
+    return 1.0 - u.desk.w * smoothstep(0.55, 1.15, length(q) * u.bottom.z);
 }
+
+// Soft light floor of the bottom model on sheets: (L^8 + floor^8)^(1/8) (SPEC 3.3.2 with exponent 8).
+fn floored(l: f32) -> f32 {
+    let f = u.bottom.y;
+    if (f <= 0.0) {
+        return l;
+    }
+    let l2 = l * l;
+    let f2 = f * f;
+    let l4 = l2 * l2;
+    let f4 = f2 * f2;
+    return sqrt(sqrt(sqrt(l4 * l4 + f4 * f4)));
+}
+
+fn pill_sdf(p: vec2<f32>, c: vec2<f32>, half_w: f32, r: f32) -> f32 {
+    let q = vec2<f32>(max(abs(p.x - c.x) - (half_w - r), 0.0), p.y - c.y);
+    return length(q) - r;
+}
+
+// Fixture colours (linear): body #1B1411.
+const FIXTURE_BODY: vec3<f32> = vec3<f32>(0.010960094, 0.0069954102, 0.0056053917);
 
 fn hash2(p: vec2<f32>) -> f32 {
     var x = u32(i32(p.x) & 0xFFFF) * 73856093u ^ u32(i32(p.y) & 0xFFFF) * 19349663u;
@@ -203,27 +254,51 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let px = in.pos.xy;
     let ip = vec2<i32>(px);
     let light = lamp_light(px) * vignette(px);
-    let lit = u.light_col.rgb * light;
+    var lit = u.light_col.rgb * light;
+    let sdf = rounded_rect_sdf(px, u.sheet, u.grid2.z);
 
     // Desk.
     var colour = u.desk.rgb * lit;
+    if (u.bottom.x > 0.5) {
+        // Bottom model: dark desk with a faint spill of the lit paper and a contact shadow
+        // around the sheet (SPEC 3.3.2).
+        let dist = max(sdf, 0.0);
+        let shadow = 1.0 - 0.55 * exp(-dist / (7.0 * u.window.z));
+        colour = (u.desk.rgb + 0.045 * light * u.paper.rgb * u.light_col.rgb) * shadow;
+    }
 
-    let sdf = rounded_rect_sdf(px, u.sheet, u.grid2.z);
     let sheet_cov = clamp(0.5 - sdf, 0.0, 1.0);
     if (sheet_cov > 0.0) {
+        let ls = floored(light);
+        lit = u.light_col.rgb * ls;
         let q = (px - u.sheet.xy) / u.window.z;
         var albedo = u.paper.rgb * (1.0 + paper_texture(q));
-        if (sdf > -u.grid2.w) {
+        if (u.grid2.w > 0.0 && sdf > -u.grid2.w) {
             albedo = albedo * EDGE_DARKEN;
+        }
+        if (u.bottom.w > 0.5) {
+            // Dim-paper warm tint, paper only (SPEC 3.3.2).
+            let m = clamp(1.0 - ls, 0.0, 1.0);
+            albedo = albedo * vec3<f32>(1.0 + 0.10 * m, 1.0, 1.0 - 0.20 * m);
         }
         let wash = textureLoad(wash_tex, ip, 0);
         albedo = albedo * ((1.0 - WASH_STRENGTH * wash.a) + WASH_STRENGTH * wash.rgb);
         var paper = albedo * lit;
 
-        let ink = textureLoad(ink_tex, ip, 0);
+        var ink = textureLoad(ink_tex, ip, 0);
         if (ink.a > 0.0) {
             let col = clamp(floor((px.x - u.grid.x) / u.grid.z), 0.0, u.grid2.x - 1.0);
             let row = clamp(floor((px.y - u.grid.y) / u.grid.w), 0.0, u.grid2.y - 1.0);
+            // Strike animation: freshly printed cells fade their density in.
+            var k = 1.0;
+            let n = i32(u.strike_n.x);
+            for (var i = 0; i < n; i++) {
+                let s = u.strikes[i];
+                if (s.x == col && s.y == row) {
+                    k = s.z;
+                }
+            }
+            ink = ink * k;
             let state = textureLoad(ink_state, vec2<i32>(i32(col), i32(row)), 0).r;
             if (state > 0.5 && u.glow.w > 0.5) {
                 let ink_colour = ink.rgb / max(ink.a, 1e-4);
@@ -244,6 +319,26 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let core = clamp(r + 0.5 - d, 0.0, 1.0);
         let halo = 0.10 * exp(-(d * d) / (4.0 * r * r));
         colour = mix(colour, u.amber.rgb, core) + u.amber.rgb * halo * (1.0 - core);
+    }
+
+    // Bottom-model fixture (SPEC 3.3.3): flat dark pill, two emissive amber dots with a
+    // glow clipped to the bottom padding.
+    if (u.fixture.w > 0.5) {
+        let fs = u.fixture.z;
+        let c = u.fixture.xy;
+        let body = pill_sdf(px, c, fs, fs / 3.0);
+        colour = mix(colour, FIXTURE_BODY, clamp(0.5 - body, 0.0, 1.0));
+        let r = 0.113 * fs;
+        let d = min(length(px - (c - vec2<f32>(0.333 * fs, 0.0))), length(px - (c + vec2<f32>(0.333 * fs, 0.0))));
+        if (px.y >= u.fixture2.x && px.y <= u.fixture2.y) {
+            // CSS box-shadow of the dot, blur radius 0.4 fs (Gaussian sigma = half of it) at
+            // 90% opacity: the blurred disc of radius r peaks at 1 - exp(-r^2 / 2 sigma^2).
+            let sigma = 0.2 * fs;
+            let k = 2.0 * sigma * sigma;
+            let glow = 0.9 * (1.0 - exp(-(r * r) / k)) * exp(-(d * d) / k) * u.fixture2.w;
+            colour = mix(colour, u.amber.rgb, clamp(glow, 0.0, 1.0));
+        }
+        colour = mix(colour, u.amber.rgb, clamp(r + 0.5 - d, 0.0, 1.0));
     }
 
     colour = colour * u.fin.x;

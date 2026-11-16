@@ -8,7 +8,7 @@
 //! (not per glyph) because shelf packing cannot reuse single holes; it is recorded in
 //! docs/DEVIATIONS.md.
 
-use std::collections::HashMap;
+use crate::fxhash::FxHashMap;
 
 use cosmic_text::fontdb;
 
@@ -38,6 +38,8 @@ pub enum GlyphKey {
     Underline(u8),
     /// The type-guide cursor.
     GuideCursor,
+    /// The plain serifed I-beam of the bottom lamp model.
+    IBeamCursor,
 }
 
 impl GlyphKey {
@@ -103,7 +105,7 @@ pub struct Atlas {
     bytes_per_texel: u32,
     pages: Vec<Page>,
     current: usize,
-    entries: HashMap<GlyphKey, Option<AtlasEntry>>,
+    entries: FxHashMap<GlyphKey, Option<AtlasEntry>>,
     uploads: Vec<Upload>,
     frame: u64,
     /// A page was evicted since the flag was last cleared: instances built before may point
@@ -130,7 +132,7 @@ impl Atlas {
             bytes_per_texel,
             pages: vec![Page::default()],
             current: 0,
-            entries: HashMap::new(),
+            entries: FxHashMap::default(),
             uploads: Vec::new(),
             frame: 1,
             evicted: false,

@@ -69,9 +69,134 @@ pub struct Theme {
     pub lamp_enabled_default: bool,
 }
 
+/// Light field model (`lamp.model`, SPEC 3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LampModel {
+    /// Fixture in the bottom padding under the cursor column (SPEC 3.3.2, default).
+    #[default]
+    Bottom,
+    /// Cursor-anchored soft fan (SPEC 3.3, the M2 look).
+    Fan,
+}
+
+impl LampModel {
+    /// Parses `bottom` / `fan`.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "bottom" => Some(Self::Bottom),
+            "fan" => Some(Self::Fan),
+            _ => None,
+        }
+    }
+
+    /// Config name.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Bottom => "bottom",
+            Self::Fan => "fan",
+        }
+    }
+}
+
+/// `lamp.bottom.gates` (SPEC 3.3.2, 3.11): which contrast gates the bottom model keeps; the
+/// light floor is derived from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BottomGates {
+    /// No floor: corners as dark as the design mock (owner decision Q17); relaxed regression
+    /// gates ([`RELAXED_GATES`]).
+    #[default]
+    Mock,
+    /// Floor from G1 4.5:1 / G2 3.0:1.
+    Midway,
+    /// Floor from G1 7:1 / G2 4.5:1.
+    Strict,
+}
+
+impl BottomGates {
+    /// Parses `mock` / `midway` / `strict` (`off` = `mock`, hidden alias).
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "mock" | "off" => Some(Self::Mock),
+            "midway" => Some(Self::Midway),
+            "strict" => Some(Self::Strict),
+            _ => None,
+        }
+    }
+
+    /// Config name.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mock => "mock",
+            Self::Midway => "midway",
+            Self::Strict => "strict",
+        }
+    }
+
+    /// The next set (live comparison shortcut).
+    #[must_use]
+    pub fn next(self) -> Self {
+        match self {
+            Self::Mock => Self::Midway,
+            Self::Midway => Self::Strict,
+            Self::Strict => Self::Mock,
+        }
+    }
+}
+
+/// `[lamp.bottom]` (SPEC 3.3.2): the fan of the bottom model, from the design mock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BottomParams {
+    /// Half opening of the upward fan from the fixture, degrees, 40..90.
+    pub half_angle: f32,
+    /// Softness of its side edge, degrees, 2..30.
+    pub edge: f32,
+    /// Half-height of the cursor-row band, cell heights, 0..3.
+    pub band_height: f32,
+    /// Contrast gates; the light floor is derived from them.
+    pub gates: BottomGates,
+    /// Explicit light floor in `L` units overriding the derived one (`--lamp-floor F`).
+    pub floor: Option<f32>,
+    /// Lamp colour of the bottom model (sRGB hex), matched to the design mock's lit paper
+    /// (docs/STACK.md "Mock match"); replaces the `warmth` interpolation for this model.
+    pub colour: u32,
+}
+
+/// Bottom-model lamp colour: paper `#EADBD0` under it at the pool gives the mock's `#F1CDBE`.
+pub const BOTTOM_LAMP_COLOUR: u32 = 0xF9_E3_DD;
+
+impl Default for BottomParams {
+    fn default() -> Self {
+        Self {
+            half_angle: 76.0,
+            edge: 12.0,
+            band_height: 0.9,
+            // Owner decision Q17: corners as dark as the design mock (no floor); the gate
+            // floors stay available (`--lamp-gates midway|strict`).
+            gates: BottomGates::Mock,
+            floor: None,
+            colour: BOTTOM_LAMP_COLOUR,
+        }
+    }
+}
+
+/// Vignette radius factor of the bottom model: SPEC 3.3.2 has `0.85 * r`; 0.77 matches the
+/// design mock's corner tones with the full window (title strip included) as the sheet
+/// (sampled dE76 <= 2.8, docs/STACK.md "Mock match").
+pub const BOTTOM_VIGNETTE_R: f32 = 0.77;
+/// Margin of the computed floor over the gate solutions (SPEC 3.3.2).
+pub const FLOOR_MARGIN: f32 = 1.03;
+
 /// Lamp parameters of SPEC 3.3 (lengths in points or cell heights as documented there).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LampParams {
+    /// `lamp.model`.
+    pub model: LampModel,
+    /// `[lamp.bottom]`.
+    pub bottom: BottomParams,
     /// 0..1, maps linearly to `rx` = 260..900 pt; `ry = 0.8 * rx`.
     pub coverage: f32,
     /// Peak intensity, 0.3..1.6.
@@ -104,30 +229,55 @@ pub struct LampParams {
     pub unfocused_dim: f32,
     /// Wide round light when there is no meaningful cursor.
     pub reading_mode: bool,
+    /// Soft lamp (docs/DEVIATIONS.md D55, default on: accepted by the owner): the fan, core and band combine by
+    /// a smooth union instead of `max`, and the reach changes from `ry` above to
+    /// `ry * below_ratio` below the lamp over a band of [`SOFT_REACH_CELLS`] cell heights
+    /// instead of at `w.y = 0`, so the light field has no kink and no horizon ledge.
+    pub soft: bool,
 }
+
+/// Half-width of the soft change of reach around the lamp's row, in cell heights (D55).
+pub const SOFT_REACH_CELLS: f32 = 2.0;
 
 impl Default for LampParams {
     fn default() -> Self {
         Self {
+            model: LampModel::Bottom,
+            bottom: BottomParams::default(),
             coverage: 0.50,
             brightness: 1.00,
             warmth: 0.55,
             ambient: 0.16,
             drop: 3.5,
-            half_angle: 76.0,
-            edge: 12.0,
+            half_angle: DEFAULT_HALF_ANGLE,
+            edge: DEFAULT_EDGE,
             core_radius: 4.0,
-            band_height: 0.9,
+            band_height: DEFAULT_BAND_HEIGHT,
             spill: 0.06,
             below_ratio: 0.12,
             tail: 0.35,
             flicker: 0.015,
-            follow_ms: 120.0,
+            follow_ms: DEFAULT_FOLLOW_MS,
             unfocused_dim: 0.85,
             reading_mode: true,
+            soft: true,
         }
     }
 }
+
+/// Defaults chosen by the owner (docs/DEVIATIONS.md D40, D52, D55: "soft + candidate b +
+/// 60 ms"): the cone of candidate b, the soft lamp, `follow_ms` 60.
+pub const DEFAULT_HALF_ANGLE: f32 = 56.0;
+/// See [`DEFAULT_HALF_ANGLE`].
+pub const DEFAULT_EDGE: f32 = 18.0;
+/// See [`DEFAULT_HALF_ANGLE`].
+pub const DEFAULT_BAND_HEIGHT: f32 = 2.0;
+/// See [`DEFAULT_HALF_ANGLE`].
+pub const DEFAULT_FOLLOW_MS: f32 = 60.0;
+/// The cone as written in SPEC 3.3 (`--lamp-candidate spec`).
+pub const SPEC_CONE: (f32, f32, f32) = (76.0, 12.0, 0.9);
+/// `follow_ms` as written in SPEC 3.3 (kept by the "ref" preset).
+pub const SPEC_FOLLOW_MS: f32 = 120.0;
 
 impl LampParams {
     /// Clamps every parameter to its documented range (SPEC 3.3 table).
@@ -147,6 +297,84 @@ impl LampParams {
         self.flicker = self.flicker.clamp(0.0, 0.05);
         self.follow_ms = self.follow_ms.clamp(0.0, 400.0);
         self.unfocused_dim = self.unfocused_dim.clamp(0.5, 1.0);
+        self.bottom.half_angle = self.bottom.half_angle.clamp(40.0, 90.0);
+        self.bottom.edge = self.bottom.edge.clamp(2.0, 30.0);
+        self.bottom.band_height = self.bottom.band_height.clamp(0.0, 3.0);
+        if let Some(v) = &mut self.bottom.floor {
+            *v = if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+        }
+    }
+
+    /// `(half_angle, edge, band_height)` of the active model.
+    #[must_use]
+    pub fn cone(&self) -> (f32, f32, f32) {
+        match self.model {
+            LampModel::Bottom => (
+                self.bottom.half_angle,
+                self.bottom.edge,
+                self.bottom.band_height,
+            ),
+            LampModel::Fan => (self.half_angle, self.edge, self.band_height),
+        }
+    }
+
+    /// Names accepted by [`set`](Self::set) (config keys of `[lamp]`, SPEC 7).
+    pub const NAMES: [&'static str; 15] = [
+        "coverage",
+        "brightness",
+        "warmth",
+        "ambient",
+        "drop",
+        "half_angle",
+        "edge",
+        "core_radius",
+        "band_height",
+        "spill",
+        "below_ratio",
+        "tail",
+        "flicker",
+        "follow_ms",
+        "unfocused_dim",
+    ];
+
+    /// Sets one numeric parameter by its config name; the value is clamped to its range.
+    ///
+    /// # Errors
+    /// The name is unknown or the value is not a finite number.
+    pub fn set(&mut self, name: &str, value: f32) -> Result<(), String> {
+        if !value.is_finite() {
+            return Err(format!("lamp.{name}: not a finite number"));
+        }
+        let slot = match name {
+            "coverage" => &mut self.coverage,
+            "brightness" => &mut self.brightness,
+            "warmth" => &mut self.warmth,
+            "ambient" => &mut self.ambient,
+            "drop" => &mut self.drop,
+            "half_angle" => &mut self.half_angle,
+            "edge" => &mut self.edge,
+            "core_radius" => &mut self.core_radius,
+            "band_height" => &mut self.band_height,
+            "spill" => &mut self.spill,
+            "below_ratio" => &mut self.below_ratio,
+            "tail" => &mut self.tail,
+            "flicker" => &mut self.flicker,
+            "follow_ms" => &mut self.follow_ms,
+            "unfocused_dim" => &mut self.unfocused_dim,
+            _ => {
+                return Err(format!(
+                    "unknown lamp parameter {name:?} (one of: {})",
+                    Self::NAMES.join(", ")
+                ));
+            }
+        };
+        *slot = value;
+        self.clamp();
+        Ok(())
     }
 
     /// `rx` in points.
@@ -279,6 +507,36 @@ pub const EMISSIVE_MIN_Y: f32 = 0.45;
 /// How far emissive ink moves toward the ink colour's hue in OKLab a/b.
 pub const EMISSIVE_HUE_SHIFT: f32 = 0.5;
 
+/// Emissive ink with an explicit luminance (`--emissive-y`, docs/DEVIATIONS.md D53): the
+/// hue-shifted cream of [`emissive_for`] with its OKLab lightness solved by bisection so that
+/// its luminance is `y` (as far as the hue allows). `None` = [`emissive_for`]. The WGSL twin
+/// is the `u.glow.x > 0` branch of `emissive_for` in `shaders/pass_b.wgsl`.
+#[must_use]
+pub fn emissive_for_y(ink: Rgb, y: Option<f32>) -> Rgb {
+    let Some(y) = y else {
+        return emissive_for(ink);
+    };
+    let cream = linear_to_oklab(hex(EMISSIVE_CREAM));
+    let ink_lab = linear_to_oklab(ink);
+    let (a, b) = (
+        cream[1] + EMISSIVE_HUE_SHIFT * ink_lab[1],
+        cream[2] + EMISSIVE_HUE_SHIFT * ink_lab[2],
+    );
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..EMISSIVE_BISECT_STEPS {
+        let mid = f32::midpoint(lo, hi);
+        if luminance(oklab_to_linear([mid, a, b])) < y {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    oklab_to_linear([hi, a, b])
+}
+
+/// Bisection steps of [`emissive_for_y`] (shared with the shader).
+pub const EMISSIVE_BISECT_STEPS: u32 = 20;
+
 /// Emissive ink for a given (linear) ink colour: cream, hue-shifted toward the ink colour,
 /// luminance never below [`EMISSIVE_MIN_Y`]. The WGSL twin is `emissive_for` in
 /// `shaders/pass_b.wgsl`; keep them identical.
@@ -304,6 +562,10 @@ pub fn emissive_for(ink: Rgb) -> Rgb {
 }
 
 /// User-facing look settings (a subset of the config of SPEC 7 used by the renderer).
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "mirrors independent boolean config keys and system settings of SPEC 7 / 3.11"
+)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Look {
     /// Active theme.
@@ -331,6 +593,14 @@ pub struct Look {
     /// Vignette of the lamp theme when `vignette` is not overridden (theme property; the
     /// "ref" preset changes it, daylight keeps its own).
     pub lamp_theme_vignette: f32,
+    /// macOS "Reduce motion" (SPEC 3.11): flicker off, lamp follow becomes a 100 ms
+    /// crossfade, strike animation and visual-bell pulse off.
+    pub reduce_motion: bool,
+    /// macOS "Increase contrast" (SPEC 3.11): ink style Clean, vignette 0, `ambient` raised
+    /// until `light >= 0.40` everywhere.
+    pub increase_contrast: bool,
+    /// Luminance of emissive ink (`None` = cream `#CDB9A6`, Y about 0.50; D53).
+    pub emissive_y: Option<f32>,
 }
 
 /// Named starting points for the M0 tuning review.
@@ -364,6 +634,72 @@ impl Preset {
     }
 }
 
+/// Lamp-cone candidates for the owner's live comparison at the M2 demo (docs/DEVIATIONS.md
+/// D52). They change only the fan and the cursor-row band; the owner chose b as the default,
+/// "spec" (76 degrees) and a stay selectable for comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LampCandidate {
+    /// The preset's own cone (default preset: candidate b, D52 accepted).
+    #[default]
+    Default,
+    /// The cone of SPEC 3.3: `half_angle` 76, `edge` 12, `band_height` 0.9.
+    Spec,
+    /// `half_angle` 45, `edge` 20, `band_height` 3.0.
+    A,
+    /// `half_angle` 56, `edge` 18, `band_height` 2.0 (the default since the owner's choice).
+    B,
+}
+
+impl LampCandidate {
+    /// `(half_angle, edge, band_height)` of a candidate; `None` for
+    /// [`LampCandidate::Default`]. The edges of a and b are wider than the spec's 12 degrees
+    /// so the narrower fans stay soft.
+    #[must_use]
+    pub fn values(self) -> Option<(f32, f32, f32)> {
+        match self {
+            Self::Default => None,
+            Self::Spec => Some(SPEC_CONE),
+            Self::A => Some((45.0, 20.0, 3.0)),
+            Self::B => Some((DEFAULT_HALF_ANGLE, DEFAULT_EDGE, DEFAULT_BAND_HEIGHT)),
+        }
+    }
+
+    /// Parses `default` / `spec` / `a` / `b`.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "default" => Some(Self::Default),
+            "spec" => Some(Self::Spec),
+            "a" => Some(Self::A),
+            "b" => Some(Self::B),
+            _ => None,
+        }
+    }
+
+    /// Name.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Spec => "spec",
+            Self::A => "a",
+            Self::B => "b",
+        }
+    }
+
+    /// Applies the candidate on top of `base` (the preset's lamp parameters).
+    #[must_use]
+    pub fn apply(self, base: LampParams) -> LampParams {
+        let mut l = base;
+        if let Some((half_angle, edge, band_height)) = self.values() {
+            l.half_angle = half_angle;
+            l.edge = edge;
+            l.band_height = band_height;
+        }
+        l
+    }
+}
+
 /// Lamp parameters and lamp-theme vignette of the "ref" preset.
 #[must_use]
 pub fn ref_preset_lamp() -> (LampParams, f32) {
@@ -377,6 +713,12 @@ pub fn ref_preset_lamp() -> (LampParams, f32) {
             tail: REF_TAIL,
             drop: REF_DROP,
             core_radius: REF_CORE_RADIUS,
+            // The "ref" preset keeps the M2 values it was tuned with (fan model, spec band,
+            // follow, hard lamp).
+            model: LampModel::Fan,
+            band_height: SPEC_CONE.2,
+            follow_ms: SPEC_FOLLOW_MS,
+            soft: false,
             ..LampParams::default()
         },
         REF_VIGNETTE,
@@ -428,18 +770,28 @@ impl Default for Look {
             lamp: LampParams::default(),
             plain: false,
             vignette: None,
-            style: InkStyle::Seasoned,
-            darkness: 1.0,
+            // Fresh: crisp, dark ink like the design mock (docs/STACK.md "Mock match").
+            style: InkStyle::Fresh,
+            // Full-density, crisp ink at the top of its range (darker anti-aliased edges), so
+            // text in the mock-dark corners stays as legible as the paper allows (Q17).
+            darkness: 1.2,
             glow_in_shadow: true,
             glow_hysteresis: 1.10,
             texture: 1.0,
             flicker_on: true,
             lamp_theme_vignette: ThemeKind::Lamp.theme().vignette,
+            reduce_motion: false,
+            increase_contrast: false,
+            emissive_y: None,
         }
     }
 }
 
 /// Look after applying theme defaults, daylight overrides and plain mode (SPEC 3.3, 3.10).
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent resolved switches consumed by the model and the shaders"
+)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EffectiveLook {
     /// Theme colours.
@@ -464,7 +816,44 @@ pub struct EffectiveLook {
     pub texture: f32,
     /// Flicker amplitude (0 = off).
     pub flicker_amp: f32,
+    /// Strike animation of freshly printed cells (SPEC 3.5; off in plain mode and under
+    /// reduced motion).
+    pub strike: bool,
+    /// Lamp moves crossfade instead of easing (reduced motion, SPEC 3.11).
+    pub crossfade_follow: bool,
+    /// Emissive ink luminance override (0.30..0.95), `None` = default cream.
+    pub emissive_y: Option<f32>,
+    /// The bottom model is active with the lamp on: fixture, floor, tint, `0.77 r` vignette.
+    pub bottom: bool,
+    /// Soft light floor on sheets in `L` units (0 = none; SPEC 3.3.2).
+    pub floor: f32,
+    /// Which contrast gates apply (SPEC 3.11; bottom model by its floor setting).
+    pub gates: GateSet,
 }
+
+/// The contrast gate set of a look (SPEC 3.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateSet {
+    /// Fan model, lamp off, daylight, plain mode: the 3.11 table.
+    Table,
+    /// Bottom model with the `"gates"` floor: 7:1 / 4.5:1 everywhere.
+    Strict,
+    /// Bottom model with the midway floor: 4.5:1 / 3.0:1 everywhere.
+    Midway,
+    /// Bottom model without a floor (default, Q17: as dark as the mock): regression floors
+    /// measured by T-CONTRAST ([`RELAXED_GATES`]).
+    Relaxed,
+}
+
+/// Relaxed gates of the default bottom model (no floor, Q17), `(G1, G2 Fresh / Seasoned /
+/// Clean, G2 Worn)`: the measured worst cell (T-CONTRAST `bottom_relaxed_gates`: 1.86 for every
+/// style at density 1.0 and at the style minimum x darkness 1.2 (1.97 since the vignette
+/// factor 0.77), Worn 1.86; far corner with the fixture at the opposite side) minus a small
+/// margin (0.07 / 0.06), asserted as regression floors.
+pub const RELAXED_GATES: (f32, f32, f32) = (1.90, 1.90, 1.80);
+
+/// Lowest `light` everywhere under "Increase contrast" (SPEC 3.11).
+pub const INCREASE_CONTRAST_MIN_LIGHT: f32 = 0.40;
 
 impl Look {
     /// Resolves overrides.
@@ -481,7 +870,11 @@ impl Look {
             lamp.brightness = 0.25;
         }
         let lamp_on = enabled && !self.plain;
-        let vignette = if self.plain {
+        if self.increase_contrast {
+            // light = ambient + brightness * f >= ambient, and the vignette is 0.
+            lamp.ambient = lamp.ambient.max(INCREASE_CONTRAST_MIN_LIGHT);
+        }
+        let vignette = if self.plain || self.increase_contrast {
             0.0
         } else {
             let theme_default = match theme.kind {
@@ -490,30 +883,95 @@ impl Look {
             };
             self.vignette.unwrap_or(theme_default).clamp(0.0, 1.0)
         };
+        let bottom = lamp_on && lamp.model == LampModel::Bottom;
+        let light_colour = if !lamp_on {
+            [1.0; 3]
+        } else if bottom {
+            hex(lamp.bottom.colour)
+        } else {
+            lamp.colour()
+        };
         EffectiveLook {
             theme,
             lamp_on,
             lamp,
-            light_colour: if lamp_on { lamp.colour() } else { [1.0; 3] },
+            light_colour,
             vignette,
-            style: if self.plain {
+            style: if self.plain || self.increase_contrast {
                 InkStyle::Clean
             } else {
                 self.style
             },
             darkness: self.darkness.clamp(0.6, 1.2),
-            glow: lamp_on && !daylight && self.glow_in_shadow,
+            // The bottom model keeps dark ink everywhere like the mock: no emissive shadow
+            // ink, so no ink-state flips (Q17).
+            glow: lamp_on && !daylight && self.glow_in_shadow && !bottom,
             hysteresis: self.glow_hysteresis.clamp(1.0, 1.25),
             texture: if self.plain {
                 0.0
             } else {
                 self.texture.clamp(0.0, 2.0)
             },
-            flicker_amp: if lamp_on && self.flicker_on {
+            flicker_amp: if lamp_on && self.flicker_on && !self.reduce_motion {
                 lamp.flicker
+            } else {
+                0.0
+            },
+            strike: !self.plain && !self.reduce_motion,
+            crossfade_follow: self.reduce_motion,
+            emissive_y: self.emissive_y.map(|y| y.clamp(0.30, 0.95)),
+            bottom,
+            gates: match (bottom, lamp.bottom.gates) {
+                (false, _) => GateSet::Table,
+                (true, BottomGates::Strict) => GateSet::Strict,
+                (true, BottomGates::Midway) => GateSet::Midway,
+                (true, BottomGates::Mock) => GateSet::Relaxed,
+            },
+            floor: if bottom {
+                match (lamp.bottom.floor, lamp.bottom.gates) {
+                    (Some(v), _) => v,
+                    (None, BottomGates::Strict) => gates_floor(theme.paper, light_colour),
+                    (None, BottomGates::Midway) => {
+                        gates_floor_for(theme.paper, light_colour, MIDWAY_GATES)
+                    }
+                    (None, BottomGates::Mock) => 0.0,
+                }
             } else {
                 0.0
             },
         }
     }
+}
+
+/// The `"gates"` light floor (SPEC 3.3.2): `1.03 * max(L_G1, L_G2)`, where dark default ink
+/// on `paper` under `lamp_colour` meets G1 7:1 at density 1.0 and G2 4.5:1 at the Seasoned
+/// minimum density 0.90.
+#[must_use]
+pub fn gates_floor(paper: Rgb, lamp_colour: Rgb) -> f32 {
+    gates_floor_for(paper, lamp_colour, STRICT_GATES)
+}
+
+/// `(G1, G2)` of the bottom gates (SPEC 3.11).
+pub const STRICT_GATES: (f32, f32) = (7.0, 4.5);
+/// `(G1, G2)` of the midway variant.
+pub const MIDWAY_GATES: (f32, f32) = (4.5, 3.0);
+
+/// [`gates_floor`] for arbitrary `(G1, G2)` gates.
+#[must_use]
+pub fn gates_floor_for(paper: Rgb, lamp_colour: Rgb, gates: (f32, f32)) -> f32 {
+    use super::color::mul;
+    let yp = luminance(mul(paper, lamp_colour));
+    let yi = luminance(mul(hex(INK_BLACK), lamp_colour));
+    // (yp L + 0.05) / (y L + 0.05) = c  =>  L = 0.05 (c - 1) / (yp - c y).
+    let solve = |y: f32, c: f32| {
+        let den = yp - c * y;
+        if den > 0.0 {
+            0.05 * (c - 1.0) / den
+        } else {
+            1.0
+        }
+    };
+    let g1 = solve(yi, gates.0);
+    let g2 = solve(0.10 * yp + 0.90 * yi, gates.1);
+    (FLOOR_MARGIN * g1.max(g2)).clamp(0.0, 1.0)
 }

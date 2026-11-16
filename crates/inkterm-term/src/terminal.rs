@@ -245,6 +245,23 @@ impl Terminal {
         self.shared.wake();
     }
 
+    /// Scrolls the previous / next shell prompt (OSC 133 `A`) to the top of the viewport;
+    /// `false` when there is none (the caller falls back to a line scroll).
+    #[must_use = "false means no prompt mark: fall back to a line scroll"]
+    pub fn jump_to_prompt(&self, up: bool) -> bool {
+        let moved = self.shared.engine.lock().jump_to_prompt(up);
+        if moved {
+            self.shared.wake();
+        }
+        moved
+    }
+
+    /// Clears the scrollback (ED 3 through the wrapper, so line identity stays consistent).
+    pub fn clear_history(&self) {
+        self.shared.engine.lock().clear_history();
+        self.shared.wake();
+    }
+
     pub fn start_selection(&self, kind: SelectionKind, at: ViewportPoint, side: Side) {
         self.shared.engine.lock().start_selection(kind, at, side);
     }
@@ -319,6 +336,25 @@ impl Terminal {
     pub fn child_pid(&self) -> Option<u32> {
         match self.backend {
             Backend::Pty { pid, .. } => Some(pid),
+            _ => None,
+        }
+    }
+
+    /// Process group in the foreground of the PTY when it is not the shell itself (the child
+    /// started by [`Terminal::spawn`]): FR-PTY-5 asks before closing a pane that runs a
+    /// program. `None` for headless panes, when the shell is in the foreground, or when the
+    /// PTY is gone.
+    #[must_use]
+    pub fn foreground_job(&self) -> Option<u32> {
+        match &self.backend {
+            Backend::Pty { master, pid, .. } => {
+                let pgid = rustix::termios::tcgetpgrp(master)
+                    .ok()?
+                    .as_raw_nonzero()
+                    .get();
+                let pgid = u32::try_from(pgid).ok()?;
+                (pgid != *pid).then_some(pgid)
+            }
             _ => None,
         }
     }

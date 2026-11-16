@@ -23,10 +23,47 @@ pub enum ColorMode {
     Exact,
 }
 
-/// The fixed ink palette for indices 0..=15 (SPEC 3.6).
+impl ColorMode {
+    /// Parses `ink` / `exact`.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "ink" => Some(Self::Ink),
+            "exact" => Some(Self::Exact),
+            _ => None,
+        }
+    }
+
+    /// Config name.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ink => "ink",
+            Self::Exact => "exact",
+        }
+    }
+}
+
+/// The fixed ink palette for indices 0..=15 (SPEC 3.6). Red, green and yellow follow the
+/// design mock's inks (`#8A2216`, `#2E4A20`, `#6A4A12`; docs/STACK.md "Mock match"): darker
+/// and clearer on lit paper than the 1.1 values `#8E2B22`, `#3E5B2C`, `#8A6A1E`.
 pub const INK_PALETTE: [u32; 16] = [
-    0x1A_12_10, 0x8E_2B_22, 0x3E_5B_2C, 0x8A_6A_1E, 0x24_40_6E, 0x6B_2F_5E, 0x24_5E_63, 0x6E_5F_56,
-    0x5A_4B_44, 0xB2_3A_2E, 0x55_79_3B, 0xA9_86_2B, 0x33_58_9A, 0x8B_40_79, 0x32_7E_85, 0x3A_2E_29,
+    0x1A_12_10,
+    0x008A_2216,
+    0x2E_4A_20,
+    0x6A_4A_12,
+    0x24_40_6E,
+    0x6B_2F_5E,
+    0x24_5E_63,
+    0x6E_5F_56,
+    0x5A_4B_44,
+    0xB2_3A_2E,
+    0x55_79_3B,
+    0xA9_86_2B,
+    0x33_58_9A,
+    0x8B_40_79,
+    0x32_7E_85,
+    0x3A_2E_29,
 ];
 
 /// xterm's default 16 colours, used for exact mode and as the source of tone mapping.
@@ -64,6 +101,10 @@ pub struct MappedColors {
     pub bg: Option<Rgb>,
 }
 
+/// Chroma kept by the foreground tone mapping (SPEC 3.6: 0.75; raised to 0.90 so 256-colour
+/// and truecolor inks read as colours like the mock's, docs/STACK.md "Mock match").
+pub const FG_CHROMA: f32 = 0.90;
+
 fn tone_map(c: Rgb, chroma: f32, l0: f32, l1: f32) -> Rgb {
     let lab = linear_to_oklab(c);
     oklab_to_linear([l0 + l1 * lab[0], lab[1] * chroma, lab[2] * chroma])
@@ -77,9 +118,11 @@ pub fn map_fg(c: TermColor, mode: ColorMode) -> Rgb {
         (TermColor::Indexed(i), ColorMode::Ink) if i < 16 => hex(INK_PALETTE[usize::from(i)]),
         (TermColor::Indexed(i), ColorMode::Ink) => {
             let (r, g, b) = xterm256(i);
-            tone_map(srgb8(r, g, b), 0.75, 0.18, 0.34)
+            tone_map(srgb8(r, g, b), FG_CHROMA, 0.18, 0.34)
         }
-        (TermColor::Rgb(r, g, b), ColorMode::Ink) => tone_map(srgb8(r, g, b), 0.75, 0.18, 0.34),
+        (TermColor::Rgb(r, g, b), ColorMode::Ink) => {
+            tone_map(srgb8(r, g, b), FG_CHROMA, 0.18, 0.34)
+        }
         (TermColor::Indexed(i), ColorMode::Exact) => {
             let (r, g, b) = xterm256(i);
             srgb8(r, g, b)

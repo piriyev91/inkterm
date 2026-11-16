@@ -135,6 +135,7 @@ fn core_config(config: &TerminalConfig, lines: usize) -> Config {
         } else {
             Osc52::OnlyCopy
         },
+        semantic_escape_chars: crate::types::WORD_SEPARATORS.to_owned(),
         ..Config::default()
     }
 }
@@ -422,6 +423,17 @@ impl Engine {
         wrapper.trim();
     }
 
+    /// Clears the scrollback as ED 3 does (Cmd+K, SCR-10); the screen is left to the
+    /// application (the app sends `^L` so the shell redraws).
+    pub(crate) fn clear_history(&mut self) {
+        use alacritty_terminal::vte::ansi::{ClearMode, Handler as _};
+        let mut wrapper = Wrapper {
+            term: &mut self.term,
+            st: &mut self.st,
+        };
+        wrapper.clear_screen(ClearMode::Saved);
+    }
+
     fn alt(&self) -> bool {
         self.term.mode().contains(TermMode::ALT_SCREEN)
     }
@@ -453,6 +465,36 @@ impl Engine {
             Scroll::Bottom => CoreScroll::Bottom,
         };
         self.term.scroll_display(s);
+    }
+
+    /// Scrolls the previous (`up`) or next prompt (OSC 133 `A`) to the top of the viewport.
+    /// Returns `false` when there is none (no shell integration, alternate screen).
+    pub(crate) fn jump_to_prompt(&mut self, up: bool) -> bool {
+        if self.alt() {
+            return false;
+        }
+        let hist = self.term.grid().history_size();
+        let offset = self.term.grid().display_offset();
+        let top = hist - offset.min(hist);
+        let indices = self
+            .st
+            .marks
+            .iter()
+            .filter(|m| m.screen == Screen::Primary && m.kind == PromptMarkKind::PromptStart)
+            .filter_map(|m| self.st.tracker.index_of(m.id));
+        let target = if up {
+            indices.filter(|&i| i < top).max()
+        } else {
+            indices.filter(|&i| i > top).min()
+        };
+        let Some(target) = target else {
+            return false;
+        };
+        let new_offset = hist.saturating_sub(target);
+        let delta = i64::try_from(new_offset).unwrap_or(0) - i64::try_from(offset).unwrap_or(0);
+        self.term
+            .scroll_display(CoreScroll::Delta(i32::try_from(delta).unwrap_or(0)));
+        true
     }
 
     pub(crate) fn start_selection(&mut self, kind: SelectionKind, at: ViewportPoint, side: Side) {
@@ -644,6 +686,8 @@ impl Engine {
             blinking: style.blinking,
         };
         s.modes = self.input_modes();
+        s.cursor_style_requested = self.st.cursor_style_set;
+        s.cursor_blink_requested = self.st.cursor_blink;
         s.display_offset = offset;
         s.history_size = grid.history_size();
 

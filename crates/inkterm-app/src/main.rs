@@ -1,12 +1,16 @@
-//! Inkterm binary (SPEC 11, M1: one window with one pane, clean rendering path).
+//! Inkterm binary (SPEC 11, M2: one window with one pane, skin of SPEC 3).
 //!
 //! `inkterm [-e COMMAND ARGS...]`; see `inkterm --help`.
 
+mod a11y;
 mod app;
 mod cli;
 mod convert;
 mod keys;
 mod logging;
+mod macos;
+mod paste;
+mod select;
 
 use std::process::ExitCode;
 

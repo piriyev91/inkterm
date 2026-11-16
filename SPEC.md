@@ -1,6 +1,56 @@
 # Inkterm - Technical Specification
 
-Version 1.0 of the spec, 2026-11-16. Status: awaiting owner approval.
+Version 1.1 of the spec, 2026-11-16 (amended 2026-11-16: lamp carry; look proposals; lamp decisions; Q12-Q14 decisions; bottom lamp; mock-match defaults; Q17 decision). Status:
+awaiting owner approval.
+
+Changelog:
+- 1.1 (2026-11-16), owner requests: (a) "carry the lamp" (3.3 Carry and 3.3.1, with
+  cross-references in 3.11, FR-IN-5, FR-SEL-1, sections 6, 7, 10, 11 and Q9); (b) narrower fan:
+  **proposed** `lamp.half_angle` 76 -> 45 (3.3, Q10); (c) more readable text outside the light:
+  **proposed** higher outside-the-fan contrast gates (3.11, 3.5, Q11); (d) heavier type:
+  **proposed** `font.weight` / `font.embolden` (3.7, 7, Q8). Items (b) to (d) are proposals; the
+  1.0 values stay normative until the owner confirms new ones at his design review.
+- 1.1 update (2026-11-16): owner decided 3.3.1 (a) Option+click under 4 pt carries, Option+drag
+  stays rectangular, (b) Shift+Option+click in mouse-mode apps, (e) Cmd shortcuts keep the lamp
+  except the listed ones, Esc returns it and is consumed; (c), (d) recorded as assumptions;
+  M2 offers two fan candidates (45 + band 3.0, or 52..60).
+- 1.1 update: cursor blink on by default (owner) - 3.8 blink rules, DECSCUSR / mode 12,
+  `cursor.blink_interval_ms` and `cursor.blink_timeout_s` (7), idle budget row (9), T-BLINK
+  (10), builder rule 12 (13).
+- 1.1 update: owner chose soft lamp, half_angle 56, edge 18, band_height 2.0, follow_ms 60
+  (after the M2 demo; owner's words "Soft + cand. b + 60 ms"; `docs/DEVIATIONS.md` D55, D52
+  candidate b, D40). 3.3 formula, parameter table and fan paragraphs, 3.5 note, 7 `[lamp]`,
+  M2 demo, Q10 decided; Q11 still open; Q12..Q14 added (trade-offs from `docs/PARITY.md`).
+- 1.1 update: owner decided copy-on-select on, Option+click lamp only, Cmd+Up/Down prompt jump
+  (Q12: `selection.copy_on_select = true`, FR-SEL-2, 7; Q13: 3.3.1 (c) decided; Q14: Cmd+Up/Down
+  jump to previous / next prompt with one-line fallback, Cmd+Shift+Up/Down scroll one line,
+  section 6, FR-SH-2, FR-MENU-1).
+- 1.1 update: owner chose the **bottom lamp** from a design mock (`docs/reference/design-mock-9.webp`,
+  source artboard `Sheet.dc.html` of the "Inkterm Lamp Look" canvas): a fixture at the bottom
+  edge of the focused sheet under the cursor column, light rising over the whole sheet, a soft
+  paper light floor, plain I-beam cursor. New `lamp.model = "bottom" | "fan"` (default
+  `bottom`), 3.3.2 (light field), 3.3.3 (fixture), 3.3 Carry per model, 3.5, 3.7, 3.8, 3.11
+  (bottom-lamp gates G1 >= 7:1, G2 >= 4.5:1 everywhere), 7, 10, M2, Q8, Q11, Q15 (carry of the
+  fixture, decided (a)). The decided fan (soft, 56 / 18 / 2.0) stays as `lamp.model = "fan"`.
+  Also (owner request): no dark frame around the terminal by default: new
+  `window.desk_margin` (default 0, earlier look 8), paper edge to edge with the title-bar strip
+  in the lit paper tone, split dividers stay thin desk gaps (3.2, 3.9, 7); paper-tone tab bar
+  as an assumption derived from that request (3.9, Q16).
+- 1.1 update: mock-match defaults (owner approved the design mock's look and asked for bolder
+  type; implemented and measured, `docs/STACK.md` "Mock match", `docs/DEVIATIONS.md` D59):
+  light floor soft maximum exponent 4 -> 8 and computed floor 0.6002 (3.3.2, 3.5, 3.11); new
+  `[lamp.bottom] colour = "#F9E3DD"` for the bottom model, `warmth` stays for the fan (3.3.2,
+  7); ink palette 1 / 2 / 3 from the mock and foreground chroma x 0.90 (3.6); default
+  `ink.style = "fresh"` (3.5, 7); `font.weight = "medium"` (3.7, 7, Q8 decided). Corner
+  darkness (strict / midway / mock-exact) stays open for the owner (Q17).
+- 1.1 update: owner chose mock-exact corners (Q17, his choice "Maketin eyni"): new
+  `lamp.bottom.gates = "mock" | "midway" | "strict"` (default `"mock"`); with `"mock"` the
+  bottom model's light floor is off, every cell is dark ink (emissive ink disabled in the
+  bottom model) and the paper is not lightened, so the darkest text in the top corners is
+  faint by design; the bottom gate becomes a measured regression floor recorded in
+  `docs/STACK.md` by the M2 implementation. `"strict"` (G1 7:1 / G2 4.5:1, computed floor)
+  and `"midway"` (G1 4.5:1 / G2 3.0:1) stay selectable (3.3, 3.3.2, 3.5, 3.11, 7, 10, Q11, Q17).
+- 1.0 (2026-11-16): first version.
 
 Inkterm is a native macOS terminal emulator with the functional scope of Terminal.app / iTerm2
 core, rendered as typewriter text on a sheet of paper lit by a warm lamp that follows the cursor.
@@ -35,7 +85,7 @@ A daily-driver terminal for macOS that:
 | Name | Inkterm (binary `inkterm`, bundle `Inkterm.app`, bundle id `dev.inkterm.Inkterm`) |
 | Platform | macOS only, Apple Silicon and Intel, minimum macOS 14 (see open question Q4) |
 | Language / stack | Rust, built from scratch on `alacritty_terminal` + `winit` + `wgpu` (section 5) |
-| Lamp behaviour | Follows the terminal cursor of the focused pane |
+| Lamp behaviour | Follows the terminal cursor of the focused pane (1.1 update: by default along the bottom edge of the sheet, cursor column only; 3.3.2) |
 | ANSI colours | Muted ink palette by default; exact colours available by setting |
 | Themes | `lamp` (dark, default) and `daylight`; light effect can be turned off; plain mode |
 | Extras in v1 | Shell integration, image protocols (Kitty, iTerm2 inline, Sixel), global hotkey drop-down window, typewriter sounds (default off) |
@@ -102,7 +152,19 @@ adjustable warmth, brightness and coverage; glow that fades into glowing ink in 
 - The window content is one GPU surface. Background is the **desk**: `#0F0B0A` (lamp theme).
 - Each pane is a **sheet**: paper rectangle with 14 pt inner padding on all sides, corner radius
   3 pt, and a 1 px darker edge (albedo x 0.85) to read as a paper edge.
-- Split dividers are 6 pt of desk between sheets; the draggable hit area is 10 pt.
+- **No desk frame by default (1.1 update, owner request with the bottom lamp).** The sheets are
+  inset from the window content edges by `window.desk_margin` (pt, default **0**, range 0..40;
+  the earlier look is 8). With 0 a single pane's paper fills the window content area edge to
+  edge, including the strip under the transparent title bar (3.9): there is no dark frame
+  around the terminal, and the vignette and falloff of the lamp (3.3, 3.3.2) happen on the
+  paper itself. The inner padding (`window.padding`) and the bottom padding that holds the
+  fixture (3.3.3) stay and are paper. Where a sheet edge lies on the window edge it has no
+  corner radius and no darker 1 px edge (the window's own corner mask applies); the radius and
+  edge are drawn only on edges facing desk (a divider, or `desk_margin` > 0). The desk spill
+  and contact shadow of 3.3.2 exist only where desk is visible.
+- Split dividers are 6 pt of desk between sheets; the draggable hit area is 10 pt. This holds
+  with `desk_margin` 0 as well: splits (M4) stay separated by thin desk-coloured gaps, while
+  their outer edges reach the window edges.
 - All sheets in a window are lit by the same lamp, so light spills across dividers.
 - Colour math is done in linear light; output is sRGB. The final pass MUST apply ordered or
   blue-noise dithering of +-0.5 LSB so dark gradients show no banding.
@@ -111,7 +173,17 @@ adjustable warmth, brightness and coverage; glow that fades into glowing ink in 
 
 The lamp is a 2D light field evaluated per pixel in the post-process pass.
 
-The shape matches the reference: the lamp sits just below the typing line, throws almost
+**Two models (1.1 update).** `lamp.model` selects the light field: `"bottom"` (**default**,
+owner decision from the design mock, 3.3.2 and 3.3.3) or `"fan"` (the cursor-anchored soft fan
+decided after the M2 demo, specified in the rest of this section). Both share the radial
+falloff, `coverage`, `brightness`, `warmth`, `ambient`, `core_radius`, `spill`, `below_ratio`,
+`tail`, `flicker`, `follow_ms`, `unfocused_dim`, the vignette and the behaviour rules below
+(follow, flicker, reading mode, focus, dimming, light off, carry), except where 3.3.2 restates
+a rule for the bottom model. `drop`, `half_angle`, `edge` and `band_height` in `[lamp]` belong to
+the fan model; the bottom model has its own values in `[lamp.bottom]`. Switching the model at
+runtime (config reload) crossfades the light over 150 ms and ends a carry.
+
+**Fan model** (`lamp.model = "fan"`). The shape matches the reference: the lamp sits just below the typing line, throws almost
 nothing downward, and opens upward as a fan with a soft but visible side edge.
 
 Definitions (all lengths in points, window coordinates, y down):
@@ -123,54 +195,106 @@ theta       = angle between w and "up" (0,-1), 0..180 degrees
 cone        = 1 - smoothstep(half_angle - edge, half_angle + edge, theta)   # fan opening upward
 core        = exp(-(length(w) / (core_radius * cell_height))^2)             # round glow around the lamp
 band        = exp(-((p.y - cursor_row_centre_y) / (band_height * cell_height))^2)   # the row being edited
-shape       = max(cone, core, band)
-u           = ( w.x / rx,  w.y / (w.y < 0 ? ry : ry * below_ratio) )        # very short reach below
+shape       = 1 - (1 - cone) * (1 - core) * (1 - band)                    # smooth union, >= max(...)
+s           = smoothstep(-2 * cell_height, +2 * cell_height, w.y)          # reach blend around the lamp row
+ry_eff      = mix(ry, ry * below_ratio, s)                                  # = ry + (ry*below_ratio - ry) * s
+u           = ( w.x / rx,  w.y / ry_eff )                                   # very short reach below
 d           = length(u)
 radial      = mix( exp(-2.0 * d*d), 1.0 / (1.0 + 4.0 * d*d), tail )
 f           = radial * (spill + (1.0 - spill) * shape)
 light       = ambient + brightness * flicker(t) * f
-v           = 1.0 - vignette * smoothstep(0.55, 1.15, r)    # r = normalised distance from window centre
+v           = 1.0 - vignette * smoothstep(0.55, 1.15, r)    # r: shared definition below (fan: unscaled)
 lit(p)      = lamp_colour * light * v                       # lamp_colour = (1,1,1) when the lamp is off or in plain mode
 pixel       = surface_colour(p) * lit(p)                    # paper and dark ink; emissive ink: see 3.5
 ```
 
-Parameters, defaults and ranges (config keys in section 7):
+`p` is the pixel (or, for the ink-state map and T-CONTRAST, the cell centre) in window
+coordinates. **Normalised radius, shared by both models:** `r = length( (p.x - c.x) / (W / 2),
+(p.y - c.y) / (H / 2) )`, with `c`, `W`, `H` the centre, width and height of the window content
+area (the GPU surface, title-bar strip included); `r` = 1 at the middle of each window edge,
+about 1.41 at the corners. The fan model uses `r` as is; the bottom model scales it by 0.77
+(bottom-only; 0.85 before aligned colour sampling against the mock, all sampled points within
+Delta E76 2.8, `docs/STACK.md`; 3.3.2). `smoothstep(e0, e1, x)` is the GLSL function: `t = clamp((x - e0) / (e1 - e0), 0, 1)`,
+`t * t * (3 - 2 * t)`. **Soft lamp (normative since the 1.1 update, owner decision after the M2
+demo; `docs/DEVIATIONS.md` D55).** Two terms differ from 1.0, which used
+`shape = max(cone, core, band)` and switched the vertical reach from `ry` to
+`ry * below_ratio` exactly at `w.y = 0`: (1) the reach is blended by the smoothstep `s` over
++-2 cell heights around the lamp's row (the half-width 2.0 cells is a fixed constant, not a
+config key; `SOFT_REACH_CELLS` in `crates/inkterm-render/src/model/look.rs:115`), so there is
+no horizontal "horizon" across the sheet at the lamp's row and no dark V under the lamp;
+(2) the three terms combine by the smooth union `1 - (1-cone)(1-core)(1-band)`, which is never
+below `max(cone, core, band)` and has no crease where two terms cross. Reading mode is
+unaffected (`shape = 1`, `below_ratio = 1`, so `ry_eff = ry`). Reference implementation:
+`crates/inkterm-render/src/model/lamp.rs:344-362` (`combine`, `reach`) and
+`shaders/pass_b.wgsl:139-150`; model and shader must stay identical (model-vs-render
+tolerance 2%), and `lamp::soft_lamp_has_no_kink_at_the_lamp_row` checks that the largest slope
+jump is below 1/4 of the 1.0 formula's. The 1.0 hard variant is no longer a product setting;
+the builder may keep it only as a debug switch.
+
+Parameters, defaults and ranges (config keys in section 7; `drop`, `half_angle`, `edge` and
+`band_height` are fan-model keys, the bottom model's own values are in 3.3.2):
 
 | Parameter | Default | Range | Meaning |
 |---|---|---|---|
+| `model` | `bottom` | `bottom` \| `fan` | light field model: 3.3.2 (bottom) or this section (fan) |
 | `coverage` | 0.50 | 0..1 | maps linearly to `rx` = 260..900 pt; `ry = 0.8 * rx` |
 | `brightness` | 1.00 | 0.3..1.6 | peak intensity |
 | `warmth` | 0.55 | 0..1 | lamp colour from `#FFE9D6` (0) to `#FFB98A` (1), interpolated in linear RGB |
 | `ambient` | 0.16 | 0.05..0.6 | light floor everywhere |
 | `drop` | 3.5 | 0..6 | how far below the cursor cell the lamp sits, in cell heights |
-| `half_angle` | 76 | 40..90 | half opening angle of the fan, degrees from vertical |
-| `edge` | 12 | 2..30 | softness of the fan's side edge, degrees |
+| `half_angle` | 56 | 40..90 | half opening angle of the fan, degrees from vertical (1.0: 76) |
+| `edge` | 18 | 2..30 | softness of the fan's side edge, degrees (1.0: 12) |
 | `core_radius` | 4.0 | 0..8 | radius of the round glow around the lamp, in cell heights (reaches the cursor row) |
-| `band_height` | 0.9 | 0..3 | half-height of the lit band along the cursor row, in cell heights; 0 disables the band |
+| `band_height` | 2.0 | 0..3 | half-height of the lit band along the cursor row, in cell heights; 0 disables the band (1.0: 0.9) |
 | `spill` | 0.06 | 0..0.3 | fraction of light leaking outside the fan |
 | `below_ratio` | 0.12 | 0.05..0.15 | vertical reach below the lamp relative to above |
 | `tail` | 0.35 | 0..1 | weight of the long soft tail |
 | `flicker` | 0.015 | 0..0.05 | amplitude of brightness noise; 0 disables |
-| `follow_ms` | 120 | 0..400 | time constant of the critically damped ease toward the cursor |
+| `follow_ms` | 60 | 0..400 | time constant `tau = 1/omega` of the critically damped ease toward the cursor (1.0: 120; D10, D40) |
 | `unfocused_dim` | 0.85 | 0.5..1 | extra multiplier on sheets of unfocused panes |
 | `reading_mode` | true | bool | see "Reading mode" below |
+| `carry` | true | bool | pick the lamp up with the mouse, see "Carry" below |
+| `carry_modifier` | `option` | `option` \| `none` | modifier of the carry gesture; `none` disables it |
 
 `vignette` is a theme property, not a lamp property (`appearance.vignette`, default 0.55 in the
 `lamp` theme and 0.15 in `daylight`, range 0..1).
 
 Why the band and the deep `drop`: the ink of a cell is either dark or emissive (3.5), so the
-row being edited must not straddle the fan edge. With these defaults the whole cursor row is
-lit by the band (dimming only with horizontal distance), the fan reaches the cursor row about
-32 columns to each side, and the 3 rows directly below the cursor sit inside the round glow.
-On the cursor row the dark/emissive switch point is about 80 columns from the cursor (100-column
-window at 15 pt: never reached), so typing and moving the cursor along a line never flips the
-ink of nearby cells. Rows further below the lamp are in shadow and use emissive ink. The owner
-tunes `half_angle`, `drop`, `core_radius` and `band_height` at the M0 review.
+row being edited must not straddle the fan edge. The band lights the cursor row along its
+whole width (dimming only with horizontal distance); with `band_height` 2.0 it still gives
+`exp(-0.25)` = 0.78 one row above or below the cursor and `exp(-1)` = 0.37 two rows away, which
+covers the rows just above the cursor where the narrower fan's edge crosses them. The 3 rows
+directly below the cursor sit inside the round glow (`drop` 3.5, `core_radius` 4.0); rows
+further below the lamp are in shadow and use emissive ink. With the decided values (soft lamp,
+`half_angle` 56, `edge` 18, `band_height` 2.0, other 1.0 defaults) T-CONTRAST reports 0 ink
+flips within +-20 columns of the cursor while a whole line is typed (`docs/DEVIATIONS.md`
+D52, D55; tests `t_contrast::lamp_candidates_a_and_b`, `diagnostic_rows_above_while_typing`).
+For comparison, 56 needs `band_height` >= 1.5 for 0 flips with a snapped lamp and 2.0 with the
+eased lamp; 45 with the 1.0 `band_height` 0.9 flipped 227 cells (D52). The exact columns where
+the fan edge crosses each row above the cursor are recomputed in `docs/STACK.md` for these
+values (the 1.0 figure "about 32 columns" applied to 76 only).
 
-Behaviour rules:
+**Fan width (decided, 1.1 update).** The owner found the 1.0 fan (`half_angle` 76, `edge` 12)
+too wide. The M2 demo offered two switchable candidates on top of the soft lamp, (a)
+`half_angle` 45, `edge` 20, `band_height` 3.0 and (b) `half_angle` 56, `edge` 18,
+`band_height` 2.0 (`crates/inkterm-render/src/model/look.rs:480-482`, D52); the owner chose
+(b). The edge was widened from 12 to 18 degrees so the straighter fan sides stay soft (D55).
+`drop` 3.5 and `core_radius` 4.0 stay at their 1.0 values (raising them instead of the band
+worked less well: `drop` 5 / `core_radius` 6 gave 25 flips, 6 / 8 gave 6; D52). T-CONTRAST
+with these values passes every gate of 3.11 for every style and theme with the same minima as
+1.0 (lamp theme, Seasoned: G1 fan 7.96 / elsewhere 3.29, after sweep 3.13; G2 fan 4.69 /
+elsewhere 2.68, after sweep 2.59; D52, D55), because the minima sit at the dark/emissive
+switch and inside `d <= 0.5`, which the half angle does not move. G1/G2 are never lowered to
+fit a fan shape; any later change of these values re-runs T-CONTRAST.
+
+Behaviour rules (both models; the bottom model's variants of follow, reading mode, focus,
+flicker, light off, reduced motion and carry are in 3.3.2 "Behaviour rules for the bottom
+model", which take precedence there):
 
 - **Follow:** the lamp centre eases toward its target with a critically damped spring of time
-  constant `follow_ms`; no overshoot. A jump larger than 40% of the window diagonal crossfades
+  constant `follow_ms`, read as `tau = 1/omega`; no overshoot. With the default 60 ms a
+  one-cell step reaches 95% after about 0.29 s and settles (0.3 px) after about 0.39 s (D40;
+  1.0 had 120 ms: 0.575 s / 0.73 s). A jump larger than 40% of the window diagonal crossfades
   (150 ms) instead of sweeping.
 - **Flicker:** `flicker(t) = 1 + amp * n(t)`, where `n` is smooth noise in -1..1 with energy
   between 2 and 9 Hz (two incommensurate sines plus value noise). Flicker frames are capped at
@@ -178,7 +302,8 @@ Behaviour rules:
 - **Reading mode** (`lamp.reading_mode`, default on; an addition not requested by the owner,
   see open question Q5): when no meaningful cursor exists, the lamp becomes a wide round light
   so the whole sheet is readable: origin = centre of the focused sheet, `shape = 1`,
-  `below_ratio = 1`, `rx`/`ry` x 2.5. Triggers:
+  `below_ratio = 1`, `rx`/`ry` x 2.5 (bottom model: origin = the fixture eased to the sheet's
+  horizontal centre in the bottom padding, floor applies; 3.3.2). Triggers:
   (a) the viewport is scrolled back so the cursor is off-screen; (b) the cursor has been hidden
   (DECTCEM reset) for more than 500 ms; (c) the search overlay is open. Leaving reading mode
   eases back over 200 ms.
@@ -194,6 +319,306 @@ Behaviour rules:
   the paper shows its own albedo untinted. The same holds in plain mode. `warmth` only has an
   effect while the lamp is on. The theme's paper, ink and vignette still apply; only plain mode (3.10)
   also removes the vignette.
+- **Carry** (owner request, 1.1; `lamp.carry`, default on): the user picks the lamp up with the
+  mouse and lights wherever the pointer goes. Plain clicks and text selection are unchanged.
+  Conflicts with existing bindings and their resolutions are listed in 3.3.1.
+  - **Lit area:** the cells of the **focused** pane whose current ink-state (3.5) is **dark**,
+    i.e. where the paper is lit well enough that dark ink beats emissive ink. In reading mode
+    and wherever emissive ink never triggers (daylight with the lamp on, increase contrast) this
+    is the whole focused sheet; with the bottom model emissive ink is disabled (3.5, Q17
+    update), so the lit area is the whole focused sheet. Reason: it is exactly
+    what the user sees as "lit" (dark type on bright paper), it is already computed, it is
+    stable under hysteresis, and it needs no new threshold; Option+click in shadow stays free
+    (3.3.1 c). "Anywhere on the sheet" was rejected as a rule of its own because the owner
+    asked for a grab on the light and it would claim Option+click everywhere; with the bottom
+    model it follows from this rule (the whole sheet is lit), which 3.3.1 (c) already accepts
+    since Option+click has no other meaning.
+  - **Grab:** mouse-down on a cell of the lit area with the carry modifier (`lamp.carry_modifier`,
+    default `option`, either Option key, independent of `option_as_meta`), never with Cmd or
+    Ctrl held, followed by mouse-up with the pointer moved no more than the drag threshold
+    (4 pt). Allowed modifier sets: **without a mouse mode**, Option or Shift+Option (both carry
+    identically); **with a mouse mode active**, Shift+Option only, since plain Option+click goes
+    to the application (3.3.1 b). The grab commits on that mouse-up. Movement beyond the
+    threshold makes the gesture a rectangular selection (FR-SEL-1), never a carry. The held
+    state persists after the click; no button needs to stay down.
+  - **While held:** for the **bottom model** the fixture detaches from the bottom edge and
+    follows the pointer freely in 2D, with the light rising from it (3.3.2 "Carry", owner
+    decision Q15 (a)); everything else in this bullet and the next ones applies to both models
+    unless marked fan. **Fan model:** the lamp target is the pointer position `m`, treated as the bottom-centre
+    of a virtual cursor cell: `o = m + (0, drop * cell_height)`, `cursor_row_centre_y = m.y -
+    0.5 * cell_height`, continuous (not snapped to cells). The lamp eases toward it with the
+    same critically damped follow (`follow_ms`); the 40% crossfade rule applies only to the
+    grab, not to pointer motion. The **cursor-row band follows the lamp**, not the text cursor:
+    any key releases the lamp before it reaches the PTY, so no typing happens while carried and
+    a band left on the cursor row would be a detached stripe. The pointer may cross dividers
+    onto other sheets (light spills as usual, focus does not change on hover); when it leaves
+    the window the target stays at its last in-window position. Pointer cursor SHOULD be an
+    open hand over the lit area while the carry modifier is held and a closed hand while carried.
+  - **Mouse while held:** no mouse event (motion, button, wheel) is forwarded to the
+    application, whatever mouse mode is active. Local gestures keep working as if no mouse mode
+    were active (no Shift needed): selection of all kinds (FR-SEL-1, the lamp keeps following
+    during a drag), right-click / Ctrl-click context menu (FR-MENU-3; the target freezes while
+    the menu is open), Cmd-hover and Cmd-click links (FR-LNK-1). The wheel scrolls scrollback
+    only; alternate-screen arrow emulation (FR-IN-5) is suppressed. A repeated grab gesture is a
+    no-op.
+  - **Release:** (a) any key-down that Inkterm would deliver to the PTY or the IME (printable
+    keys, Return, Backspace, Tab, arrows, Ctrl and Option-as-Meta combinations, start of IME
+    marked text): the lamp is released and the key is delivered normally, never swallowed;
+    (b) paste into the PTY (Cmd+V, Paste Escaped, drag-and-drop); (c) **Esc: releases and is
+    consumed**, not sent to the application (3.3.1 e). Modifier-only key events never release,
+    even when the kitty protocol reports them to the application, so lifting Option after the
+    grab does not drop the lamp. Inkterm shortcuts do not release, except those listed under
+    "Ends immediately" and Cmd+F.
+  - **Return:** on release the target goes back to the text cursor of the focused pane (bottom
+    model: the bottom-edge anchor under the cursor column, 3.3.2; or to
+    the reading light if a reading-mode trigger holds) and the lamp eases there with the
+    critically damped follow; the return is always a sweep, never a jump, and the 40% crossfade
+    rule does not apply to it.
+  - **Ends immediately (no carry state left):** the window loses key status, the focused pane
+    changes (click in another pane, pane/tab navigation, split, close, zoom), Cmd+F (search
+    opens reading mode), Cmd+L (lamp off), Cmd+Shift+L (theme switch; the lamp is off in
+    daylight by default) and Cmd+Shift+P (plain mode), the window is hidden, minimised or occluded, the hotkey window hides,
+    `lamp.enabled` becomes false, plain mode turns on, or a config reload sets `lamp.carry =
+    false` or `carry_modifier = "none"`. The lamp then returns to its normal target by the
+    rules that already apply (eased, or no lamp at all when it is off).
+  - **Reading mode:** grabbing is allowed in reading mode. While held, reading-mode triggers are
+    suspended (the user is placing the light, e.g. to read scrollback); the lamp is the normal
+    fan at the pointer. On release reading mode resumes if a trigger still holds.
+  - **Ink-state map:** recomputed as the lamp moves, exactly as for cursor follow; hysteresis
+    (`ink.glow_hysteresis`) applies unchanged, so sweeping the lamp never flickers ink.
+    T-CONTRAST gates apply with the lamp at any carried position.
+  - **Reduced motion:** grab and return become the 100 ms crossfade of 3.11 instead of a sweep;
+    while held the lamp sits at the pointer without easing (motion is user-driven).
+  - **Disabled:** plain mode, `lamp.enabled = false` (including daylight with the lamp off),
+    `lamp.carry = false` or `lamp.carry_modifier = "none"`. The gesture then behaves as without
+    this feature. The carry state is per window and is never persisted (FR-WIN-2).
+
+#### 3.3.1 Carry: conflicts with existing bindings
+
+Each item states the conflict and its resolution. (a), (b), (c) and (e) were decided by the
+owner on 2026-11-16 ((c) via Q13); (d) is an assumption the builder implements unless the owner
+decides otherwise before M3 (Q9).
+
+- **(a) FR-SEL-1 Option-drag = rectangular selection.** Both start with Option+mouse-down.
+  DECIDED by owner: decide on mouse-up: no movement beyond 4 pt -> carry (if on the lit area);
+  more -> rectangular selection exactly as today. Consequence: a rectangular selection started
+  on the lit area is unchanged, and Option+click has no other meaning today. Option+double-click
+  is not defined in v1 (the carry commits on the first mouse-up, no double-click delay).
+- **(b) Mouse reporting (FR-IN-5).** With a mouse mode active, Option+click goes to the
+  application with the Meta bit, which vim, tmux and others may use. DECIDED by owner: with a
+  mouse mode active Option+click keeps going to the application, and the carry gesture is
+  **Shift+Option+click** (Shift already means "local" in FR-IN-5; Shift+Option+drag is a local
+  rectangular selection). Without a mouse mode, plain Option+click carries.
+- **(c) `option_as_meta` and macOS Option+click cursor positioning.** `option_as_meta` affects
+  keys only; the carry accepts either Option key. Terminal.app and iTerm2 move the text cursor
+  on Option+click by sending arrow keys (unverified - builder must check); this spec does not
+  include that behaviour, and carry now claims the gesture on the lit area. DECIDED by owner
+  (Q13): Option+click is lamp carry only; it never moves the shell cursor, and cursor
+  positioning stays out of v1. If wanted later, it takes Option+click **outside** the lit area
+  or another modifier (e.g. Cmd+Option+click), never the carry gesture.
+- **(d) Context menu / Ctrl-click (FR-MENU-3) and Cmd-click links (FR-LNK-1).** ASSUMPTION,
+  pending owner confirmation: Ctrl and Cmd take precedence: Ctrl+Option+click opens the context
+  menu, Cmd+Option+click follows FR-LNK-1; neither carries. While carried, right-click /
+  Ctrl-click opens the context menu without Shift and the lamp stays held; a menu item that
+  changes focus ends the carry.
+- **(e) Keys while carried.** DECIDED by owner: Cmd shortcuts do not return the lamp (e.g.
+  Cmd+C copies with the lamp held), except those that change focus, open search (Cmd+F) or
+  switch the lamp off (Cmd+L, Cmd+Shift+L to daylight, Cmd+Shift+P), which end the carry; Cmd+V
+  releases as it writes to the PTY. Esc returns the lamp and is **consumed**: it is not sent to
+  the application.
+
+#### 3.3.2 Bottom lamp model (default, `lamp.model = "bottom"`)
+
+Owner decision (1.1 update) from the design mock `docs/reference/design-mock-9.webp`, whose
+source is the artboard `Sheet.dc.html` of the "Inkterm Lamp Look" design canvas (default props:
+`halfAngle` 76, `edge` 12, `ambient` 0.16, `shadowContrast` 0, `weight` 400, `mouseLamp` off).
+What it shows and what this model MUST reproduce: the lamp is a separate small object, a dark
+oval **fixture** with two amber dots (3.3.3), resting in the bottom padding of the focused sheet
+directly under the cursor column; the text cursor is an ordinary I-beam (3.8); light rises from
+the fixture and washes the whole sheet, brightest in a wide pool around the fixture, falling off
+gently toward the top corners, with no hard horizon line; the dark desk shows only outside the
+paper; every cell keeps dark ink on lit paper (no emissive shadow zone in practice).
+
+Values taken from the artboard source (`Sheet.dc.html`, drawn at 15 px font, 20 px line, so
+1 cell height = 20 px there): radial reach `rx` 580 px, `ry` 464 px (= `coverage` 0.50 of 3.3,
+`ry = 0.8 * rx`), `below_ratio` 0.12, `tail` 0.35, `spill` 0.06, core radius 4 cell heights,
+cursor-row band 0.9 cell heights, fan `half_angle` 76 / `edge` 12 opening upward from the
+fixture, `ambient` 0.16, vignette 0.55 over `smoothstep(0.55, 1.15, 0.77 * r)`; shape combined
+there by `max`, vertical reach switched hard at the fixture row; light floor by a soft maximum
+`(l^4 + floor^4)^(1/4)` (`shadowContrast`, 0 = off in the chosen frame; this model uses
+exponent 8, see "Light floor" below); dim-paper warm tint
+`R x (1 + 0.10 m)`, `B x (1 - 0.20 m)`, `m = 1 - light`; desk spill `0.045 * light` of the lit
+paper colour and a contact shadow `1 - 0.55 * exp(-dist / 7 px)` around the sheet. The mock has
+no floor; replicating its formula gives about 2.5:1 for the darkest body-text cell (top-left
+"Last login" line), computed from the artboard source with its own colours, not a T-CONTRAST
+value. **Owner decision (Q17, 1.1 update): the default reproduces the mock's dark corners**
+(`lamp.bottom.gates = "mock"`): no light floor, dark ink on every cell, paper not lightened,
+accepting that the darkest text in the top corners is faint. The light floor below is used
+only by the selectable `"midway"` and `"strict"` levels, which brighten the mock's upper area.
+
+Definitions (points, window coordinates, y down; `p` = the pixel, or the cell centre for the
+ink-state map and T-CONTRAST; `ch` = cell height, `fs` = font size in pt; `pad` =
+`window.padding`; `pad_b` = bottom padding of 3.3.3; `r` = the shared normalised radius of 3.3;
+`rx` and `ry` from `coverage` exactly as in 3.3, i.e. the default 0.50 gives `rx` = 580 pt and
+`ry = 0.8 * rx` = 464 pt, the mock's values):
+
+```
+# anchor: the fixture centre (3.3.3); y fixed, x follows the cursor column
+x_t      = clamp(centre x of the cursor cell of the focused pane,
+                 sheet.left + pad + fixture_w / 2, sheet.right - pad - fixture_w / 2)
+a_x      = critically damped ease of x_t, tau = follow_ms              # x only
+o        = (a_x, sheet.bottom - pad_b / 2)                             # pad_b: bottom padding, 3.3.3
+band_y   = critically damped ease (same tau) of the cursor row centre y
+w        = p - o
+theta    = angle between w and "up" (0,-1), 0..180 degrees
+cone     = 1 - smoothstep(b_half_angle - b_edge, b_half_angle + b_edge, theta)
+core     = exp(-(length(w) / (core_radius * ch))^2)
+band     = exp(-((p.y - band_y) / (b_band_height * ch))^2)             # 0 when b_band_height = 0
+shape    = 1 - (1 - cone) * (1 - core) * (1 - band)                    # smooth union, as the fan
+s, ry_eff, u, d, radial, f                                             # exactly as the fan model (3.3)
+light    = ambient + brightness * flicker(t) * f
+v        = 1 - vignette * smoothstep(0.55, 1.15, 0.77 * r)            # 0.77: bottom model only (was 0.85)
+L        = light * v                                                   # rendered light
+L_map    = (ambient + brightness * f) * v                              # same with flicker = 1: floor, ink map, gates
+on a sheet:  L_s = (L^8 + floor^8)^(1/8)                               # soft light floor, >= max(L, floor)
+             L_s_map = (L_map^8 + floor^8)^(1/8)                       # used by the ink-state map and T-CONTRAST
+             lit(p) = lamp_colour * L_s * tint,  tint = (1 + 0.10 m, 1, 1 - 0.20 m) on paper only,
+             m = clamp(1 - L_s, 0, 1); ink is lit by lamp_colour * L_s without the tint
+on the desk: pixel = (desk + 0.045 * L * paper_albedo * lamp_colour) * (1 - 0.55 * exp(-dist / 7 pt))
+             dist = distance to the nearest sheet edge; the tab bar is not shadowed
+```
+
+Two deliberate differences from the mock, both from the decided soft lamp (3.3): the shape uses
+the smooth union instead of `max`, and the vertical reach is blended over +-2 cell heights
+(`s`) instead of switched at the fixture row, so there is no horizon line in the bottom
+padding. The fixture sits below every text row, so the short reach below it (`below_ratio`)
+only darkens the bottom padding and the desk under the sheet.
+
+**Light floor.** The floor is selected by `lamp.bottom.gates` (Q17 update) and derived from it;
+there is no separate default for it:
+
+| `lamp.bottom.gates` | Derived floor | Gate targets `T1` / `T2` (3.11) |
+|---|---|---|
+| `"mock"` (**default**, owner decision Q17) | **off** (0): the mock's formula, paper not lightened | none; measured regression floor (3.11) |
+| `"midway"` | computed as below | 4.5 / 3.0 |
+| `"strict"` | computed as below | 7 / 4.5 |
+
+`lamp.bottom.floor` is an optional advanced override: when set to a number 0..1 (0 = no floor,
+as in the mock) it replaces the derived value for every level; when absent the floor follows
+`gates`. For `"midway"` and `"strict"`
+the floor is computed from the colours in use so that dark ink meets that level's gates on
+every cell of every sheet:
+`floor = 1.03 * max(L_G1, L_G2)`, where `L_G1` solves `(Yp1 L + 0.05) / (Yi1 L + 0.05) = T1` and
+`L_G2` solves `(Yp1 L + 0.05) / ((0.10 Yp1 + 0.90 Yi1) L + 0.05) = T2` (Seasoned minimum
+density 0.90, used for every style so the look does not change with the ink style); `Yp1`,
+`Yi1` = relative luminance of the paper albedo and of the default foreground ink under
+`lamp_colour` at `L = 1` (no texture, no tint). `floor` is in the same units as `L` (light x
+vignette, 1 = unlit albedo under `lamp_colour`). The soft maximum never goes below `floor`
+and reaches it only asymptotically as `L` falls to 0; at `L = floor` it gives
+`2^(1/8) * floor`, about 1.09 x `floor` (1.1 update, mock match: exponent 8 instead of 4,
+which lifted it 1.19 x and flattened the falloff above the floor), so the floor is a guaranteed
+lower bound, not a level that is hit exactly. The factor 1.03 is the margin from the mock's own floor formula; it covers
+the 2% model-vs-render tolerance and the terms the derivation ignores: the paper texture (down
+to about -2.5% luminance, 3.4) and the dim-paper tint (a small luminance change at `m` about
+0.3). T-CONTRAST, which includes both, is the authority. In the bottom model `lamp_colour` is
+`lamp.bottom.colour` (default `#F9E3DD`, 1.1 update), so the derived floor of `"midway"` /
+`"strict"` is recomputed whenever that colour, the paper or the default foreground changes. Computed floor with the final
+colours for `"strict"` (1.1 update, mock match, measured; `docs/STACK.md` "Mock match"):
+**0.6002**; the `"midway"` value is computed and recorded in `docs/STACK.md` by the M2
+implementation. It
+replaces the 1.0 estimate of about 0.70 (3.5 constants `Yp1` 0.504, `Yi1` 0.0049 at a
+`lamp_colour` luminance of 0.70 from `warmth` 0.55: `L_G1` = 0.64, `L_G2` = 0.68). The floor and the gates are evaluated on `L_map` / `L_s_map` (unflickered,
+undimmed, unpulsed), like the ink-state map. Window-blur dim (0.70), `unfocused_dim` (0.85) and
+the visual-bell pulse are the final multiplier of 3.3, outside the gate definition, so they
+lower the rendered contrast below the gates. Derived worst cases at the 1.0 estimate of the
+floor, 0.70 (same constants, not measured; not recomputed for the 0.6002 floor): window not key (x 0.70) about 5.7:1 G1 / 3.9:1
+Seasoned; an unfocused pane of a window that is not key (x 0.85 x 0.70) about 5.0:1 / 3.6:1.
+The bell pulse only brightens. It lifts only the dim parts
+of the sheet (soft maximum), so the pool around the fixture and the falloff toward the top
+corners keep their shape down to the floor; it never applies to the desk.
+
+Parameters (config `[lamp.bottom]`, section 7; all other parameters are shared with 3.3):
+
+| Parameter | Default | Range | Meaning |
+|---|---|---|---|
+| `half_angle` (`b_half_angle`) | 76 | 40..90 | half opening of the upward fan from the fixture, degrees from vertical (mock value) |
+| `edge` (`b_edge`) | 12 | 2..30 | softness of the fan's side edge, degrees (mock value) |
+| `band_height` (`b_band_height`) | 0.9 | 0..3 | half-height of the lit band along the cursor row, in cell heights; 0 disables (mock value) |
+| `gates` | `"mock"` | `"mock"` \| `"midway"` \| `"strict"` | contrast level of the bottom model (Q17, owner decision: `"mock"`); selects the floor and the 3.11 gates, see above |
+| `floor` | absent | 0..1 (optional) | advanced override of the soft light floor on sheets; when absent the floor is derived from `gates` (off for `"mock"`, computed for `"midway"` / `"strict"`), see above |
+| `colour` | `"#F9E3DD"` | colour | the bottom model's `lamp_colour` (1.1 update, mock match); replaces the `warmth` interpolation for this model; `warmth` 0.55 stays for the fan model |
+
+Shared defaults that reproduce the mock unchanged: `coverage` 0.50, `brightness` 1.00,
+`ambient` 0.16, `core_radius` 4.0, `spill` 0.06, `below_ratio` 0.12, `tail` 0.35,
+`appearance.vignette` 0.55, `follow_ms` 60. `drop` is not used. The mock's lit paper `#E6C3B5`
+equals the reference peak (3.1); here it results from the paper albedo (3.4) times
+`lamp_colour`. **1.1 update (mock match):** with `warmth` 0.55 that product came out more
+orange than the mock (pool `#F6BC98`); `lamp.bottom.colour` `#F9E3DD` gives the mock's pool
+`#F1CDBE` (measured app pool `#E9C7B8`, dE 2.4; `docs/STACK.md` "Mock match").
+
+Behaviour rules for the bottom model (the 3.3 rules apply with these specifics):
+
+- **Follow:** only `x` eases (critically damped, `follow_ms` 60, no overshoot); `o.y` is fixed at
+  the focused sheet's bottom padding, so typing down the page never moves the lamp vertically.
+  `band_y` eases with the same spring. The 40% crossfade rule applies to `|dx|`. When the
+  focused pane changes, the fixture and light crossfade (150 ms) to the new sheet; they never
+  sweep across the desk.
+- **Cursor at a wide character or in the last column:** `x_t` is the centre of the cursor cell
+  (both cells of a wide character), clamped as in the formula so the fixture stays inside the
+  padding.
+- **Reading mode:** the fixture eases to the horizontal centre of the focused sheet (still in
+  the bottom padding); light uses `shape = 1`, `below_ratio = 1`, `rx` / `ry` x 2.5 from the
+  fixture; the floor applies. Triggers and the 200 ms ease are those of 3.3.
+- **Focus dim, `unfocused_dim`, visual bell:** unchanged final multiplier (3.3), applied to the
+  fixture too. Only the focused sheet shows the fixture; other sheets are lit by the same field
+  (spill) and get the floor.
+- **Flicker:** as 3.3; the fixture's dot glow follows `flicker(t)`.
+- **Lamp off (`lamp.enabled = false`, daylight default) and plain mode:** `light = 1`, neutral
+  white light, no tint, no floor needed, **no fixture drawn**. Daylight with the lamp on keeps
+  its `ambient` 0.80 / `brightness` 0.25 override and draws the fixture.
+- **Increase contrast:** as 3.11 (Clean, vignette 0, light >= 0.40), for every `gates` level
+  (with `"mock"` there is no floor, so this raises the corners to full legibility).
+- **Reduced motion:** the x follow becomes the 100 ms crossfade of 3.11; flicker off.
+- **Carry** (3.3 Carry, owner decision Q15 (a)): on grab the fixture detaches and follows the
+  pointer freely in 2D: `o = m + (0, 1.5 * ch)` (fixture centre 1.5 cell heights below the
+  pointer, as in the mock's carried frame), clamped to the window, eased with `follow_ms`; the
+  light keeps the bottom-model field (upward fan, core, floor) from that `o`; the cursor-row band
+  is off while held (the mock's carried frame has none; any key releases first anyway). The
+  fixture is drawn at `o` while held and MAY overlap glyphs then (user-placed, temporary; it is
+  drawn over the paper and under the selection highlight). On release (any key delivered to the
+  PTY or IME, paste, Esc consumed; the 3.3 release and "ends immediately" rules unchanged) the
+  fixture and light ease back in 2D to the bottom-edge anchor under the cursor column; the
+  return is a sweep, never a jump. The mock's dashed return path and the 40% ghost fixture at
+  the home position are explanatory and are not drawn. The lit area for the grab is the whole
+  focused sheet (see "Lit area").
+- **Ink-state map and T-CONTRAST** are computed from `L_s_map` (with floor and tint, flicker 1,
+  no final multiplier); in the bottom model every cell is dark ink at every `gates` level (3.5).
+
+#### 3.3.3 Fixture (bottom model)
+
+Drawn procedurally in pass B, after lighting and before the final dimming multiplier, only on
+the focused sheet, only while the lamp is on and the bottom model is active. Sizes scale with
+the font size `fs` (values in parentheses at `fs` = 15 pt, from the mock at 15 px):
+
+- **Body:** a rounded rectangle with fully round ends (a pill), width `2.0 * fs` (30 pt), height
+  `0.667 * fs` (10 pt), corner radius = half the height, flat colour `#1B1411` (not lit by the
+  lamp; it is the dark object the light comes from), anti-aliased signed-distance edge.
+- **Dots:** two discs of radius `0.113 * fs` (1.7 pt) at `x = o.x +- 0.333 * fs` (+-5 pt),
+  `y = o.y`, colour `#F2A33A`, emissive (not multiplied by `lit`), each with a glow of blur
+  radius `0.4 * fs` (6 pt) in `#F2A33A` at 90% opacity, the glow clipped to the bottom padding
+  rectangle while the fixture rests there.
+- **Placement:** centre `o` of 3.3.2, i.e. vertically centred in the bottom padding. The fixture
+  never covers text while resting: it lies entirely inside the bottom padding.
+- **Minimum bottom padding:** `pad_b = max(window.padding, 0.667 * fs + 2 * 0.133 * fs)`, i.e.
+  fixture height plus 2 pt clearance above and below at 15 pt (14 pt total, which the default
+  `window.padding` 14 meets exactly). If `window.padding` is smaller, only the bottom padding
+  is raised to this minimum (the grid gets fewer rows if needed); other sides keep
+  `window.padding`. The rule applies only while the bottom model and the lamp are on, so a lamp
+  or model toggle may change the row count by at most one (reported to the PTY as a normal
+  resize).
+- **Fan model:** there is no oval; its "fixture" is the 1.1 pair of amber dots (1.5 pt,
+  `#F2A33A`) drawn in the descender area of the cursor cell, so the fan look of the 1.1 update
+  is unchanged (3.8).
 
 ### 3.4 Paper
 
@@ -210,7 +635,7 @@ Behaviour rules:
 
 Every glyph instance carries a 32-bit seed and is drawn with these perturbations:
 
-| Effect | Fresh | Seasoned (default) | Worn | Clean |
+| Effect | Fresh (default since the 1.1 mock-match update) | Seasoned (1.0 default) | Worn | Clean |
 |---|---|---|---|---|
 | Density (alpha multiplier range) | 0.94..1.00 | 0.90..1.00 | 0.78..0.96 | 1.00 |
 | Offset x / y (device px) | +-0.15 / +-0.20 | +-0.30 / +-0.45 | +-0.45 / +-0.70 | 0 |
@@ -227,7 +652,9 @@ Rules:
   procedurally so they tile exactly: box drawing `U+2500..257F`, block elements `U+2580..259F`,
   braille `U+2800..28FF`, legacy computing sextants, powerline `U+E0A0..E0B3`. They still take
   the density perturbation at 30% strength.
-- `ink.darkness` (0.6..1.2, default 1.0) multiplies final ink alpha.
+- `ink.darkness` (0.6..1.2, default 1.2; 1.0 before the 1.1 update) multiplies final ink alpha.
+  The 1.2 default is part of the mock-exact legibility decision (Q17): with the `"mock"` level
+  (no floor) it darkens the faint corner text as far as the range allows.
 - **Ink in shadow (emissive ink):** dark ink is lit like the paper (`ink * lit`), so on dark
   paper it vanishes. With `ink.glow_in_shadow = true` (default) a cell in shadow draws its
   glyphs as **emissive** ink instead: a pale warm cream (`#CDB9A6`, relative luminance about
@@ -243,8 +670,9 @@ Rules:
     as a one-byte-per-cell texture per pane that pass B samples; pass A is not re-rendered. A
     cell keeps its current state until the other state's contrast exceeds the current one by a
     factor of **1.10** (`ink.glow_hysteresis`, range 1.0..1.25); a new or scrolled-in cell
-    starts in the better state. Together with
-    the cursor-row band of 3.3 this guarantees no ink flicker while typing.
+    starts in the better state. In the fan model, together with
+    the cursor-row band of 3.3 this guarantees no ink flicker while typing. In the bottom model
+    (3.3.2) emissive ink is disabled, so every cell stays dark ink and no state ever switches.
   - Worked numbers with the defaults (paper albedo Y 0.72, lamp colour Y 0.70, dark ink Y
     0.007, `Y_glow` 0.50, `Yp = 0.504 * light * v`). A glyph pixel at density `a` has
     luminance `(1 - a) * Yp + a * Y_ink`; contrast is the WCAG formula in linear light.
@@ -273,6 +701,32 @@ Rules:
     which clears the 2.5:1 gate by more than the 2% model-vs-render tolerance). The builder recomputes this table in M0
     with the final colours and records it in `docs/STACK.md`; if a gate of 3.11 is missed the
     fix is a brighter emissive ink or a smaller hysteresis factor, never a lower gate.
+  - **1.1:** this table was computed for the 1.0 lamp (hard formula, `half_angle` 76,
+    `edge` 12, `band_height` 0.9). For the decided lamp (soft formula, 56 / 18 / 2.0, 3.3) the
+    table is recomputed in `docs/STACK.md`; the T-CONTRAST gate minima are unchanged (lamp
+    theme, Seasoned: G1 fan 7.96 / elsewhere 3.29, G2 fan 4.69 / elsewhere 2.68; D52, D55),
+    because the worst cells sit at the dark/emissive switch and inside `d <= 0.5`. It MUST
+    also be recomputed for the higher gates outside the fan if the owner adopts them (3.11,
+    Q11) and for a heavier font (3.7), and recorded in `docs/STACK.md`.
+  - **Bottom lamp (1.1 update, default model; Q17 update):** emissive ink is **disabled by
+    default in the bottom model**: every cell on every sheet draws dark ink (`ink * lit`), at
+    every `lamp.bottom.gates` level and whatever `lamp.bottom.floor` is set to; the emissive
+    cream `#CDB9A6` is never drawn there. This is the owner's decision (Q17, "Maketin eyni"):
+    with the default `"mock"` level (no floor) the dark ink in the dim top corners is faint
+    by design rather than switched to cream; plain mode and "Increase contrast" restore full
+    legibility (3.11). `ink.glow_in_shadow`, the binary switch and its hysteresis apply to the
+    fan model only. With `"strict"` (floor 0.6002) and `"midway"` the floor keeps the paper
+    far above the switch point anyway. T-CONTRAST asserts zero emissive cells on every sheet
+    in the bottom model. The table above does not apply to the bottom model; its worked numbers
+    (paper and ink luminance at the fixture, in the pool, at the top corners of the focused
+    sheet, on an unfocused sheet, at the floor, per style) are computed by T-CONTRAST with the
+    final colours and recorded in `docs/STACK.md`, for every `gates` level; the `"mock"`
+    minima (the measured regression floor) are recorded there and may change after a final
+    vignette tune. Measured minima with `"strict"`
+    (1.1 update, mock match, floor 0.6002, `docs/STACK.md` "Mock match"): G1 7.59:1, Fresh 0.94 5.44:1,
+    Seasoned 0.90 4.57:1, Worn 0.78 3.10:1, Clean 7.59:1, at the corner cell (0,0); the 1.0
+    estimates at the floor 0.70 were 7.5 / 5.4 / 4.6 / 3.1:1. The floor formula keeps the
+    Seasoned minimum density 0.90 although the default style is now Fresh.
   - Coloured inks follow the same rule with their own luminance; the gates of 3.11 apply to
     the default foreground.
 - **Strike animation (SHOULD):** a cell printed within 1 cell of the cursor fades its density
@@ -294,18 +748,19 @@ Rules:
     | Index | Name | Ink |  | Index | Name | Ink |
     |---|---|---|---|---|---|---|
     | 0 | black | `#1A1210` |  | 8 | bright black | `#5A4B44` |
-    | 1 | red | `#8E2B22` |  | 9 | bright red | `#B23A2E` |
-    | 2 | green | `#3E5B2C` |  | 10 | bright green | `#55793B` |
-    | 3 | yellow | `#8A6A1E` |  | 11 | bright yellow | `#A9862B` |
+    | 1 | red | `#8A2216` |  | 9 | bright red | `#B23A2E` |
+    | 2 | green | `#2E4A20` |  | 10 | bright green | `#55793B` |
+    | 3 | yellow | `#6A4A12` |  | 11 | bright yellow | `#A9862B` |
     | 4 | blue | `#24406E` |  | 12 | bright blue | `#33589A` |
     | 5 | magenta | `#6B2F5E` |  | 13 | bright magenta | `#8B4079` |
     | 6 | cyan | `#245E63` |  | 14 | bright cyan | `#327E85` |
     | 7 | white | `#6E5F56` |  | 15 | bright white | `#3A2E29` |
 
     Default foreground = index 0 ink. "White" maps to dark neutral inks because the page is
-    light; this is intentional.
-  - 256-colour and truecolor **foregrounds** are tone-mapped in OKLab: hue kept, chroma x 0.75,
-    lightness remapped so that `L_out = 0.18 + 0.34 * L_in` (always dark enough for paper).
+    light; this is intentional. 1.1 update (mock match): indices 1, 2, 3 are taken from the
+    chosen mock (were `#8E2B22`, `#3E5B2C`, `#8A6A1E`).
+  - 256-colour and truecolor **foregrounds** are tone-mapped in OKLab: hue kept, chroma x 0.90
+    (1.1 update, mock match; 1.0: 0.75), lightness remapped so that `L_out = 0.18 + 0.34 * L_in` (always dark enough for paper).
   - **Backgrounds** are tone-mapped with hue kept, chroma x 0.6, `L_out = 0.62 + 0.30 * L_in`
     and applied as a wash (3.4).
   - Contrast guard: if the mapped foreground and the mapped background of one cell differ by
@@ -329,25 +784,90 @@ Palette entries, default fg/bg, cursor and selection colours are overridable per
   perturbation except density.
 - Default size 15 pt, line height 1.25, letter spacing 0. Zoom changes size in 1 pt steps.
 - Ligatures: off by default; `font.ligatures = true` enables shaping across cells (SHOULD).
+- **Heavier type (1.1; default decided by the mock-match update, Q8).** The owner finds the
+  type too thin to read comfortably. **Decided default (1.1 update, mock match):**
+  `font.weight = "medium"`, `font.embolden` 0. Courier Prime has no Medium face, so medium is
+  synthesised from Regular by outline emboldening (`docs/DEVIATIONS.md` D54, D59); SGR bold
+  stays the Bold face (700). The decision rests on the owner's "font bolder" request and his
+  approval of the mock-match look; it supersedes the "regular" proposal below. History of the
+  proposal:
+  - `font.weight = "regular" | "medium" | "semibold" | "bold"`, proposed default `"medium"`
+    (to be confirmed). **1.1 update (bottom lamp):** the mock the owner chose
+    (`design-mock-9.webp`, `Sheet.dc.html` prop `weight` 400) draws body text in Courier Prime
+    **regular (400)** and only SGR bold runs (prompt `user@host`, directory names, `.`/`..`,
+    executables, `Finished`, `(HEAD -> main)`) in **bold (700)**, with no synthetic
+    emboldening. The proposed default is therefore changed to `"regular"`, `font.embolden` 0;
+    bold and semibold for prompts and directories come from SGR 1 only. Still pending the
+    owner's confirmation (Q8); the hero frame of the same canvas proposed 500 and is not the
+    chosen frame. The face of that weight is used when the family has it; otherwise the
+    nearest lighter face plus synthetic emboldening makes up the difference. SGR 1 bold uses
+    the next heavier step (or +0.5 px emboldening when none exists). Courier Prime is believed
+    to ship regular and bold only (unverified - builder must check), so "medium" on it means
+    regular + emboldening.
+  - `font.embolden` (0..1 device px, proposed default 0, applied automatically as above):
+    synthetic emboldening in the glyph pass as a coverage dilation (or CoreText stroke) of the
+    rasterised glyph, before the ink perturbations of 3.5. It never changes the cell advance,
+    and geometry-critical procedural glyphs (3.5) are exempt.
+  - Candidates compared side by side at the review: Courier Prime regular+embolden and Bold;
+    IBM Plex Mono Medium and SemiBold; Monaspace Xenon Medium (licences and metrics as above,
+    unverified - builder must check). A heavier face raises ink coverage, so T-CONTRAST and the
+    3.5 worked table are re-run with the chosen face.
 
 ### 3.8 Cursor
 
 - Shapes requested by the application (DECSCUSR 1..6) are always honoured: block, underline,
   bar, each steady or blinking.
 - For the default shape (DECSCUSR 0) and `cursor.skin = "guide"` (default), the cursor is the
-  signature type-guide drawn **inside its cell only**: a serifed I-beam in ink colour and two
-  1.5 pt amber dots (`#F2A33A`) in the descender area. `cursor.skin = "classic"` draws a plain
-  block.
-- Unfocused pane: hollow outline. Blink period 1.2 s, off by default (`cursor.blink`).
+  signature type-guide drawn **inside its cell only**: a plain serifed I-beam in the default
+  ink colour, lit like dark ink (`ink * lit` at the cell centre), **without amber dots** (1.1
+  update: the dots belong to the lamp fixture, 3.3.3). Geometry from the mock, scaled with the
+  font size `fs` (values at 15 pt): stem `0.12 * fs` wide (1.8 pt), centred in the cell,
+  from 2 pt below the cell top to 2 pt above the cell bottom; two serifs `0.533 * fs` wide
+  (8 pt, never wider than the cell) and `0.107 * fs` thick (1.6 pt) at the stem's ends. With
+  `lamp.model = "fan"` the 1.1 pair of 1.5 pt amber dots (`#F2A33A`) is still drawn in the
+  descender area of the cursor cell exactly as in the 1.1 update, as that model's fixture
+  (3.3.3). `cursor.skin = "classic"` draws a plain
+  block (unchanged). Application-requested shapes and the blink rules below are unchanged.
+- Unfocused pane: steady hollow outline, never blinks.
+- **Blink (on by default, like Terminal.app / iTerm2).** `cursor.blink = true` (default). The
+  focused cursor alternates visible/hidden with a half-period of `cursor.blink_interval_ms`
+  (default 1000 unless the M2 implementation records another value, chosen from upstream
+  practice in the 600..1200 range, in `docs/STACK.md`). Rules, in priority order:
+  1. Window occluded, minimised or app inactive, or pane unfocused: no blinking (unfocused =
+     steady hollow), no blink timer running.
+  2. macOS "Reduce motion": steady cursor (3.11).
+  3. DECSCUSR from the application: 1/3/5 = blinking, 2/4/6 = steady, 0 = shape and blink from
+     the config. Private mode 12 (`CSI ? 12 h` / `l`, att610 blink) is honoured and toggles
+     blinking for the current shape; DECSCUSR and mode 12 are reset by RIS/DECSTR.
+  4. Otherwise `cursor.blink`.
+  While blinking is active, any key input, PTY output that changes the screen, or cursor move
+  shows the cursor solid and restarts the phase; blinking resumes after ~0.5 s with no such
+  event. `cursor.blink_timeout_s` (default 0 = never, mimicking Terminal.app; Alacritty uses
+  5) stops blinking, cursor solid, after that many seconds without user input; the next input
+  restarts it. Blink-only frames redraw the cursor cell only (no pass A, no lamp work).
 - The glyph under a block cursor is drawn in paper colour.
 
 ### 3.9 Chrome
 
-- Title bar: transparent, unified with content, native traffic lights kept.
-- Tab bar (custom drawn, top, 30 pt): desk colour `#15100E`; inactive tab text cream `#E6DAC6`
-  at 60% opacity; active tab is a slightly lifted pill `#2A211D` with full-opacity text; close
-  button on hover; `+` button at the right; hidden when a window has one tab
-  (`window.tab_bar = "auto" | "always" | "never"`).
+- Title bar: transparent, unified with content, native traffic lights kept. **1.1 update:** the
+  content extends under the title bar and, with `window.desk_margin` 0 (3.2) and no tab bar,
+  the title-bar strip is the top of the sheet: paper albedo x the lamp light evaluated there
+  (same field, floor and vignette as the paper below it, lamp colour neutral when the lamp is
+  off or in plain mode), so it follows the lamp and has no separate colour. No text cell lies
+  under the strip; the grid starts below it plus `window.padding`. The window title is drawn
+  in the default ink colour lit at that point (or the native title is used only if its colour
+  can be forced to a dark ink tone; the builder records which in `docs/STACK.md`), so it stays
+  legible on the paper tone. With `desk_margin` > 0 the strip is desk, as before.
+- Tab bar (custom drawn, top, 30 pt; hidden when a window has one tab, `window.tab_bar =
+  "auto" | "always" | "never"`; close button on hover; `+` button at the right).
+  **ASSUMPTION (1.1 update) derived from the owner's request to remove the black frame, not his
+  explicit decision; he confirms it in the M4 demo (Q16):** with `window.desk_margin` 0 the tab
+  bar is drawn on the same sheet in the paper tone (paper albedo x the lamp light there, like
+  the title-bar strip), with no dark strip: tabs are slightly darker paper (inactive x 0.92,
+  active x 0.85 of the local paper tone, as a lifted pill), labels in the default ink colour
+  lit like dark ink, inactive at 60% density. With `desk_margin` > 0 the 1.0 styling applies:
+  desk colour `#15100E`; inactive tab text cream `#E6DAC6` at 60% opacity; active tab a
+  slightly lifted pill `#2A211D` with full-opacity text.
 - Quick bar (optional, bottom centre, 34 pt pill, `#1E1815`, toggled by shortcut): original
   icons for lamp (click toggles; scroll or drag adjusts brightness; alt-drag coverage;
   shift-drag warmth), ink style cycle, theme toggle, sound toggle, plain mode toggle, open
@@ -378,8 +898,8 @@ Palette entries, default fg/bg, cursor and selection colours are overridable per
 
 ### 3.11 Animation and accessibility
 
-- macOS "Reduce motion": flicker off, lamp follow becomes a 100 ms crossfade, strike animation
-  and visual-bell pulse off.
+- macOS "Reduce motion": flicker off, lamp follow becomes a 100 ms crossfade (a carried lamp:
+  see 3.3 Carry), strike animation and visual-bell pulse off, cursor steady (no blink, 3.8).
 - macOS "Increase contrast": ink style forced to Clean, vignette 0, and `ambient` raised until
   `light >= 0.40` everywhere, which gives dark ink at least 4.5:1 on the whole sheet (emissive
   ink then never triggers).
@@ -389,9 +909,13 @@ Palette entries, default fg/bg, cursor and selection colours are overridable per
   chosen ink (dark lit, or emissive) blended over `Yp` at a given density, all in linear
   light, ratio by the WCAG formula `(L_hi + 0.05) / (L_lo + 0.05)`. The CPU model used by the
   test is the same code that builds the ink-state map, and a golden test checks that rendered
-  paper at cell centres matches the model within 2%. Scene: 100x30 window, default
-  foreground, cursor at the window centre, plus the same scene after the cursor has been swept
-  across the window (to exercise hysteresis). Bleed, ribbon texture, `ink.darkness` other than
+  paper at cell centres matches the model within 2%. Scenes per model: **fan** - 100x30
+  window, default foreground, cursor at the window centre, plus the same scene after the
+  cursor has been swept across the window (to exercise hysteresis); **bottom** - 100x30 window,
+  default foreground, the cursor placed at every cell in turn (at minimum: every column of the
+  top, middle and bottom rows and every row of the first, middle and last columns), each gate
+  checked on every cell of every sheet, plus the extra scenes listed under "Bottom lamp gates"
+  below. Bleed, ribbon texture, `ink.darkness` other than
   1.0 and faint (SGR 2) are outside the definition.
 
   | Gate | Where | Lamp theme, defaults | Daylight, and plain mode in either theme |
@@ -402,9 +926,59 @@ Palette entries, default fg/bg, cursor and selection colours are overridable per
   | G2 | everywhere else | >= 2.5:1 | |
   | G2 for Worn (opt-in, documented as reduced legibility) | fan within `d <= 0.5` / elsewhere | >= 3.0:1 / >= 2.0:1 | >= 3.0:1 everywhere |
 
+  **Bottom lamp gates (1.1 update, default `lamp.model = "bottom"`; level decided by the owner,
+  Q17).** The rows above apply to the fan model. With the bottom model the lamp theme uses one
+  gate everywhere on every sheet (focused and unfocused, no fan / elsewhere split), chosen by
+  `lamp.bottom.gates` (3.3.2):
+
+  | `lamp.bottom.gates` | G1 (density 1.0) | G2 (Fresh, Seasoned, Clean minimum) | Worn (opt-in) |
+  |---|---|---|---|
+  | `"mock"` (**default**) | measured regression floor | measured regression floor | measured regression floor |
+  | `"midway"` | >= 4.5:1 | >= 3.0:1 | measured regression floor (no Worn target set) |
+  | `"strict"` | >= 7:1 | >= 4.5:1 | >= 3.0:1 |
+
+  **`"mock"` is the owner's decision (Q17, "Maketin eyni"), made knowing that the darkest text
+  gets faint:** the default reproduces the mock's dark top corners (no light floor, dark ink,
+  paper not lightened), so legibility in the corners is reduced by design and the 7:1 / 4.5:1
+  gates do not hold there. For this level the gate is a **measured regression floor**: the
+  minimum G1 and G2 per style and theme, and the cell where each sits, as measured by
+  T-CONTRAST and recorded in `docs/STACK.md` (the values are not fixed here: they may change
+  after a final vignette tune, and `docs/STACK.md` is the record); T-CONTRAST fails if a
+  later change lowers any of them beyond the 2% model-vs-render tolerance. Full legibility
+  stays available: plain mode and "Increase contrast" keep their gates (Daylight / plain
+  column above; "Increase contrast" as in the first bullets of this section), and a user can
+  select `"midway"` or `"strict"`, whose gates are hard. Daylight and plain mode keep their
+  column at every level. Scenes as above plus: the cursor in the first and last column and on
+  the top and bottom rows; reading mode; a 2x2 split (unfocused sheets); a carried-fixture
+  sweep over the whole window. For `"midway"` and `"strict"` the means is the light floor of
+  3.3.2 (those gates are never lowered). T-CONTRAST computes and records in `docs/STACK.md`,
+  per level: the floor value, the minimum G1 and G2 per style and theme and the cell where
+  each minimum sits, and asserts zero emissive cells on every sheet. Measured `"strict"`
+  values (1.1 update, mock match: floor 0.6002, minima per style) are in 3.3.2, 3.5 and
+  `docs/STACK.md`. The mock's own corners were estimated at L* 33-39, about 2.5:1 (3.3.2);
+  the `"mock"` level's measured values replace that estimate.
+
   The defaults meet every gate (worked table in 3.5). The low floors outside the fan are a
   deliberate trade for the lamp look; users who need more have plain mode and "Increase
   contrast".
+
+  **Proposed higher gates outside the fan (1.1, not approved; final values after the owner's
+  design review, Q11).** The owner wants text outside the lamp light to be "somewhat
+  readable". Proposal for the lamp theme, "everywhere else" rows: G1 **>= 4.5:1** at density
+  1.0 (was 3.0:1); G2 **>= 3.0:1** at style minimum (was 2.5:1); Worn elsewhere >= 2.5:1 (was
+  2.0:1). The fan rows, daylight and plain mode are unchanged. The means are higher `ambient`
+  and/or brighter emissive ink in shadow; no gate is ever lowered. Physical limit the owner
+  needs to see (estimate from the 3.5 model, to be confirmed by T-CONTRAST in M2): with a
+  binary dark/emissive switch, the worst cell sits at the switch point, where the best possible
+  contrast is `sqrt((Y_glow + 0.05) / (Y_ink + 0.05) / hysteresis)`; even a white emissive ink
+  (`Y_glow` 1.0) gives about 4.1:1 there, so **4.5:1 is reachable only if no cell needs
+  emissive ink at all**, i.e. `light * v` stays above about 0.40 on every sheet (as "Increase
+  contrast" does), which means a much higher `ambient` and a much weaker vignette (the far
+  corner at `v` 0.45 would need `light` about 0.9). That keeps the lamp as a warm highlight but
+  removes the dark-room shadow. Fallback the owner can choose instead: `Y_glow` about 0.70 with
+  `glow_hysteresis` 1.05 reaches about 3.5:1 (G1) and about 2.9:1 (G2, Seasoned) at the switch
+  point while keeping the shadow look. Until the owner decides, the 1.0 gates above stay
+  normative.
 - No animation may run while the window is occluded or minimised.
 
 ---
@@ -470,7 +1044,8 @@ Each requirement is testable; the test plan (section 10) references these IDs.
 - **FR-IN-4** Paste: Cmd+V; wrapped in bracketed-paste markers when mode 2004 is set; line
   endings converted to CR; protection rules of section 8.
 - **FR-IN-5** Mouse: when a mouse mode is active events go to the application; holding Shift
-  always forces local selection. Scroll wheel: scrolls scrollback; on the alternate screen
+  always forces local selection. Exception: the lamp carry gesture and everything while the lamp
+  is carried (3.3 Carry, 3.3.1). Scroll wheel: scrolls scrollback; on the alternate screen
   without mouse mode sends arrow keys (3 per notch, `scroll.alt_screen_arrows`).
 - **FR-IN-6** Drag and drop of files pastes shell-escaped paths separated by spaces; dropped text
   is pasted with the same protection as FR-IN-4.
@@ -480,12 +1055,17 @@ Each requirement is testable; the test plan (section 10) references these IDs.
 ### 4.4 Selection, clipboard, search, links
 
 - **FR-SEL-1** Drag = character selection; double-click = word (configurable word separators);
-  triple-click = line (logical, following wraps); Option-drag = rectangular block; Shift-click
+  triple-click = line (logical, following wraps); Option-drag = rectangular block (an Option-click
+  without drag on the lit area carries the lamp instead, 3.3 Carry); Shift-click
   extends; selection auto-scrolls at the edges and survives scrolling and new output until the
   selected cells change.
 - **FR-SEL-2** Cmd+C copies as plain text (wrapped lines joined, trailing spaces trimmed); menu
   item "Copy with styles" puts RTF/HTML with exact colours on the pasteboard (SHOULD).
-  `selection.copy_on_select` (default false).
+  `selection.copy_on_select` (default **true**, owner decision Q12): on mouse-up after a
+  non-empty selection (drag, double-click, triple-click, rectangular, Shift-click extend) the
+  selection is copied as plain text to the system clipboard (iTerm2 / WezTerm style; no separate
+  selection pasteboard). Cmd+C keeps working unchanged. A lamp carry (Option+click without drag)
+  is not a selection and copies nothing.
 - **FR-SEA-1** Cmd+F opens search over screen + scrollback: literal or regex, case toggle,
   all matches highlighted, Enter / Shift-Enter or Cmd+G / Cmd+Shift+G next / previous with
   wrap, match counter, Esc closes and restores the viewport.
@@ -537,7 +1117,8 @@ Each requirement is testable; the test plan (section 10) references these IDs.
 - **FR-SH-1** OSC 133 A/B/C/D marks are recorded per line: prompt start, command start, output
   start, command end with exit status. alacritty_terminal support for OSC 133 is unverified -
   builder must check; if absent it is handled in our pre-parser (5.4).
-- **FR-SH-2** With marks present: jump to previous / next prompt; select last command output;
+- **FR-SH-2** With marks present: jump to previous / next prompt (Cmd+Up / Cmd+Down, section 6;
+  with no marks in the pane these keys fall back to scrolling one line); select last command output;
   copy last command output; a 3 pt ink mark in the left padding per prompt, red ink when the
   command failed; "command finished" notification (user notification centre) when a command
   ran longer than `shell_integration.notify_after_s` (default 30) and the pane is not focused.
@@ -613,8 +1194,9 @@ images are an own layer (5.4).
   Shell (New Window, New Tab, New ... with Profile, Split Right, Split Down, Export Text As...,
   Print..., Close), Edit (Copy,
   Paste, Paste Escaped, Select All, Find..., Clear Buffer, Clear Scrollback), View (theme,
-  plain mode, lamp on/off, quick bar, zoom, fullscreen, jump to prompt), Window (minimise, zoom,
-  tab navigation, pane navigation, bring all to front), Help.
+  plain mode, lamp on/off, quick bar, zoom, fullscreen, jump to previous / next prompt
+  (Cmd+Up / Cmd+Down), scroll one line up / down (Cmd+Shift+Up / Cmd+Shift+Down)), Window
+  (minimise, zoom, tab navigation, pane navigation, bring all to front), Help.
 - **FR-MENU-2** Every keybinding in section 6 is rebindable in config; menu items show the
   effective shortcut.
 - **FR-MENU-3** Context menu on right-click or Ctrl-click (Shift+right-click while the
@@ -893,8 +1475,9 @@ Ad-hoc code signature only (`codesign -s -`), needed for Apple Silicon to run it
 | Clear buffer (screen + scrollback) | Cmd+K |
 | Export text / print | Cmd+S / Cmd+P |
 | Context menu | Right-click or Ctrl-click |
-| Scroll line / page / top / bottom | Cmd+Up, Cmd+Down / PageUp, PageDown (Shift+ when app uses them) / Cmd+Home / Cmd+End |
-| Jump to previous / next prompt | Cmd+Shift+Up / Cmd+Shift+Down |
+| Carry the lamp / put it back | Option+click on the lit area (Shift+Option+click while a mouse mode is active, 3.3.1 b) / any key except the listed exceptions (3.3.1 e), Esc |
+| Scroll line / page / top / bottom | Cmd+Shift+Up, Cmd+Shift+Down / PageUp, PageDown (Shift+ when app uses them) / Cmd+Home / Cmd+End |
+| Jump to previous / next prompt (OSC 133 marks, FR-SH-2; without marks: scroll one line) | Cmd+Up / Cmd+Down |
 | Select last command output | Cmd+Shift+A |
 | Zoom in / out / reset | Cmd+= / Cmd+- / Cmd+0 |
 | Fullscreen | Cmd+Ctrl+F |
@@ -908,6 +1491,8 @@ Ad-hoc code signature only (`codesign -s -`), needed for Apple Silicon to run it
 
 Cmd+L and others shadow nothing the shell needs (Cmd is never sent to the PTY in legacy mode).
 With the kitty protocol active, shortcuts bound in Inkterm are still consumed by Inkterm.
+
+Temporary development shortcuts used while building are not part of this spec; they are documented in `docs/TESTING.md` until M4.
 
 ---
 
@@ -925,7 +1510,8 @@ on_exit = "auto"                 # close | hold | auto
 [window]
 columns = 100
 rows = 30
-padding = 14                     # pt, sheet inner padding
+padding = 14                     # pt, sheet inner padding; bottom raised to the fixture minimum if smaller (3.3.3)
+desk_margin = 0                  # pt, 0..40, desk frame around the sheets; 0 = paper edge to edge (3.2), earlier look 8
 tab_bar = "auto"                 # auto | always | never
 quick_bar = false
 restore = true
@@ -939,31 +1525,42 @@ plain = false
 
 [lamp]
 enabled = true
+model = "bottom"                 # bottom | fan; 1.1 update, owner decision (3.3, 3.3.2)
 coverage = 0.50
 brightness = 1.00
 warmth = 0.55
 ambient = 0.16
-drop = 3.5
-half_angle = 76
-edge = 12
+drop = 3.5                       # fan model only
+half_angle = 56                  # fan model; 1.1 update, owner decision (1.0: 76)
+edge = 18                        # fan model; 1.1 update (1.0: 12)
 core_radius = 4.0
-band_height = 0.9
+band_height = 2.0                # fan model; 1.1 update (1.0: 0.9)
 spill = 0.06
 below_ratio = 0.12
 tail = 0.35
 flicker = 0.015
-follow_ms = 120
+follow_ms = 60                   # tau of the follow spring; 1.1 update (1.0: 120)
 unfocused_dim = 0.85
 reading_mode = true
+carry = true                     # pick the lamp up with the mouse (3.3 Carry)
+carry_modifier = "option"        # option | none ("none" disables the gesture)
+
+[lamp.bottom]                    # bottom model (3.3.2); values from the chosen design mock
+half_angle = 76                  # 40..90
+edge = 12                        # 2..30
+band_height = 0.9                # 0..3, 0 disables the cursor-row band
+gates = "mock"                   # mock | midway | strict; owner decision Q17: mock-exact dark corners (3.3.2, 3.11)
+# floor = 0.0                    # optional advanced override 0..1 (0 = no floor); when absent the floor is derived from gates (off for mock, computed for midway / strict, 0.6002 for strict)
+colour = "#F9E3DD"               # bottom model's lamp colour, used instead of warmth (fan keeps warmth); 1.1 update, mock match
 
 [paper]
 color = "#EADBD0"                # per theme default if omitted
 texture = 1.0
 
 [ink]
-style = "seasoned"               # fresh | seasoned | worn | clean
-darkness = 1.0
-glow_in_shadow = true
+style = "fresh"                  # fresh | seasoned | worn | clean; 1.1 update, mock match (1.0: seasoned)
+darkness = 1.2                   # 0.6..1.2; 1.1 update, part of the mock-exact legibility decision Q17 (spec 1.0: 1.0)
+glow_in_shadow = true            # fan model only; the bottom model always uses dark ink (3.5)
 glow_hysteresis = 1.10
 strike_animation = true
 
@@ -977,11 +1574,15 @@ size = 15.0
 line_height = 1.25
 letter_spacing = 0.0
 ligatures = false
+weight = "medium"                # 3.7: regular | medium | semibold | bold; 1.1 update, mock match (medium synthesised on Courier Prime; bold 700)
+# embolden = 0.0                 # PROPOSED (3.7): 0..1 device px synthetic emboldening
 bold_is_bright = false
 
 [cursor]
-skin = "guide"                   # guide | classic
-blink = false
+skin = "guide"                   # guide (serifed I-beam, no dots since the 1.1 update) | classic
+blink = true                     # 3.8; DECSCUSR / mode 12 from the application override it
+blink_interval_ms = 1000         # 3.8; M2 may record another upstream-based value in docs/STACK.md
+blink_timeout_s = 0              # 3.8; stop blinking after N s without input, 0 = never
 
 [scrollback]
 lines = 10000
@@ -994,7 +1595,7 @@ alt_screen_arrows = true
 option_as_meta = "left"          # none | left | right | both
 
 [selection]
-copy_on_select = false
+copy_on_select = true            # owner decision Q12 (1.0: false)
 word_separators = " \t\"'`()[]{}<>|,;:"
 
 [paste]
@@ -1117,6 +1718,7 @@ one window, 200x60 grid unless stated. Measured by `just bench` and recorded in
 | GPU time per frame at 2x scale | <= 4 ms |
 | Throughput: `cat` of a 100 MB mixed ASCII/UTF-8 file to completion | >= 40 MB/s, UI responsive (no frame gap > 100 ms) |
 | Idle CPU, static screen, flicker off, cursor blink off | <= 0.3% of one core, 0 frames rendered |
+| Idle CPU with cursor blink on (flicker off) | <= 0.5% of one core; blink-only frames redraw the cursor only |
 | Idle CPU, flicker on (30 fps) | <= 3% of one core |
 | Occluded or minimised window | 0 frames rendered |
 | Memory, one pane, 10 000 lines scrollback | <= 150 MB RSS |
@@ -1140,8 +1742,10 @@ to run it and how to update snapshots.
 | T-PRE | Pre-parser unit + property tests: any byte stream split at any offsets yields identical events and identical forwarded bytes; non-consumed input is byte-identical | 5.4, SEC-6 |
 | T-FUZZ | `cargo-fuzz` targets: PTY stream into pre-parser + core with interleaved resizes; kitty graphics parser; sixel decoder; iTerm2 OSC 1337; key encoder; config parser. Corpus checked in. Gate: 30 CPU-minutes per target without crash at M6, 2 minutes per target in `just check-long` | SEC-5, SEC-6 |
 | T-KEY | Table tests for the three key encoders: every key x modifier combination against expected bytes (legacy from xterm docs, kitty from the protocol spec tables); mouse encoders for all modes/encodings | FR-IN-1, FR-VT-7 |
-| T-GOLD | Golden-image render tests on the wgpu headless/Metal path with shader time, flicker and animation frozen: default scene, each ink style, both themes, plain mode, colour table, box drawing alignment, wide/emoji, selection, search, split spill, reading mode, cursor shapes, images. Tolerance: per-channel delta <= 2 on 99.9% of pixels | section 3 |
-| T-CONTRAST | Gates G1 and G2 of 3.11, computed per cell from the model for every ink style and both themes, static and after a cursor sweep; plus the model-vs-render paper check | 3.11, 3.5 |
+| T-GOLD | Golden-image render tests on the wgpu headless/Metal path with shader time, flicker and animation frozen: default scene, each ink style, both themes, plain mode, colour table, box drawing alignment, wide/emoji, selection, search, split spill, reading mode, cursor shapes, images, lamp carried (pointer at the top-left quarter, text cursor at the bottom row, after a sweep); **bottom lamp** (default model): the mock scene of `design-mock-9.webp` (the 22 lines of `ls -la`, `git status -sb`, `git log --oneline -3`, `cargo build --release` output with the cursor after the last prompt, bold prompt and directories), fixture in the bottom padding under the cursor column, plus the cursor in the first and last column (fixture clamped), reading mode (fixture centred), a 2-pane split, lamp off (no fixture), plain mode, and the carried fixture at the top-left quarter and after its eased return; every fan-model scene above is kept with `lamp.model = "fan"`. Tolerance: per-channel delta <= 2 on 99.9% of pixels | section 3 |
+| T-CONTRAST | Gates G1 and G2 of 3.11, computed per cell from the model for every ink style and both themes, static, after a cursor sweep and after a carried-lamp sweep; plus the model-vs-render paper check. For each `lamp.model`: fan with the fan gates; bottom with the bottom gates of the selected `lamp.bottom.gates` level (default `"mock"`: measured regression floor; `"midway"` 4.5:1 / 3.0:1; `"strict"` 7:1 / 4.5:1 / Worn 3.0:1; on every cell of every sheet, including first/last column and top/bottom row cursors, reading mode, a 2x2 split and a carried-fixture sweep), all three levels exercised, zero emissive cells in the bottom model, and the floor value, minima and their cells per level recorded in `docs/STACK.md` | 3.11, 3.5, 3.3.2 |
+| T-LAMP | Unit tests of the lamp target state machine (headless, pure): event sequences (Option down/up with and without movement past 4 pt, inside/outside the lit area, with/without mouse mode, Shift, Ctrl, Cmd, keys, modifier-only kitty events, Esc, paste, focus loss, pane switch, Cmd+F, lamp off, plain mode, reading-mode triggers, config reload) -> expected state, target and routing (carry / rectangular selection / forwarded to the application / consumed); return is eased, never a jump; reduced-motion crossfade; bottom model: x-only follow with fixed y, clamp at the first/last column, crossfade on pane focus change, 2D detach while carried (`o = m + (0, 1.5 ch)`) and 2D eased return to the bottom-edge anchor; fixture rectangle never intersects a grid cell while resting, for every font size and `window.padding` (minimum bottom padding of 3.3.3) | 3.3 Carry, 3.3.1, 3.3.2, 3.3.3 |
+| T-BLINK | Unit tests of the cursor blink state machine (headless, pure, fake clock): config default on/off, DECSCUSR 0..6, mode 12 set/reset, RIS/DECSTR reset, focus loss (steady hollow), occluded/minimised/app inactive (no timer), Reduce motion (steady), key input / output / cursor move (solid, resume after ~0.5 s idle), `blink_timeout_s` expiry and restart -> expected visibility per tick and timer armed/disarmed; plus a T-GOLD frame of each phase | 3.8 |
 | T-SEED | Property test: redrawing, scrolling and resizing without reflow never change the seed of an unchanged cell | 3.5 |
 | T-CFG | Schema round-trip, defaults snapshot, clamping, invalid file keeps last good config, reload applies without restart | FR-CFG-* |
 | T-SEC | One test per SEC item (title report unanswered, OSC 52 read denied, paste sanitising, link scheme filter, image limits, oversize sequences, file modes) | section 8 |
@@ -1149,8 +1753,8 @@ to run it and how to update snapshots.
 | T-SH | OSC 133/7 streams -> marks, jump targets, cwd; scripts tested in zsh, bash, fish via PTY harness | FR-SH-* |
 | T-LAYOUT | Split tree operations, resize distribution, session save/restore round-trip | FR-SPL-*, FR-WIN-2 |
 | T-BENCH | `criterion` + scripted throughput/latency runs against section 9 | section 9 |
-| T-APP (manual matrix) | Real applications: zsh, bash, fish, vim, neovim (truecolor theme, mouse, kitty keyboard), tmux (splits, mouse, copy mode), htop, less, man, ssh to a remote host, git (log, diff, add -p), fzf, lazygit, emacs -nw, mc; emoji, CJK, combining, RTL text display, powerline prompt, `kitty +kitten icat`, `imgcat`, `img2sixel`, `chafa` | all |
-| T-IME (manual matrix) | Japanese (Hiragana -> Kanji), Pinyin, Korean 2-Set, US-International dead keys, Option-as-Meta left/right, emoji picker (Ctrl+Cmd+Space), dictation text | FR-IN-2, FR-IN-3 |
+| T-APP (manual matrix) | Real applications: zsh, bash, fish, vim, neovim (truecolor theme, mouse, kitty keyboard), tmux (splits, mouse, copy mode), htop, less, man, ssh to a remote host, git (log, diff, add -p), fzf, lazygit, emacs -nw, mc; emoji, CJK, combining, RTL text display, powerline prompt, `kitty +kitten icat`, `imgcat`, `img2sixel`, `chafa`; lamp carry in vim and tmux with mouse on (Option+click reaches the application, Shift+Option+click carries, nothing is forwarded while carried) | all |
+| T-IME (manual matrix) | Japanese (Hiragana -> Kanji), Pinyin, Korean 2-Set, US-International dead keys, Option-as-Meta left/right (and Option+click carry with either Option key), emoji picker (Ctrl+Cmd+Space), dictation text | FR-IN-2, FR-IN-3 |
 | T-SOAK | 8-hour run: 4 panes with continuous output, periodic resize, tab open/close; no crash, RSS growth < 5% after the first hour | section 9 |
 
 `just check` = `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
@@ -1221,22 +1825,40 @@ performed and recorded, `docs/PERF.md` updated, and an owner review before the n
 
 - **Deliverables:** full section 3: lamp with follow, reading mode, focus dim; paper; ink model
   with stable seeds; colour mapping both modes; both themes; plain mode; cursor skins;
-  reduced-motion and increase-contrast handling; T-GOLD, T-CONTRAST, T-SEED.
+  reduced-motion and increase-contrast handling; T-GOLD, T-CONTRAST, T-SEED. The lamp target
+  is one abstract source (text cursor / reading light / carried pointer) so the carry plugs in
+  at M3 without touching the follow. The 1.1 proposals (narrower fan, higher gates outside the
+  fan, heavier type) are prepared as switchable variants with T-CONTRAST results for each.
 - **Acceptance:** golden suite green; contrast requirements met; frame budgets met with
   flicker on; no shimmer of static text (T-SEED); box drawing in `tmux`/`mc` tiles with no gaps.
 - **Demo:** typing at a prompt; `vim` with a colour scheme; `htop` (hidden cursor -> reading
-  mode); scrollback reading; theme and plain toggles.
+  mode); scrollback reading; theme and plain toggles; the owner compares `half_angle` 76 / 45
+  (with the matched `drop` / `core_radius` / `band_height`), the gate variants of 3.11 and the
+  font weights of 3.7, and confirms the defaults (Q8, Q10, Q11). Outcome recorded in the 1.1
+  update: soft lamp, `half_angle` 56, `edge` 18, `band_height` 2.0, `follow_ms` 60 (Q10
+  decided); Q8 and Q11 still open.
+- **Post-demo change (1.1 update):** after the M2 demo the owner chose the bottom lamp from a
+  design mock (3.3.2, 3.3.3). It is new M2 work on the finished skin, not part of the demo
+  outcome above: add `lamp.model` with `bottom` as default and the decided fan kept as `fan`,
+  the bottom light field and floor, the fixture in pass B, the dot-less guide cursor (3.8),
+  the `font.weight` proposal default `regular` (3.7; `medium` since the mock-match update), the bottom-lamp T-GOLD scenes and the
+  bottom gates of T-CONTRAST. Acceptance: those suites green for both models, and the owner
+  compares the rendered bottom lamp with `design-mock-9.webp` (mood, not pixels) before M3.
 
 ### M3 - Interaction and protocols
 
 - **Deliverables:** selection (all kinds), clipboard, paste protection, search overlay, mouse
   reporting all modes, focus events, bracketed paste, OSC 8 + URL detection, OSC 52, kitty
   keyboard + modifyOtherKeys encoders, synchronized output, colour queries, drag-and-drop;
-  T-KEY, T-SEC (items available so far).
+  lamp carry (3.3 Carry) with the 3.3.1 resolutions, for the bottom model as the detached
+  fixture of 3.3.2 (Q15); T-KEY, T-LAMP, T-SEC (items available so
+  far).
 - **Acceptance:** T-KEY green; neovim with kitty keyboard works (e.g. distinguishes Ctrl+I from
-  Tab); tmux and vim mouse work; all SEC tests for implemented features green.
+  Tab); tmux and vim mouse work; all SEC tests for implemented features green; T-LAMP green
+  and the carried-lamp T-GOLD scene green.
 - **Demo:** select/copy/paste scenarios, multi-line paste confirmation, search with regex,
-  Cmd-click links, mouse in tmux.
+  Cmd-click links, mouse in tmux; carry the lamp over scrollback and put it back by typing
+  and by Esc; Option-drag still selects a rectangle.
 
 ### M4 - Application shell
 
@@ -1318,6 +1940,9 @@ performed and recorded, `docs/PERF.md` updated, and an owner review before the n
 11. Do not install system-wide tools or change system settings without asking; needed tools
     (`just`, `cargo-deny`, `cargo-fuzz`, `esctest2`, `vttest`) are listed first and installed
     after the owner agrees.
+12. Default behaviour MUST match mainstream macOS terminals (Terminal.app, iTerm2, Ghostty,
+    WezTerm, Alacritty) unless this spec says otherwise; when in doubt, check their
+    source/defaults and record the decision in `docs/STACK.md`.
 
 ---
 
@@ -1334,4 +1959,13 @@ Defaults below are what the builder does if no answer is given before the releva
 | Q5 | Reading mode (3.3) was added by the spec author, not requested: keep the wide reading light when the cursor is hidden, scrolled away or search is open? | Keep, on by default (`lamp.reading_mode`) | M2 |
 | Q6 | Should scrollback text be restored after relaunch (privacy and disk trade-off)? | No, layout and cwd only | M4 |
 | Q7 | Is VoiceOver support needed in v1? | No | M4 |
-| Q8 | Font: clean Courier Prime, or a heavier/more distressed face if M0 finds a truly monospace one? | Decide at the M0 review | M0 |
+| Q8 | Font: clean Courier Prime, or a heavier/more distressed face if M0 finds a truly monospace one? 1.1: the owner finds the type too thin; proposal `font.weight = "medium"` (3.7). 1.1 update: the chosen bottom-lamp mock uses regular 400 with SGR bold 700 | **Decided (1.1 update, mock match):** `medium` (synthesised on Courier Prime, bold 700), from the owner's "font bolder" request and his approval of the mock-match look (3.7, 7) | - |
+| Q9 | Lamp carry: confirm the assumption 3.3.1 (d); (a), (b), (e) decided 2026-11-16, (c) decided via Q13 | The assumption in 3.3.1 (d) | M3 |
+| Q10 | Narrower fan. **Decided (1.1 update, after the M2 demo):** soft lamp, `half_angle` 56, `edge` 18, `band_height` 2.0, `follow_ms` 60 (3.3, 7) | Decided | - |
+| Q11 | Higher gates outside the fan, i.e. legibility of text in the lamp's shadow (3.11 proposal: 4.5:1 / 3.0:1, which removes emissive shadow; or the fallback about 3.5:1 / 2.9:1). Still open after the M2 demo. 1.1 update: for the default bottom model the gates are G1 >= 7:1 / G2 >= 4.5:1 everywhere (3.11, proposed with the bottom lamp); the question stays open only for `lamp.model = "fan"`. Q17 update: the bottom default is now `lamp.bottom.gates = "mock"` (3.11) | Bottom: `"mock"` (Q17); fan: 1.0 gates until the owner decides | M2 |
+| Q15 | Lamp carry with the bottom model: (a) the fixture detaches and follows the pointer freely in 2D, light rising from it, and on release eases back to the bottom edge under the cursor; (b) carry only slides the fixture along the bottom edge to the pointer's x; (c) carry applies only to the fan model | **Decided (1.1 update): (a)**; release by typing / paste / Esc as in 3.3.1; the fan model keeps its carry unchanged (3.3 Carry, 3.3.2) | - |
+| Q16 | Tab bar without the dark frame: drawn in the paper tone on the sheet with slightly darker paper tabs and ink labels (3.9), or keep the 1.0 dark tab bar? This is an assumption derived from the owner's "remove the black frame" request, not his decision | Paper-tone tab bar (3.9 ASSUMPTION); owner confirms in the M4 demo | M4 |
+| Q12 | Copy-on-select (`docs/PARITY.md` SEL-11): keep off, copy to the system clipboard on mouse-up (iTerm2, WezTerm), or a separate selection pasteboard pasted with Cmd+Shift+V (Ghostty)? | **Decided (1.1 update):** on, copy to the system clipboard on mouse-up; Cmd+C keeps working (`selection.copy_on_select = true`, FR-SEL-2, 7) | - |
+| Q13 | Option+click (`docs/PARITY.md` KEY-8): keep it for lamp carry, move the shell cursor on Option+click without drag only when the lamp is not under the pointer, or move carry to another gesture (Terminal.app, iTerm2 and Ghostty move the cursor)? | **Decided (1.1 update):** lamp carry only, Option+click never moves the cursor (3.3.1 (a), (c)) | - |
+| Q14 | Cmd+Up / Cmd+Down (`docs/PARITY.md` SCR-11): scroll one line, or jump to previous / next prompt as Terminal.app and Ghostty do (prompt jumps need shell integration, M5)? | **Decided (1.1 update):** Cmd+Up/Down jump to previous / next prompt (OSC 133 marks; one-line scroll when the pane has no marks), Cmd+Shift+Up/Down scroll one line (section 6, FR-SH-2) | - |
+| Q17 | Corner darkness of the bottom lamp: the mock's corners (L* 33-39, about 2.5:1) are darker than the bottom gates allow. (a) strict: keep G1 >= 7:1 / G2 >= 4.5:1 everywhere, corners at the gate minimum (L* about 66); (b) midway: lower the bottom gates to 4.5:1 / 3.0:1; (c) mock-exact: `lamp.bottom.floor = 0` (the mock's formula, darkest dark-ink cell 1.82:1) | **Decided (1.1 update): (c) mock-exact as the default** (owner: "Maketin eyni"), knowing the darkest text gets faint: `lamp.bottom.gates = "mock"`, floor off, dark ink everywhere (no emissive ink in the bottom model), paper not lightened; the gate is a measured regression floor recorded in `docs/STACK.md` by M2. (a) `"strict"` and (b) `"midway"` stay selectable; plain mode and "Increase contrast" give full legibility (3.3.2, 3.5, 3.11, 7) | M2 |

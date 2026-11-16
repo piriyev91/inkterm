@@ -24,8 +24,9 @@ cosmic-text = { version = "=0.19.0", default-features = false, features = ["std"
 swash = "=0.2.10"
 muda = "=0.21.2"
 objc2 = "=0.6.5"
-objc2-app-kit = "=0.3.2"
-objc2-foundation = "=0.3.2"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std"] }
+block2 = "=0.6.2"
 arboard = "=3.7.0"
 rodio = "=0.23.0"
 global-hotkey = "=0.10.0"

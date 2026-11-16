@@ -3,6 +3,28 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use inkterm_render::model::look::{
+    BottomGates, InkStyle, LampCandidate, LampModel, Preset, ThemeKind,
+};
+use inkterm_render::model::palette::ColorMode;
+use inkterm_render::text::FontWeight;
+
+/// `cursor.skin` (SPEC 3.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CursorSkin {
+    /// Type-guide with amber dots (default).
+    #[default]
+    Guide,
+    /// Plain block.
+    Classic,
+}
+
+/// `--select`: first and last viewport cell `(row, column)`.
+pub type SelectArg = ((i64, usize), (i64, usize));
+
+/// Environment variable selecting the look preset (`spec` / `ref`, docs/DEVIATIONS.md D17).
+pub const PRESET_ENV: &str = "INKTERM_LOOK_PRESET";
+
 /// What to do when the child exits (FR-PTY-4 `on_exit`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OnExit {
@@ -16,6 +38,10 @@ pub enum OnExit {
 }
 
 /// Parsed options.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one field per independent command-line switch"
+)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {
     /// `-e CMD ARGS...`: program instead of the login shell.
@@ -24,6 +50,12 @@ pub struct Options {
     pub font: Option<String>,
     /// `--font-size PT`.
     pub font_size: f32,
+    /// `--font-file PATH` (repeatable): extra font files loaded next to the bundled family.
+    pub font_files: Vec<PathBuf>,
+    /// `--font-weight regular|medium|semibold|bold`.
+    pub font_weight: FontWeight,
+    /// `--font-embolden PX`: extra outline emboldening in points (1x pixels), 0..1.
+    pub font_embolden: f32,
     /// Initial grid.
     pub cols: u16,
     /// Initial grid.
@@ -39,6 +71,65 @@ pub struct Options {
     /// `--render-occluded`: when the window has no drawable (locked screen, hidden), render
     /// into an offscreen target instead, paced at 60 Hz (measurements without a display).
     pub render_occluded: bool,
+    /// `--look-preset spec|ref` (default from `INKTERM_LOOK_PRESET`, else `spec`).
+    pub preset: Preset,
+    /// `--theme lamp|daylight`.
+    pub theme: ThemeKind,
+    /// `--plain`.
+    pub plain: bool,
+    /// `--ink-style fresh|seasoned|worn|clean`.
+    pub ink_style: InkStyle,
+    /// `--colors ink|exact`.
+    pub colors: ColorMode,
+    /// `--cursor-skin guide|classic`.
+    pub cursor_skin: CursorSkin,
+    /// `--select R1,C1-R2,C2`: select viewport cells before `--shot-after` renders
+    /// (screenshots and goldens of the selection highlighter).
+    pub select: Option<SelectArg>,
+    /// `--copy-on-select on|off` (`selection.copy_on_select`, default on: owner decision).
+    pub copy_on_select: bool,
+    /// `--bell-audio on|off` (`bell.audio`, default on; interim system beep, BEL-1).
+    pub bell_audio: bool,
+    /// `--cursor-blink on|off` (`cursor.blink`, default on; docs/DEVIATIONS.md D57).
+    pub cursor_blink: bool,
+    /// `--cursor-blink-timeout S`: blinking stops after S seconds without input or output
+    /// (`None` = never, the default).
+    pub cursor_blink_timeout: Option<Duration>,
+    /// `--lamp on|off` (`None` = theme default).
+    pub lamp: Option<bool>,
+    /// `--lamp-follow-ms MS` (`None` = preset value).
+    pub follow_ms: Option<f32>,
+    /// `--lamp-soft` / `--lamp-hard`: smooth union and smooth reach change (D55; `None` =
+    /// the preset's, soft for the default preset).
+    pub lamp_soft: Option<bool>,
+    /// `--lamp-model bottom|fan` (`lamp.model`; `None` = the preset's, bottom by default).
+    pub lamp_model: Option<LampModel>,
+    /// `--lamp-gates mock|midway|strict` (`lamp.bottom.gates`; `None` = mock).
+    pub lamp_gates: Option<BottomGates>,
+    /// `--lamp-floor F`: explicit bottom-model light floor 0..1 (debug; overrides the floor
+    /// derived from the gates).
+    pub lamp_floor: Option<f32>,
+    /// `--desk-margin PT` (`window.desk_margin`, 0..40, default 0).
+    pub desk_margin: f32,
+    /// `--lamp-candidate default|spec|a|b` (D52).
+    pub lamp_candidate: LampCandidate,
+    /// `--lamp-half-angle DEG` and `--lamp-set NAME=VALUE`, applied in order over the preset.
+    pub lamp_set: Vec<(String, f32)>,
+    /// `--no-flicker`.
+    pub no_flicker: bool,
+    /// `--vignette V`: `appearance.vignette` override (0..1).
+    pub vignette: Option<f32>,
+    /// `--emissive-y Y`: luminance of emissive ink in shadow (0.30..0.95; D53).
+    pub emissive_y: Option<f32>,
+    /// `--follow-system`: macOS Light selects daylight, Dark selects lamp.
+    pub follow_system: bool,
+    /// `--reduce-motion`: force reduced motion on (OR with the system setting).
+    pub reduce_motion: bool,
+    /// `--increase-contrast`: force increased contrast on (OR with the system setting).
+    pub increase_contrast: bool,
+    /// `--focus on|off`: pin the window's key status (screenshots on a locked screen, where
+    /// the window never becomes key); `None` follows the window.
+    pub focus: Option<bool>,
 }
 
 impl Default for Options {
@@ -47,13 +138,46 @@ impl Default for Options {
             command: None,
             font: None,
             font_size: 15.0,
-            cols: 80,
-            rows: 24,
+            font_files: Vec::new(),
+            // Medium by default (owner: bolder type, matched to the design mock).
+            font_weight: FontWeight::Medium,
+            font_embolden: 0.0,
+            // SPEC 7 `[window] columns = 100, rows = 30` (WIN-1).
+            cols: 100,
+            rows: 30,
             on_exit: OnExit::Auto,
             bench_cat: None,
             shot: None,
             exit_after: None,
             render_occluded: false,
+            preset: Preset::Spec,
+            theme: ThemeKind::Lamp,
+            plain: false,
+            // Fresh by default: crisp, dark ink like the design mock.
+            ink_style: InkStyle::Fresh,
+            colors: ColorMode::Ink,
+            cursor_skin: CursorSkin::Guide,
+            select: None,
+            copy_on_select: true,
+            bell_audio: true,
+            cursor_blink: true,
+            cursor_blink_timeout: None,
+            lamp: None,
+            follow_ms: None,
+            lamp_set: Vec::new(),
+            lamp_candidate: LampCandidate::Default,
+            lamp_model: None,
+            lamp_gates: None,
+            lamp_floor: None,
+            desk_margin: 0.0,
+            lamp_soft: None,
+            no_flicker: false,
+            emissive_y: None,
+            vignette: None,
+            follow_system: false,
+            reduce_motion: false,
+            increase_contrast: false,
+            focus: None,
         }
     }
 }
@@ -73,14 +197,63 @@ pub const USAGE: &str = "usage: inkterm [options] [-e COMMAND [ARGS...]]
   -e, --command CMD ARGS...  run CMD instead of the login shell (rest of the line)
       --font FAMILY          font family (fallback: Courier Prime, Menlo, system)
       --font-size PT         font size in points (default 15)
-      --cols N, --rows N     initial grid size (default 80 x 24)
+      --font-file PATH       load a font file (repeatable; select it with --font FAMILY)
+      --font-weight W        regular | medium | semibold | bold (default medium); the
+                             nearest real face is used, missing weight is synthesised
+      --font-embolden PX     extra outline emboldening in points (1x pixels), 0..1
+      --cols N, --rows N     initial grid size (default 100 x 30)
       --hold | --close       on child exit: always hold / always close (default: close
                              on status 0, otherwise hold until a key)
       --bench-cat FILE       run `cat FILE`, print MB/s and the longest frame gap, quit
       --shot-after MS PNG    render the window to PNG after MS milliseconds, then quit
       --exit-after MS        quit after MS milliseconds
+      --select R1,C1-R2,C2   select viewport cells (0-based) before --shot-after renders
       --render-occluded      render offscreen (60 Hz) while the window has no drawable,
                              e.g. on a locked screen (for the measurements above)
+
+Look (temporary until the M4 config and menus; shortcuts: Cmd+L lamp, Cmd+Shift+L theme,
+Cmd+Shift+P plain mode; comparison: Cmd+Option+Shift + M lamp model, G gates, B blink,
+S soft lamp, 1 / 2 / 9 / 0 lamp cone):
+      --look-preset spec|ref     lamp preset (default: $INKTERM_LOOK_PRESET, else spec)
+      --theme lamp|daylight      theme (default lamp)
+      --follow-system            macOS Light selects daylight, Dark selects lamp
+      --plain                    plain mode (no legibility-reducing effect)
+      --ink-style STYLE          fresh | seasoned | worn | clean (default fresh)
+      --colors ink|exact         colour mapping (default ink)
+      --cursor-skin guide|classic  cursor for the default shape (default guide)
+      --copy-on-select on|off    copy a mouse selection to the clipboard (default on)
+      --bell-audio on|off        system beep on BEL (default on)
+      --cursor-blink on|off      blink the cursor unless the application chooses
+                                 (default on; 1.2 s period, steady while typing)
+      --cursor-blink-timeout S   stop blinking after S s without input or output
+                                 (default 0 = never)
+      --lamp on|off              lamp switch (default: theme default)
+      --lamp-model bottom|fan    light field: fixture under the cursor column (default)
+                                 or the cursor-anchored fan
+      --lamp-gates G             bottom model contrast gates, the light floor follows:
+                                 mock (default: no floor, as dark as the design mock),
+                                 midway (4.5:1 / 3.0:1) or strict (7:1 / 4.5:1)
+      --lamp-floor F             explicit bottom model light floor 0..1 (debug)
+      --desk-margin PT           desk frame around the sheet, 0..40 (default 0)
+      --lamp-follow-ms MS        lamp follow time constant, 0..400 (default 60)
+      --lamp-candidate C         lamp cone: default (the preset's; b for the default
+                                 preset), spec (76 deg, band 0.9, SPEC 3.3),
+                                 a (45 deg, band 3.0), b (56 deg, band 2.0); keys
+                                 Cmd+Option+Shift+1 / 2 / 9 / 0: a / b / spec / default
+      --lamp-soft | --lamp-hard  soft lamp (default): no kink between fan, glow and band
+                                 and no horizon at the lamp's row; hard = SPEC 3.3 formula
+                                 (Cmd+Option+Shift+S toggles)
+      --lamp-half-angle DEG      fan half angle, 40..90 (default 56)
+      --lamp-set NAME=VALUE      any numeric [lamp] parameter (coverage, brightness, warmth,
+                                 ambient, drop, half_angle, edge, core_radius, band_height,
+                                 spill, below_ratio, tail, flicker, follow_ms); repeatable
+      --no-flicker               lamp flicker off
+      --vignette V               vignette strength 0..1 (default: theme, lamp 0.55)
+      --emissive-y Y             luminance of the glowing ink in shadow, 0.30..0.95
+                                 (default: cream #CDB9A6, about 0.50)
+      --reduce-motion            force reduced motion (else the macOS setting)
+      --increase-contrast        force increased contrast (else the macOS setting)
+      --focus on|off             pin the window's key status (screenshots); default: follow it
   -h, --help                 this text
   -V, --version              version
 
@@ -96,12 +269,175 @@ fn millis(flag: &str, v: Option<String>) -> Result<Duration, String> {
     number::<u64>(flag, v).map(Duration::from_millis)
 }
 
-/// Parses arguments (without the program name).
+/// `R1,C1-R2,C2` of `--select`.
+fn parse_select(v: Option<String>) -> Result<SelectArg, String> {
+    let v = v.ok_or("--select needs a value")?;
+    let bad = || format!("--select: expected R1,C1-R2,C2, got {v:?}");
+    let point = |p: &str| -> Option<(i64, usize)> {
+        let (r, c) = p.split_once(',')?;
+        Some((r.trim().parse().ok()?, c.trim().parse().ok()?))
+    };
+    let (a, b) = v.split_once('-').ok_or_else(bad)?;
+    Ok((point(a).ok_or_else(bad)?, point(b).ok_or_else(bad)?))
+}
+
+fn choice<T>(flag: &str, v: Option<String>, f: impl Fn(&str) -> Option<T>) -> Result<T, String> {
+    let v = v.ok_or_else(|| format!("{flag} needs a value"))?;
+    f(&v).ok_or_else(|| format!("{flag}: unknown value {v:?}"))
+}
+
+/// Look flags (temporary until the M4 config). Returns `false` for an unknown flag.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one match arm per flag until the M4 config replaces them"
+)]
+fn look_flag(
+    o: &mut Options,
+    arg: &str,
+    it: &mut impl Iterator<Item = String>,
+) -> Result<bool, String> {
+    match arg {
+        "--look-preset" => o.preset = choice(arg, it.next(), Preset::parse)?,
+        "--theme" => o.theme = choice(arg, it.next(), ThemeKind::parse)?,
+        "--plain" => o.plain = true,
+        "--ink-style" => o.ink_style = choice(arg, it.next(), InkStyle::parse)?,
+        "--colors" => o.colors = choice(arg, it.next(), ColorMode::parse)?,
+        "--cursor-skin" => {
+            o.cursor_skin = choice(arg, it.next(), |s| match s {
+                "guide" => Some(CursorSkin::Guide),
+                "classic" => Some(CursorSkin::Classic),
+                _ => None,
+            })?;
+        }
+        "--copy-on-select" | "--bell-audio" => {
+            let on = choice(arg, it.next(), |s| match s {
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => None,
+            })?;
+            if arg == "--copy-on-select" {
+                o.copy_on_select = on;
+            } else {
+                o.bell_audio = on;
+            }
+        }
+        "--cursor-blink" => {
+            o.cursor_blink = choice(arg, it.next(), |s| match s {
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => None,
+            })?;
+        }
+        "--cursor-blink-timeout" => {
+            let secs: u64 = number(arg, it.next())?;
+            o.cursor_blink_timeout = (secs > 0).then(|| Duration::from_secs(secs));
+        }
+        "--lamp-model" => o.lamp_model = Some(choice(arg, it.next(), LampModel::parse)?),
+        "--lamp-floor" => {
+            let f: f32 = number(arg, it.next())?;
+            if !(0.0..=1.0).contains(&f) {
+                return Err("--lamp-floor must be between 0 and 1".to_owned());
+            }
+            o.lamp_floor = Some(f);
+        }
+        "--lamp-gates" => o.lamp_gates = Some(choice(arg, it.next(), BottomGates::parse)?),
+        "--desk-margin" => {
+            let pt: f32 = number(arg, it.next())?;
+            if !(0.0..=40.0).contains(&pt) {
+                return Err("--desk-margin must be between 0 and 40".to_owned());
+            }
+            o.desk_margin = pt;
+        }
+        "--lamp" => {
+            o.lamp = Some(choice(arg, it.next(), |s| match s {
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => None,
+            })?);
+        }
+        "--lamp-follow-ms" => {
+            let ms: f32 = number(arg, it.next())?;
+            if !(0.0..=400.0).contains(&ms) {
+                return Err("--lamp-follow-ms must be between 0 and 400".to_owned());
+            }
+            o.follow_ms = Some(ms);
+        }
+        "--lamp-soft" => o.lamp_soft = Some(true),
+        "--lamp-hard" => o.lamp_soft = Some(false),
+        "--lamp-candidate" => {
+            o.lamp_candidate = choice(arg, it.next(), LampCandidate::parse)?;
+        }
+        "--lamp-half-angle" => {
+            let deg: f32 = number(arg, it.next())?;
+            if !(40.0..=90.0).contains(&deg) {
+                return Err("--lamp-half-angle must be between 40 and 90".to_owned());
+            }
+            o.lamp_set.push(("half_angle".to_owned(), deg));
+        }
+        "--lamp-set" => {
+            let v = it.next().ok_or("--lamp-set needs NAME=VALUE")?;
+            let (name, value) = v
+                .split_once('=')
+                .ok_or_else(|| format!("--lamp-set: expected NAME=VALUE, got {v:?}"))?;
+            let value: f32 = value
+                .parse()
+                .map_err(|_| format!("--lamp-set {name}: not a valid number: {value:?}"))?;
+            let mut probe = inkterm_render::model::look::LampParams::default();
+            probe
+                .set(name, value)
+                .map_err(|e| format!("--lamp-set: {e}"))?;
+            o.lamp_set.push((name.to_owned(), value));
+        }
+        "--no-flicker" => o.no_flicker = true,
+        "--vignette" => {
+            let v: f32 = number(arg, it.next())?;
+            if !(0.0..=1.0).contains(&v) {
+                return Err("--vignette must be between 0 and 1".to_owned());
+            }
+            o.vignette = Some(v);
+        }
+        "--emissive-y" => {
+            let y: f32 = number(arg, it.next())?;
+            if !(0.30..=0.95).contains(&y) {
+                return Err("--emissive-y must be between 0.30 and 0.95".to_owned());
+            }
+            o.emissive_y = Some(y);
+        }
+        "--follow-system" => o.follow_system = true,
+        "--reduce-motion" => o.reduce_motion = true,
+        "--increase-contrast" => o.increase_contrast = true,
+        "--focus" => {
+            o.focus = Some(choice(arg, it.next(), |s| match s {
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => None,
+            })?);
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Parses arguments (without the program name) with the environment's preset.
 ///
 /// # Errors
 /// A message for an unknown flag or a bad value.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
+    parse_with_env(args, std::env::var(PRESET_ENV).ok().as_deref())
+}
+
+/// [`parse`] with an explicit value of `INKTERM_LOOK_PRESET`.
+///
+/// # Errors
+/// A message for an unknown flag or a bad value.
+pub fn parse_with_env(
+    args: impl IntoIterator<Item = String>,
+    preset_env: Option<&str>,
+) -> Result<Parsed, String> {
     let mut o = Options::default();
+    if let Some(p) = preset_env.filter(|p| !p.is_empty()) {
+        o.preset = Preset::parse(p).ok_or_else(|| format!("{PRESET_ENV}: unknown preset {p:?}"))?;
+    }
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -117,12 +453,27 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
                 o.command = Some(rest);
             }
             "--font" => o.font = Some(it.next().ok_or("--font needs a family")?),
+            "--select" => {
+                o.select = Some(parse_select(it.next())?);
+            }
             "--font-size" => {
                 let size: f32 = number(&arg, it.next())?;
                 if !(4.0..=96.0).contains(&size) {
                     return Err("--font-size must be between 4 and 96".to_owned());
                 }
                 o.font_size = size;
+            }
+            "--font-file" => {
+                o.font_files
+                    .push(PathBuf::from(it.next().ok_or("--font-file needs a path")?));
+            }
+            "--font-weight" => o.font_weight = choice(&arg, it.next(), FontWeight::parse)?,
+            "--font-embolden" => {
+                let px: f32 = number(&arg, it.next())?;
+                if !(0.0..=1.0).contains(&px) {
+                    return Err("--font-embolden must be between 0 and 1".to_owned());
+                }
+                o.font_embolden = px;
             }
             "--cols" => o.cols = number::<u16>(&arg, it.next())?.clamp(2, 1000),
             "--rows" => o.rows = number::<u16>(&arg, it.next())?.clamp(1, 500),
@@ -138,7 +489,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
             }
             "--exit-after" => o.exit_after = Some(millis(&arg, it.next())?),
             "--render-occluded" => o.render_occluded = true,
-            other => return Err(format!("unknown argument {other:?}\n\n{USAGE}")),
+            other => {
+                if !look_flag(&mut o, other, &mut it)? {
+                    return Err(format!("unknown argument {other:?}\n\n{USAGE}"));
+                }
+            }
         }
     }
     if let Some(file) = &o.bench_cat {
@@ -156,7 +511,7 @@ mod tests {
     use super::*;
 
     fn run(args: &[&str]) -> Options {
-        match parse(args.iter().map(|s| (*s).to_owned())).unwrap() {
+        match parse_with_env(args.iter().map(|s| (*s).to_owned()), None).unwrap() {
             Parsed::Run(o) => *o,
             Parsed::Print(p) => panic!("{p}"),
         }
@@ -199,6 +554,106 @@ mod tests {
         assert!(o.render_occluded);
         assert_eq!(o.command, Some(vec!["/bin/cat".into(), "/tmp/x".into()]));
         assert_eq!(o.on_exit, OnExit::Close);
+    }
+
+    #[test]
+    fn look_flags_and_preset_env() {
+        let o = run(&[
+            "--theme",
+            "daylight",
+            "--plain",
+            "--ink-style",
+            "worn",
+            "--colors",
+            "exact",
+            "--cursor-skin",
+            "classic",
+            "--cursor-blink",
+            "off",
+            "--cursor-blink-timeout",
+            "0",
+            "--lamp",
+            "off",
+            "--lamp-follow-ms",
+            "60",
+        ]);
+        assert_eq!(o.theme, ThemeKind::Daylight);
+        assert!(o.plain);
+        assert_eq!(o.ink_style, InkStyle::Worn);
+        assert_eq!(o.colors, ColorMode::Exact);
+        assert_eq!(o.cursor_skin, CursorSkin::Classic);
+        assert!(!o.cursor_blink);
+        assert_eq!(o.cursor_blink_timeout, None);
+        let d = run(&[]);
+        assert!(d.cursor_blink, "the cursor blinks by default");
+        assert!(d.copy_on_select && d.bell_audio);
+        assert_eq!((d.cols, d.rows), (100, 30));
+        let q = run(&["--copy-on-select", "off", "--bell-audio", "off"]);
+        assert!(!q.copy_on_select && !q.bell_audio);
+        assert_eq!(d.cursor_blink_timeout, None);
+        assert_eq!(run(&["--select", "1,2-3,4"]).select, Some(((1, 2), (3, 4))));
+        assert!(parse(["--select".to_owned(), "1-2".to_owned()]).is_err());
+        let lm = run(&[
+            "--lamp-model",
+            "fan",
+            "--lamp-floor",
+            "0",
+            "--desk-margin",
+            "8",
+        ]);
+        assert_eq!(lm.lamp_model, Some(LampModel::Fan));
+        assert_eq!(lm.lamp_floor, Some(0.0));
+        assert!((lm.desk_margin - 8.0).abs() < f32::EPSILON);
+        assert!(parse(["--lamp-floor".to_owned(), "2".to_owned()]).is_err());
+        assert_eq!(
+            run(&["--lamp-gates", "midway"]).lamp_gates,
+            Some(BottomGates::Midway)
+        );
+        assert_eq!(
+            run(&["--lamp-gates", "off"]).lamp_gates,
+            Some(BottomGates::Mock),
+            "hidden alias"
+        );
+        assert!(parse(["--lamp-gates".to_owned(), "nope".to_owned()]).is_err());
+        let q = run(&["--cursor-blink-timeout", "30"]);
+        assert_eq!(q.cursor_blink_timeout, Some(Duration::from_secs(30)));
+        assert!(parse(["--cursor-blink".to_owned(), "yes".to_owned()]).is_err());
+        assert_eq!(o.lamp, Some(false));
+        assert_eq!(o.follow_ms, Some(60.0));
+        assert_eq!(o.preset, Preset::Spec);
+        let env =
+            |args: &[&str], env| match parse_with_env(args.iter().map(|s| (*s).to_owned()), env) {
+                Ok(Parsed::Run(o)) => Ok(o.preset),
+                Ok(Parsed::Print(_)) => Err(String::new()),
+                Err(e) => Err(e),
+            };
+        assert_eq!(env(&[], Some("ref")), Ok(Preset::Ref));
+        assert_eq!(
+            env(&["--look-preset", "spec"], Some("ref")),
+            Ok(Preset::Spec)
+        );
+        assert!(env(&[], Some("nope")).is_err());
+        assert!(parse(["--theme".to_owned(), "dark".to_owned()]).is_err());
+        assert!(parse(["--lamp-follow-ms".to_owned(), "900".to_owned()]).is_err());
+        let o = run(&[
+            "--lamp-half-angle",
+            "45",
+            "--lamp-set",
+            "drop=2.5",
+            "--lamp-set",
+            "edge=8",
+        ]);
+        assert_eq!(
+            o.lamp_set,
+            vec![
+                ("half_angle".to_owned(), 45.0),
+                ("drop".to_owned(), 2.5),
+                ("edge".to_owned(), 8.0)
+            ]
+        );
+        assert!(parse(["--lamp-set".to_owned(), "nope=1".to_owned()]).is_err());
+        assert!(parse(["--lamp-set".to_owned(), "drop".to_owned()]).is_err());
+        assert!(parse(["--lamp-half-angle".to_owned(), "20".to_owned()]).is_err());
     }
 
     #[test]

@@ -99,6 +99,19 @@ impl GridRow {
             .unwrap_or_default()
     }
 
+    /// Ink seed of the cell at `col` (SPEC 3.5): `hash(absolute_line_id, column, codepoint,
+    /// attrs)`. The single place seeds are made, used by pass A and by T-SEED.
+    #[must_use]
+    pub fn seed(&self, col: usize) -> u32 {
+        let cell = self.cells.get(col).copied().unwrap_or_default();
+        crate::model::seed::cell_seed(
+            self.line_id,
+            u32::try_from(col).unwrap_or(u32::MAX),
+            cell.ch as u32,
+            u32::from(cell.flags),
+        )
+    }
+
     /// Writes `text` from column `col` with the given colours and flags (overlay messages);
     /// characters past the end are dropped. Every character takes one cell.
     pub fn write_str(&mut self, col: usize, text: &str, fg: TermColor, flags: u16) {
@@ -116,8 +129,10 @@ impl GridRow {
 /// Cursor shape (DECSCUSR) and skin (SPEC 3.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorStyle {
-    /// The signature type-guide (default shape with `cursor.skin = "guide"`, M2).
+    /// The signature type-guide (default shape with `cursor.skin = "guide"`, fan model).
     Guide,
+    /// Plain serifed I-beam without dots (default shape with the bottom lamp model, SPEC 3.8).
+    IBeam,
     /// Solid block; the glyph under it is drawn in paper colour.
     Block,
     /// Underline.

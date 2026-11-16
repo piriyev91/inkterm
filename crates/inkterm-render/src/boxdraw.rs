@@ -12,6 +12,13 @@ pub fn is_procedural(ch: char) -> bool {
         0x2500..=0x259F | 0x2800..=0x28FF | 0x1FB00..=0x1FB3B | 0xE0B0..=0xE0B3)
 }
 
+/// Geometry-critical glyphs of SPEC 3.5: exempt from offset, rotation and bleed, density at
+/// 30%. Powerline `U+E0A0..E0AF` come from fonts but are exempt too.
+#[must_use]
+pub fn is_geometry_critical(ch: char) -> bool {
+    is_procedural(ch) || matches!(ch as u32, 0xE0A0..=0xE0B3)
+}
+
 struct Canvas {
     w: u32,
     h: u32,
@@ -575,6 +582,28 @@ pub fn guide_cursor(cell_w: u32, cell_h: u32, baseline: f32, scale: f32) -> Glyp
         let cy = f32::midpoint(hy0, hy1);
         (px - cx).powi(2) + (py - cy).powi(2) <= rad * rad
     });
+    c.into_bitmap()
+}
+
+/// The plain serifed I-beam of the bottom lamp model (SPEC 3.8, 1.1 update), from the design
+/// mock and scaled with the font size `fs` (px): stem `0.12 fs` wide, centred, from `0.133 fs`
+/// below the cell top to `0.133 fs` above the cell bottom; serifs `0.533 fs` wide (never wider
+/// than the cell) and `0.107 fs` thick at both ends. No dots: they belong to the fixture.
+#[must_use]
+pub fn ibeam_cursor(cell_w: u32, cell_h: u32, fs: f32) -> GlyphBitmap {
+    let mut c = Canvas::new(cell_w, cell_h);
+    let (w, h) = (cell_w as f32, cell_h as f32);
+    let stem = (0.12 * fs).round().max(1.0);
+    let serif_w = (0.533 * fs).round().clamp(stem, w);
+    let serif_t = (0.107 * fs).round().max(1.0);
+    let inset = (0.133 * fs).round();
+    let top = inset.min(h * 0.25);
+    let bottom = (h - inset).max(h * 0.75);
+    let x = ((w - stem) * 0.5).round();
+    let sx = ((w - serif_w) * 0.5).round();
+    c.rect(x, top, x + stem, bottom, 1.0);
+    c.rect(sx, top, sx + serif_w, top + serif_t, 1.0);
+    c.rect(sx, bottom - serif_t, sx + serif_w, bottom, 1.0);
     c.into_bitmap()
 }
 

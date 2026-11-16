@@ -85,6 +85,11 @@ pub(crate) struct CoreState {
     pub(crate) saved_marks: Vec<StoredMark>,
     pub(crate) saved_anchors: SavedAnchors,
     pub(crate) queue: Arc<Mutex<std::collections::VecDeque<Pending>>>,
+    /// The application chose a cursor shape (DECSCUSR 1..6); DECSCUSR 0 and RIS clear it.
+    pub(crate) cursor_style_set: bool,
+    /// Cursor blink chosen by the application (DECSCUSR 1..6, mode 12); `None` = the
+    /// terminal's configured default (DECSCUSR 0, RIS, mode 12 reset on the default cursor).
+    pub(crate) cursor_blink: Option<bool>,
 }
 
 impl CoreState {
@@ -101,6 +106,8 @@ impl CoreState {
             saved_marks: Vec::new(),
             saved_anchors: SavedAnchors::default(),
             queue: listener.queue(),
+            cursor_style_set: false,
+            cursor_blink: None,
         }
     }
 
@@ -464,6 +471,8 @@ impl Handler for Wrapper<'_> {
     }
 
     fn set_cursor_style(&mut self, style: Option<CursorStyle>) {
+        self.st.cursor_style_set = style.is_some();
+        self.st.cursor_blink = style.map(|s| s.blinking);
         self.term.set_cursor_style(style);
     }
 
@@ -683,6 +692,8 @@ impl Handler for Wrapper<'_> {
 
     fn reset_state(&mut self) {
         self.term.reset_state();
+        self.st.cursor_style_set = false;
+        self.st.cursor_blink = None;
         let lines = self.lines();
         // RIS clears history and both screens: every primary id is retired.
         let total = self.st.tracker.len();
@@ -765,6 +776,10 @@ impl Handler for Wrapper<'_> {
                 self.st.modes.sgr_pixels = false;
                 self.term.set_private_mode(mode);
             }
+            PrivateMode::Named(NamedPrivateMode::BlinkingCursor) => {
+                self.st.cursor_blink = Some(true);
+                self.term.set_private_mode(mode);
+            }
             PrivateMode::Named(NamedPrivateMode::ColumnMode) => {
                 self.term.set_private_mode(mode);
                 let lines = self.lines();
@@ -780,6 +795,13 @@ impl Handler for Wrapper<'_> {
             PrivateMode::Unknown(9) => self.st.modes.x10_mouse = false,
             PrivateMode::Unknown(1016) => self.st.modes.sgr_pixels = false,
             PrivateMode::Unknown(1048) => self.term.restore_cursor_position(),
+            // Mode 12 reset stops an application-chosen blink; on the default cursor it
+            // returns to the configured default, because terminfo `cnorm` (sent by every
+            // curses program at exit) is `CSI ? 12 l CSI ? 25 h` (docs/DEVIATIONS.md D57).
+            PrivateMode::Named(NamedPrivateMode::BlinkingCursor) => {
+                self.st.cursor_blink = self.st.cursor_style_set.then_some(false);
+                self.term.unset_private_mode(mode);
+            }
             // 47 / 1047 do not restore a cursor: the primary screen continues at the
             // alternate screen's cursor position (xterm).
             PrivateMode::Unknown(47) => self.switch_screen(false, |t| {

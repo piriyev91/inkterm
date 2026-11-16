@@ -5,7 +5,7 @@
 //! by the spec are multiplied by [`Geometry::scale`] once, in [`LampField::new`].
 
 use super::geometry::Geometry;
-use super::look::EffectiveLook;
+use super::look::{BOTTOM_VIGNETTE_R, EffectiveLook, LampModel};
 
 /// Reading-mode radius multiplier (SPEC 3.3).
 pub const READING_RADIUS_SCALE: f32 = 2.5;
@@ -15,6 +15,14 @@ pub const CROSSFADE_JUMP: f32 = 0.40;
 pub const CROSSFADE_S: f32 = 0.150;
 /// Ease duration when entering or leaving reading mode in seconds.
 pub const READING_EASE_S: f32 = 0.200;
+/// Crossfade that replaces the follow motion under "Reduce motion" (SPEC 3.11), seconds.
+pub const REDUCED_MOTION_FADE_S: f32 = 0.100;
+/// The follower counts as settled within this distance of its target (px); then it snaps to
+/// the target and no further frames are rendered for the lamp. 0.3 px of a lamp hundreds of
+/// pixels wide is invisible; a tighter value only adds frames nobody sees.
+pub const SETTLE_PX: f32 = 0.3;
+/// ... and below this speed (px/s).
+pub const SETTLE_SPEED: f32 = 3.0;
 
 /// Where one lamp configuration sits.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,16 +36,72 @@ pub struct LampPose {
 }
 
 impl LampPose {
-    /// Pose for a cursor cell: origin = bottom-centre of the cell + `drop` cell heights.
+    /// Pose for a cursor cell. Fan model: origin = bottom-centre of the cell + `drop` cell
+    /// heights. Bottom model (SPEC 3.3.2): the fixture in the bottom padding under the cell
+    /// centre, `x` clamped so the fixture stays inside the padding.
     #[must_use]
     pub fn for_cursor(geo: &Geometry, eff: &EffectiveLook, col: f32, row: f32) -> Self {
         let x = geo.grid_x + (col + 0.5) * geo.cell_w;
         let bottom = geo.grid_y + (row + 1.0) * geo.cell_h;
+        let row_centre_y = bottom - 0.5 * geo.cell_h;
+        if eff.lamp.model == LampModel::Bottom {
+            return Self {
+                origin: [Self::fixture_x(geo, x), geo.fixture_y()],
+                row_centre_y,
+                reading: false,
+            };
+        }
         Self {
             origin: [x, bottom + eff.lamp.drop * geo.cell_h],
-            row_centre_y: bottom - 0.5 * geo.cell_h,
+            row_centre_y,
             reading: false,
         }
+    }
+
+    /// Bottom model: the fixture `x` for a target `x`, clamped inside the sheet padding.
+    #[must_use]
+    pub fn fixture_x(geo: &Geometry, x: f32) -> f32 {
+        let lo = geo.sheet.x0 + geo.pad + geo.fixture_w() * 0.5;
+        let hi = (geo.sheet.x1 - geo.pad - geo.fixture_w() * 0.5).max(lo);
+        x.clamp(lo, hi)
+    }
+
+    /// Carried lamp at pointer `m` (SPEC 3.3 Carry). Fan: `m` is the bottom-centre of a
+    /// virtual cursor cell. Bottom model: the fixture sits 1.5 cell heights below the pointer,
+    /// clamped to the window, and the cursor-row band is off.
+    #[must_use]
+    pub fn carried(geo: &Geometry, eff: &EffectiveLook, m: [f32; 2]) -> Self {
+        if eff.lamp.model == LampModel::Bottom {
+            return Self {
+                origin: [
+                    m[0].clamp(0.0, geo.window_w as f32),
+                    (m[1] + 1.5 * geo.cell_h).clamp(0.0, geo.window_h as f32),
+                ],
+                // Far away: the band term is 0.
+                row_centre_y: -1.0e6,
+                reading: false,
+            };
+        }
+        Self {
+            origin: [m[0], m[1] + eff.lamp.drop * geo.cell_h],
+            row_centre_y: m[1] - 0.5 * geo.cell_h,
+            reading: false,
+        }
+    }
+
+    /// Reading pose of the active model: fan centred on the sheet; bottom model from the
+    /// fixture at the horizontal centre of the bottom padding (SPEC 3.3.2).
+    #[must_use]
+    pub fn reading_for(geo: &Geometry, eff: &EffectiveLook) -> Self {
+        if eff.lamp.model == LampModel::Bottom {
+            let c = geo.sheet.centre();
+            return Self {
+                origin: [c[0], geo.fixture_y()],
+                row_centre_y: c[1],
+                reading: true,
+            };
+        }
+        Self::reading(geo)
     }
 
     /// Reading pose: centred on the sheet.
@@ -102,13 +166,35 @@ pub struct LampField {
     pub below_ratio: f32,
     /// `tail`.
     pub tail: f32,
+    /// Soft lamp (D55): smooth union of the shape terms and a smooth change of reach.
+    pub soft: bool,
+    /// Half-width of the soft change of reach (px).
+    pub soft_band: f32,
+    /// `cos(half_angle - edge)` and `cos(half_angle + edge)`: the fan is exactly 1 / 0
+    /// beyond them (precomputed for the per-cell map).
+    cos_lo: f32,
+    cos_hi: f32,
     /// Vignette strength.
     pub vignette: f32,
+    /// Vignette radius factor (bottom model 0.85, fan 1.0).
+    pub vignette_r: f32,
+    /// Soft light floor on sheets (0 = none).
+    pub floor: f32,
     /// Window centre (px).
     pub centre: [f32; 2],
     /// Window half size (px), vignette normalisation.
     pub half: [f32; 2],
 }
+
+/// Per-column parts of the lamp field for one pose (see [`LampField::light_grid`]).
+struct ColumnTerms {
+    wx: Vec<f32>,
+    ux2: Vec<f32>,
+    gx: Vec<f32>,
+}
+
+/// Gaussian terms with `q^2` beyond this are taken as 0 (`exp(-16)` is about 1e-7).
+const GAUSS_CUTOFF: f32 = 16.0;
 
 /// GLSL-style smoothstep.
 #[must_use]
@@ -123,20 +209,29 @@ impl LampField {
     pub fn new(geo: &Geometry, eff: &EffectiveLook) -> Self {
         let l = &eff.lamp;
         let rx = l.rx_pt() * geo.scale;
+        let bottom = l.model == LampModel::Bottom;
+        let (half_angle, edge, band) = l.cone();
         Self {
             on: eff.lamp_on,
             ambient: l.ambient,
             brightness: l.brightness,
             rx,
             ry: 0.8 * rx,
-            half_angle: l.half_angle.to_radians(),
-            edge: l.edge.to_radians(),
+            half_angle: half_angle.to_radians(),
+            edge: edge.to_radians(),
             core: l.core_radius * geo.cell_h,
-            band: l.band_height * geo.cell_h,
+            band: band * geo.cell_h,
             spill: l.spill,
             below_ratio: l.below_ratio,
             tail: l.tail,
+            // The bottom model always uses the soft union and blended reach (SPEC 3.3.2).
+            soft: l.soft || bottom,
+            cos_lo: (half_angle - edge).to_radians().cos(),
+            cos_hi: (half_angle + edge).to_radians().cos(),
+            soft_band: crate::model::look::SOFT_REACH_CELLS * geo.cell_h,
             vignette: eff.vignette,
+            vignette_r: if bottom { BOTTOM_VIGNETTE_R } else { 1.0 },
+            floor: eff.floor,
             centre: geo.window_centre(),
             half: [geo.window_w as f32 * 0.5, geo.window_h as f32 * 0.5],
         }
@@ -146,11 +241,7 @@ impl LampField {
     #[must_use]
     pub fn d(&self, pose: &LampPose, p: [f32; 2]) -> f32 {
         let w = [p[0] - pose.origin[0], p[1] - pose.origin[1]];
-        let ry = if w[1] < 0.0 {
-            self.ry
-        } else {
-            self.ry * self.below_ratio
-        };
+        let ry = self.reach(w[1], self.ry, self.ry * self.below_ratio);
         let u = [w[0] / self.rx, w[1] / ry];
         (u[0] * u[0] + u[1] * u[1]).sqrt()
     }
@@ -164,6 +255,11 @@ impl LampField {
     }
 
     /// `f` of SPEC 3.3 (radial times shape) for one pose.
+    ///
+    /// Evaluated for every cell on every lamp frame (ink-state map), so the terms skip their
+    /// transcendental functions where the result is fixed: the fan is exactly 1 or 0 outside
+    /// its soft edge, and the core and band Gaussians are below `exp(-16)` (1e-7) beyond four
+    /// radii, where they are taken as 0.
     #[must_use]
     pub fn f(&self, pose: &LampPose, p: [f32; 2]) -> f32 {
         let w = [p[0] - pose.origin[0], p[1] - pose.origin[1]];
@@ -172,39 +268,184 @@ impl LampField {
             let ry = self.ry * READING_RADIUS_SCALE;
             (1.0, rx, ry, ry)
         } else {
-            let theta = w[0].abs().atan2(-w[1]);
-            let cone = 1.0
-                - smoothstep(
-                    self.half_angle - self.edge,
-                    self.half_angle + self.edge,
-                    theta,
-                );
-            let len = (w[0] * w[0] + w[1] * w[1]).sqrt();
-            let core = if self.core > 0.0 {
-                let q = len / self.core;
-                (-(q * q)).exp()
+            let len2 = w[0] * w[0] + w[1] * w[1];
+            let cone = self.cone(w, len2);
+            let core = if self.core > 0.0 && (cone < 1.0 || self.soft) {
+                let q2 = len2 / (self.core * self.core);
+                if q2 < GAUSS_CUTOFF { (-q2).exp() } else { 0.0 }
             } else {
                 0.0
             };
-            let band = if self.band > 0.0 {
+            let band = if self.band > 0.0 && (cone < 1.0 || self.soft) {
                 let q = (p[1] - pose.row_centre_y) / self.band;
-                (-(q * q)).exp()
+                let q2 = q * q;
+                if q2 < GAUSS_CUTOFF { (-q2).exp() } else { 0.0 }
             } else {
                 0.0
             };
             (
-                cone.max(core).max(band),
+                self.combine(cone, core, band),
                 self.rx,
                 self.ry,
                 self.ry * self.below_ratio,
             )
         };
-        let u = [w[0] / rx, w[1] / if w[1] < 0.0 { ry_up } else { ry_down }];
+        let u = [w[0] / rx, w[1] / self.reach(w[1], ry_up, ry_down)];
         let d2 = u[0] * u[0] + u[1] * u[1];
         let gauss = (-2.0 * d2).exp();
         let rational = 1.0 / (1.0 + 4.0 * d2);
         let radial = gauss + (rational - gauss) * self.tail;
         radial * (self.spill + (1.0 - self.spill) * shape)
+    }
+
+    /// `f` for every point of one pixel row (`y`, `xs`), added to `out` with weight `k`.
+    /// Same values as [`f`](Self::f) (to float rounding), but the separable parts are hoisted:
+    /// the Gaussian falloff is `exp(-2 ux^2) * exp(-2 uy^2)` with the `x` factor computed once
+    /// per column set and the `y` factor and the band once per row.
+    fn f_row_add(&self, pose: &LampPose, cols: &ColumnTerms, y: f32, k: f32, out: &mut [f32]) {
+        let wy = y - pose.origin[1];
+        let (ry, shape_one) = if pose.reading {
+            (self.ry * READING_RADIUS_SCALE, true)
+        } else {
+            (self.reach(wy, self.ry, self.ry * self.below_ratio), false)
+        };
+        let uy = wy / ry;
+        let uy2 = uy * uy;
+        let gy = (-2.0 * uy2).exp();
+        let band = if !shape_one && self.band > 0.0 {
+            let q = (y - pose.row_centre_y) / self.band;
+            let q2 = q * q;
+            if q2 < GAUSS_CUTOFF { (-q2).exp() } else { 0.0 }
+        } else {
+            0.0
+        };
+        let wy2 = wy * wy;
+        for (((wx, ux2), gx), o) in cols
+            .wx
+            .iter()
+            .zip(&cols.ux2)
+            .zip(&cols.gx)
+            .zip(out.iter_mut())
+        {
+            let (wx, ux2) = (*wx, *ux2);
+            let d2 = ux2 + uy2;
+            let gauss = gx * gy;
+            let rational = 1.0 / (1.0 + 4.0 * d2);
+            let radial = gauss + (rational - gauss) * self.tail;
+            let shape = if shape_one {
+                1.0
+            } else {
+                let w = [wx, wy];
+                let len2 = wx * wx + wy2;
+                let cone = self.cone(w, len2);
+                let core = if self.core > 0.0 && (cone < 1.0 || self.soft) {
+                    let q2 = len2 / (self.core * self.core);
+                    if q2 < GAUSS_CUTOFF { (-q2).exp() } else { 0.0 }
+                } else {
+                    0.0
+                };
+                self.combine(cone, core, band)
+            };
+            *o += k * radial * (self.spill + (1.0 - self.spill) * shape);
+        }
+    }
+
+    /// Per-column terms of one pose for the points `xs`: `w.x`, `u.x^2`, `exp(-2 u.x^2)`.
+    fn columns(&self, pose: &LampPose, xs: &[f32]) -> ColumnTerms {
+        let rx = if pose.reading {
+            self.rx * READING_RADIUS_SCALE
+        } else {
+            self.rx
+        };
+        let wx: Vec<f32> = xs.iter().map(|x| x - pose.origin[0]).collect();
+        let ux2: Vec<f32> = wx.iter().map(|w| (w / rx) * (w / rx)).collect();
+        let gx = ux2.iter().map(|u| (-2.0 * u).exp()).collect();
+        ColumnTerms { wx, ux2, gx }
+    }
+
+    /// `light` (without flicker or vignette) on a grid: `out[row * xs.len() + col]` for the
+    /// points `(xs[col], ys[row])`. The per-column and per-row parts of the field are
+    /// computed once (ink-state map, D43).
+    pub fn light_grid(&self, state: &LightState, xs: &[f32], ys: &[f32], out: &mut Vec<f32>) {
+        out.clear();
+        out.resize(xs.len() * ys.len(), if self.on { 0.0 } else { 1.0 });
+        if !self.on || xs.is_empty() {
+            return;
+        }
+        let mix = state.mix;
+        let ca = self.columns(&state.a, xs);
+        let cb = (mix > 0.0).then(|| self.columns(&state.b, xs));
+        for (y, row) in ys.iter().zip(out.chunks_mut(xs.len())) {
+            self.f_row_add(&state.a, &ca, *y, 1.0 - mix, row);
+            if let Some(cb) = &cb {
+                self.f_row_add(&state.b, cb, *y, mix, row);
+            }
+            for o in row.iter_mut() {
+                *o = self.ambient + self.brightness * *o;
+            }
+        }
+    }
+
+    /// `light` (without flicker or vignette) for every point of one pixel row.
+    pub fn light_row(&self, state: &LightState, y: f32, xs: &[f32], out: &mut [f32]) {
+        let n = xs.len().min(out.len());
+        let out = &mut out[..n];
+        if !self.on {
+            out.fill(1.0);
+            return;
+        }
+        out.fill(0.0);
+        let mix = state.mix;
+        let xs = &xs[..n];
+        self.f_row_add(&state.a, &self.columns(&state.a, xs), y, 1.0 - mix, out);
+        if mix > 0.0 {
+            self.f_row_add(&state.b, &self.columns(&state.b, xs), y, mix, out);
+        }
+        for o in out.iter_mut() {
+            *o = self.ambient + self.brightness * *o;
+        }
+    }
+
+    /// `shape` of SPEC 3.3: `max(cone, core, band)`, or with the soft lamp (D55) the smooth
+    /// union `1 - (1 - cone)(1 - core)(1 - band)` (no kink where two terms cross).
+    fn combine(&self, cone: f32, core: f32, band: f32) -> f32 {
+        if self.soft {
+            1.0 - (1.0 - cone) * (1.0 - core) * (1.0 - band)
+        } else {
+            cone.max(core).max(band)
+        }
+    }
+
+    /// Vertical reach for an offset `wy` from the lamp: `ry_up` above, `ry_down` below; with
+    /// the soft lamp (D55) the two are blended by a smoothstep over `+-soft_band`.
+    fn reach(&self, wy: f32, ry_up: f32, ry_down: f32) -> f32 {
+        if self.soft {
+            ry_up + (ry_down - ry_up) * smoothstep(-self.soft_band, self.soft_band, wy)
+        } else if wy < 0.0 {
+            ry_up
+        } else {
+            ry_down
+        }
+    }
+
+    /// The fan term `1 - smoothstep(half_angle - edge, half_angle + edge, theta)`; the angle
+    /// itself is only computed inside the soft edge.
+    fn cone(&self, w: [f32; 2], len2: f32) -> f32 {
+        if len2 <= 0.0 {
+            return 1.0;
+        }
+        let lo = self.half_angle - self.edge;
+        let hi = self.half_angle + self.edge;
+        // cos(theta) = -w.y / |w|, decreasing in theta on 0..pi.
+        let cos_t = -w[1] / len2.sqrt();
+        if lo > 0.0 && cos_t >= self.cos_lo {
+            return 1.0;
+        }
+        if hi < std::f32::consts::PI && cos_t <= self.cos_hi {
+            return 0.0;
+        }
+        let theta = w[0].abs().atan2(-w[1]);
+        1.0 - smoothstep(lo, hi, theta)
     }
 
     /// `light` of SPEC 3.3 without flicker (flicker frozen at 1.0).
@@ -229,14 +470,30 @@ impl LampField {
     pub fn vignette(&self, p: [f32; 2]) -> f32 {
         let x = (p[0] - self.centre[0]) / self.half[0];
         let y = (p[1] - self.centre[1]) / self.half[1];
-        let r = (x * x + y * y).sqrt();
+        let r = (x * x + y * y).sqrt() * self.vignette_r;
         1.0 - self.vignette * smoothstep(0.55, 1.15, r)
     }
 
-    /// `light * v`: the scalar that multiplies the light colour at `p`.
+    /// The soft light floor of the bottom model on a sheet: `(L^8 + floor^8)^(1/8)`
+    /// (SPEC 3.3.2); `L` unchanged without a floor.
+    #[must_use]
+    pub fn floored(&self, l: f32) -> f32 {
+        if self.floor > 0.0 {
+            let (l2, f2) = (l * l, self.floor * self.floor);
+            let (l4, f4) = (l2 * l2, f2 * f2);
+            // p = 8 (docs/STACK.md "Mock match"): closer to max(L, floor) than p = 4, so the
+            // falloff toward the corners keeps its shape down to the floor.
+            (l4 * l4 + f4 * f4).sqrt().sqrt().sqrt()
+        } else {
+            l
+        }
+    }
+
+    /// `L_s` on a sheet: `light * v` with the light floor (unflickered: `L_map` of SPEC
+    /// 3.3.2), the scalar that multiplies the light colour at `p`.
     #[must_use]
     pub fn light_v(&self, state: &LightState, p: [f32; 2]) -> f32 {
-        self.light(state, p) * self.vignette(p)
+        self.floored(self.light(state, p) * self.vignette(p))
     }
 }
 
@@ -272,17 +529,26 @@ impl Follower {
         for ((pos, vel), target) in self.pos.iter_mut().zip(self.vel.iter_mut()).zip(target) {
             let c1 = *pos - target;
             let c2 = *vel + omega * c1;
-            *pos = target + (c1 + c2 * dt) * e;
-            *vel = (c2 - omega * (c1 + c2 * dt)) * e;
+            let next = target + (c1 + c2 * dt) * e;
+            // A retarget against the current velocity (e.g. backspace while the lamp still
+            // moves right) could carry the lamp past its new target: it stops on the target
+            // instead, so the path never overshoots.
+            if c1 != 0.0 && (next - target).signum() != c1.signum() {
+                *pos = target;
+                *vel = 0.0;
+            } else {
+                *pos = next;
+                *vel = (c2 - omega * (c1 + c2 * dt)) * e;
+            }
         }
     }
 
-    /// True when within a tenth of a pixel and nearly still.
+    /// True when within [`SETTLE_PX`] of `target` and nearly still.
     #[must_use]
     pub fn settled(&self, target: [f32; 2]) -> bool {
         let dx = self.pos[0] - target[0];
         let dy = self.pos[1] - target[1];
-        dx * dx + dy * dy < 0.01 && self.vel[0].abs() + self.vel[1].abs() < 1.0
+        dx.hypot(dy) < SETTLE_PX && self.vel[0].hypot(self.vel[1]) < SETTLE_SPEED
     }
 }
 
@@ -361,10 +627,70 @@ mod tests {
     }
 
     #[test]
+    fn row_evaluation_matches_point_evaluation() {
+        let (geo, eff) = setup();
+        let field = LampField::new(&geo, &eff);
+        let a = LampPose::for_cursor(&geo, &eff, 40.0, 12.0);
+        let b = LampPose::reading(&geo);
+        let xs: Vec<f32> = (0..geo.cols).map(|c| geo.cell_centre(c, 0)[0]).collect();
+        for state in [
+            LightState::single(a),
+            LightState { a, b, mix: 0.3 },
+            LightState::single(b),
+        ] {
+            for row in 0..geo.rows {
+                let y = geo.cell_centre(0, row)[1];
+                let mut out = vec![0.0; xs.len()];
+                field.light_row(&state, y, &xs, &mut out);
+                for (x, v) in xs.iter().zip(&out) {
+                    let p = field.light(&state, [*x, y]);
+                    assert!((p - v).abs() < 1e-5, "({x},{y}): {p} vs {v}");
+                }
+            }
+        }
+    }
+
+    /// Largest change of slope between neighbouring samples of `light` along a vertical
+    /// line through the lamp's row, 0.25 px apart (a kink shows as a jump).
+    fn max_slope_jump(soft: bool) -> f32 {
+        let (geo, _) = setup();
+        let mut look = Look::default();
+        look.lamp.model = crate::model::look::LampModel::Fan;
+        look.lamp.soft = soft;
+        let eff = look.effective();
+        let field = LampField::new(&geo, &eff);
+        let pose = LampPose::for_cursor(&geo, &eff, 30.0, 10.0);
+        let s = LightState::single(pose);
+        let x = pose.origin[0] + 260.0;
+        let h = 0.25;
+        let v: Vec<f32> = (0..1200)
+            .map(|i| field.light(&s, [x, pose.origin[1] - 150.0 + i as f32 * h]))
+            .collect();
+        v.windows(3)
+            .map(|w| ((w[2] - w[1]) - (w[1] - w[0])).abs() / h)
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn soft_lamp_has_no_kink_at_the_lamp_row() {
+        let hard = max_slope_jump(false);
+        let soft = max_slope_jump(true);
+        assert!(soft < 0.25 * hard, "soft {soft} vs spec {hard}");
+    }
+
+    #[test]
     fn vignette_corner() {
         let (geo, eff) = setup();
         let field = LampField::new(&geo, &eff);
-        assert!((field.vignette([0.0, 0.0]) - 0.45).abs() < 1e-4);
+        // Bottom model: `r` scaled by its vignette factor before the smoothstep.
+        let r = std::f32::consts::SQRT_2 * BOTTOM_VIGNETTE_R;
+        let expected = 1.0 - 0.55 * smoothstep(0.55, 1.15, r);
+        assert!((field.vignette([0.0, 0.0]) - expected).abs() < 1e-4);
+        // Fan model: the corners sit beyond the smoothstep, v = 1 - 0.55.
+        let mut fan = Look::default();
+        fan.lamp.model = LampModel::Fan;
+        let ff = LampField::new(&geo, &fan.effective());
+        assert!((ff.vignette([0.0, 0.0]) - 0.45).abs() < 1e-4);
         assert!((field.vignette(geo.window_centre()) - 1.0).abs() < 1e-6);
     }
 

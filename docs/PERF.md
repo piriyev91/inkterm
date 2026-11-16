@@ -102,3 +102,115 @@ cache); recorded for trend only.
 
 Not measured in M1: key latency (needs a visible window and `tests/tools/echo-loop`), idle
 CPU, memory, resize timing, GPU time with presents.
+
+## M2 - skin (2026-11-16)
+
+Machine as for M0/M1 (Apple M5, macOS 27.0.1, release build, Courier Prime 15 pt at 2x,
+default look: lamp theme, preset "spec", Seasoned, flicker on). The screen was locked or the
+display asleep for most of the session, so the app figures use `--render-occluded` (offscreen
+target at the window size, a GPU wait per frame instead of a present, D35) plus `--focus on`
+(the window never becomes key on a locked screen, D49). In some runs the display was awake
+and frames were presented normally (ProMotion, 8-9 ms intervals); the numbers did not differ
+by more than the run-to-run noise. **Re-measure on a visible window and on the M1 reference
+machine at the M2 review.**
+
+### Frame CPU in the app (`tests/tools/m2/perf.sh`, see docs/TESTING.md)
+
+`INKTERM_LOG=debug target/release/inkterm --render-occluded --focus on --cols 200 --rows 60
+--exit-after 16000 -e /bin/sh tests/tools/m2/perf.sh`; the window is limited to 200x51 by the
+display (10 200 cells, 3688 x 2000 px). Per-frame `pass_a_us`, `pass_b_us`, `map_us` from
+the debug log. Three runs:
+
+Final build (map on the `ink-map` thread, D56; `FxHasher` for the glyph caches; settle at
+0.3 px):
+
+| Frame kind (render thread) | Budget | Median (3 runs) | p95 (3 runs) | Max |
+|---|---|---|---|---|
+| Full-screen damage (instance rebuild + pass A + pass B + map upload), glyphs cached | <= 4 ms | 1.69 / 1.94 / 2.00 ms | 3.08 / 3.54 / 3.60 ms | 3.70 ms |
+| Lamp-only while the lamp eases (map result upload + pass B; pass A not run) | <= 1 ms | 0.31 / 0.36 / 0.42 ms | 0.49 / 0.67 / 0.70 ms | 0.93 ms |
+| Flicker-only frame (pass B) | - | 0.42 / 0.57 / 0.58 ms | 0.64 / 0.75 / 0.75 ms | 1.29 ms |
+
+The map itself (10 200 cells, grid evaluation with per-column and per-row terms) runs on the
+`ink-map` thread in parallel with pass B: 0.077 ms per update in the tight loop below; at the
+app's low clock about 0.3 ms (0.16-0.36 ms median measured when it still ran on the render
+thread). Earlier in M2, with the map on the render thread, the reviewer measured lamp-only
+p95 1.16 ms (200x60) and I measured 0.89-1.06 ms: over the budget at p95.
+
+Before the last changes (map on the render thread):
+
+| Frame kind | Budget | Median (3 runs) | p95 (3 runs) | Max |
+|---|---|---|---|---|
+| Full-screen damage (instance rebuild + pass A + pass B + map), glyphs cached | <= 4 ms | 2.09 / 2.41 / 2.46 ms | 2.76 / 2.96 / 3.36 ms | 4.51 ms (one frame) |
+| Lamp-only while the lamp eases (ink-state map + upload + pass B; pass A not run) | <= 1 ms | 0.47 / 0.74 / 0.78 ms | 0.89 / 1.05 / 1.06 ms | 1.64 ms |
+| of which the ink-state map (10 200 cells) | - | 0.16 / 0.27 / 0.31 ms | 0.45 / 0.53 / 0.56 ms | 1.10 ms |
+| Flicker-only frame (pass B) | - | 0.27 / 0.55 / 0.58 ms | 0.59 / 0.69 / 0.71 ms | 0.83 ms |
+
+The app's main thread works in short bursts between frames, so it runs at low clock: the
+same work measured in a tight loop (`just bench-proto`, below) is 5-8x faster. Lamp-only
+frames met the budget only at the median with the map on the render thread; with D56 the
+p95 is 0.49-0.70 ms. Before the
+M2 optimisations of the map (threshold form, per-row separable lamp evaluation, vignette
+cache, D43) the map alone took 0.9-1.5 ms per lamp frame.
+
+### Renderer in a tight loop (`just bench-proto`, 300 frames, offscreen, 2x)
+
+| Grid | Lamp-only CPU med / p95 | of which map | Lamp-only wall per frame (GPU upper bound) | Full redraw CPU med / p95 | Full redraw pass A GPU (timestamps) | Full redraw wall per frame |
+|---|---|---|---|---|---|---|
+| 100x30 (1888 x 1228) | 0.065 / 0.088 ms | 0.043 / 0.060 ms | 0.600 ms | 0.178 / 0.192 ms | 0.105 ms | 0.709 ms |
+| 200x60 (3688 x 2368) | 0.098 / 0.128 ms | 0.077 / 0.090 ms | 2.189 ms | 0.242 / 0.319 ms | 0.273 ms | 2.485 ms |
+
+(After the M2 map optimisations; before them the 200x60 map took 0.123 ms here.) GPU time
+per frame at 2x (budget 4 ms): <= 2.19 ms lamp-only and <= 2.49 ms full redraw at 200x60
+(wall-time upper bound, as in M0; pass B timestamps on this GPU were 2.03 ms median, 2.46 ms
+p95 in this run): **met**.
+
+### Idle
+
+| Case | Budget | Measured | How |
+|---|---|---|---|
+| Flicker on, idle prompt | <= 3% of one core, 30 fps cap | Final: 1.70% / 2.70% / 2.83% (three 30 s windows, debug log on), 10.4-10.8 flicker frames per second (step threshold 0.4%, D44). Before the last fixes: 2.27-2.57% at 19-22 fps (0.15% step), and 3.1-4.7% in later runs (reviewer 3.1-3.4%) | `--render-occluded --focus on -e /bin/sh -c 'printf PROMPT; sleep 60'`, process CPU from `ps -o time` at 9 s and 39 s, frames from the debug log |
+| Flicker off (`--no-flicker`), idle prompt | 0 frames | 0 frames in 3-9 s; 0.00 s CPU in 20 s | debug log frame lines, `ps -o time` |
+| Cursor blink on (default since D57: no timeout), idle prompt, flicker off | none in SPEC 9 (blink-off row is the 0-frame budget) | default build (100x30): 0.50% of one core over 30 s (15-45 s), 50 frames; earlier 80x24 run with `--cursor-blink-timeout 0`: 0.30%, 52 frames (1.7 per s: two per 1.2 s period); blink frames rebuild no row, pass A CPU p95 0.30 ms, pass B 0.19 / 0.59 ms med / p95 | `--render-occluded --focus on --no-flicker --cursor-blink-timeout 0 -e /bin/sh -c 'printf PROMPT; sleep 200'`, `ps -o time` at 15 s and 45 s, debug log frames (HOME pointed at a scratch dir) |
+| Cursor blink with `--cursor-blink-timeout 60` (optional) | 0 frames after the timeout | frames stop 60 s after the last activity (last blink frame at +60.0 s of a 75 s run) | same, `--cursor-blink-timeout 60` |
+| Cursor blink off (`--cursor-blink off`), flicker off | 0 frames, <= 0.3% | 0 frames, 0.00-0.03% (0.00-0.01 s CPU in 30 s) | same, `--cursor-blink off` (the M2 "flicker off" row now needs this flag: blink is on by default) |
+| Occluded (display asleep, no `--render-occluded`) | 0 frames | 0 frames in 32 s, 0.01 s CPU in 20 s (surface reports `Occluded`; flicker and skin wakeups stop until the window is back) | debug log |
+
+The occluded row was measured with an M2 build before the last scheduling change (flicker and
+skin wakeups now also stop when the surface reports no drawable, D44); the 0-frame path itself
+is unchanged. CPU breakdown of a flicker-on run (`ps -M`, 30 s, 19 fps build): main thread 1.8% (event loop,
+skin step, pass B encode, snapshot), the rest on Metal / libdispatch worker threads (command
+buffer completion, the offscreen fallback's per-frame `Device::poll(wait)`), about 0.3% each;
+the ink-map thread is idle (the map does not change with flicker). Two fixes reduced the
+main-thread share: the pane snapshot is copied only after a wakeup or input (flicker frames
+used to copy the whole grid), and flicker-only frames below a 0.4% brightness step are skipped.
+The flicker-on figure includes the offscreen fallback's per-frame GPU wait, which a
+presenting window does not have, and does not include `present`, which it has.
+
+## Look defaults changed (2026-11-16, D40 / D52 / D55 accepted)
+
+Default lamp is now soft, `half_angle` 56 / `edge` 18 / `band_height` 2.0, `follow_ms` 60.
+Effect on the budgets: the lamp settles after a one-cell move in 0.39 s instead of 0.73 s, so
+a typing burst ends its lamp-only frames about twice as early. Frame CPU was not re-measured
+for this change (`just bench-proto`, `tests/tools/m2/perf.sh` not re-run): the soft lamp was
+already the D55 code path, now with different constants. Idle budgets are unaffected (a settled
+lamp renders no frames).
+
+## Bottom lamp model (2026-11-16)
+
+`tests/tools/m2/perf.sh` at 200x60, 2x, `--render-occluded --focus on`, release build, debug
+log frame lines (pass A + B CPU on the render thread; the ink map runs on its own thread, D56):
+
+| Model | Full damage CPU med / p95 (budget 4 ms) | Lamp-only CPU med / p95 (budget 1 ms) |
+|---|---|---|
+| bottom (default) | 1.97 / 2.64 ms (42 frames) | 0.41 / 0.71 ms (625 frames) |
+| fan | 1.77 / 2.54 ms (38 frames) | 0.44 / 0.68 ms (616 frames) |
+
+Idle, bottom model, 100x30, 30 s window: flicker off and blink off 0 frames, 0.00% CPU
+(budget 0 frames, <= 0.3%); flicker on (blink off) 1.97%, 8 frames/s (budget <= 3%). With the
+lamp at the bottom the fixture `x` only eases on column changes, so typing produces the same
+lamp-only frames as the fan.
+
+
+Q17 default (no floor, dark ink only), quick re-check: `perf.sh` (window capped by the display
+at 164x44 at 2x) full damage 1.67 / 3.32 ms med / p95 (40 frames), lamp-only 0.50 / 0.75 ms
+(248 frames); idle (flicker and blink off) 0 frames, 0.00% CPU in 30 s.

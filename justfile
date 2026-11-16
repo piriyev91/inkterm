@@ -97,3 +97,46 @@ shots:
 # Pass A / pass B timings at 2x for docs/PERF.md.
 bench-proto:
     cargo run --release --locked -p inkterm-render --example proto -- --bench
+
+# Regenerate the M2 screenshots in docs/m2 (scripted scenes in tests/tools/m2) and the
+# git-ignored side-by-side with reference screenshot 8 (needs ImageMagick `magick`).
+# `--render-occluded --focus on`: also works on a locked screen, drawn as the key window.
+shots-m2:
+    cargo build --release --locked -p inkterm-app
+    target/release/inkterm --render-occluded --focus on --shot-after 4500 docs/m2/lamp-shell.png -e /bin/sh tests/tools/m2/shell.sh
+    target/release/inkterm --render-occluded --focus on --theme daylight --shot-after 4500 docs/m2/daylight.png -e /bin/sh tests/tools/m2/shell.sh
+    target/release/inkterm --render-occluded --focus on --plain --shot-after 4500 docs/m2/plain.png -e /bin/sh tests/tools/m2/shell.sh
+    target/release/inkterm --render-occluded --focus on --shot-after 3000 docs/m2/reading-mode.png -e /bin/sh tests/tools/m2/reading.sh
+    target/release/inkterm --render-occluded --focus on --shot-after 3000 docs/m2/lamp-vim-colors.png -e /bin/sh tests/tools/m2/vim.sh
+    target/release/inkterm --render-occluded --focus on --colors exact --shot-after 3000 docs/m2/lamp-vim-colors-exact.png -e /bin/sh tests/tools/m2/vim.sh
+    target/release/inkterm --render-occluded --focus on --font-size 40 --cols 20 --rows 4 --shot-after 2500 target/m2-guide.png -e /bin/sh tests/tools/m2/guide.sh
+    magick target/m2-guide.png -gravity center -crop 50%x60%+0+0 +repage -filter point -resize 200% docs/m2/cursor-guide.png
+    @if [ -f docs/reference/ref-8.webp ]; then magick docs/reference/ref-8.webp -resize x1000 target/m2-ref8.png && magick target/m2-ref8.png docs/m2/lamp-shell.png +append docs/reference/compare-m2-ref8.png && echo "wrote docs/reference/compare-m2-ref8.png"; else echo "docs/reference/ref-8.webp missing: comparison skipped"; fi
+
+# M2 look proposals for the owner's review (pending owner, docs/DEVIATIONS.md D52-D54):
+# lamp-half45.png = spec 76 | half_angle 45; lamp-candidates.png = spec | candidate a | b;
+# lamp-soft.png = spec | spec soft (top), candidate a soft | b soft (bottom), D55;
+# font weights; shadow-legibility.png = current | emissive Y 0.80 | ambient 0.40 + vignette 0.
+# Needs `magick`.
+shots-m2-proposals:
+    cargo build --release --locked -p inkterm-app
+    target/release/inkterm --render-occluded --focus on --lamp-half-angle 45 --shot-after 4500 target/m2-ha45.png -e /bin/sh tests/tools/m2/shell.sh
+    target/release/inkterm --render-occluded --focus on --lamp-candidate a --shot-after 4500 target/m2-cand-a.png -e /bin/sh tests/tools/m2/shell.sh
+    target/release/inkterm --render-occluded --focus on --lamp-candidate b --shot-after 4500 target/m2-cand-b.png -e /bin/sh tests/tools/m2/shell.sh
+    magick docs/m2/lamp-shell.png target/m2-ha45.png -resize 50% +append docs/m2/lamp-half45.png
+    magick docs/m2/lamp-shell.png target/m2-cand-a.png target/m2-cand-b.png -resize 50% +append docs/m2/lamp-candidates.png
+    target/release/inkterm --render-occluded --focus on --lamp-soft --shot-after 4500 target/m2-soft.png -e /bin/sh tests/tools/m2/shell.sh
+    target/release/inkterm --render-occluded --focus on --lamp-soft --lamp-candidate a --shot-after 4500 target/m2-soft-a.png -e /bin/sh tests/tools/m2/shell.sh
+    target/release/inkterm --render-occluded --focus on --lamp-soft --lamp-candidate b --shot-after 4500 target/m2-soft-b.png -e /bin/sh tests/tools/m2/shell.sh
+    magick \( docs/m2/lamp-shell.png target/m2-soft.png +append \) \( target/m2-soft-a.png target/m2-soft-b.png +append \) -append -resize 50% docs/m2/lamp-soft.png
+    target/release/inkterm --render-occluded --focus on --emissive-y 0.80 --shot-after 4500 target/m2-shadow-y80.png -e /bin/sh tests/tools/m2/shell.sh
+    target/release/inkterm --render-occluded --focus on --lamp-set ambient=0.40 --vignette 0 --shot-after 4500 target/m2-shadow-amb40.png -e /bin/sh tests/tools/m2/shell.sh
+    magick docs/m2/lamp-shell.png target/m2-shadow-y80.png target/m2-shadow-amb40.png -resize 50% +append docs/m2/shadow-legibility.png
+    target/release/inkterm --render-occluded --focus on --plain --cols 60 --rows 5 --shot-after 2000 target/m2-f1.png -e /bin/sh tests/tools/m2/fonts.sh "Courier Prime regular"
+    target/release/inkterm --render-occluded --focus on --plain --cols 60 --rows 5 --font-weight bold --shot-after 2000 target/m2-f2.png -e /bin/sh tests/tools/m2/fonts.sh "Courier Prime --font-weight bold (real Bold face)"
+    target/release/inkterm --render-occluded --focus on --plain --cols 60 --rows 5 --font-embolden 0.3 --shot-after 2000 target/m2-f3.png -e /bin/sh tests/tools/m2/fonts.sh "Courier Prime regular --font-embolden 0.3"
+    target/release/inkterm --render-occluded --focus on --plain --cols 60 --rows 5 --font-weight medium --shot-after 2000 target/m2-f4.png -e /bin/sh tests/tools/m2/fonts.sh "Courier Prime --font-weight medium (synthetic)"
+    target/release/inkterm --render-occluded --focus on --plain --cols 60 --rows 5 --font "IBM Plex Mono" --font-file assets/fonts/ibm-plex-mono/IBMPlexMono-Regular.ttf --font-file assets/fonts/ibm-plex-mono/IBMPlexMono-Bold.ttf --font-weight medium --shot-after 2000 target/m2-f5.png -e /bin/sh tests/tools/m2/fonts.sh "IBM Plex Mono medium (synthetic: no Medium face bundled)"
+    target/release/inkterm --render-occluded --focus on --plain --cols 60 --rows 5 --font "IBM Plex Mono" --font-file assets/fonts/ibm-plex-mono/IBMPlexMono-Regular.ttf --font-file assets/fonts/ibm-plex-mono/IBMPlexMono-Bold.ttf --font-weight semibold --shot-after 2000 target/m2-f6.png -e /bin/sh tests/tools/m2/fonts.sh "IBM Plex Mono semibold (nearest face: Bold)"
+    target/release/inkterm --render-occluded --focus on --plain --cols 60 --rows 5 --font "Monaspace Xenon" --font-file assets/fonts/monaspace-xenon/MonaspaceXenon-Regular.otf --font-file assets/fonts/monaspace-xenon/MonaspaceXenon-Bold.otf --font-weight medium --shot-after 2000 target/m2-f7.png -e /bin/sh tests/tools/m2/fonts.sh "Monaspace Xenon medium (synthetic: no Medium face bundled)"
+    magick target/m2-f1.png target/m2-f2.png target/m2-f3.png target/m2-f4.png target/m2-f5.png target/m2-f6.png target/m2-f7.png -background '#0F0B0A' -gravity northwest -append +repage docs/m2/font-weights.png

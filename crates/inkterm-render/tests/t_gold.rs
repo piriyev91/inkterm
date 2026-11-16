@@ -1,0 +1,570 @@
+//! T-GOLD (SPEC 10): golden images of the skin rendered headless through Metal (pass A + pass
+//! B, `Rgba8Unorm`, sRGB encode and dither as on screen) with shader time, flicker and every
+//! animation frozen. The look state comes from [`Skin`], the same code the application uses.
+//!
+//! Tolerance: per-channel delta <= 2 on at least 99.9% of the pixels. Goldens live in
+//! `tests/golden/*.png`; regenerate after an intended change with
+//! `INKTERM_UPDATE_GOLDEN=1 cargo test -p inkterm-render --test t_gold` and review the
+//! images. On a mismatch the rendered image and a difference map are written to
+//! `target/golden-diff/`. Skips with a message when no Metal adapter is available.
+//!
+//! Determinism: the grid font is the bundled Courier Prime (compiled in); fixed grid sizes
+//! and scales. Only the wide/emoji scene depends on macOS system fonts (`PingFang` for CJK,
+//! Apple Color Emoji), see docs/TESTING.md.
+
+#![allow(
+    clippy::float_cmp,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test harness: setup failures must fail the test"
+)]
+
+use std::path::PathBuf;
+
+use image::{Rgba, RgbaImage};
+use inkterm_render::gpu::{Gpu, Offscreen, Renderer};
+use inkterm_render::grid::{CursorStyle, GridCell, GridCursor, GridRow, flags};
+use inkterm_render::model::geometry::{Geometry, LayoutOpts};
+use inkterm_render::model::look::{BottomGates, InkStyle, LampModel, Look, Preset, ThemeKind};
+use inkterm_render::model::palette::{ColorMode, TermColor};
+use inkterm_render::skin::Skin;
+use inkterm_render::text::{TextSystem, bundled_family};
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const COLS: u32 = 48;
+const ROWS: u32 = 12;
+/// Share of pixels that must be within the per-channel tolerance.
+const MIN_MATCH: f64 = 0.999;
+const TOLERANCE: u8 = 2;
+
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Text with attributes written into a row.
+fn put(row: &mut GridRow, col: usize, text: &str, fg: TermColor, bg: TermColor, f: u16) {
+    let mut c = col;
+    for ch in text.chars() {
+        let wide = matches!(ch as u32, 0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFF00..=0xFF60 | 0x1F300..=0x1FAFF);
+        if c >= row.cells.len() {
+            break;
+        }
+        row.cells[c] = GridCell {
+            ch,
+            fg,
+            bg,
+            flags: f | if wide { flags::WIDE } else { 0 },
+            ..GridCell::default()
+        };
+        c += 1;
+        if wide && c < row.cells.len() {
+            row.cells[c] = GridCell {
+                ch: ' ',
+                fg,
+                bg,
+                flags: flags::SPACER,
+                ..GridCell::default()
+            };
+            c += 1;
+        }
+    }
+}
+
+type Fill = fn(&mut [GridRow]);
+
+const D: TermColor = TermColor::Default;
+
+/// A shell session with every SGR attribute; the prompt ends at row 8.
+fn shell(rows: &mut [GridRow]) {
+    let i = TermColor::Indexed;
+    put(&mut rows[0], 0, "user@inkterm ~ % ls -l", D, D, 0);
+    put(
+        &mut rows[1],
+        0,
+        "-rw-r--r--  1 user  1204 Nov 16 README.md",
+        D,
+        D,
+        0,
+    );
+    put(&mut rows[2], 0, "drwxr-xr-x  5 user   160 Nov 16 ", D, D, 0);
+    put(&mut rows[2], 32, "src", i(4), D, flags::BOLD);
+    put(&mut rows[3], 0, "bold", D, D, flags::BOLD);
+    put(&mut rows[3], 5, "faint", D, D, flags::FAINT);
+    put(&mut rows[3], 11, "italic", D, D, flags::ITALIC);
+    put(&mut rows[3], 18, "under", D, D, flags::UNDERLINE);
+    put(&mut rows[3], 24, "curly", i(1), D, flags::CURLY_UNDERLINE);
+    put(&mut rows[3], 30, "reverse", D, D, flags::REVERSE);
+    put(&mut rows[3], 38, "strike", D, D, flags::STRIKE);
+    put(&mut rows[4], 0, "On branch main; ", D, D, 0);
+    put(&mut rows[4], 16, "modified:", i(2), D, 0);
+    put(&mut rows[4], 26, "src/app.rs", i(1), D, 0);
+    put(
+        &mut rows[5],
+        0,
+        "The quick brown fox jumps over the lazy dog.",
+        D,
+        D,
+        0,
+    );
+    put(&mut rows[6], 0, "warning: ", i(3), D, flags::BOLD);
+    put(&mut rows[6], 9, "unused variable `x`", D, i(11), 0);
+    put(
+        &mut rows[7],
+        0,
+        "0123456789 {}[]()<>=+-*/ ~!@#$%^&|",
+        D,
+        D,
+        0,
+    );
+    put(&mut rows[8], 0, "user@inkterm ~ % make", D, D, 0);
+}
+
+/// 16 ANSI colours as ink and as washes, 256-colour cube and greys, truecolor ramps.
+fn colours(rows: &mut [GridRow]) {
+    for k in 0..16u8 {
+        let col = usize::from(k) * 3;
+        put(
+            &mut rows[0],
+            col,
+            &format!("{k:>2}"),
+            TermColor::Indexed(k),
+            D,
+            0,
+        );
+        put(
+            &mut rows[1],
+            col,
+            "##",
+            TermColor::Indexed(k),
+            D,
+            flags::BOLD,
+        );
+        put(&mut rows[2], col, "bg", D, TermColor::Indexed(k), 0);
+    }
+    for k in 0..48u32 {
+        let idx = u8::try_from(16 + k * 4).unwrap_or(16);
+        put(&mut rows[3], k as usize, "#", TermColor::Indexed(idx), D, 0);
+        put(&mut rows[4], k as usize, " ", D, TermColor::Indexed(idx), 0);
+        let g = u8::try_from(232 + k / 2).unwrap_or(232);
+        put(&mut rows[5], k as usize, " ", D, TermColor::Indexed(g), 0);
+        let v = u8::try_from(k * 255 / 47).unwrap_or(255);
+        put(
+            &mut rows[6],
+            k as usize,
+            "#",
+            TermColor::Rgb(v, 80, 255 - v),
+            D,
+            0,
+        );
+        put(
+            &mut rows[7],
+            k as usize,
+            " ",
+            D,
+            TermColor::Rgb(255 - v, v, 120),
+            0,
+        );
+    }
+    put(
+        &mut rows[8],
+        0,
+        "guard: same fg and bg",
+        TermColor::Indexed(231),
+        TermColor::Indexed(231),
+        0,
+    );
+    put(&mut rows[9], 0, "user@inkterm ~ % ", D, D, 0);
+}
+
+/// Box drawing as tmux and mc draw it.
+fn boxes(rows: &mut [GridRow]) {
+    let lines = [
+        "┌──────────┬──────────┐ ╔════╦════╗ ╭────╮",
+        "│ left     │ right    │ ║ mc ║ ok ║ │ rd │",
+        "├──────────┼──────────┤ ╠════╬════╣ ╰────╯",
+        "│ ▀▄█▌▐░▒▓ │ ⠿⠇⠸ ╱╲╳  │ ║    ║    ║ ┏━━━━┓",
+        "└──────────┴──────────┘ ╚════╩════╝ ┗━━━━┛",
+        "────────────────────────────────────────────",
+        "user@inkterm ~ % ",
+    ];
+    for (r, l) in lines.iter().enumerate() {
+        put(&mut rows[r + 1], 1, l, D, D, 0);
+    }
+}
+
+fn wide(rows: &mut [GridRow]) {
+    put(&mut rows[1], 0, "CJK: 中文字符 日本語 한국어", D, D, 0);
+    put(&mut rows[2], 0, "emoji: 🙂 🚀 🌍 ok", D, D, 0);
+    put(&mut rows[3], 0, "combining: e\u{301} a\u{308}", D, D, 0);
+    put(&mut rows[4], 0, "user@inkterm ~ % ", D, D, 0);
+}
+
+struct Scene {
+    name: &'static str,
+    look: Look,
+    mode: ColorMode,
+    scale: f32,
+    fill: Fill,
+    cursor: Option<(u32, u32, CursorStyle)>,
+    focused: bool,
+    reading: bool,
+    /// `window.desk_margin` in points (0 = paper edge to edge).
+    margin: f32,
+}
+
+impl Scene {
+    fn new(name: &'static str, fill: Fill) -> Self {
+        Self {
+            name,
+            look: Look::default(),
+            mode: ColorMode::Ink,
+            scale: 1.0,
+            fill,
+            cursor: Some((21, 8, CursorStyle::Guide)),
+            focused: true,
+            reading: false,
+            margin: 0.0,
+        }
+    }
+}
+
+fn fan() -> Look {
+    let mut l = Look::default();
+    l.lamp.model = LampModel::Fan;
+    l
+}
+
+#[allow(clippy::too_many_lines, reason = "one table of scenes and its checks")]
+fn scenes() -> Vec<Scene> {
+    let style = |name, style| Scene {
+        look: Look {
+            style,
+            ..Look::default()
+        },
+        ..Scene::new(name, shell)
+    };
+    let cursor = |name, s| Scene {
+        cursor: Some((21, 8, s)),
+        ..Scene::new(name, shell)
+    };
+    vec![
+        Scene::new("default", shell),
+        Scene {
+            scale: 2.0,
+            ..Scene::new("default_2x", shell)
+        },
+        style("style_seasoned", InkStyle::Seasoned),
+        style("style_worn", InkStyle::Worn),
+        style("style_clean", InkStyle::Clean),
+        Scene {
+            look: Look {
+                theme: ThemeKind::Daylight,
+                ..Look::default()
+            },
+            ..Scene::new("daylight", shell)
+        },
+        Scene {
+            look: Look {
+                plain: true,
+                ..Look::default()
+            },
+            ..Scene::new("plain", shell)
+        },
+        Scene {
+            look: Look {
+                theme: ThemeKind::Daylight,
+                plain: true,
+                ..Look::default()
+            },
+            ..Scene::new("plain_daylight", shell)
+        },
+        Scene {
+            look: Look::preset(Preset::Ref),
+            ..Scene::new("ref_preset", shell)
+        },
+        Scene {
+            look: Look {
+                increase_contrast: true,
+                ..Look::default()
+            },
+            ..Scene::new("increase_contrast", shell)
+        },
+        Scene {
+            cursor: Some((17, 9, CursorStyle::Guide)),
+            ..Scene::new("colors_ink", colours)
+        },
+        Scene {
+            mode: ColorMode::Exact,
+            cursor: Some((17, 9, CursorStyle::Guide)),
+            ..Scene::new("colors_exact", colours)
+        },
+        Scene {
+            cursor: Some((18, 7, CursorStyle::Guide)),
+            ..Scene::new("boxdraw", boxes)
+        },
+        Scene {
+            cursor: Some((17, 4, CursorStyle::Guide)),
+            ..Scene::new("wide_emoji", wide)
+        },
+        Scene {
+            cursor: None,
+            reading: true,
+            ..Scene::new("reading_mode", shell)
+        },
+        // Fan model (SPEC 3.3): type-guide cursor with its amber dots.
+        Scene {
+            look: fan(),
+            ..Scene::new("fan_default", shell)
+        },
+        Scene {
+            look: fan(),
+            margin: 8.0,
+            ..Scene::new("fan_desk_margin", shell)
+        },
+        // Bottom model with the strict gate floor (the default has none, Q17) and with a desk
+        // frame (spill and contact shadow, SPEC 3.3.2).
+        Scene {
+            look: {
+                let mut l = Look::default();
+                l.lamp.bottom.gates = BottomGates::Strict;
+                l
+            },
+            ..Scene::new("bottom_strict", shell)
+        },
+        Scene {
+            margin: 8.0,
+            ..Scene::new("bottom_desk_margin", shell)
+        },
+        Scene {
+            cursor: Some((0, 11, CursorStyle::Guide)),
+            ..Scene::new("bottom_cursor_corner", shell)
+        },
+        cursor("cursor_block", CursorStyle::Block),
+        cursor("cursor_underline", CursorStyle::Underline),
+        cursor("cursor_bar", CursorStyle::Bar),
+        Scene {
+            focused: false,
+            cursor: Some((21, 8, CursorStyle::Block)),
+            ..Scene::new("cursor_unfocused", shell)
+        },
+        Scene {
+            cursor: Some((33, 3, CursorStyle::Block)),
+            ..Scene::new("cursor_on_reverse", shell)
+        },
+    ]
+}
+
+struct Golden {
+    gpu: Gpu,
+    renderers: Vec<(f32, Renderer)>,
+}
+
+impl Golden {
+    fn renderer(&mut self, scale: f32) -> &mut Renderer {
+        if !self.renderers.iter().any(|(s, _)| *s == scale) {
+            let text = TextSystem::with_chain(&bundled_family(), None, 15.0, scale).expect("fonts");
+            self.renderers
+                .push((scale, Renderer::with_text(&self.gpu, FORMAT, text)));
+        }
+        &mut self
+            .renderers
+            .iter_mut()
+            .find(|(s, _)| *s == scale)
+            .expect("renderer")
+            .1
+    }
+
+    fn render(&mut self, sc: &Scene) -> RgbaImage {
+        let r = self.renderer(sc.scale);
+        let m = r.cell_metrics();
+        let eff = sc.look.effective();
+        let opts = LayoutOpts {
+            desk_margin_pt: sc.margin,
+            fixture: eff.bottom,
+            ..LayoutOpts::default()
+        };
+        let (w, h) = Geometry::window_for_grid_with(COLS, ROWS, sc.scale, m.cell_w, m.cell_h, opts);
+        let geo = Geometry::fit_with(w, h, sc.scale, m.cell_w, m.cell_h, opts);
+        r.set_layout(&geo);
+        r.set_look(&eff, sc.mode);
+        let mut rows: Vec<GridRow> = (0..geo.rows)
+            .map(|i| {
+                let mut row = GridRow::default();
+                row.reset(geo.cols as usize, 1000 + u64::from(i));
+                row
+            })
+            .collect();
+        (sc.fill)(&mut rows);
+        for (i, src) in rows.into_iter().enumerate() {
+            *r.row_mut(i).expect("row") = src;
+        }
+        // As the app: the bottom model's default cursor is the plain I-beam (SPEC 3.8).
+        let bottom = sc.look.lamp.model == LampModel::Bottom;
+        let cursor = sc.cursor.map(|(col, row, style)| GridCursor {
+            col,
+            row,
+            style: if bottom && style == CursorStyle::Guide {
+                CursorStyle::IBeam
+            } else {
+                style
+            },
+            wide: false,
+            focused: sc.focused,
+        });
+        r.set_cursor(cursor);
+        let mut skin = Skin::new();
+        skin.set_focused(sc.focused);
+        skin.set_layout(&geo, &eff);
+        // Reading scenes keep the lamp's last position (cursor hidden).
+        let lamp_cell = sc.cursor.map_or((21, 8), |(c, r, _)| (c, r));
+        skin.set_cursor(&geo, &eff, Some(lamp_cell));
+        skin.set_reading(sc.reading);
+        skin.snap();
+        skin.update_map(&geo, &eff);
+        r.upload_ink_map(skin.map());
+        let dots = cursor
+            .filter(|c| c.style == CursorStyle::Guide && c.focused)
+            .map(|c| (c.col, c.row));
+        let frame = skin.frame(&geo, &eff, false, dots);
+        let off = Offscreen::new(r.device(), geo.window_w, geo.window_h, FORMAT);
+        r.force_pass_a();
+        r.render(&off.view, &frame);
+        let bytes = off.read(r.device(), r.queue()).expect("readback");
+        RgbaImage::from_raw(geo.window_w, geo.window_h, bytes).expect("image")
+    }
+}
+
+/// Fraction of pixels whose every channel is within the tolerance, and a difference map.
+fn compare(a: &RgbaImage, b: &RgbaImage) -> (f64, RgbaImage) {
+    let mut diff = RgbaImage::new(a.width(), a.height());
+    if a.dimensions() != b.dimensions() {
+        return (0.0, diff);
+    }
+    let mut ok = 0u64;
+    for ((pa, pb), pd) in a.pixels().zip(b.pixels()).zip(diff.pixels_mut()) {
+        let d = (0..3).map(|k| pa[k].abs_diff(pb[k])).max().unwrap_or(0);
+        if d <= TOLERANCE {
+            ok += 1;
+        }
+        let v = d.saturating_mul(16);
+        *pd = Rgba([v, v, v, 255]);
+    }
+    (ok as f64 / f64::from(a.width() * a.height()), diff)
+}
+
+fn gpu() -> Option<Gpu> {
+    match Gpu::new(Gpu::instance(), None) {
+        Ok(g) => Some(g),
+        Err(e) => {
+            eprintln!("skipped: no Metal adapter ({e})");
+            None
+        }
+    }
+}
+
+#[test]
+fn golden_images() {
+    let Some(gpu) = gpu() else { return };
+    let mut g = Golden {
+        gpu,
+        renderers: Vec::new(),
+    };
+    let update = std::env::var("INKTERM_UPDATE_GOLDEN").is_ok_and(|v| v == "1");
+    let dir = repo().join("tests/golden");
+    let out = repo().join("target/golden-diff");
+    let mut failures = Vec::new();
+    for sc in scenes() {
+        let img = g.render(&sc);
+        let path = dir.join(format!("{}.png", sc.name));
+        if update {
+            std::fs::create_dir_all(&dir).expect("golden dir");
+            img.save(&path).expect("write golden");
+            println!("updated {}", path.display());
+            continue;
+        }
+        let Ok(golden) = image::open(&path).map(|i| i.to_rgba8()) else {
+            failures.push(format!(
+                "{}: golden missing ({}); run with INKTERM_UPDATE_GOLDEN=1",
+                sc.name,
+                path.display()
+            ));
+            continue;
+        };
+        let (share, diff) = compare(&img, &golden);
+        println!("{:<20} {:.4}% within +-{TOLERANCE}", sc.name, share * 100.0);
+        if share < MIN_MATCH {
+            std::fs::create_dir_all(&out).expect("diff dir");
+            img.save(out.join(format!("{}.actual.png", sc.name)))
+                .expect("save");
+            diff.save(out.join(format!("{}.diff.png", sc.name)))
+                .expect("save");
+            failures.push(format!(
+                "{}: only {:.3}% of pixels within +-{TOLERANCE} (see {})",
+                sc.name,
+                share * 100.0,
+                out.display()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Rendering the same scene twice gives identical pixels (frozen time, stable seeds).
+#[test]
+fn rendering_is_deterministic() {
+    let Some(gpu) = gpu() else { return };
+    let mut g = Golden {
+        gpu,
+        renderers: Vec::new(),
+    };
+    let sc = Scene::new("default", shell);
+    let a = g.render(&sc);
+    let b = g.render(&sc);
+    assert_eq!(compare(&a, &b).0, 1.0);
+}
+
+/// Box drawing tiles with no gaps (M2 acceptance): along the full-width `U+2500` row of the
+/// box scene the stroke's darkest row stays equally dark across every cell boundary.
+#[test]
+fn box_drawing_lines_have_no_gaps() {
+    let Some(gpu) = gpu() else { return };
+    let mut g = Golden {
+        gpu,
+        renderers: Vec::new(),
+    };
+    for scale in [1.0, 2.0] {
+        let sc = Scene {
+            look: Look {
+                plain: true,
+                ..Look::default()
+            },
+            scale,
+            ..Scene::new("boxdraw_plain", boxes)
+        };
+        let img = g.render(&sc);
+        let r = g.renderer(scale);
+        let m = r.cell_metrics();
+        let (w, h) = Geometry::window_for_grid(COLS, ROWS, scale, m.cell_w, m.cell_h);
+        let geo = Geometry::fit(w, h, scale, m.cell_w, m.cell_h);
+        // Row 6 holds 44 x U+2500 from column 1.
+        let (x0, x1) = (
+            (geo.grid_x + geo.cell_w) as u32,
+            (geo.grid_x + 45.0 * geo.cell_w) as u32,
+        );
+        let y0 = (geo.grid_y + 6.0 * geo.cell_h) as u32;
+        let darkest_y = (y0..y0 + geo.cell_h as u32)
+            .min_by_key(|&y| {
+                (x0..x1)
+                    .map(|x| u32::from(img.get_pixel(x, y)[1]))
+                    .sum::<u32>()
+            })
+            .expect("rows");
+        let values: Vec<u8> = (x0..x1).map(|x| img.get_pixel(x, darkest_y)[1]).collect();
+        let lo = *values.iter().min().expect("values");
+        let hi = *values.iter().max().expect("values");
+        assert!(
+            hi - lo <= 4,
+            "scale {scale}: stroke varies {lo}..{hi} along the line (gap at a cell edge)"
+        );
+    }
+}

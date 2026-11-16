@@ -638,6 +638,64 @@ Other themes (dark ink, density 1.0 / Seasoned 0.90 / Fresh 0.94 / Worn 0.78):
 | Daylight, corner cell (`v` = 0.85) | 0.678 | 13.0:1 | 5.92:1 | 7.57:1 | 3.57:1 |
 | Plain mode, lamp theme (everywhere) | 0.727 | 13.7:1 | 6.03:1 | 7.76:1 | 3.61:1 |
 
+### Default lamp after the owner's decision (D40, D52, D55 accepted, 2026-11-16)
+
+`LampParams::default()` is now the soft lamp with candidate b's cone and `follow_ms` 60:
+`half_angle` 56, `edge` 18, `band_height` 2.0, `soft` true, `follow_ms` 60 (constants
+`DEFAULT_*` in `model/look.rs`); every other parameter as SPEC 3.3. For comparison:
+`--lamp-candidate spec` (76 / 12 / 0.9, Cmd+Option+Shift+9), `a` (Cmd+Option+Shift+1), `b` (Cmd+Option+Shift+2),
+`default` (Cmd+Option+Shift+0), `--lamp-hard` (1.0 formula, Cmd+Option+Shift+S toggles),
+`--lamp-follow-ms 120`, `--look-preset ref` (unchanged: keeps band 0.9, follow 120, hard).
+The table above was recomputed with these defaults (same scene, cursor at column 50, row 15):
+lamp origin, cursor cell, fan at `d = 0.5`, the switch points and ambient are **unchanged**
+(all on the fan axis or decided by `light * v` alone); only the corner cell moved:
+
+| Place | `light * v` | `Yp` | Ink used | Contrast at density 1.0 | At Seasoned minimum 0.90 |
+|---|---|---|---|---|---|
+| Lamp origin (brightest point) | 1.160 | 0.599 | dark | 11.6:1 | 5.63:1 |
+| Cursor cell (`d` = 0.16) | 1.092 | 0.564 | dark | 11.0:1 | 5.51:1 |
+| Inside the fan at `d` = 0.5 | 0.729 | 0.376 | dark | 7.9:1 | 4.69:1 |
+| Switch point, fresh decision | 0.229 | 0.118 | either | 3.3:1 | 2.68:1 |
+| Worst case with hysteresis 1.10 (dark kept) | 0.214 | 0.110 | dark | 3.1:1 | 2.58:1 |
+| Worst case with hysteresis 1.10 (emissive kept) | 0.245 | 0.127 | emissive | 3.1:1 | 2.92:1 |
+| Ambient only (`d` = 2, `v` = 1) | 0.181 | 0.093 | emissive | 3.9:1 | 3.57:1 |
+| Far corner cell (0,0), `v` = 0.45 | 0.110 | 0.057 | emissive | 5.2:1 | 4.77:1 |
+
+Fan edge per row (`t_contrast::diagnostic_fan_edge_crossings`, snapped lamp, cell centres;
+columns counted from the cursor column, the fan is symmetric): where `theta` passes
+`half_angle` (middle of the 18 degree soft edge) and where a fresh ink decision turns
+emissive. The band term is `exp(-(rows / 2.0)^2)`: **0.78 one row and 0.37 two rows away,
+as SPEC 3.3 says** (confirmed).
+
+| Row | band | fan edge at | dark -> emissive at |
+|---|---|---|---|
+| 5 above | 0.00 | 29 columns | 37 columns |
+| 4 above | 0.02 | 26 columns | 36 columns |
+| 3 above | 0.11 | 22 columns | 37 columns |
+| 2 above | 0.37 | 19 columns | 43 columns |
+| 1 above | 0.78 | 16 columns | not within 49 (whole row dark) |
+| 1 below | 0.78 | 10 columns | not within 49 (whole row dark) |
+| 2 below | 0.37 | 7 columns | 44 columns |
+| 3 below | 0.11 | 4 columns | 34 columns |
+| 4 below | 0.02 | 0 (below the lamp's fan) | 19 columns |
+| 5 below | 0.00 | 0 | 17 columns |
+
+The ink switch sits 8-24 columns beyond the fan edge above the cursor (radial reach, band and
+the soft union keep the light above the switch point past the edge), so no cell within 20
+columns of the cursor in the three rows above changes state while a line is typed
+(`lamp_candidates_a_and_b`: 0 flips, eased lamp; `diagnostic_rows_above_while_typing`: 0).
+T-CONTRAST with the new defaults: identical minima to the table below (spec preset row:
+G1 7.96 / 3.29, after sweep 3.13; Seasoned G2 4.69 / 2.68, after sweep 2.59; Fresh 5.62 /
+2.89, 2.78; Worn 3.14 / 2.19, 2.13), all gates pass; the rows "spec" below now mean these
+defaults. Follow: tau 60 ms reaches 95% of a one-cell step after 0.29 s and settles (0.3 px)
+after 0.39 s (D40).
+
+T-GOLD goldens regenerated deliberately (`INKTERM_UPDATE_GOLDEN=1`); changed (lamp-lit
+scenes, narrower soft fan): default, default_2x, style_fresh, style_worn, style_clean,
+increase_contrast, colors_ink, colors_exact, boxdraw, wide_emoji, cursor_block,
+cursor_underline, cursor_bar, cursor_unfocused, cursor_on_reverse. Unchanged: daylight,
+plain, plain_daylight, ref_preset, reading_mode.
+
 ### Preset "ref" (tuned toward the reference, docs/DEVIATIONS.md D17)
 
 coverage 0.22, brightness 1.5, ambient 0.05, half_angle 52, edge 7, tail 0.20, drop 2.5,
@@ -705,3 +763,319 @@ so `just audit` currently fails:
 | Advisory | Crate | Kind | Path | Assessment |
 |---|---|---|---|---|
 | RUSTSEC-2026-0192 (2026-06-28) | `ttf-parser` 0.25.1 | unmaintained (no fix available) | `fontdb` 0.23.0 <- `cosmic-text` 0.19.0 (pinned) | Font parsing of bundled and system fonts only (no font download, SEC-7). No safe upgrade exists in the pinned graph. Proposal for the owner: accept with an `ignore` entry in `deny.toml` that names this advisory and the reason, and re-check when cosmic-text moves `fontdb` off `ttf-parser`. Not added without approval. |
+
+## M2 skin decisions (`inkterm-render::skin`, `inkterm-app`, 2026-11-16)
+
+- **One skin state for app, tests and prototype.** `inkterm_render::skin::Skin` holds the
+  time-dependent part of SPEC 3 for one pane: lamp follower (critically damped spring,
+  `follow_ms` as tau, D10/D40/D41), long-jump crossfade (150 ms beyond 40% of the window
+  diagonal), reduced-motion crossfade (100 ms for every move), reading-mode ease (200 ms),
+  window-blur dim (to 0.70 over 200 ms, a final multiplier apart from `light`), strike
+  animations (D42), the flicker clock and the ink-state map. No GPU types; T-GOLD renders
+  through it and its unit tests check the lamp path (monotone, continuous, no overshoot,
+  settles), the ink map while typing, crossfades, dim and strikes.
+- **Frame loop.** Each redraw advances the skin by the real interval since the previous
+  frame (vsync / `ProMotion` paced through `request_redraw`), never per PTY event; the first
+  frame after an idle period uses `dt = 0` so idle time never becomes one long step. While
+  `Skin::animating()` is true the next frame is requested; when it turns false (lamp within
+  0.3 px of its target) no further frame is rendered. A frame whose content did not change
+  re-runs pass B only (pass A targets are reused). Flicker: evaluated at most every 1/30 s,
+  only while the window is key and not occluded; a flicker-only frame is drawn when the
+  brightness moved by >= 0.4% (D44). A hidden cursor schedules one wakeup at +500 ms for
+  reading mode; a blinking cursor schedules its phase changes (none while steady, D57).
+- **Ink-state map.** Recomputed only when the light (eased pose, crossfade or reading mix),
+  layout, look or the viewport's line ids changed; uploaded only when a byte changed. States
+  follow their line on scroll (D43). Threshold form of the hysteresis decision and fast paths
+  of the lamp field keep it at about 0.2 ms for 8 600 cells on the build machine.
+- **Shader fix.** The fan angle in `pass_b.wgsl` is `acos(-w.y / |w|)`, not `atan2(|w.x|,
+  -w.y)`: Metal returned a negative angle for `w.y = -0.0`, which opened the fan along the
+  whole pixel row through the lamp origin (a bright line across the window at 1x). Regression
+  test `model_vs_render::lamp_origin_row_matches_model` (fails with the old line).
+- **Cursor.** DECSCUSR 1..6 are honoured as requested (block, underline, bar; blinking ones
+  blink, steady ones do not, D57); DECSCUSR 0 / RIS select the skin: `guide` (type-guide with housing and the
+  two amber dots drawn in pass B, D16) or `classic` (block). Unfocused: hollow outline (D31).
+  The renderer tells the cases apart by `Snapshot::cursor_style_requested` (D39).
+- **Accessibility (SPEC 3.11).** `src/a11y.rs` (the only `unsafe` in the workspace) reads
+  `NSWorkspace.accessibilityDisplayShouldReduceMotion` / `...ShouldIncreaseContrast` at start
+  and registers a block observer for
+  `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification` on the workspace notification
+  centre (queue `nil`: the block runs on the posting thread and only sends a winit user
+  event). Crates: `objc2` 0.6.5, `objc2-foundation` / `objc2-app-kit` 0.3.2 (now with
+  `default-features = false` in the workspace and per-crate features), `block2` 0.6.2 (all
+  already in the lock file). Increase contrast: style Clean, vignette 0,
+  `ambient = max(ambient, 0.40)`; reduce motion: D48.
+- **Look switches until the M4 config.** CLI `--look-preset spec|ref` (default from
+  `INKTERM_LOOK_PRESET`, else `spec`; D17 still pending), `--theme`, `--follow-system`
+  (winit `ThemeChanged`), `--plain`, `--ink-style`, `--colors ink|exact`, `--cursor-skin`,
+  `--lamp on|off`, `--lamp-follow-ms`, `--no-flicker`, `--reduce-motion`,
+  `--increase-contrast`, `--focus on|off` (D49). Shortcuts Cmd+L (lamp), Cmd+Shift+L
+  (theme), Cmd+Shift+P (plain mode; the underlying settings are kept and restored); every
+  Cmd key stays in the app and never reaches the PTY.
+- **Geometry-critical glyphs** (`boxdraw::is_geometry_critical`): the procedural ranges plus
+  Powerline `U+E0A0..E0B3` drawn from fonts are exempt from offset, rotation and bleed
+  (rasterised without bleed), density at 30%.
+- **Look proposals plumbing (pending owner, D52-D54).** `LampParams::set(name, value)`
+  (clamped, all numeric `[lamp]` keys) behind `--lamp-set NAME=VALUE` / `--lamp-half-angle`;
+  `LampCandidate` (spec / a / b) applied over the preset before `--lamp-set`, switchable live
+  with Cmd+Shift+1/2/0; `Look::emissive_y` with `model::look::emissive_for_y` and its WGSL
+  twin (`u.glow.x`); `--vignette`; `text::FontWeight` with in-family CSS weight matching and
+  outline emboldening (`RasterKey::embolden_64`), `Renderer::set_font_weight`, `--font-weight`,
+  `--font-embolden`, `--font-file`. `just shots-m2-proposals` renders the comparison images.
+- **Lamp target.** `skin::LampTarget` (`Cell` or `Point` in window px) is what the lamp
+  follows; the app feeds the cursor cell. The carried lamp (mouse) is M3 with the owner's
+  rules and will feed `LampTarget::Point` through the same follow / crossfade / ink-map path.
+- **M2 review fixes.** Soft lamp variant (D55, flag), candidates with wider fan edges,
+  ink-state map on the `ink-map` thread with one frame of latency (D56; the event loop is
+  woken by `UserEvent::MapReady`, at most one job per rendered frame so the thread never
+  spins the loop), `LampField::light_grid` (per-column `exp` and per-row terms, precomputed
+  fan cosines), `fxhash::FxHashMap` for the atlas and shaping caches (keys chosen by the
+  renderer; `SipHash` was 10% of a full-damage frame), lamp settle at 0.3 px / 3 px/s, synthetic
+  medium emboldening 0.25 pt per 100 weight units.
+
+## Cursor blink (D57, 2026-11-16)
+
+Upstream read (MIT / Apache, nothing vendored; sources in the session scratchpad):
+
+- **Ghostty** `src/renderer/Thread.zig`: `CURSOR_BLINK_INTERVAL = 600` ms timer toggling
+  `cursor_blink_visible`; on focus loss the timer is cancelled (`renderer/cursor.zig` then
+  draws `block_hollow`, steady), on focus gain the cursor is shown at once and the timer
+  restarts; `reset_cursor_blink` (sent by `termio/Termio.zig` on PTY output, throttled to one
+  per 500 ms, and on typing) shows the cursor and restarts the interval. Blinks forever.
+  `config/Config.zig` `cursor-style-blink: ?bool = null`: null = blink by default and honour
+  mode 12; `terminal/Terminal.zig` `setCursorStyle(.default)` = configured blink, `orelse true`.
+- **Alacritty** `alacritty/src/config/cursor.rs`: `blink_interval` 750 ms, `blink_timeout` 5 s
+  (stop blinking after idle to save power; 0 = never); `event.rs` restarts the blink and its
+  timeout on key input and on PTY output that moved the cursor. `alacritty_terminal` 0.26:
+  DECSCUSR sets `cursor_style` (`None` for 0); mode 12 sets / clears `style.blinking` on a
+  copy of the default style (`term/mod.rs` `set_private_mode`), which is why the wrapper
+  tracks the request itself.
+- **WezTerm** `config/src/config.rs`: `cursor_blink_rate` 800 ms with
+  `cursor_blink_ease_in/out` (eased fade, needs frames during each fade).
+
+Choice: Ghostty's 600 ms half period (equal to SPEC 3.8's 1.2 s) and its show-on-activity
+reset, hard on/off like Ghostty, iTerm2 and Terminal.app (two frames per period, crisp, nothing
+to switch off under Reduce Motion; WezTerm's ease would cost about 15 extra frames per period),
+no idle timeout by default (blinks forever while focused, as Terminal.app and Ghostty;
+Alacritty's `blink_timeout` is available as `--cursor-blink-timeout`), steady when unfocused,
+occluded (SPEC 3.11) or under Reduce motion (SPEC 3.8). The phase is
+a pure function of the time since the last activity (`inkterm-render::model::blink`), so tests
+use a frozen clock. Activity: a key press that produces bytes, an IME commit, and a cursor
+position change in the snapshot (echo and programs moving the cursor). A blink frame only
+changes the cursor overlay (`Content::set_cursor`): no row is rebuilt; pass A is re-encoded
+from cached instances and pass B runs as usual.
+
+## Interaction pulled forward (D58, 2026-11-16)
+
+Upstream approaches followed (docs/PARITY.md fix-now list): paste from Alacritty `paste()`
+(LF/CRLF -> CR) and Ghostty `input/paste.zig` (xterm C0/C1 strip list in bracketed mode);
+dropped paths backslash-escaped like Ghostty / Terminal.app; Cmd+Home/End/PageUp/PageDown,
+Cmd+Left/Right/Backspace (`^A`/`^E`/`^U`) and Option+Left/Right (`ESC b`/`ESC f`, legacy
+protocol only) from Ghostty's macOS default keybinds; Cmd+K = ED 3 through the wrapper
+(`Engine::clear_history`, keeps line identity) + `^L` (Alacritty); `NSBeep` (WezTerm
+`SystemBeep`) and `request_user_attention(Informational)` (Ghostty `attention`);
+`ApplePressAndHoldEnabled = NO` via `registerDefaults` (Ghostty `AppDelegate.swift`, the one
+new `unsafe` call, in `src/macos.rs`); I-beam / arrow pointer and hide-while-typing (Alacritty
+`cursor_state`, WezTerm `hide_mouse_cursor_when_typing`); `set_ime_cursor_area` at the cursor
+cell (Alacritty). Selection uses the existing `alacritty_terminal` selection through
+`Terminal::{start,update,clear}_selection` (semantic escape chars = SPEC 7 `word_separators`,
+`types::WORD_SEPARATORS`); text from `selection_to_string` (wrapped lines joined, trailing
+blanks trimmed). The highlighter is drawn with the cursor overlay (`Content::set_selection`):
+one wash rect per selected row span, `#E8B45A` with alpha 0.38 / 0.55 so pass B's wash
+strength 0.55 gives the 38% mix of SPEC 3.9 and the ink is untouched; a selection change
+rebuilds no row. Prompt jump: `Engine::jump_to_prompt` scrolls the nearest OSC 133 `A` mark
+above / below the viewport top to the top row (primary screen). New dependency edge:
+`arboard` 3.7.0 (already pinned in the workspace and the lockfile) for the clipboard.
+
+## Bottom lamp model (SPEC 3.3.2 / 3.3.3, default since the 1.1 update, 2026-11-16)
+
+- **Model switch.** `LampParams::model` (`LampModel::Bottom` default, `Fan` = the M2 soft fan
+  56 / 18 / 2.0), `[lamp.bottom]` = `BottomParams` (76 / 12 / 0.9, `gates` mock / midway /
+  strict, from which the floor is derived; see "Default without a floor" below). Flags until
+  M4: `--lamp-model bottom|fan`, `--lamp-gates mock|midway|strict`, `--lamp-floor F` (debug
+  override), `--desk-margin PT`. The "ref" preset
+  stays a fan look. Both models share `LampField` (radial term, soft union, blended reach);
+  the bottom model always uses the soft variant, its own cone values, `v` over `0.85 r`, the
+  soft floor `L_s = (L^4 + floor^4)^(1/4)` on sheets (`LampField::floored`, used by
+  `light_v`, the ink-state map and T-CONTRAST, unflickered there; the shader floors the
+  rendered, flickered `L`) and the dim-paper tint on paper only (`InkLuma::tint` adds its
+  luminance change to `yp`, so contrast, ink map and model-vs-render include it).
+- **Pose.** `LampPose::for_cursor` puts the bottom origin at `(clamp(cell centre x), sheet
+  bottom - pad_b / 2)`; the follower eases `(x, band_y)` and the fixture `y` stays fixed
+  (`Skin::follow_point`); `LampPose::reading_for` = fixture at the sheet's centre x; carry hook
+  `LampTarget::Point` -> `LampPose::carried` (fixture 1.5 cell heights below the pointer, band
+  off; the follower switches to 2D while carried and back on release, eased both ways).
+- **Floor ("gates"), computed:** `gates_floor(paper, lamp_colour)` = `1.03 * max(L_G1, L_G2)`
+  with the final colours: **0.6850** (lamp theme, warmth 0.55; spec estimate 0.70).
+- **T-CONTRAST bottom gates** (`t_contrast::bottom_gates_everywhere`, 100x30 at 2x; scenes:
+  cursor centre and the four corner cells, reading mode, fixture carried over a 7x5 grid of the
+  window; zero emissive cells asserted in every scene):
+
+  | Look | min G1 (cell, scene) | min G2 (cell, scene) | gate G1 / G2 |
+  |---|---|---|---|
+  | lamp Fresh | 7.60 ((0,29), carried to the top-left corner) | 5.44 (same) | 7 / 4.5 |
+  | lamp Seasoned | 7.60 (same) | 4.58 (same) | 7 / 4.5 |
+  | lamp Worn | 7.60 (same) | 3.10 ((0,29), carried to the bottom-left corner) | 7 / 3.0 |
+  | lamp Clean | 7.60 (same) | 7.60 (same) | 7 / 4.5 |
+  | lamp plain | 13.66 | 13.66 | 7 / 4.5 |
+  | daylight (lamp off by default) Fresh / Seasoned / Worn / Clean / plain | 13.04 / 13.04 / 13.04 / 13.04 / 14.90 | 7.57 / 5.92 / 3.57 / 13.04 / 14.90 | 7 / 4.5 (Worn 3.0) |
+
+  With the floor off (the mock's formula) the darkest dark-ink cell is 1.82:1 (cursor bottom
+  left), so the floor is what makes the bottom model pass. A 2x2 split does not exist before M4;
+  unfocused sheets get the same field and floor. Model-vs-render: four bottom scenes added
+  (default, cursor top-left, floor off, daylight), worst error over all ten scenes 0.09%.
+- **Fixture** in pass B after lighting, before the final dim: pill `2 fs x 0.667 fs`, flat
+  `#1B1411`; dots `r = 0.113 fs` at `+-0.333 fs`, emissive `#F2A33A`; the dots' glow is the CSS
+  box-shadow of a blurred disc (Gaussian sigma = blur radius / 2 = `0.2 fs`, peak `0.9 * (1 -
+  exp(-r^2 / 2 sigma^2))`), multiplied by `flicker(t)` and clipped to the bottom padding. A
+  first version with a flat 90% glow painted the whole pill amber; the blurred-disc form
+  matches the mock (small dots, faint halo).
+- **Cursor.** `CursorStyle::IBeam` (`boxdraw::ibeam_cursor`: stem `0.12 fs`, serifs `0.533 fs`
+  x `0.107 fs`, `0.133 fs` from the cell edges), no dots; the app maps the default type-guide
+  to it with the bottom model (the fan keeps the guide and its dots).
+- **Layout** (`Geometry::fit_with`, `LayoutOpts`): `window.desk_margin` default 0 (paper edge
+  to edge; corner radius and the darker 1 px edge only with a margin > 0), the title-bar strip
+  `TITLEBAR_PT` 28 pt at the top is paper with no cells, bottom padding
+  `max(window.padding, (0.667 + 2 * 0.133) fs)` while the fixture is shown. Desk spill
+  (`0.045 L paper lamp_colour`) and the contact shadow (`1 - 0.55 exp(-dist / 7 pt)`) are drawn
+  only where desk is visible (margin > 0; goldens `bottom_desk_margin`, `fan_desk_margin`).
+- **Title bar.** winit macOS `with_titlebar_transparent(true)` + `with_fullsize_content_view
+  (true)`: the content (paper) runs under the bar, the traffic lights stay native. The native
+  title text colour cannot be set through winit; the window is given the light appearance
+  (`with_theme(Some(Theme::Light))`), which makes AppKit draw the title in its dark label
+  colour, readable on the paper tone. Not done with `--follow-system` (the system appearance
+  is needed there; in Dark the title is then light text on paper). Drawing the title in ink
+  ourselves (title hidden) is the fallback if the owner wants the exact ink tone.
+- **Comparison** `docs/reference/compare-bottom-mock9.png` (`tests/tools/bottom/compare.sh`,
+  script `mock9.sh` prints the mock's session at 15 pt): mock | default (gates floor) | floor
+  off. Finding: the shape matches (pool around the fixture, falloff to the top corners, no
+  horizon), but **the app's lit paper is more orange than the mock**: peak pixel `#F6BC98`
+  against the mock's `#F0CCBD` (blue / red 0.62 against 0.79). SPEC 3.3.2 says the mock's lit
+  paper equals paper `#EADBD0` x `lamp_colour` at `warmth` 0.55; with the current lamp colour
+  interpolation that product is warmer. Not retuned here (a `warmth` / lamp colour change
+  moves every theme and the contrast tables): open for the owner.
+
+## Mock match (owner approved the design mock's look, 2026-11-16)
+
+Sampled with `magick` (max channel over an 11x11 box at sheet fractions; mock paper rect
+24,62-1308,1052 of `design-mock-9.webp`, app sheet below the 28 pt title strip; same session
+printed by `tests/tools/bottom/mock9.sh`, 15 pt, 2x). dE76 in CIELAB (D65):
+
+| Sample (x, y of sheet) | Mock | App default (gates floor) | dE | App floor off | dE |
+|---|---|---|---|---|---|
+| pool (0.45, 0.90) | `#F1CDBE` | `#E9C7B8` | 2.4 | `#E9C6B7` | 2.6 |
+| mid (0.45, 0.55) | `#CDAB9B` | `#CDAD9C` | 1.1 | `#CBAB9A` | 1.0 |
+| upper left (0.08, 0.08) | `#6D594D` | `#B99A89` | 26.8 | `#D0B7A2` | 36.7 (fan side: cursor column differs) |
+| upper right (0.92, 0.08) | `#6A5548` | `#BA9B8A` | 28.6 | `#645143` | 2.2 |
+| mid right (0.92, 0.55) | `#A38677` | `#BC9D8C` | 8.9 | `#9D8170` | 2.4 |
+| low left (0.06, 0.92) | `#665244` | `#BB9C8B` | 30.4 | `#635043` | 1.2 |
+| low right (0.94, 0.92) | `#5B493D` | `#BC9D8B` | 34.8 | `#564539` | 1.9 |
+
+Before the retune the pool was `#F6BC98` (orange; dE about 12). The floor-off variant now
+reproduces the mock within dE 2.6 wherever the cursor column matches; the default matches the
+pool and the mid-sheet and stops at L* 66 in the dark regions. That stop is the contrast gate,
+not a tuning choice: dark ink `#1A1210` at 7:1 (G1) and 4.5:1 at density 0.90 (G2) needs paper
+luminance >= 0.35 (L* about 65); the mock's corners are L* 33-39 (about 2.5:1, SPEC 3.3.2).
+The closest the default can get is the floor itself; "midway" therefore means: the pool and the
+falloff above it as in the mock, the corners at the gate minimum. The sharper floor (p = 8)
+keeps the falloff shape down to the floor instead of lifting it 19% (p = 4); the computed floor
+is now **0.6002** (gates, new lamp colour). T-CONTRAST bottom gates: lamp Fresh G1 7.59 /
+G2 5.44, Seasoned 4.57, Worn 3.10, Clean 7.59 (minimum at the corner cell (0,0)), zero
+emissive cells; all other suites green; all goldens regenerated.
+
+Changed defaults (keys for the spec):
+
+- `[lamp.bottom] colour = "#F9E3DD"` (new key; the bottom model's lamp colour instead of the
+  `warmth` interpolation; `#EADBD0` paper under it at the pool gives the mock's `#F1CDBE`).
+  `warmth` 0.55 stays for the fan model.
+- Light floor soft maximum `(L^8 + floor^8)^(1/8)` (3.3.2 had exponent 4; `2^(1/8)` = 1.09 x
+  floor at `L = floor` instead of 1.19).
+- `font.weight = "medium"` (3.7; Courier Prime Medium is synthesised by outline emboldening,
+  D54); bold stays the Bold face (700).
+- `ink.style = "fresh"` (3.5; crisp: density 0.94..1.00, bleed 0.35). The floor formula keeps
+  Seasoned 0.90 as in 3.3.2.
+- `colors` ink palette (3.6): 1 red `#8A2216`, 2 green `#2E4A20`, 3 yellow `#6A4A12` (from the
+  mock; were `#8E2B22`, `#3E5B2C`, `#8A6A1E`).
+- 3.6 foreground tone mapping chroma x 0.90 (was 0.75); the 0.30 OKLab L contrast guard is
+  unchanged.
+- Fixture, I-beam and the dim-paper tint unchanged.
+
+Images: `docs/reference/compare-bottom-mock9.png` (mock | default | floor off),
+`docs/reference/compare-bottom-mock9-closeup.png` (top-left and bottom-centre, mock left, at the
+same scale), `docs/m2/bottom-default.png`, `docs/m2/bottom-floor-off.png`,
+`docs/m2/bottom-fan-model.png`.
+
+Blink frames and pass A (SPEC 3.8 "no pass A"): kept as is. The cursor is an instance of pass
+A's ink layer (the atlas glyph, the paper-coloured glyph under a block cursor, knockouts on
+reversed cells); drawing it in pass B instead needs the atlas and the cell's glyph in pass B,
+which is not cheap. A blink frame rebuilds no row and does no lamp or map work; it re-encodes
+pass A from cached instances (D59 (5)).
+
+
+### Midway variant (`--lamp-gates midway`, 2026-11-16)
+
+`BottomGates::Midway`: the floor from G1 4.5:1 / G2 3.0:1 at the Seasoned minimum density
+(`gates_floor_for`, `MIDWAY_GATES`), measured **0.3206** (estimate 0.321). T-CONTRAST
+`bottom_midway_gates` (cursor centre, four corners, reading mode; zero emissive cells): G1 4.64,
+G2 Fresh 3.81 / Seasoned 3.40 / Worn 2.58 / Clean 4.64. Sampled against the mock: pool
+`#E9C6B7` (dE 2.6), mid `#CBAB9A` (1.0), mid right `#9E8372` (1.9), corners `#8D7463` to
+`#8F7665` (L* 51-52 against the mock's 33-39; dE 11.7-19.3; sampled before the vignette
+change below). Variants (now): `mock` (default), `midway`, `strict`; images listed under
+"Default without a floor".
+`Look::default()` now uses ink style Fresh like the CLI.
+
+### Default without a floor (owner decision Q17, 2026-11-16)
+
+The bottom model's default is now `lamp.bottom.gates = "mock"` (no floor: corners as dark as
+the design mock); `--lamp-gates midway|strict` select the gate floors (`off` is a hidden alias
+of `mock`; `--lamp-floor F` overrides the derived floor for debugging). Dark ink everywhere: the bottom model never uses emissive
+shadow ink (`EffectiveLook::glow` is false for it), so no cell changes ink state while typing
+or moving (`bottom_relaxed_gates` runs the typing check). Legibility in the dark corners without
+lightening the paper: `ink.darkness = 1.2` by default (ink alpha x 1.2, capped at full
+density: full-density strokes and darker anti-aliased edges), ink style Fresh (bleed 0.35),
+medium weight. Bleed is baked per style into the atlas, so it cannot drop with the light
+without a second glyph set; not done.
+
+Relaxed gates of this default (`GateSet::Relaxed`, `RELAXED_GATES`), measured by
+`t_contrast::bottom_relaxed_gates` (100x30 at 2x; cursor at the centre and the four corner
+cells, reading mode; G2 at the style minimum x darkness, capped at 1.0):
+
+| Style | G1 worst (density 1.0) | G2 worst (style minimum) | Where | Asserted floor (G1 / G2) |
+|---|---|---|---|---|
+| Fresh | 1.97:1 | 1.97:1 | cell (99,29), fixture at the far left (cursor (0,0)) | 1.90 / 1.90 |
+| Seasoned | 1.97:1 | 1.97:1 | same | 1.90 / 1.90 |
+| Worn | 1.97:1 | 1.86:1 | same | 1.90 / 1.80 |
+| Clean | 1.97:1 | 1.97:1 | same | 1.90 / 1.90 |
+
+(Measured with the bottom vignette factor 0.77 below; with 0.85 it was 1.86 / Worn 1.76.)
+Strict and midway keep their gates (`bottom_gates_everywhere`, `bottom_midway_gates`).
+
+**Aligned re-sampling and vignette.** The earlier dE figures used the max channel of a box and
+the app sheet without the title strip, which a review could not reproduce (it found dE about 11
+upper left, 13.6 upper right). Re-sampled with `tests/tools/bottom/sample.py` (11x11 box, mean
+of the brighter half of the pixels so glyph strokes are excluded; sheet-relative points; mock
+paper rect 24,62-1308,1052; app sheet = the whole window, since the light field and the
+vignette are relative to the window, title strip included) and `delta_e.py` (dE76): with the
+SPEC factor `0.85 * r` the app's top was slightly darker than the mock (top dE 3.9, upper right
+inner 4.7, L* 3-5 lower). The bottom vignette radius factor is now **0.77** (`BOTTOM_VIGNETTE_R`;
+spec key: `v = 1 - vignette * smoothstep(0.55, 1.15, 0.77 * r)` for the bottom model). Result,
+default (mock gates):
+
+| Point (x, y of the sheet) | Mock | App | dE76 |
+|---|---|---|---|
+| upper left (0.03, 0.04) | `#5D4C40` | `#5C4B3E` | 0.8 |
+| upper left inner (0.10, 0.10) | `#715C4E` | `#6F5A4C` | 0.8 |
+| top centre (0.50, 0.04) | `#836B5C` | `#7E6757` | 1.9 |
+| upper right (0.97, 0.04) | `#5C4A3E` | `#59473B` | 1.3 |
+| upper right inner (0.90, 0.10) | `#6E5A4C` | `#6A5648` | 1.7 |
+| mid left (0.03, 0.50) | `#9B7F72` | `#9F8473` | 2.8 |
+| mid (0.45, 0.55) | `#CCAA9A` | `#C7A796` | 1.6 |
+| mid right (0.97, 0.50) | `#947869` | `#8F7665` | 2.0 |
+| low left (0.03, 0.96) | `#514137` | `#544438` | 1.7 |
+| pool (0.45, 0.90) | `#F0CCBD` | `#EECBBC` | 0.6 |
+| low right (0.97, 0.96) | `#4F3F32` | `#504035` | 1.4 |
+Images: `docs/reference/compare-bottom-mock9.png` and `-closeup.png` (mock | default |
+midway | strict), `docs/m2/bottom-default.png`, `docs/m2/bottom-strict.png`,
+`docs/m2/bottom-midway.png`. Goldens: all regenerated (default changed); the
+`bottom_floor_off` scene became `bottom_strict` (the default is now floor-off).
+Defaults for the spec: `lamp.bottom.floor = 0`, `ink.darkness = 1.2`, bottom model without
+emissive ink (`ink.glow_in_shadow` has no effect with `lamp.model = "bottom"`).

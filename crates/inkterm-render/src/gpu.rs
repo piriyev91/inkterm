@@ -25,6 +25,10 @@ const PASS_B_WGSL: &str = include_str!("../../../shaders/pass_b.wgsl");
 const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Amber of the type-guide dots (SPEC 3.8).
 const AMBER: u32 = 0xF2_A3_3A;
+/// `vec4`s in pass B's uniform block: 18 parameter rows plus the strike cells.
+/// Parameter rows of the pass B uniforms before the strike cells.
+const POST_PARAM_VEC4S: usize = 21;
+const POST_VEC4S: usize = POST_PARAM_VEC4S + MAX_STRIKES;
 
 /// Renderer errors.
 #[derive(Debug, thiserror::Error)]
@@ -123,6 +127,53 @@ impl Gpu {
     }
 }
 
+/// Cells tracked by the strike animation (SPEC 3.5: the last 32 printed cells).
+pub const MAX_STRIKES: usize = 32;
+
+/// Cells whose ink density is animated this frame: `[col, row, density, 0]` each.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Strikes {
+    cells: [[f32; 4]; MAX_STRIKES],
+    n: usize,
+}
+
+impl Default for Strikes {
+    fn default() -> Self {
+        Self {
+            cells: [[0.0; 4]; MAX_STRIKES],
+            n: 0,
+        }
+    }
+}
+
+impl Strikes {
+    /// Adds a cell (ignored when full).
+    pub fn push(&mut self, col: u32, row: u32, density: f32) {
+        if let Some(slot) = self.cells.get_mut(self.n) {
+            *slot = [col as f32, row as f32, density, 0.0];
+            self.n += 1;
+        }
+    }
+
+    /// Number of cells.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.n
+    }
+
+    /// No cells.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    /// Entry `i` (`[col, row, density, 0]`).
+    #[must_use]
+    pub fn get(&self, i: usize) -> [f32; 4] {
+        self.cells.get(i).copied().unwrap_or_default()
+    }
+}
+
 /// Per-frame inputs of pass B.
 #[derive(Debug, Clone, Copy)]
 pub struct FrameParams {
@@ -142,6 +193,8 @@ pub struct FrameParams {
     pub dither: bool,
     /// Draw the type-guide dots for the cursor at (col, row).
     pub guide_dots: Option<(u32, u32)>,
+    /// Strike animation densities of freshly printed cells.
+    pub strikes: Strikes,
 }
 
 impl FrameParams {
@@ -158,6 +211,7 @@ impl FrameParams {
             time: 0.0,
             dither: true,
             guide_dots: None,
+            strikes: Strikes::default(),
         }
     }
 }
@@ -430,7 +484,7 @@ impl Renderer {
         });
         let post_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post"),
-            size: 17 * 16,
+            size: (POST_VEC4S * 16) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -691,6 +745,16 @@ impl Renderer {
         Ok(())
     }
 
+    /// Sets the weight of normal text and an extra emboldening in points (1x pixels);
+    /// re-rasterises every glyph.
+    pub fn set_font_weight(&mut self, weight: crate::text::FontWeight, embolden_pt: f32) {
+        if self.content.text.weight() != (weight, embolden_pt.clamp(0.0, 1.0)) {
+            self.content.text_mut().set_weight(weight, embolden_pt);
+            self.content.clear_glyphs();
+            self.pass_a_dirty = true;
+        }
+    }
+
     /// Clears the atlas and rebuilds every row.
     pub fn invalidate_glyphs(&mut self) {
         self.content.clear_glyphs();
@@ -727,6 +791,11 @@ impl Renderer {
     /// Sets the cursor (`None` = hidden).
     pub fn set_cursor(&mut self, cursor: Option<GridCursor>) {
         self.content.set_cursor(cursor);
+    }
+
+    /// Sets the selected spans `(row, first column, last column)` (SPEC 3.9 highlighter).
+    pub fn set_selection(&mut self, spans: &[(u32, u32, u32)]) {
+        self.content.set_selection(spans);
     }
 
     /// True when content changed since the last frame (a frame must be rendered).
@@ -977,7 +1046,11 @@ impl Renderer {
         self.pass_a_dirty = true;
     }
 
-    fn post_uniforms(&self, f: &FrameParams) -> [f32; 68] {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one flat list mirroring the WGSL uniform struct row by row"
+    )]
+    fn post_uniforms(&self, f: &FrameParams) -> Vec<f32> {
         let geo = &f.geo;
         let eff = &f.eff;
         let field = LampField::new(geo, eff);
@@ -994,7 +1067,13 @@ impl Renderer {
         let amber: Rgb = hex(AMBER);
         let pa = f.light.a;
         let pb = f.light.b;
-        [
+        // The fixture sits at the origin of the pose the light mostly shows.
+        let fixture = if f.light.mix < 0.5 {
+            pa.origin
+        } else {
+            pb.origin
+        };
+        let mut u = vec![
             geo.window_w as f32,
             geo.window_h as f32,
             geo.scale,
@@ -1009,8 +1088,13 @@ impl Renderer {
             geo.cell_h,
             geo.cols as f32,
             geo.rows as f32,
-            CORNER_RADIUS_PT * geo.scale,
-            1.0,
+            // Radius and darker edge only where the sheet faces desk (SPEC 3.2).
+            if geo.desk_margin > 0.0 {
+                CORNER_RADIUS_PT * geo.scale
+            } else {
+                0.0
+            },
+            if geo.desk_margin > 0.0 { 1.0 } else { 0.0 },
             eff.theme.paper[0],
             eff.theme.paper[1],
             eff.theme.paper[2],
@@ -1047,9 +1131,9 @@ impl Renderer {
             field.centre[1],
             field.half[0],
             field.half[1],
-            0.0,
-            0.0,
-            0.0,
+            eff.emissive_y.unwrap_or(0.0),
+            if field.soft { 1.0 } else { 0.0 },
+            field.soft_band,
             if eff.glow { 1.0 } else { 0.0 },
             f.dim,
             if f.dither { 1.0 } else { 0.0 },
@@ -1063,7 +1147,30 @@ impl Renderer {
             amber[1],
             amber[2],
             r,
-        ]
+            f.strikes.len() as f32,
+            0.0,
+            0.0,
+            0.0,
+            // Bottom model (SPEC 3.3.2): on, light floor, vignette radius factor, tint.
+            if eff.bottom { 1.0 } else { 0.0 },
+            field.floor,
+            field.vignette_r,
+            if eff.bottom { 1.0 } else { 0.0 },
+            // Fixture (SPEC 3.3.3): centre, font size px, drawn.
+            fixture[0],
+            fixture[1],
+            geo.font_px,
+            if eff.bottom { 1.0 } else { 0.0 },
+            // Bottom padding (glow clip), desk visible, flicker multiplier.
+            geo.sheet.y1 - geo.pad_bottom,
+            geo.sheet.y1,
+            if geo.desk_margin > 0.0 { 1.0 } else { 0.0 },
+            f.flicker,
+        ];
+        for i in 0..MAX_STRIKES {
+            u.extend_from_slice(&f.strikes.get(i));
+        }
+        u
     }
 
     /// Marks pass A for re-render (content unchanged, e.g. forced full redraw for timing).
@@ -1173,7 +1280,9 @@ impl Renderer {
             timing.cpu_pass_a_us = t0.elapsed().as_secs_f64() * 1e6;
         }
         let t1 = Instant::now();
-        let uniforms = self.post_uniforms(f);
+        let mut uniforms = self.post_uniforms(f);
+        // Only the strike cells in use are uploaded (parameter rows + n cells).
+        uniforms.truncate((POST_PARAM_VEC4S + f.strikes.len()) * 4);
         self.queue
             .write_buffer(&self.post_buf, 0, &f32s_to_bytes(&uniforms));
         {

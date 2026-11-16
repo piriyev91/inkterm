@@ -9,7 +9,9 @@ use inkterm_render::model::contrast::{GateReport, evaluate};
 use inkterm_render::model::geometry::Geometry;
 use inkterm_render::model::ink::{InkLuma, InkStateMap, STATE_EMISSIVE, best_state, next_state};
 use inkterm_render::model::lamp::{Follower, LampField, LampPose, LightState};
-use inkterm_render::model::look::{EffectiveLook, InkStyle, Look, Preset, ThemeKind};
+use inkterm_render::model::look::{
+    BottomGates, EffectiveLook, InkStyle, LampModel, Look, Preset, ThemeKind, gates_floor,
+};
 
 const COLS: u32 = 100;
 const ROWS: u32 = 30;
@@ -23,16 +25,26 @@ fn geometry(scale: f32) -> Geometry {
     geo
 }
 
-/// Every style, both themes and plain mode, for both presets ("spec" = SPEC defaults, "ref" =
-/// tuned toward the reference screenshots).
+/// The default look with the fan model (SPEC 3.3; "spec" in the reports below).
+fn fan_look() -> Look {
+    let mut look = Look::preset(Preset::Spec);
+    look.lamp.model = LampModel::Fan;
+    look
+}
+
+/// Every style, both themes and plain mode, for the bottom model (default), the fan model
+/// ("spec") and the "ref" preset (fan, tuned toward the reference screenshots).
 fn looks() -> Vec<(String, Look)> {
     let mut v = Vec::new();
-    for preset in [Preset::Spec, Preset::Ref] {
-        let base = Look::preset(preset);
+    for (name, base) in [
+        ("bottom", Look::preset(Preset::Spec)),
+        ("spec", fan_look()),
+        ("ref", Look::preset(Preset::Ref)),
+    ] {
         for theme in [ThemeKind::Lamp, ThemeKind::Daylight] {
             for style in InkStyle::ALL {
                 v.push((
-                    format!("{} {} {}", preset.name(), theme.name(), style.name()),
+                    format!("{name} {} {}", theme.name(), style.name()),
                     Look {
                         theme,
                         style,
@@ -41,7 +53,7 @@ fn looks() -> Vec<(String, Look)> {
                 ));
             }
             v.push((
-                format!("{} {} plain", preset.name(), theme.name()),
+                format!("{name} {} plain", theme.name()),
                 Look {
                     theme,
                     plain: true,
@@ -336,4 +348,610 @@ fn table(preset: Preset) {
     }
     // Sanity: the next_state helper agrees with the solved hysteresis bounds.
     assert_eq!(next_state(&luma, hd + 0.001, 0, eff.hysteresis, true), 0);
+}
+
+/// SPEC 3.11 "Increase contrast": ink Clean, vignette 0, `light >= 0.40` everywhere, so dark
+/// ink reaches 4.5:1 on the whole sheet and emissive ink never triggers. Both presets, cursor
+/// at the centre and in a corner.
+#[test]
+fn increase_contrast_gives_dark_ink_at_4_5_everywhere() {
+    let geo = geometry(2.0);
+    for preset in [Preset::Spec, Preset::Ref] {
+        let eff = Look {
+            increase_contrast: true,
+            ..Look::preset(preset)
+        }
+        .effective();
+        assert_eq!(eff.style, InkStyle::Clean);
+        assert!(eff.vignette.abs() < f32::EPSILON);
+        let luma = InkLuma::for_default_fg(&eff);
+        for (col, row) in [(COLS / 2, ROWS / 2), (0, 0), (COLS - 1, ROWS - 1)] {
+            let field = LampField::new(&geo, &eff);
+            let light =
+                LightState::single(LampPose::for_cursor(&geo, &eff, col as f32, row as f32));
+            let mut map = InkStateMap::new(geo.cols, geo.rows);
+            map.update(&geo, &eff, &field, &light);
+            for r in 0..ROWS {
+                for c in 0..COLS {
+                    let lv = field.light_v(&light, geo.cell_centre(c, r));
+                    assert!(lv >= 0.40 - 1e-4, "{preset:?} light {lv} at ({c},{r})");
+                    assert_ne!(map.get(c, r), STATE_EMISSIVE);
+                    let k = luma.contrast_at(lv, false, 1.0);
+                    assert!(k >= 4.5, "{preset:?} contrast {k} at ({c},{r})");
+                }
+            }
+        }
+    }
+}
+
+/// Proposal under review (docs/DEVIATIONS.md D52): `half_angle = 45` with the other "spec"
+/// defaults. Every gate for every style and theme, static and after the sweep; typing along
+/// the cursor row flips no cell within 20 columns and leaves none of them emissive; prints the
+/// fan-edge geometry next to the cursor (`-- --nocapture`).
+#[test]
+fn proposal_half_angle_45() {
+    let geo = geometry(2.0);
+    for (name, look) in looks().into_iter().filter(|(n, _)| n.starts_with("spec ")) {
+        let mut look = look;
+        look.lamp.half_angle = 45.0;
+        let eff = look.effective();
+        let r = static_report(&geo, &eff, COLS / 2, ROWS / 2);
+        print(&format!("{name} ha45 centre"), &r);
+        assert!(r.pass(), "{name} ha45 centre: {r:?}");
+        let r = sweep_report(&geo, &eff, false);
+        print(&format!("{name} ha45 after sweep"), &r);
+        assert!(r.pass(), "{name} ha45 after sweep: {r:?}");
+    }
+    let mut look = Look::default();
+    look.lamp.half_angle = 45.0;
+    let eff = look.effective();
+    typing_row(eff);
+    // Where the fan edge (theta = half_angle +- edge) crosses the rows at and above the
+    // cursor, in columns from the cursor; the cursor row itself is lit by the band.
+    let l = eff.lamp;
+    let cell_ratio = geo.cell_h / geo.cell_w;
+    for rows_above in 0..4u32 {
+        let dy = l.drop + 0.5 + rows_above as f32;
+        let at = |deg: f32| dy * deg.to_radians().tan() * cell_ratio;
+        println!(
+            "ha45: {rows_above} rows above the cursor the fan edge runs from {:.1} to {:.1} columns off the cursor",
+            at(l.half_angle - l.edge),
+            at(l.half_angle + l.edge)
+        );
+    }
+}
+
+/// Diagnostic for D52 (printed, not a gate): while typing a whole line, how many cells of the
+/// three rows above the cursor change ink state within 20 columns of the cursor, for
+/// `half_angle` 76, 45 and 56 with candidate `drop` / `core_radius` / `band_height` values.
+#[test]
+fn diagnostic_rows_above_while_typing() {
+    let geo = geometry(2.0);
+    for (ha, drop, core, band) in [
+        (76.0, 3.5, 4.0, 0.9),
+        (45.0, 3.5, 4.0, 0.9),
+        (45.0, 3.5, 6.0, 0.9),
+        (45.0, 3.5, 4.0, 3.0),
+        (45.0, 5.0, 6.0, 0.9),
+        (45.0, 5.0, 8.0, 0.9),
+        (45.0, 6.0, 8.0, 0.9),
+        (45.0, 2.5, 5.0, 2.0),
+        (45.0, 4.0, 6.0, 2.5),
+        (56.0, 3.5, 4.0, 0.9),
+        (56.0, 3.5, 4.0, 1.5),
+        (56.0, 3.5, 4.0, 2.0),
+        (56.0, 3.5, 4.0, 2.5),
+        (56.0, 3.5, 4.0, 3.0),
+    ] {
+        let mut look = Look::default();
+        look.lamp.half_angle = ha;
+        look.lamp.drop = drop;
+        look.lamp.core_radius = core;
+        look.lamp.band_height = band;
+        let eff = look.effective();
+        let field = LampField::new(&geo, &eff);
+        let row = ROWS / 2;
+        let mut map = InkStateMap::new(geo.cols, geo.rows);
+        map.update(
+            &geo,
+            &eff,
+            &field,
+            &LightState::single(LampPose::for_cursor(&geo, &eff, 10.0, row as f32)),
+        );
+        let mut flips = 0;
+        for col in 11u32..90 {
+            let before = map.clone();
+            map.update(
+                &geo,
+                &eff,
+                &field,
+                &LightState::single(LampPose::for_cursor(&geo, &eff, col as f32, row as f32)),
+            );
+            for r in row - 3..row {
+                for c in col.saturating_sub(20)..(col + 20).min(COLS) {
+                    if before.get(c, r) != map.get(c, r) {
+                        flips += 1;
+                    }
+                }
+            }
+        }
+        let r = static_report(&geo, &eff, COLS / 2, ROWS / 2);
+        println!(
+            "ha {ha} drop {drop} core {core} band {band}: {flips} flips in the 3 rows above within 20 columns over 79 keys; gates {}",
+            if r.pass() { "pass" } else { "FAIL" }
+        );
+    }
+}
+
+/// Proposal under review (docs/DEVIATIONS.md D53): a gate of 4.5:1 at density 1.0 outside the
+/// fan. Prints G1 outside the fan (static, cursor at the centre, and after the sweep) for
+/// `ambient` x emissive luminance x `half_angle` 76 / 45, Seasoned, lamp theme, "spec" preset
+/// otherwise, and which combinations reach 4.5 (`-- --nocapture`). Not a gate.
+#[test]
+fn proposal_shadow_gate_4_5() {
+    use std::fmt::Write as _;
+    let geo = geometry(2.0);
+    for ha in [76.0, 45.0] {
+        for hyst in [1.10, 1.0] {
+            for ambient in [0.16, 0.25, 0.35, 0.45, 0.6] {
+                let mut row = format!("ha {ha} hysteresis {hyst:.2} ambient {ambient:.2}:");
+                for y in [None, Some(0.60), Some(0.70), Some(0.80), Some(0.95)] {
+                    let mut look = Look::default();
+                    look.lamp.half_angle = ha;
+                    look.lamp.ambient = ambient;
+                    look.glow_hysteresis = hyst;
+                    look.emissive_y = y;
+                    let eff = look.effective();
+                    let s = static_report(&geo, &eff, COLS / 2, ROWS / 2);
+                    let w = sweep_report(&geo, &eff, false);
+                    let g = s.g1_else.unwrap_or(99.0).min(w.g1_else.unwrap_or(99.0));
+                    let mark = if g >= 4.5 { "*" } else { " " };
+                    let _ = write!(
+                        row,
+                        "  Y {}: {g:.2}{mark}",
+                        y.map_or_else(|| "0.50".to_owned(), |v| format!("{v:.2}"))
+                    );
+                }
+                println!("{row}");
+            }
+        }
+    }
+}
+
+/// D53 continued: the binary dark/emissive switch keeps the minimum outside the fan below
+/// 4.5:1 for any emissive luminance (the minimum sits at the switch point), so the gate is
+/// reached only when no cell is dark enough to switch: `ambient` high with a weaker vignette.
+#[test]
+fn proposal_shadow_gate_without_switch() {
+    let geo = geometry(2.0);
+    for ha in [76.0, 45.0] {
+        for (ambient, vignette) in [
+            (0.36, 0.0),
+            (0.40, 0.0),
+            (0.45, 0.30),
+            (0.60, 0.30),
+            (0.60, 0.55),
+        ] {
+            let mut look = Look::default();
+            look.lamp.half_angle = ha;
+            look.lamp.ambient = ambient;
+            look.vignette = Some(vignette);
+            let eff = look.effective();
+            let s = static_report(&geo, &eff, COLS / 2, ROWS / 2);
+            let w = sweep_report(&geo, &eff, false);
+            let g = s.g1_else.unwrap_or(99.0).min(w.g1_else.unwrap_or(99.0));
+            println!(
+                "ha {ha} ambient {ambient:.2} vignette {vignette:.2}: G1 outside the fan {g:.2}{} (emissive cells {})",
+                if g >= 4.5 { " >= 4.5" } else { "" },
+                s.emissive_cells
+            );
+        }
+    }
+}
+
+/// The two lamp-cone candidates of the M2 demo (D52), each also with the soft lamp (D55), and
+/// the spec preset with the soft lamp: every gate for every style and theme
+/// (cursor at the centre and after the sweep), typing along the cursor row flips nothing near
+/// the cursor; with the lamp eased at 120 Hz while a whole line is typed, no cell of the cursor
+/// row and the three rows above changes ink state within 10 columns of the cursor and none
+/// within 20 columns flips more than once (prints every flip).
+#[test]
+fn lamp_candidates_a_and_b() {
+    use inkterm_render::model::look::LampCandidate;
+    use inkterm_render::skin::Skin;
+    let geo = geometry(2.0);
+    for (cand, soft) in [
+        (LampCandidate::Spec, true),
+        (LampCandidate::A, false),
+        (LampCandidate::A, true),
+        (LampCandidate::B, false),
+        (LampCandidate::B, true),
+    ] {
+        for (name, look) in looks().into_iter().filter(|(n, _)| n.starts_with("spec ")) {
+            let mut look = look;
+            look.lamp = cand.apply(look.lamp);
+            look.lamp.soft = soft;
+            let eff = look.effective();
+            let s = static_report(&geo, &eff, COLS / 2, ROWS / 2);
+            let w = sweep_report(&geo, &eff, false);
+            print(
+                &format!("cand {} soft={soft} {name} centre", cand.name()),
+                &s,
+            );
+            print(
+                &format!("cand {} soft={soft} {name} sweep", cand.name()),
+                &w,
+            );
+            assert!(s.pass() && w.pass(), "candidate {cand:?} {name}");
+        }
+        let mut look = Look::default();
+        look.lamp = cand.apply(look.lamp);
+        look.lamp.soft = soft;
+        let eff = look.effective();
+        typing_row(eff);
+        let row = ROWS / 2;
+        let mut skin = Skin::new();
+        skin.set_layout(&geo, &eff);
+        skin.set_cursor(&geo, &eff, Some((10, row)));
+        skin.snap();
+        skin.update_map(&geo, &eff);
+        let mut flips = 0;
+        let mut near = 0;
+        let mut per_cell: std::collections::HashMap<(u32, u32), u32> =
+            std::collections::HashMap::new();
+        for col in 11u32..90 {
+            skin.set_cursor(&geo, &eff, Some((col, row)));
+            for _ in 0..9 {
+                let before = skin.map().clone();
+                skin.step(&eff, 1.0 / 120.0);
+                skin.update_map(&geo, &eff);
+                for r in row - 3..=row {
+                    for c in col.saturating_sub(20)..(col + 20).min(COLS) {
+                        if before.get(c, r) != skin.map().get(c, r) {
+                            flips += 1;
+                            *per_cell.entry((c, r)).or_insert(0) += 1;
+                            if c.abs_diff(col) <= 10 {
+                                near += 1;
+                            }
+                            println!(
+                                "cand {}: cell ({c},{r}) {} -> {} with the cursor at {col}",
+                                cand.name(),
+                                before.get(c, r),
+                                skin.map().get(c, r)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        println!(
+            "cand {} soft={soft}: {flips} ink flips (cursor row and 3 rows above, +-20 columns, eased lamp), {near} within 10 columns",
+            cand.name()
+        );
+        assert_eq!(near, 0, "candidate {cand:?}: flips next to the cursor");
+        assert!(
+            per_cell.values().all(|n| *n <= 1),
+            "candidate {cand:?}: a cell flipped back and forth"
+        );
+    }
+}
+
+/// Fan-edge geometry of the default lamp (SPEC 3.3 "Why the band", recorded in docs/STACK.md):
+/// for rows 1..5 above and below the cursor (100x30 at 2x, cursor at the centre, snapped lamp),
+/// the first column distance where `theta` passes `half_angle` (centre of the soft fan edge)
+/// and where the fresh ink decision turns emissive, and the band term at the cell centre.
+#[test]
+fn diagnostic_fan_edge_crossings() {
+    for preset in [Preset::Spec] {
+        let geo = geometry(2.0);
+        let eff = Look::preset(preset).effective();
+        let field = LampField::new(&geo, &eff);
+        let luma = InkLuma::for_default_fg(&eff);
+        let (cc, cr) = (COLS / 2, ROWS / 2);
+        let pose = LampPose::for_cursor(&geo, &eff, cc as f32, cr as f32);
+        let light = LightState::single(pose);
+        println!(
+            "\n## fan crossings, half_angle {} edge {} band_height {} soft {}",
+            eff.lamp.half_angle, eff.lamp.edge, eff.lamp.band_height, eff.lamp.soft
+        );
+        println!("| Row | band | fan edge (theta = half_angle) at | dark -> emissive at |");
+        println!("|---|---|---|---|");
+        for dr in [-5i32, -4, -3, -2, -1, 1, 2, 3, 4, 5] {
+            let r = u32::try_from(i32::try_from(cr).unwrap() + dr).unwrap();
+            let p0 = geo.cell_centre(cc, r);
+            let band = (-((p0[1] - pose.row_centre_y) / (eff.lamp.band_height * geo.cell_h))
+                .powi(2))
+            .exp();
+            let mut edge = None;
+            let mut switch = None;
+            for dc in 0..COLS / 2 {
+                let p = geo.cell_centre(cc + dc, r);
+                if edge.is_none() && LampField::theta(&pose, p).to_degrees() > eff.lamp.half_angle {
+                    edge = Some(dc);
+                }
+                if switch.is_none()
+                    && best_state(&luma, field.light_v(&light, p), true) == STATE_EMISSIVE
+                {
+                    switch = Some(dc);
+                }
+            }
+            let fmt = |v: Option<u32>| {
+                v.map_or("never (within 49)".to_owned(), |c| format!("{c} columns"))
+            };
+            println!(
+                "| {} {} | {band:.2} | {} | {} |",
+                dr.unsigned_abs(),
+                if dr < 0 { "above" } else { "below" },
+                fmt(edge),
+                fmt(switch)
+            );
+        }
+    }
+}
+
+/// SPEC 3.11 "Bottom lamp gates": with the bottom model (default) every cell of the sheet meets
+/// G1 >= 7:1 and G2 >= 4.5:1 (Worn >= 3.0:1) in the lamp theme, with zero emissive cells, for
+/// the cursor at the centre, in the four corner cells (first / last column, top / bottom row),
+/// in reading mode and with the fixture carried over the whole window. Prints the computed
+/// floor and the minimum G1 / G2 per style and theme with the cell where it sits (recorded in
+/// docs/STACK.md). A 2x2 split does not exist before M4; unfocused sheets get the same field
+/// and floor, so the focused-sheet scenes cover them.
+#[allow(clippy::too_many_lines, reason = "one table of scenes and its checks")]
+#[test]
+fn bottom_gates_everywhere() {
+    use inkterm_render::model::ink::InkStateMap as Map;
+    let geo = geometry(2.0);
+    let mut base = Look::preset(Preset::Spec);
+    assert_eq!(
+        base.lamp.model,
+        LampModel::Bottom,
+        "bottom is the default model"
+    );
+    // Strict gates (`--lamp-gates strict`); the default has no floor (Q17, see below).
+    base.lamp.bottom.gates = BottomGates::Strict;
+    let eff0 = base.effective();
+    println!(
+        "\n## bottom model: floor {:.4} (gates; formula {:.4})",
+        eff0.floor,
+        gates_floor(eff0.theme.paper, eff0.light_colour)
+    );
+    assert!(eff0.floor > 0.5 && eff0.floor < 0.9, "floor {}", eff0.floor);
+    // Light states: cursor scenes, reading mode, carried fixture on a grid over the window.
+    let mut states: Vec<(String, LightState)> = Vec::new();
+    for (c, r) in [
+        (COLS / 2, ROWS / 2),
+        (0, 0),
+        (COLS - 1, 0),
+        (0, ROWS - 1),
+        (COLS - 1, ROWS - 1),
+    ] {
+        states.push((
+            format!("cursor ({c},{r})"),
+            LightState::single(LampPose::for_cursor(&geo, &eff0, c as f32, r as f32)),
+        ));
+    }
+    states.push((
+        "reading".to_owned(),
+        LightState::single(LampPose::reading_for(&geo, &eff0)),
+    ));
+    for i in 0..=6 {
+        for j in 0..=4 {
+            let m = [
+                geo.window_w as f32 * i as f32 / 6.0,
+                geo.window_h as f32 * j as f32 / 4.0,
+            ];
+            states.push((
+                format!("carried ({:.0},{:.0})", m[0], m[1]),
+                LightState::single(LampPose::carried(&geo, &eff0, m)),
+            ));
+        }
+    }
+    let mut looks: Vec<(String, Look)> = Vec::new();
+    for theme in [ThemeKind::Lamp, ThemeKind::Daylight] {
+        for style in InkStyle::ALL {
+            looks.push((
+                format!("bottom {} {}", theme.name(), style.name()),
+                Look {
+                    theme,
+                    style,
+                    ..base
+                },
+            ));
+        }
+        looks.push((
+            format!("bottom {} plain", theme.name()),
+            Look {
+                theme,
+                plain: true,
+                ..base
+            },
+        ));
+    }
+    println!("| Look | min G1 (cell, scene) | min G2 (cell, scene) | gates |");
+    println!("|---|---|---|---|");
+    for (name, look) in looks {
+        let eff = look.effective();
+        let field = LampField::new(&geo, &eff);
+        let luma = InkLuma::for_default_fg(&eff);
+        let dmin = eff.style.params().density_min;
+        let g2_gate = if eff.style == InkStyle::Worn {
+            3.0
+        } else {
+            4.5
+        };
+        let mut min1 = (f32::MAX, (0, 0), String::new());
+        let mut min2 = (f32::MAX, (0, 0), String::new());
+        for (scene, light) in &states {
+            let mut map = Map::new(geo.cols, geo.rows);
+            map.update(&geo, &eff, &field, light);
+            for r in 0..ROWS {
+                for c in 0..COLS {
+                    assert_ne!(
+                        map.get(c, r),
+                        STATE_EMISSIVE,
+                        "{name} {scene} ({c},{r}) emissive"
+                    );
+                    let lv = field.light_v(light, geo.cell_centre(c, r));
+                    let g1 = luma.contrast_at(lv, false, 1.0);
+                    let g2 = luma.contrast_at(lv, false, dmin);
+                    if g1 < min1.0 {
+                        min1 = (g1, (c, r), scene.clone());
+                    }
+                    if g2 < min2.0 {
+                        min2 = (g2, (c, r), scene.clone());
+                    }
+                }
+            }
+        }
+        println!(
+            "| {name} | {:.2} ({:?}, {}) | {:.2} ({:?}, {}) | 7 / {g2_gate} |",
+            min1.0, min1.1, min1.2, min2.0, min2.1, min2.2
+        );
+        assert!(min1.0 >= 7.0, "{name}: G1 {min1:?}");
+        assert!(min2.0 >= g2_gate, "{name}: G2 {min2:?}");
+    }
+    // Without the floor (the design mock) the darkest cells fall below the gates: the floor
+    // is what makes them pass.
+    let mut mock = base;
+    mock.lamp.bottom.gates = BottomGates::Mock;
+    let eff = mock.effective();
+    let field = LampField::new(&geo, &eff);
+    let luma = InkLuma::for_default_fg(&eff);
+    let light = LightState::single(LampPose::for_cursor(&geo, &eff, 0.0, ROWS as f32 - 1.0));
+    let worst = (0..ROWS)
+        .flat_map(|r| (0..COLS).map(move |c| (c, r)))
+        .map(|(c, r)| luma.contrast_at(field.light_v(&light, geo.cell_centre(c, r)), false, 1.0))
+        .fold(f32::MAX, f32::min);
+    println!(
+        "floor off (mock), cursor bottom-left: darkest dark-ink cell {worst:.2}:1 at density 1.0"
+    );
+}
+
+/// Midway variant (`--lamp-gates midway`): G1 >= 4.5:1 and G2 >= 3.0:1 at the style minimum
+/// (Worn 2.0:1) on every cell with zero emissive cells, cursor at the centre and in the
+/// corners and in reading mode. Prints the floor and the minima.
+#[test]
+fn bottom_midway_gates() {
+    let geo = geometry(2.0);
+    let mut base = Look::preset(Preset::Spec);
+    base.lamp.bottom.gates = BottomGates::Midway;
+    let eff0 = base.effective();
+    println!("\n## bottom midway: floor {:.4}", eff0.floor);
+    let mut states = vec![LightState::single(LampPose::reading_for(&geo, &eff0))];
+    for (c, r) in [
+        (COLS / 2, ROWS / 2),
+        (0, 0),
+        (COLS - 1, 0),
+        (0, ROWS - 1),
+        (COLS - 1, ROWS - 1),
+    ] {
+        states.push(LightState::single(LampPose::for_cursor(
+            &geo, &eff0, c as f32, r as f32,
+        )));
+    }
+    for style in InkStyle::ALL {
+        let eff = Look { style, ..base }.effective();
+        let field = LampField::new(&geo, &eff);
+        let luma = InkLuma::for_default_fg(&eff);
+        let dmin = eff.style.params().density_min;
+        let g2_gate = if style == InkStyle::Worn { 2.0 } else { 3.0 };
+        let (mut m1, mut m2) = (f32::MAX, f32::MAX);
+        for light in &states {
+            let mut map = InkStateMap::new(geo.cols, geo.rows);
+            map.update(&geo, &eff, &field, light);
+            for r in 0..ROWS {
+                for c in 0..COLS {
+                    assert_ne!(map.get(c, r), STATE_EMISSIVE, "{style:?} ({c},{r})");
+                    let lv = field.light_v(light, geo.cell_centre(c, r));
+                    m1 = m1.min(luma.contrast_at(lv, false, 1.0));
+                    m2 = m2.min(luma.contrast_at(lv, false, dmin));
+                }
+            }
+        }
+        println!("midway {}: G1 {m1:.2}, G2 {m2:.2}", style.name());
+        assert!(m1 >= 4.5 && m2 >= g2_gate, "{style:?}: {m1} {m2}");
+    }
+}
+
+/// Default bottom model (Q17: no floor, corners as dark as the design mock, dark ink only):
+/// measures the worst G1 (density 1.0) and G2 (style minimum x `ink.darkness`, capped at 1.0)
+/// per style over the cursor at the centre and in the four corner cells and reading mode, with
+/// the cell where each sits, and asserts the relaxed regression floors (`RELAXED_GATES`).
+/// Zero emissive cells: the bottom model never uses emissive ink.
+#[test]
+fn bottom_relaxed_gates() {
+    use inkterm_render::model::look::RELAXED_GATES;
+    let geo = geometry(2.0);
+    let base = Look::preset(Preset::Spec);
+    let eff0 = base.effective();
+    assert!(
+        eff0.floor.abs() < f32::EPSILON && !eff0.glow,
+        "default: no floor, dark ink only"
+    );
+    let mut states = vec![(
+        "reading".to_owned(),
+        LightState::single(LampPose::reading_for(&geo, &eff0)),
+    )];
+    for (c, r) in [
+        (COLS / 2, ROWS / 2),
+        (0, 0),
+        (COLS - 1, 0),
+        (0, ROWS - 1),
+        (COLS - 1, ROWS - 1),
+    ] {
+        states.push((
+            format!("cursor ({c},{r})"),
+            LightState::single(LampPose::for_cursor(&geo, &eff0, c as f32, r as f32)),
+        ));
+    }
+    println!("\n## bottom default (no floor), darkness {}", eff0.darkness);
+    println!("| Style | G1 worst (cell, scene) | G2 worst (cell, scene) | asserted floors |");
+    println!("|---|---|---|---|");
+    for style in InkStyle::ALL {
+        let eff = Look { style, ..base }.effective();
+        let field = LampField::new(&geo, &eff);
+        let luma = InkLuma::for_default_fg(&eff);
+        let dmin = (eff.style.params().density_min * eff.darkness).min(1.0);
+        let mut m1 = (f32::MAX, (0, 0), String::new());
+        let mut m2 = (f32::MAX, (0, 0), String::new());
+        for (scene, light) in &states {
+            let mut map = InkStateMap::new(geo.cols, geo.rows);
+            map.update(&geo, &eff, &field, light);
+            for r in 0..ROWS {
+                for c in 0..COLS {
+                    assert_ne!(map.get(c, r), STATE_EMISSIVE, "{style:?} {scene} ({c},{r})");
+                    let lv = field.light_v(light, geo.cell_centre(c, r));
+                    let g1 = luma.contrast_at(lv, false, 1.0);
+                    let g2 = luma.contrast_at(lv, false, dmin);
+                    if g1 < m1.0 {
+                        m1 = (g1, (c, r), scene.clone());
+                    }
+                    if g2 < m2.0 {
+                        m2 = (g2, (c, r), scene.clone());
+                    }
+                }
+            }
+        }
+        let g2_floor = if style == InkStyle::Worn {
+            RELAXED_GATES.2
+        } else {
+            RELAXED_GATES.1
+        };
+        println!(
+            "| {} | {:.2} ({:?}, {}) | {:.2} ({:?}, {}) | {} / {} |",
+            style.name(),
+            m1.0,
+            m1.1,
+            m1.2,
+            m2.0,
+            m2.1,
+            m2.2,
+            RELAXED_GATES.0,
+            g2_floor
+        );
+        assert!(m1.0 >= RELAXED_GATES.0, "{style:?} G1 {m1:?}");
+        assert!(m2.0 >= g2_floor, "{style:?} G2 {m2:?}");
+    }
+    // Typing along a row and moving the cursor never flips an ink state (dark only).
+    typing_row(eff0);
 }

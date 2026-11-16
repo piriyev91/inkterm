@@ -109,6 +109,53 @@ a `script(1)` recording of vttest's output): `docs/m1/vttest-s1-cursor-frame.png
 | 8.08-8.12 the same tests in 132-column mode | differ: DECCOLM (D38; screens assume 132 columns) |
 | 8.13, 8.14 staggered DCH and ICH after returning to 80 columns | pass |
 
+## Suites of the skin (M2)
+
+| Suite | Where | Run | Notes |
+|---|---|---|---|
+| T-GOLD | `crates/inkterm-render/tests/t_gold.rs`, goldens `tests/golden/*.png` | `cargo test -p inkterm-render --test t_gold -- --nocapture` | 20 scenes rendered headless through Metal (pass A + pass B into `Rgba8Unorm`, sRGB encode and dither as on screen) with the look state from `skin::Skin` (the app's code), flicker frozen at 1.0, animations snapped, fixed 48x12 grid at 1x (one scene at 2x), bundled Courier Prime: default (Fresh), default_2x, style_seasoned/worn/clean, daylight, plain, plain_daylight, ref_preset, increase_contrast, colors_ink, colors_exact, boxdraw, wide_emoji, reading_mode, cursor_block/underline/bar, cursor_unfocused (hollow, 70% blur dim), cursor_on_reverse, fan_default, fan_desk_margin, bottom_strict, bottom_desk_margin, bottom_cursor_corner (25 scenes). Tolerance: per-channel delta <= 2 on >= 99.9% of pixels. On a mismatch the actual image and a difference map go to `target/golden-diff/`. **Update after an intended change:** `INKTERM_UPDATE_GOLDEN=1 cargo test -p inkterm-render --test t_gold`, then review every changed PNG. Also: rendering the same scene twice is pixel-identical; the full-width `U+2500` line of the box scene has no lighter pixel at any cell edge (1x and 2x, M2 acceptance "tiles with no gaps"). The wide/emoji scene uses macOS system fonts (D50). Selection, search, split spill and images are added in M3-M5. Skips with a message without a Metal adapter |
+| T-CONTRAST (M2 additions) | `crates/inkterm-render/tests/t_contrast.rs`, `tests/model_vs_render.rs` | as M0 | unchanged gates for both presets (still the gate; numbers in docs/STACK.md unchanged by M2), plus "Increase contrast": `light >= 0.40`, no emissive cell, dark ink >= 4.5:1 on every cell, both presets, cursor at the centre and in two corners. Model-vs-render: 2% at every cell centre (four scenes, worst 0.09%) plus every 7th pixel of the pixel row through the lamp origin at 1x (regression for the Metal `atan2` fan bug, docs/STACK.md "M2 skin decisions") |
+| T-SEED | `crates/inkterm-app/src/convert.rs` (`tests::t_seed`) | `cargo test -p inkterm-app t_seed`; more cases with `PROPTEST_CASES=3000` (release) | property test through the production path (headless `Terminal` -> snapshot -> `row_into` -> `GridRow::seed`, the function pass A uses): random tagged lines with SGR attributes; after redraw, output scroll, viewport scroll back, row-only resize (no reflow), scroll back after it and resize back, every tagged line has exactly the seeds it had when first shown. 256 cases by default; run 2026-11-16 with 3000 cases: green |
+| Skin state | `crates/inkterm-render/src/skin.rs` (tests) | `cargo test -p inkterm-render --lib skin -- --nocapture` | lamp path while typing (one column every 60-140 ms, stepped at 120 Hz): continuous (< one cell per frame), monotone, never past the cursor, no crossfade, settles; backspace reversal never passes the new target; long jump and reduced-motion crossfades; settles within 200 frames of a one-cell move and then reports no animation; ink-state map while typing with the eased lamp: no cell of the cursor row within 20 columns flips and no cell flips twice within 200 ms; focus dim to 0.70 and reading-mode ease; strikes 60% -> 100% over 60 ms, last 32 cells, none in plain mode; prints the settle time of both `follow_ms` readings (D40) |
+| Lamp and ink model (M2 additions) | `src/model/lamp.rs`, `src/model/ink.rs` (tests) | `cargo test -p inkterm-render --lib` | row-wise lamp evaluation equals the point formula (1e-5) for a pose, a crossfade and reading mode; threshold decisions equal the contrast decisions at every `light * v` step; ink states move with their line ids on scroll |
+| Look proposals (D52-D54) | `crates/inkterm-render/tests/t_contrast.rs`, `src/text.rs` (tests), `src/skin.rs` (tests) | `cargo test -p inkterm-render --test t_contrast -- --nocapture` | `lamp_candidates_a_and_b` (gate): every gate for candidates a (45 / band 3.0) and b (56 / band 2.0), typing flips nothing within 10 columns and no cell twice; `proposal_half_angle_45` (gate): every gate at 45; printed diagnostics `diagnostic_rows_above_while_typing` (flip counts per half angle / drop / core / band) and `proposal_shadow_gate_4_5`, `proposal_shadow_gate_without_switch` (G1 outside the fan per ambient / emissive Y / vignette); `text::weights_use_real_faces_and_synthesise_the_rest`; `skin::point_target_equals_its_cell`. Images: `just shots-m2-proposals` (`docs/m2/lamp-half45.png`, `lamp-candidates.png`, `shadow-legibility.png`, `font-weights.png`) |
+| Soft lamp, async map (D55, D56) | `src/model/lamp.rs`, `src/skin.rs`, `tests/model_vs_render.rs`, `tests/t_contrast.rs` | `cargo test -p inkterm-render` | `soft_lamp_has_no_kink_at_the_lamp_row`; two soft scenes in model-vs-render; spec soft and candidates a/b with and without soft in `lamp_candidates_a_and_b`; `async_map_job_equals_the_synchronous_update_and_drops_stale_results`. Image `docs/m2/lamp-soft.png` (`just shots-m2-proposals`) |
+| Cursor blink (D57) | `crates/inkterm-render/src/model/blink.rs`, `src/content.rs`; `crates/inkterm-app/src/convert.rs`, `src/cli.rs`; `crates/inkterm-term/src/tests/engine.rs` | `cargo test -p inkterm-render --lib blink`, `cargo test -p inkterm-app blink`, `cargo test -p inkterm-term cursor_blink` | State machine with a frozen clock: default blinks (500 ms hold, 600 ms off / on), every deadline lands on a phase change and no extra update changes anything, typing shows the cursor at once and pauses, idle timeout (optional, default none) ends with the cursor on and no deadline, unfocused / hidden / occluded / Reduce motion steady and visible, application request overrides `cursor.blink` both ways. Cell level: a blink phase rebuilds no row, only the I-beam instance comes and goes. End to end (headless `Terminal` -> snapshot -> inputs -> overlay): DECSCUSR 0-6, RIS, mode 12 set / reset (including `cnorm` on the default cursor) and the phase sequence of the guide cursor, steady hollow when unfocused. Not covered by T-GOLD (a blink phase is the existing cursor goldens with and without the overlay) |
+| Interaction pulled forward (D58) | `crates/inkterm-app/src/paste.rs`, `src/select.rs`, `src/convert.rs`, `src/cli.rs`; `crates/inkterm-term/src/tests/engine.rs` | `cargo test -p inkterm-app`, `cargo test -p inkterm-term --lib` | Paste: bracketed wrapping, C0/C1 stripping (ESC, the end marker, BEL, NUL, DEL, C1 CSI), TAB/LF/CR kept, unbracketed single line sent, multi-line and CR refused, empty refused; dropped paths shell-escaped. Selection: click counting (single / double / triple, cycle, timeout, other cell), cell side, auto-scroll direction; viewport spans for the highlighter (multi-row, clipped select-all); word selection with SPEC 7 separators; line selection joins wrapped lines and trims trailing spaces. Engine: `clear_history` (Cmd+K) drops history and keeps the screen, `jump_to_prompt` moves between OSC 133 `A` marks and reports `false` without marks. CLI: 100x30, copy-on-select, bell and `--select` flags. Screenshot of the highlighter: `docs/m2/selection.png` (`target/release/inkterm --render-occluded --focus on --cols 60 --rows 12 --select 1,6-3,14 --shot-after 2500 docs/m2/selection.png -e /bin/sh -c 'printf ...; sleep 10'`; `--select R1,C1-R2,C2` selects viewport cells before the shot). Not automated (needs a person at the keyboard and mouse): drag gestures, NSAlert on close, NSBeep, Dock bounce, key repeat without the accent chooser, pointer hiding, IME candidate position, font zoom, fullscreen |
+| Bottom lamp model (SPEC 3.3.2 / 3.3.3) | `crates/inkterm-render/tests/t_contrast.rs` (`bottom_gates_everywhere`), `tests/model_vs_render.rs`, `tests/t_gold.rs`, `src/skin.rs` (`bottom_model_fixture_rests_in_the_padding_and_follows_x_only`), `crates/inkterm-app/src/cli.rs` | `cargo test -p inkterm-render` | Default (no floor, Q17): relaxed regression floors G1 1.80, G2 1.80 (Worn 1.70) with the worst cells printed and no ink flips (`bottom_relaxed_gates`); strict gates (`--lamp-gates strict`) G1 >= 7, G2 >= 4.5 (Worn 3.0) on every cell with zero emissive cells: cursor centre and four corners, reading mode, fixture carried over the window; prints the computed floor and per-style minima with their cells (docs/STACK.md). Model-vs-render with floor and tint (four bottom scenes). Goldens: every lamp-lit scene re-rendered for the bottom model (margin 0, I-beam, fixture), new `fan_default`, `fan_desk_margin`, `bottom_floor_off`, `bottom_desk_margin`, `bottom_cursor_corner`. Skin: fixture rests in the bottom padding, typing down the page never moves it vertically, band follows the row, clamp at the first / last column, carry hook detaches 1.5 cell heights below the pointer and returns. The fan tests (`spec` rows of T-CONTRAST, D52 candidates, kink test, crossfade) now set `lamp.model = fan` explicitly. Comparison images: `tests/tools/bottom/compare.sh` -> `docs/reference/compare-bottom-mock9.png` and `-closeup.png`; sampled dE against the mock in docs/STACK.md "Mock match" |
+| Cursor shapes, look flags | `crates/inkterm-app/src/convert.rs`, `src/cli.rs`; `crates/inkterm-term/src/tests/engine.rs` | `cargo test -p inkterm-app`, `-p inkterm-term` | DECSCUSR 1-6 honoured, DECSCUSR 0 gives the skin (guide / classic), hidden cursor; `cursor_style_requested` follows DECSCUSR and RIS; CLI look flags, `INKTERM_LOOK_PRESET` and its override |
+
+### M2 screenshots (`just shots-m2`)
+
+Rendered by the app (`--render-occluded --focus on --shot-after`), scripted scenes in
+`tests/tools/m2/`; run 2026-11-16 on a locked screen and inspected:
+
+| Image | Scene |
+|---|---|
+| `docs/m2/lamp-shell.png` | shell session with SGR attributes, then a command typed one key every 60 ms; the lamp follows the type-guide cursor |
+| `docs/m2/lamp-vim-colors.png`, `lamp-vim-colors-exact.png` | `vim` with `termguicolors` and the `retrobox` scheme, `colors.mode` ink and exact |
+| `docs/m2/daylight.png`, `plain.png` | the shell scene in the daylight theme and in plain mode |
+| `docs/m2/reading-mode.png` | a full-screen program that hides the cursor: reading mode after 500 ms |
+| `docs/m2/cursor-guide.png` | the type-guide cursor at 40 pt, cropped and enlarged 2x |
+| `docs/reference/compare-m2-ref8.png` (git-ignored) | reference screenshot 8 next to `lamp-shell.png` |
+
+### M2 measurements
+
+`tests/tools/m2/perf.sh` drives full-screen redraws, typing and an idle prompt; frame times
+come from the debug log (`INKTERM_LOG=debug`, `frame=` lines with `pass_a_us`, `pass_b_us`,
+`map_us`, `animating`). Idle CPU with `ps -o time` over 30 s. Commands and results in
+docs/PERF.md "M2".
+
+### Not verified in M2 (no unlocked, awake display with a person at the keyboard)
+
+Typing into a visible window and judging the lamp motion by eye (the motion is covered by
+the skin unit tests and the scripted typing scene only), the Cmd+L / Cmd+Shift+L /
+Cmd+Shift+P shortcuts (code path shared with the CLI flags, not pressed), live changes of the
+macOS "Reduce motion" / "Increase contrast" settings (observer registered, not toggled; the
+effects are covered by the flags and tests), `--follow-system` with a live appearance change,
+window blur dim on a real focus change, `htop` (not installed), `tmux`/`mc` box drawing in a
+live session (covered by the golden box scene and the M1 box-drawing screenshot).
+
 ## Prototype checks
 
 - `just shots` regenerates `docs/m0/*.png` and the git-ignored reference comparisons.
@@ -150,3 +197,21 @@ Encoding decisions pinned by these tables:
 
 The kitty and modifyOtherKeys tables (from the kitty protocol spec and xterm's
 modifyOtherKeys description) are added with those encoders in M3.
+
+## Temporary comparison shortcuts (until the M4 quick bar and menus)
+
+So the owner can compare looks live without command-line flags. All use Cmd+Option+Shift so
+they do not collide with Cmd+S (export), Cmd+0 / Cmd+= / Cmd+- (zoom) or Cmd+1..9 (tabs):
+
+| Keys | Action |
+|---|---|
+| Cmd+Option+Shift+M | lamp model: bottom <-> fan |
+| Cmd+Option+Shift+G | bottom gates: mock -> midway -> strict -> mock (the light floor follows) |
+| Cmd+Option+Shift+B | cursor blink on / off |
+| Cmd+Option+Shift+S | soft lamp on / off (fan model, D55) |
+| Cmd+Option+Shift+1 / 2 / 9 / 0 | fan cone candidate a / b / spec / default (D52) |
+
+Plus the existing Cmd+L (lamp), Cmd+Shift+L (theme), Cmd+Shift+P (plain mode). Each change is
+logged (`lamp model`, `bottom gates` with the floor, `cursor blink`). Not tested with a
+keyboard in this session (no person at the display); `cargo test -p inkterm-app` covers the
+option parsing only.

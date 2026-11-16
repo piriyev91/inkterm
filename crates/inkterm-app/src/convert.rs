@@ -2,7 +2,10 @@
 //! free of `inkterm-term` types.
 
 use inkterm_render::grid::{CursorStyle, GridCell, GridCursor, GridRow, flags};
+use inkterm_render::model::blink::BlinkInputs;
 use inkterm_render::model::palette::TermColor;
+
+use crate::cli::CursorSkin;
 use inkterm_term::{
     Cell, CellFlags, Color, CursorShape, Damage, LineId, NamedColor, Screen, Snapshot,
 };
@@ -142,19 +145,27 @@ pub fn damaged_rows(damage: &Damage, rows: usize) -> Vec<usize> {
     }
 }
 
-/// Cursor to draw, if visible in the viewport.
+/// Cursor to draw, if visible in the viewport. Shapes requested with DECSCUSR 1..6 are always
+/// honoured; the default shape (DECSCUSR 0) is the skin's (SPEC 3.8).
 #[must_use]
-pub fn cursor(snap: &Snapshot, focused: bool) -> Option<GridCursor> {
+pub fn cursor(snap: &Snapshot, focused: bool, skin: CursorSkin) -> Option<GridCursor> {
     let c = snap.cursor;
     let row = c.row?;
     if !c.visible {
         return None;
     }
-    let (style, focused) = match c.shape {
-        CursorShape::Block => (CursorStyle::Block, focused),
-        CursorShape::HollowBlock => (CursorStyle::Block, false),
-        CursorShape::Underline => (CursorStyle::Underline, focused),
-        CursorShape::Beam => (CursorStyle::Bar, focused),
+    let (style, focused) = if snap.cursor_style_requested {
+        match c.shape {
+            CursorShape::Block => (CursorStyle::Block, focused),
+            CursorShape::HollowBlock => (CursorStyle::Block, false),
+            CursorShape::Underline => (CursorStyle::Underline, focused),
+            CursorShape::Beam => (CursorStyle::Bar, focused),
+        }
+    } else {
+        match skin {
+            CursorSkin::Guide => (CursorStyle::Guide, focused),
+            CursorSkin::Classic => (CursorStyle::Block, focused),
+        }
     };
     let wide = snap
         .cell(row, c.col)
@@ -166,6 +177,55 @@ pub fn cursor(snap: &Snapshot, focused: bool) -> Option<GridCursor> {
         wide,
         focused,
     })
+}
+
+/// Selected cells of the viewport as `(row, first column, last column)` spans for the
+/// highlighter (SPEC 3.9); rows of the range outside the viewport are skipped.
+#[must_use]
+pub fn selection_spans(snap: &Snapshot) -> Vec<(u32, u32, u32)> {
+    let Some(sel) = snap.selection else {
+        return Vec::new();
+    };
+    let last_col = snap.cols.saturating_sub(1);
+    let rows = i64::try_from(snap.rows).unwrap_or(0);
+    let mut out = Vec::new();
+    for r in sel.start.row.max(0)..=sel.end.row.min(rows - 1) {
+        let (c0, c1) = if sel.block {
+            (
+                sel.start.col.min(sel.end.col),
+                sel.start.col.max(sel.end.col),
+            )
+        } else {
+            (
+                if r == sel.start.row { sel.start.col } else { 0 },
+                if r == sel.end.row {
+                    sel.end.col
+                } else {
+                    last_col
+                },
+            )
+        };
+        if let (Ok(r), Ok(c0), Ok(c1)) = (
+            u32::try_from(r),
+            u32::try_from(c0),
+            u32::try_from(c1.min(last_col)),
+        ) {
+            out.push((r, c0, c1));
+        }
+    }
+    out
+}
+
+/// Blink inputs of a pane (SPEC 3.8): the application's choice (DECSCUSR, mode 12) and
+/// whether the cursor is drawn at all (not hidden, in view, no hold message `held`) from the
+/// snapshot; focus, drawability and Reduce motion from `window`.
+#[must_use]
+pub fn blink_inputs(snap: &Snapshot, held: bool, window: BlinkInputs) -> BlinkInputs {
+    BlinkInputs {
+        requested: snap.cursor_blink_requested,
+        shown: snap.cursor.visible && snap.cursor.row.is_some() && !held,
+        ..window
+    }
 }
 
 /// Where the FR-PTY-4 hold message of `len` cells goes: after the cursor on its row when it
@@ -268,13 +328,148 @@ mod tests {
     }
 
     #[test]
+    fn selection_spans_cover_rows_in_view() {
+        use inkterm_term::{SelectionKind, Side, ViewportPoint};
+        let t = Terminal::headless(TermSize::new(4, 20), TerminalConfig::default());
+        t.feed(b"hello world\r\nsecond line\r\nthird");
+        assert!(selection_spans(&t.snapshot()).is_empty());
+        t.start_selection(
+            SelectionKind::Simple,
+            ViewportPoint { row: 0, col: 6 },
+            Side::Left,
+        );
+        t.update_selection(ViewportPoint { row: 2, col: 2 }, Side::Right);
+        assert_eq!(
+            selection_spans(&t.snapshot()),
+            [(0, 6, 19), (1, 0, 19), (2, 0, 2)]
+        );
+        // Starting above the viewport (select all): clipped to row 0.
+        t.start_selection(
+            SelectionKind::Simple,
+            ViewportPoint { row: -50, col: 0 },
+            Side::Left,
+        );
+        t.update_selection(ViewportPoint { row: 99, col: 19 }, Side::Right);
+        assert_eq!(selection_spans(&t.snapshot()).len(), 4);
+    }
+
+    /// Window state for blink inputs: focused or not, drawable, no Reduce motion.
+    fn win(focused: bool) -> BlinkInputs {
+        BlinkInputs {
+            requested: None,
+            focused,
+            shown: true,
+            drawable: true,
+            reduce_motion: false,
+        }
+    }
+
+    #[test]
+    fn blink_follows_decscusr_and_mode_12() {
+        use inkterm_render::model::blink::{BlinkConfig, CursorBlink};
+        use std::time::{Duration, Instant};
+        let req = |seq: &[u8]| blink_inputs(&term(seq), false, win(true)).requested;
+        // DECSCUSR 0 / RIS / nothing: the configured `cursor.blink`.
+        assert_eq!(req(b""), None);
+        assert_eq!(req(b"\x1b[2 q\x1b[0 q"), None);
+        assert_eq!(req(b"\x1b[2 q\x1bc"), None);
+        // DECSCUSR 1, 3, 5 blink; 2, 4, 6 are steady.
+        for (ps, blink) in [
+            (1, true),
+            (2, false),
+            (3, true),
+            (4, false),
+            (5, true),
+            (6, false),
+        ] {
+            assert_eq!(req(format!("\x1b[{ps} q").as_bytes()), Some(blink), "{ps}");
+        }
+        // Mode 12: set blinks; reset stops a chosen blink and otherwise returns to the
+        // default, since terminfo `cnorm` (every curses exit) is `CSI ? 12 l CSI ? 25 h`.
+        assert_eq!(req(b"\x1b[?12h"), Some(true));
+        assert_eq!(req(b"\x1b[2 q\x1b[?12h"), Some(true));
+        assert_eq!(req(b"\x1b[1 q\x1b[?12l"), Some(false));
+        assert_eq!(req(b"\x1b[?12h\x1b[?12l\x1b[?25h"), None);
+        assert_eq!(req(b"\x1b[?12l"), None);
+        // Not shown: hidden, held, or scrolled out of view.
+        assert!(!blink_inputs(&term(b"\x1b[?25l"), false, win(true)).shown);
+        assert!(!blink_inputs(&term(b""), true, win(true)).shown);
+
+        // Phases with a frozen clock, end to end: snapshot -> inputs -> overlay.
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let overlay = |snap: &Snapshot, focused: bool, now: Instant, b: &mut CursorBlink| {
+            b.update(now, blink_inputs(snap, false, win(focused)));
+            cursor(snap, focused, CursorSkin::Guide).filter(|_| b.visible())
+        };
+        let default = term(b"");
+        let mut b = CursorBlink::new(BlinkConfig::default(), t0);
+        let phases: Vec<bool> = [0, 499, 500, 1099, 1100, 1700]
+            .into_iter()
+            .map(|t| overlay(&default, true, at(t), &mut b).is_some())
+            .collect();
+        assert_eq!(phases, [true, true, false, false, true, false]);
+        // The type-guide I-beam is what blinks.
+        assert_eq!(
+            overlay(&default, true, at(1100), &mut b).map(|c| c.style),
+            Some(CursorStyle::Guide)
+        );
+        // Unfocused: steady hollow outline.
+        let c = overlay(&default, false, at(1700), &mut b).unwrap();
+        assert!(!c.focused);
+        assert_eq!(b.deadline(), None);
+        // DECSCUSR 2 (steady block) with blinking configured on: never off.
+        let steady = term(b"\x1b[2 q");
+        let mut b = CursorBlink::new(BlinkConfig::default(), t0);
+        for t in [0, 500, 1100, 1700] {
+            assert!(overlay(&steady, true, at(t), &mut b).is_some());
+        }
+        assert_eq!(b.deadline(), None);
+        // DECSCUSR 5 (blinking bar) with blinking configured off: blinks.
+        let off = BlinkConfig {
+            enabled: false,
+            ..BlinkConfig::default()
+        };
+        let bar = term(b"\x1b[5 q");
+        let mut b = CursorBlink::new(off, t0);
+        assert!(overlay(&bar, true, at(0), &mut b).is_some());
+        assert!(overlay(&bar, true, at(600), &mut b).is_none());
+        let mut b = CursorBlink::new(off, t0);
+        assert!(overlay(&default, true, at(600), &mut b).is_some());
+        assert_eq!(
+            b.deadline(),
+            None,
+            "blink off: an idle cursor schedules no frames"
+        );
+    }
+
+    #[test]
     fn cursor_shapes_and_visibility() {
+        let g = CursorSkin::Guide;
         let snap = term(b"\x1b[5 q");
-        let c = cursor(&snap, true).unwrap();
+        let c = cursor(&snap, true, g).unwrap();
         assert_eq!(c.style, CursorStyle::Bar);
         assert!(c.focused);
-        assert!(cursor(&term(b"\x1b[?25l"), true).is_none());
-        assert!(!cursor(&term(b""), false).unwrap().focused);
+        for (seq, style) in [
+            (&b"\x1b[1 q"[..], CursorStyle::Block),
+            (b"\x1b[2 q", CursorStyle::Block),
+            (b"\x1b[3 q", CursorStyle::Underline),
+            (b"\x1b[4 q", CursorStyle::Underline),
+            (b"\x1b[6 q", CursorStyle::Bar),
+            (b"\x1b[2 q\x1b[0 q", CursorStyle::Guide),
+        ] {
+            assert_eq!(cursor(&term(seq), true, g).unwrap().style, style, "{seq:?}");
+        }
+        assert_eq!(
+            cursor(&term(b""), true, g).unwrap().style,
+            CursorStyle::Guide
+        );
+        assert_eq!(
+            cursor(&term(b""), true, CursorSkin::Classic).unwrap().style,
+            CursorStyle::Block
+        );
+        assert!(cursor(&term(b"\x1b[?25l"), true, g).is_none());
+        assert!(!cursor(&term(b""), false, g).unwrap().focused);
     }
 
     #[test]
@@ -293,6 +488,96 @@ mod tests {
         assert_eq!(hold_position(Some(5), 60, 24, 80, 31), (6, 0));
         assert_eq!(hold_position(Some(23), 60, 24, 80, 31), (23, 49));
         assert_eq!(hold_position(None, 0, 24, 80, 31), (23, 0));
+    }
+
+    mod t_seed {
+        //! T-SEED (SPEC 10, 3.5): redrawing, scrolling (output and viewport) and resizing
+        //! without reflow (rows only) never change the ink seed of an unchanged cell. Lines
+        //! are tagged so the same line is recognised wherever it is shown; the seeds come from
+        //! the production path (snapshot -> `row_into` -> `GridRow::seed`).
+
+        use std::collections::HashMap;
+        use std::fmt::Write as _;
+
+        use inkterm_render::grid::GridRow;
+        use inkterm_term::{Scroll, TermSize, Terminal, TerminalConfig};
+        use proptest::prelude::*;
+
+        use super::super::row_into;
+
+        const COLS: u16 = 40;
+
+        /// Seeds of every tagged line in the viewport.
+        fn seeds(t: &Terminal) -> HashMap<String, Vec<u32>> {
+            let snap = t.snapshot();
+            let mut out = HashMap::new();
+            let mut row = GridRow::default();
+            for r in 0..snap.rows {
+                let text = snap.row_text(r);
+                if !text.starts_with('L') || text.len() < 5 {
+                    continue;
+                }
+                row_into(&snap, r, snap.cols, &mut row);
+                out.insert(text, (0..snap.cols).map(|c| row.seed(c)).collect());
+            }
+            out
+        }
+
+        fn check(seen: &mut HashMap<String, Vec<u32>>, now: &HashMap<String, Vec<u32>>, op: &str) {
+            for (tag, s) in now {
+                match seen.get(tag) {
+                    Some(first) => assert_eq!(first, s, "{op}: seeds of {tag:?} changed"),
+                    None => {
+                        seen.insert(tag.clone(), s.clone());
+                    }
+                }
+            }
+        }
+
+        proptest! {
+            #[test]
+            fn unchanged_cells_keep_their_seed(
+                words in proptest::collection::vec("[a-z]{1,6}( [a-z]{1,6}){0,4}", 4..40),
+                more in 0usize..30,
+                back in 0i32..40,
+                rows2 in 3u16..20,
+                attrs in proptest::collection::vec(0u8..4, 4..40),
+            ) {
+                let t = Terminal::headless(
+                    TermSize::new(8, COLS),
+                    TerminalConfig { scrollback: 1000, ..TerminalConfig::default() },
+                );
+                let sgr = ["", "\x1b[1m", "\x1b[7m", "\x1b[31;4m"];
+                let mut n = 0;
+                let mut emit = |count: usize| {
+                    let mut s = String::new();
+                    for k in 0..count {
+                        let w = &words[(n + k) % words.len()];
+                        let a = sgr[usize::from(attrs[(n + k) % attrs.len()])];
+                        let _ = write!(s, "L{:04} {a}{w}\x1b[0m\r\n", n + k);
+                    }
+                    n += count;
+                    s
+                };
+                let mut seen = HashMap::new();
+                t.feed(emit(words.len()).as_bytes());
+                check(&mut seen, &seeds(&t), "first draw");
+                check(&mut seen, &seeds(&t), "redraw");
+                t.feed(emit(more).as_bytes());
+                check(&mut seen, &seeds(&t), "output scroll");
+                t.scroll(Scroll::Lines(back));
+                check(&mut seen, &seeds(&t), "viewport scroll back");
+                t.scroll(Scroll::Bottom);
+                t.resize(TermSize::new(rows2, COLS));
+                check(&mut seen, &seeds(&t), "row-only resize");
+                t.scroll(Scroll::Lines(back));
+                check(&mut seen, &seeds(&t), "scroll back after resize");
+                t.scroll(Scroll::Bottom);
+                t.resize(TermSize::new(8, COLS));
+                check(&mut seen, &seeds(&t), "resize back");
+                prop_assert!(!seen.is_empty());
+            }
+        }
     }
 
     #[test]

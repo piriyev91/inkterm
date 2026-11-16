@@ -543,6 +543,10 @@ impl Default for TerminalConfig {
     }
 }
 
+/// Characters that end a word for double-click selection (SPEC 7 `word_separators`
+/// default, FR-SEL-1).
+pub const WORD_SEPARATORS: &str = " \t\"'`()[]{}<>|,;:";
+
 /// Maximum scrollback (FR-VT-3).
 pub const MAX_SCROLLBACK: usize = 1_000_000;
 

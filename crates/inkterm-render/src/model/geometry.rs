@@ -1,9 +1,40 @@
 //! Window, sheet and grid geometry in device pixels (SPEC 3.2).
 
-/// Desk margin around a single sheet in points. SPEC 3.2 defines the sheet and the desk but
-/// not a margin for a single pane; the prototype uses a small one so the desk and the paper
-/// edge are visible (to be confirmed at the M0 review).
-pub const DESK_MARGIN_PT: f32 = 8.0;
+/// `window.desk_margin` default in points (SPEC 3.2, 1.1 update: paper edge to edge). The
+/// earlier look used 8.
+pub const DESK_MARGIN_PT: f32 = 0.0;
+/// Height of the macOS title bar strip the content extends under (full-size content view),
+/// in points. No text cell lies under it (SPEC 3.9).
+pub const TITLEBAR_PT: f32 = 28.0;
+/// Fixture height and clearance as fractions of the font size (SPEC 3.3.3): the bottom
+/// padding is at least `(0.667 + 2 * 0.133) * fs`.
+pub const FIXTURE_PAD_FS: f32 = 0.667 + 2.0 * 0.133;
+/// Font size the default layout assumes (points).
+pub const DEFAULT_FONT_PT: f32 = 15.0;
+
+/// Layout options of [`Geometry::fit_with`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayoutOpts {
+    /// `window.desk_margin` in points (0..40).
+    pub desk_margin_pt: f32,
+    /// Strip at the top with no cells (title bar), in points.
+    pub top_inset_pt: f32,
+    /// Font size in points (fixture size, minimum bottom padding).
+    pub font_pt: f32,
+    /// The bottom-model fixture is shown: raise the bottom padding to hold it.
+    pub fixture: bool,
+}
+
+impl Default for LayoutOpts {
+    fn default() -> Self {
+        Self {
+            desk_margin_pt: DESK_MARGIN_PT,
+            top_inset_pt: 0.0,
+            font_pt: DEFAULT_FONT_PT,
+            fixture: true,
+        }
+    }
+}
 /// Sheet inner padding in points (SPEC 3.2, `window.padding`).
 pub const PADDING_PT: f32 = 14.0;
 /// Sheet corner radius in points (SPEC 3.2).
@@ -66,14 +97,55 @@ pub struct Geometry {
     pub cols: u32,
     /// Grid rows.
     pub rows: u32,
+    /// Desk margin around the sheet in px (0 = paper to the window edges).
+    pub desk_margin: f32,
+    /// Bottom padding in px (holds the bottom-model fixture, SPEC 3.3.3).
+    pub pad_bottom: f32,
+    /// Side padding in px (`window.padding`).
+    pub pad: f32,
+    /// Font size in px.
+    pub font_px: f32,
 }
 
 impl Geometry {
-    /// Lays out a sheet filling the window minus the desk margin, with as many cells as fit.
+    /// Lays out a sheet filling the window minus the desk margin, with as many cells as fit
+    /// (default layout options).
     #[must_use]
     pub fn fit(window_w: u32, window_h: u32, scale: f32, cell_w: u32, cell_h: u32) -> Self {
-        let margin = (DESK_MARGIN_PT * scale).round();
+        Self::fit_with(
+            window_w,
+            window_h,
+            scale,
+            cell_w,
+            cell_h,
+            LayoutOpts::default(),
+        )
+    }
+
+    /// Bottom padding in px for the options (SPEC 3.3.3 minimum).
+    fn bottom_pad(scale: f32, opts: LayoutOpts) -> f32 {
+        let pad = PADDING_PT * scale;
+        if opts.fixture {
+            pad.max(FIXTURE_PAD_FS * opts.font_pt * scale).round()
+        } else {
+            pad.round()
+        }
+    }
+
+    /// [`fit`](Self::fit) with explicit layout options.
+    #[must_use]
+    pub fn fit_with(
+        window_w: u32,
+        window_h: u32,
+        scale: f32,
+        cell_w: u32,
+        cell_h: u32,
+        opts: LayoutOpts,
+    ) -> Self {
+        let margin = (opts.desk_margin_pt.clamp(0.0, 40.0) * scale).round();
         let pad = (PADDING_PT * scale).round();
+        let pad_b = Self::bottom_pad(scale, opts);
+        let top = (opts.top_inset_pt * scale).round();
         let sheet = Rect {
             x0: margin,
             y0: margin,
@@ -83,12 +155,13 @@ impl Geometry {
         let cell_w = cell_w.max(1);
         let cell_h = cell_h.max(1);
         let cols = ((sheet.w() - 2.0 * pad).max(0.0) as u32 / cell_w).max(1);
-        let rows = ((sheet.h() - 2.0 * pad).max(0.0) as u32 / cell_h).max(1);
+        let avail_h = (sheet.h() - top - pad - pad_b).max(0.0);
+        let rows = (avail_h as u32 / cell_h).max(1);
         // Remaining pixels become padding: centre the grid inside the sheet (FR-WIN-1).
         let used_w = (cols * cell_w) as f32;
         let used_h = (rows * cell_h) as f32;
         let grid_x = (sheet.x0 + ((sheet.w() - used_w) * 0.5).max(pad)).floor();
-        let grid_y = (sheet.y0 + ((sheet.h() - used_h) * 0.5).max(pad)).floor();
+        let grid_y = (sheet.y0 + top + pad + ((avail_h - used_h) * 0.5).max(0.0)).floor();
         Self {
             scale,
             window_w,
@@ -100,10 +173,14 @@ impl Geometry {
             cell_h: cell_h as f32,
             cols,
             rows,
+            desk_margin: margin,
+            pad_bottom: pad_b,
+            pad,
+            font_px: opts.font_pt * scale,
         }
     }
 
-    /// Window size in px that holds exactly `cols` x `rows` cells.
+    /// Window size in px that holds exactly `cols` x `rows` cells (default layout options).
     #[must_use]
     pub fn window_for_grid(
         cols: u32,
@@ -112,12 +189,39 @@ impl Geometry {
         cell_w: u32,
         cell_h: u32,
     ) -> (u32, u32) {
-        let margin = (DESK_MARGIN_PT * scale).round() as u32;
+        Self::window_for_grid_with(cols, rows, scale, cell_w, cell_h, LayoutOpts::default())
+    }
+
+    /// [`window_for_grid`](Self::window_for_grid) with explicit layout options.
+    #[must_use]
+    pub fn window_for_grid_with(
+        cols: u32,
+        rows: u32,
+        scale: f32,
+        cell_w: u32,
+        cell_h: u32,
+        opts: LayoutOpts,
+    ) -> (u32, u32) {
+        let margin = (opts.desk_margin_pt.clamp(0.0, 40.0) * scale).round() as u32;
         let pad = (PADDING_PT * scale).round() as u32;
+        let pad_b = Self::bottom_pad(scale, opts) as u32;
+        let top = (opts.top_inset_pt * scale).round() as u32;
         (
             cols * cell_w + 2 * (margin + pad),
-            rows * cell_h + 2 * (margin + pad),
+            rows * cell_h + 2 * margin + top + pad + pad_b,
         )
+    }
+
+    /// Centre `y` of the bottom padding: the resting fixture (SPEC 3.3.2 `o.y`).
+    #[must_use]
+    pub fn fixture_y(&self) -> f32 {
+        self.sheet.y1 - self.pad_bottom * 0.5
+    }
+
+    /// Fixture width in px (`2.0 * fs`, SPEC 3.3.3).
+    #[must_use]
+    pub fn fixture_w(&self) -> f32 {
+        2.0 * self.font_px
     }
 
     /// Centre of a cell in px.

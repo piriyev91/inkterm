@@ -178,6 +178,7 @@ impl Proto {
             time: self.time,
             dither: self.dither,
             guide_dots: self.screen.cursor.visible.then_some(self.cursor),
+            strikes: inkterm_render::gpu::Strikes::default(),
         }
     }
 

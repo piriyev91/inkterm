@@ -5,7 +5,7 @@
 use super::geometry::Geometry;
 use super::ink::{InkLuma, InkStateMap, STATE_EMISSIVE};
 use super::lamp::{LampField, LightState};
-use super::look::{EffectiveLook, InkStyle};
+use super::look::{EffectiveLook, GateSet, InkStyle, RELAXED_GATES};
 
 /// Minimum contrasts found per region, and the thresholds they are held to.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,10 +61,33 @@ impl GateReport {
 /// Gate thresholds `[g1_fan, g1_else, g2_fan, g2_else]` of the SPEC 3.11 table.
 #[must_use]
 pub fn thresholds(eff: &EffectiveLook, style: InkStyle) -> [f32; 4] {
-    // The lamp-theme column applies while the lamp shapes the light; daylight and plain mode
-    // (lamp off) use the "everywhere" column.
-    let lamp_column = eff.lamp_on && eff.glow;
+    // The lamp-theme column applies while the fan model shapes the light; daylight, plain
+    // mode (lamp off) and the bottom model (one gate everywhere, SPEC 3.11 "Bottom lamp
+    // gates") use the "everywhere" column.
     let worn = style == InkStyle::Worn;
+    match eff.gates {
+        GateSet::Strict => {
+            return if worn {
+                [7.0, 7.0, 3.0, 3.0]
+            } else {
+                [7.0, 7.0, 4.5, 4.5]
+            };
+        }
+        GateSet::Midway => {
+            return if worn {
+                [4.5, 4.5, 2.0, 2.0]
+            } else {
+                [4.5, 4.5, 3.0, 3.0]
+            };
+        }
+        GateSet::Relaxed => {
+            let (g1, g2, g2w) = RELAXED_GATES;
+            let g2 = if worn { g2w } else { g2 };
+            return [g1, g1, g2, g2];
+        }
+        GateSet::Table => {}
+    }
+    let lamp_column = eff.lamp_on && eff.glow && !eff.bottom;
     match (lamp_column, worn) {
         (true, false) => [7.0, 3.0, 4.5, 2.5],
         (true, true) => [7.0, 3.0, 3.0, 2.0],
@@ -85,7 +108,8 @@ pub fn evaluate(
 ) -> GateReport {
     let style = eff.style;
     let luma = InkLuma::for_default_fg(eff);
-    let density_min = style.params().density_min;
+    // `ink.darkness` scales the ink alpha (capped at full density).
+    let density_min = (style.params().density_min * eff.darkness).min(1.0);
     let fan_limit = field.half_angle - field.edge;
     let mut r = GateReport {
         g1_fan: None,
@@ -96,7 +120,7 @@ pub fn evaluate(
         cells: 0,
         emissive_cells: 0,
     };
-    let lamp_column = eff.lamp_on && eff.glow;
+    let lamp_column = eff.lamp_on && eff.glow && !eff.bottom;
     for row in 0..geo.rows {
         for col in 0..geo.cols {
             let p = geo.cell_centre(col, row);

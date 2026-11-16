@@ -20,6 +20,14 @@ pub struct Snapshot {
     /// One entry per viewport row.
     pub lines: Vec<LineInfo>,
     pub cursor: CursorState,
+    /// The application chose the cursor shape with DECSCUSR 1..6 (`false` after DECSCUSR 0
+    /// or RIS: the terminal's own cursor skin applies, SPEC 3.8).
+    pub cursor_style_requested: bool,
+    /// Cursor blink chosen by the application: DECSCUSR 1/3/5 and mode 12 set give
+    /// `Some(true)`, DECSCUSR 2/4/6 and mode 12 reset after DECSCUSR 1..6 give `Some(false)`;
+    /// `None` (DECSCUSR 0, RIS, mode 12 reset on the default cursor) = the configured
+    /// `cursor.blink` (SPEC 3.8).
+    pub cursor_blink_requested: Option<bool>,
     pub modes: InputModes,
     /// Changed rows since the previous snapshot of this pane.
     pub damage: Damage,

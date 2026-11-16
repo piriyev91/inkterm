@@ -10,9 +10,8 @@ use crate::boxdraw;
 use crate::grid::{CursorStyle, GridCell, GridCursor, GridRow, flags};
 use crate::model::color::{Rgb, hex};
 use crate::model::geometry::Geometry;
-use crate::model::look::{EffectiveLook, INK_BLACK};
+use crate::model::look::{EffectiveLook, INK_BLACK, InkStyle};
 use crate::model::palette::{ColorMode, map_cell, map_fg};
-use crate::model::seed::cell_seed;
 use crate::text::{CellMetrics, TextSystem};
 
 /// Geometry-critical: no offset or rotation, density at 30% strength.
@@ -29,6 +28,11 @@ pub const FLAG_PLAIN: u32 = 32;
 pub const FLAG_COLOR: u32 = 64;
 /// Bit position of the atlas layer inside the flags word.
 pub const LAYER_SHIFT: u32 = 16;
+
+/// Selection highlighter colour (SPEC 3.9).
+const SELECTION: u32 = 0x00E8_B45A;
+/// Wash alpha giving a 38% mix with the paper after pass B's wash strength 0.55.
+const SELECTION_ALPHA: f32 = 0.38 / 0.55;
 
 /// Build passes per frame when atlas pages are evicted while building.
 const MAX_BUILD_PASSES: usize = 4;
@@ -123,6 +127,9 @@ pub struct Content {
     dirty: Vec<bool>,
     any_dirty: bool,
     cursor: Option<GridCursor>,
+    /// Selected cells per viewport row (row, first column, last column), drawn with the
+    /// cursor overlay as highlighter washes (SPEC 3.9).
+    selection: Vec<(u32, u32, u32)>,
     cursor_dirty: bool,
     geo: Option<Geometry>,
     eff: Option<EffectiveLook>,
@@ -150,6 +157,7 @@ impl Content {
             dirty: Vec::new(),
             any_dirty: true,
             cursor: None,
+            selection: Vec::new(),
             cursor_dirty: true,
             geo: None,
             eff: None,
@@ -267,6 +275,15 @@ impl Content {
     pub fn set_cursor(&mut self, cursor: Option<GridCursor>) {
         if self.cursor != cursor {
             self.cursor = cursor;
+            self.cursor_dirty = true;
+        }
+    }
+
+    /// Sets the selected spans `(row, first column, last column)` of the viewport.
+    pub fn set_selection(&mut self, spans: &[(u32, u32, u32)]) {
+        if self.selection != spans {
+            self.selection.clear();
+            self.selection.extend_from_slice(spans);
             self.cursor_dirty = true;
         }
     }
@@ -409,8 +426,11 @@ impl Content {
         }
         let wide = f & flags::WIDE != 0;
         let width = geo.cell_w * if wide { 2.0 } else { 1.0 };
-        let seed = cell_seed(row.line_id, col, cell.ch as u32, u32::from(f));
+        let seed = row.seed(col as usize);
         let mut ink_flags = 0;
+        if boxdraw::is_geometry_critical(cell.ch) {
+            ink_flags |= FLAG_EXEMPT;
+        }
         if f & flags::BOLD != 0 {
             ink_flags |= FLAG_BOLD;
         }
@@ -578,7 +598,12 @@ impl Content {
             f & flags::ITALIC != 0,
             f & flags::WIDE != 0,
         );
-        let style = eff.style;
+        // Geometry-critical glyphs drawn from fonts (Powerline) carry no bleed (SPEC 3.5).
+        let style = if boxdraw::is_geometry_critical(cell.ch) {
+            InkStyle::Clean
+        } else {
+            eff.style
+        };
         let bleed = style.params().bleed_px;
         for g in shaped.iter() {
             let (ix, sub) = TextSystem::subpixel(g.x);
@@ -637,6 +662,32 @@ impl Content {
         cur.ink.clear();
         cur.knock.clear();
         cur.over.clear();
+        // Selection: translucent warm highlighter #E8B45A at 38% over paper (SPEC 3.9). Washes
+        // are multiplied into the paper at WASH_STRENGTH (0.55) times their alpha in pass B,
+        // so alpha 0.38 / 0.55 gives the 38% mix; the text keeps its ink.
+        let sel = hex(SELECTION);
+        for &(row, c0, c1) in &self.selection {
+            if row >= geo.rows || c0 > c1 {
+                continue;
+            }
+            let c1 = c1.min(geo.cols.saturating_sub(1));
+            let x = geo.grid_x + c0 as f32 * geo.cell_w;
+            let y = geo.grid_y + row as f32 * geo.cell_h;
+            let w = (c1 + 1 - c0) as f32 * geo.cell_w;
+            cur.wash.extend(
+                [x, y, w, geo.cell_h]
+                    .iter()
+                    .chain(&[0.0; 4])
+                    .chain(&[sel[0], sel[1], sel[2], SELECTION_ALPHA])
+                    .map(|v| v.to_bits()),
+            );
+            cur.wash.extend([
+                0,
+                FLAG_SOLID | FLAG_PLAIN,
+                (x + w * 0.5).to_bits(),
+                (y + geo.cell_h * 0.5).to_bits(),
+            ]);
+        }
         if let Some(c) = self.cursor
             && c.col < geo.cols
             && c.row < geo.rows
@@ -708,8 +759,7 @@ impl Content {
                     let hidden = cell.flags & (flags::HIDDEN | flags::SPACER) != 0;
                     if !hidden && (cell.ch != ' ' || !zw.is_empty()) {
                         let fg = map_cell(cell.fg, cell.bg, self.mode).fg;
-                        let seed =
-                            cell_seed(row.line_id, c.col, cell.ch as u32, u32::from(cell.flags));
+                        let seed = row.seed(c.col as usize);
                         self.emit_glyphs(cell, zw, x, y, fg, seed, 0, eff, glyph_layer, out);
                     }
                 }
@@ -727,6 +777,23 @@ impl Content {
             }
             CursorStyle::Bar => {
                 out.push(shape_layer, [x, y, bar, h], [0.0; 4], col, 1, solid, centre);
+            }
+            CursorStyle::IBeam => {
+                let m = self.text.metrics();
+                let (cw, ch, fs) = (m.cell_w, m.cell_h, m.size_px);
+                if let Some(e) = self.mask_glyph(GlyphKey::IBeamCursor, || {
+                    Some(boxdraw::ibeam_cursor(cw, ch, fs))
+                }) {
+                    out.push(
+                        Layer::Ink,
+                        [x + e.left as f32, y + e.top as f32, e.w as f32, e.h as f32],
+                        uv(&e),
+                        col,
+                        1,
+                        FLAG_EXEMPT | FLAG_PLAIN | (e.layer << LAYER_SHIFT),
+                        centre,
+                    );
+                }
             }
             CursorStyle::Guide => {
                 let m = self.text.metrics();
@@ -899,6 +966,33 @@ mod tests {
             let c = one_cell(flags::REVERSE, Some(style));
             assert_eq!((range_len(&c, 1), range_len(&c, 2)), (1, 2), "{style:?}");
         }
+    }
+
+    #[test]
+    fn blink_phase_rebuilds_the_cursor_overlay_only() {
+        // A blink phase sets the cursor to `None` and back: no row is rebuilt, only the
+        // overlay's instances come and go (SPEC 5.6, docs/PERF.md "Cursor blink").
+        let guide = Some(GridCursor {
+            col: 0,
+            row: 0,
+            style: CursorStyle::Guide,
+            wide: false,
+            focused: true,
+        });
+        let mut c = one_cell(0, guide.map(|g| g.style));
+        let on = c.stats().instances;
+        c.set_cursor(None);
+        assert!(c.needs_prepare());
+        assert!(c.prepare());
+        assert_eq!(c.stats().rows_rebuilt, 0);
+        assert_eq!(c.stats().instances, on - 1, "the I-beam is one instance");
+        c.set_cursor(guide);
+        assert!(c.prepare());
+        assert_eq!(c.stats().rows_rebuilt, 0);
+        assert_eq!(c.stats().instances, on);
+        // The same phase again leaves nothing to rebuild.
+        c.set_cursor(guide);
+        assert!(!c.cursor_dirty && !c.any_dirty);
     }
 
     #[test]

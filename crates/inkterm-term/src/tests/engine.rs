@@ -431,3 +431,110 @@ fn leaving_47_and_1047_keeps_the_alternate_cursor_position() {
         assert_eq!(replies(&t, input.as_bytes()), b"\x1b[4;7R", "mode {mode}");
     }
 }
+
+#[test]
+fn cursor_style_requested_follows_decscusr_and_ris() {
+    let t = crate::Terminal::headless(TermSize::new(4, 20), TerminalConfig::default());
+    assert!(!t.snapshot().cursor_style_requested);
+    t.feed(b"\x1b[2 q");
+    assert!(t.snapshot().cursor_style_requested);
+    t.feed(b"\x1b[0 q");
+    assert!(!t.snapshot().cursor_style_requested);
+    t.feed(b"\x1b[6 q");
+    assert!(t.snapshot().cursor_style_requested);
+    t.feed(b"\x1bc");
+    assert!(!t.snapshot().cursor_style_requested);
+}
+
+#[test]
+fn cursor_blink_requested_follows_decscusr_mode_12_and_ris() {
+    let t = crate::Terminal::headless(TermSize::new(4, 20), TerminalConfig::default());
+    let blink = |seq: &[u8]| {
+        t.feed(seq);
+        t.snapshot().cursor_blink_requested
+    };
+    assert_eq!(blink(b""), None);
+    assert_eq!(blink(b"\x1b[1 q"), Some(true));
+    assert_eq!(
+        blink(b"\x1b[?12l"),
+        Some(false),
+        "mode 12 reset after DECSCUSR 1..6"
+    );
+    assert_eq!(blink(b"\x1b[?12h"), Some(true));
+    assert_eq!(blink(b"\x1b[6 q"), Some(false));
+    assert_eq!(blink(b"\x1b[0 q"), None);
+    assert_eq!(blink(b"\x1b[?12h"), Some(true));
+    assert_eq!(blink(b"\x1b[?12l"), None, "cnorm on the default cursor");
+    assert_eq!(blink(b"\x1b[3 q\x1bc"), None);
+    // DECRQM still reports the core's mode 12 state.
+    assert!(!t.snapshot().cursor_style_requested);
+}
+
+#[test]
+fn clear_history_drops_scrollback_and_keeps_the_screen() {
+    let t = crate::Terminal::headless(TermSize::new(4, 20), TerminalConfig::default());
+    for i in 0..10 {
+        t.feed(format!("line {i}\r\n").as_bytes());
+    }
+    assert!(t.snapshot().history_size > 0);
+    t.clear_history();
+    let s = t.snapshot();
+    assert_eq!(s.history_size, 0);
+    assert_eq!(s.cell(0, 5).map(|c| c.ch), Some('7'));
+}
+
+#[test]
+fn double_click_word_uses_spec_separators() {
+    use crate::{SelectionKind, Side, ViewportPoint};
+    let t = crate::Terminal::headless(TermSize::new(2, 40), TerminalConfig::default());
+    t.feed(b"cd foo/bar-baz.txt;ls (x)");
+    t.start_selection(
+        SelectionKind::Semantic,
+        ViewportPoint { row: 0, col: 8 },
+        Side::Left,
+    );
+    assert_eq!(t.selection_text().as_deref(), Some("foo/bar-baz.txt"));
+    t.start_selection(
+        SelectionKind::Semantic,
+        ViewportPoint { row: 0, col: 23 },
+        Side::Left,
+    );
+    assert_eq!(t.selection_text().as_deref(), Some("x"));
+}
+
+#[test]
+fn line_selection_joins_wrapped_lines_and_trims() {
+    use crate::{SelectionKind, Side, ViewportPoint};
+    let t = crate::Terminal::headless(TermSize::new(4, 10), TerminalConfig::default());
+    t.feed(b"0123456789abc\r\nend   ");
+    t.start_selection(
+        SelectionKind::Lines,
+        ViewportPoint { row: 0, col: 0 },
+        Side::Left,
+    );
+    t.update_selection(ViewportPoint { row: 2, col: 0 }, Side::Left);
+    // Rows 0-1 are one wrapped line (joined), row 2 ends with trailing spaces (trimmed).
+    assert_eq!(t.selection_text().as_deref(), Some("0123456789abc\nend\n"));
+}
+
+#[test]
+fn jump_to_prompt_scrolls_between_osc_133_marks() {
+    let t = crate::Terminal::headless(TermSize::new(4, 20), TerminalConfig::default());
+    assert!(!t.jump_to_prompt(true), "no marks: caller falls back");
+    for i in 0..3 {
+        t.feed(format!("\x1b]133;A\x07p{i}\r\nout\r\nout\r\nout\r\n").as_bytes());
+    }
+    t.feed(b"\x1b]133;A\x07p3");
+    let top = |t: &crate::Terminal| {
+        let s = t.snapshot();
+        (0..4)
+            .map(|c| s.cell(0, c).map_or(' ', |x| x.ch))
+            .collect::<String>()
+    };
+    assert!(t.jump_to_prompt(true));
+    assert_eq!(top(&t), "p2  ");
+    assert!(t.jump_to_prompt(true));
+    assert_eq!(top(&t), "p1  ");
+    assert!(t.jump_to_prompt(false));
+    assert_eq!(top(&t), "p2  ");
+}

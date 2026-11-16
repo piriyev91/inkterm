@@ -7,8 +7,8 @@
 //! section "Single-character functions" gives the C0 bytes. A literal table pins exact strings.
 
 use inkterm_input::{
-    Key, KeyEvent, KeyEventKind, KeyModes, KeyboardProtocol, KeypadKey, KittyFlags, Modifiers,
-    ModifyOtherKeysLevel, NamedKey, OptionAsMeta, encode_key,
+    Key, KeyEvent, KeyEventKind, KeyModes, KeyboardProtocol, KeypadKey, KittyFlags, MediaKey,
+    ModifierKey, Modifiers, NamedKey, OptionAsMeta, encode_key,
 };
 
 const ESC: u8 = 0x1b;
@@ -19,8 +19,10 @@ const OPTION_AS_META: [OptionAsMeta; 4] = [
     OptionAsMeta::Both,
 ];
 
+/// Every set of Mac modifier keys (Shift, Control, left/right Option, Command). The lock states
+/// and Hyper/Meta are ignored by the legacy encoder (`lock_and_x11_bits_are_ignored`).
 fn all_modifiers() -> impl Iterator<Item = Modifiers> {
-    (0..=Modifiers::ALL.bits()).map(Modifiers::from_bits_truncate)
+    (0..=Modifiers::STANDARD.bits()).map(Modifiers::from_bits_truncate)
 }
 
 fn all_modes() -> impl Iterator<Item = KeyModes> {
@@ -584,32 +586,80 @@ fn literal_option_sides() {
     }
 }
 
-/// Until M3, modifyOtherKeys and kitty dispatch to the legacy encoder.
+/// Kitty with no flag set is legacy encoding (kitty spec, "Progressive enhancement"); Caps Lock,
+/// Num Lock, Hyper and Meta do not change legacy output (ctlseqs has no parameter bit for them).
 #[test]
-fn protocol_dispatch_falls_back_to_legacy() {
-    let protocols = [
-        KeyboardProtocol::ModifyOtherKeys(ModifyOtherKeysLevel::One),
-        KeyboardProtocol::ModifyOtherKeys(ModifyOtherKeysLevel::Two),
-        KeyboardProtocol::Kitty(KittyFlags::from_bits_truncate(0)),
-        KeyboardProtocol::Kitty(KittyFlags::DISAMBIGUATE),
+fn lock_and_x11_bits_are_ignored() {
+    let extra = [
+        Modifiers::CAPS_LOCK,
+        Modifiers::NUM_LOCK,
+        Modifiers::HYPER,
+        Modifiers::META,
+        Modifiers::CAPS_LOCK | Modifiers::NUM_LOCK | Modifiers::HYPER | Modifiers::META,
     ];
     let keys = [
         Key::Named(NamedKey::ArrowUp),
         Key::Named(NamedKey::F(5)),
+        Key::Named(NamedKey::Enter),
+        Key::Named(NamedKey::Menu),
         Key::character("a", 'a'),
         Key::Keypad(KeypadKey::Digit(1)),
     ];
-    for protocol in protocols {
-        for key in &keys {
-            for m in all_modifiers() {
-                let ev = KeyEvent::press(key.clone(), m);
-                let legacy = KeyModes::default();
-                let modes = KeyModes { protocol, ..legacy };
+    let legacy = KeyModes::default();
+    let kitty0 = KeyModes {
+        protocol: KeyboardProtocol::Kitty(KittyFlags::from_bits_truncate(0)),
+        ..legacy
+    };
+    for key in &keys {
+        for m in all_modifiers() {
+            let ev = KeyEvent::press(key.clone(), m);
+            let want = encode_key(&ev, &legacy, OptionAsMeta::Both);
+            assert_eq!(encode_key(&ev, &kitty0, OptionAsMeta::Both), want);
+            for x in extra {
+                let ev = KeyEvent::press(key.clone(), m | x);
                 assert_eq!(
-                    encode_key(&ev, &modes, OptionAsMeta::Both),
-                    encode_key(&ev, &legacy, OptionAsMeta::Both)
+                    encode_key(&ev, &legacy, OptionAsMeta::Both),
+                    want,
+                    "{key:?} {m:?} {x:?}"
                 );
             }
+        }
+    }
+}
+
+/// Keys without a legacy sequence send nothing; Menu is xterm's `CSI 29 ~` (`XK_Menu`, input.c
+/// `decfuncvalue`) with the usual modifier parameter.
+#[test]
+fn legacy_menu_and_keys_without_sequence() {
+    let modes = KeyModes::default();
+    let enc = |key: NamedKey, m: Modifiers| {
+        encode_key(
+            &KeyEvent::press(Key::Named(key), m),
+            &modes,
+            OptionAsMeta::Left,
+        )
+    };
+    assert_eq!(
+        enc(NamedKey::Menu, Modifiers::NONE).as_deref(),
+        Some(&b"\x1b[29~"[..])
+    );
+    assert_eq!(
+        enc(NamedKey::Menu, Modifiers::CTRL).as_deref(),
+        Some(&b"\x1b[29;5~"[..])
+    );
+    for key in [
+        NamedKey::CapsLock,
+        NamedKey::ScrollLock,
+        NamedKey::NumLock,
+        NamedKey::PrintScreen,
+        NamedKey::Pause,
+        NamedKey::F(25),
+        NamedKey::F(35),
+        NamedKey::Media(MediaKey::PlayPause),
+        NamedKey::Modifier(ModifierKey::LeftShift),
+    ] {
+        for m in all_modifiers() {
+            assert_eq!(enc(key, m), None, "{key:?} {m:?}");
         }
     }
 }

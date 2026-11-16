@@ -793,6 +793,11 @@ impl Renderer {
         self.content.set_cursor(cursor);
     }
 
+    /// Sets search-match and link marks (SPEC 3.9, FR-LNK-1).
+    pub fn set_marks(&mut self, marks: &[crate::content::Mark]) {
+        self.content.set_marks(marks);
+    }
+
     /// Sets the selected spans `(row, first column, last column)` (SPEC 3.9 highlighter).
     pub fn set_selection(&mut self, spans: &[(u32, u32, u32)]) {
         self.content.set_selection(spans);
@@ -1073,6 +1078,7 @@ impl Renderer {
         } else {
             pb.origin
         };
+        let resting = (fixture[1] - geo.fixture_y()).abs() < 0.5;
         let mut u = vec![
             geo.window_w as f32,
             geo.window_h as f32,
@@ -1161,9 +1167,18 @@ impl Renderer {
             fixture[1],
             geo.font_px,
             if eff.bottom { 1.0 } else { 0.0 },
-            // Bottom padding (glow clip), desk visible, flicker multiplier.
-            geo.sheet.y1 - geo.pad_bottom,
-            geo.sheet.y1,
+            // Glow clip: the bottom padding while the fixture rests there, the whole window
+            // while it is carried (SPEC 3.3.3); desk visible; flicker multiplier.
+            if resting {
+                geo.sheet.y1 - geo.pad_bottom
+            } else {
+                0.0
+            },
+            if resting {
+                geo.sheet.y1
+            } else {
+                geo.window_h as f32
+            },
             if geo.desk_margin > 0.0 { 1.0 } else { 0.0 },
             f.flicker,
         ];

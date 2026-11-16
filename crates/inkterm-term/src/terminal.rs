@@ -15,8 +15,9 @@ use crate::pane::{self, QueueFull, Shared};
 use crate::snapshot::Snapshot;
 use crate::sys;
 use crate::types::{
-    Direction, InputModes, PtyOptions, Scroll, SearchMatch, SelectionKind, Side, TermEvent,
-    TermSize, TerminalConfig, ViewportPoint,
+    DetectedLink, Direction, HyperlinkInfo, InputModes, LineRange, LinkPolicy, Palette, PtyOptions,
+    Rgb, Scroll, SearchMatch, SearchQuery, SearchStatus, SelectionKind, Side, TermEvent, TermSize,
+    TerminalConfig, ViewportPoint,
 };
 
 /// Serialises PTY creation: the core sets `FD_CLOEXEC` on the new PTY fds after `openpty`
@@ -287,16 +288,96 @@ impl Terminal {
         self.shared.engine.lock().set_search(pattern)
     }
 
-    /// Focuses the next match in `direction` and scrolls it into view.
+    /// Sets (or clears with `None` or an empty pattern) a literal or regex search with an
+    /// explicit case mode (FR-SEA-1). Clears the focused match.
+    ///
+    /// # Errors
+    /// The regex is invalid or the pattern is longer than 4096 bytes.
+    pub fn set_search_query(&self, query: Option<&SearchQuery>) -> Result<(), SearchError> {
+        let result = self.shared.engine.lock().set_search_query(query);
+        self.shared.wake();
+        result
+    }
+
+    /// Focuses the next match in `direction` (wrapping around screen and scrollback) and
+    /// scrolls it into view.
     #[must_use]
     pub fn search_next(&self, direction: Direction) -> Option<SearchMatch> {
-        self.shared.engine.lock().search_next(direction)
+        let found = self.shared.engine.lock().search_next(direction);
+        self.shared.wake();
+        found
+    }
+
+    /// As [`Terminal::search_next`], returning the match in absolute line ids.
+    #[must_use]
+    pub fn search_next_range(&self, direction: Direction) -> Option<LineRange> {
+        let found = self.shared.engine.lock().search_next_range(direction);
+        self.shared.wake();
+        found
+    }
+
+    /// The focused match in absolute line ids (unchanged by new output until its line is
+    /// evicted from history).
+    #[must_use]
+    pub fn search_focused(&self) -> Option<LineRange> {
+        self.shared.engine.lock().search_focused()
+    }
+
+    /// Every match intersecting the viewport, in absolute line ids, reading order (at most
+    /// 1000). A match may span soft-wrapped rows.
+    #[must_use]
+    pub fn search_viewport_matches(&self) -> Vec<LineRange> {
+        self.shared.engine.lock().search_viewport_matches()
+    }
+
+    /// Match counter over screen and scrollback (cached until new output arrives).
+    #[must_use]
+    pub fn search_status(&self) -> SearchStatus {
+        self.shared.engine.lock().search_status()
     }
 
     /// URI of a hyperlink id from a snapshot cell.
     #[must_use]
     pub fn hyperlink(&self, id: u32) -> Option<String> {
         self.shared.engine.lock().hyperlink(id)
+    }
+
+    /// Id and URI of a hyperlink number from a snapshot cell.
+    #[must_use]
+    pub fn hyperlink_info(&self, number: u32) -> Option<HyperlinkInfo> {
+        self.shared.engine.lock().hyperlink_info(number)
+    }
+
+    /// Clickable links in the viewport (FR-LNK-1): OSC 8 links and URLs detected over
+    /// logical lines, each with its cell range and its target, filtered by `policy`
+    /// (SEC-4). Call it for Cmd-hover; nothing is opened here.
+    #[must_use]
+    pub fn detect_links(&self, policy: &LinkPolicy) -> Vec<DetectedLink> {
+        self.shared.engine.lock().detect_links(policy)
+    }
+
+    /// Replaces the palette used to answer colour queries (OSC 4/10/11/12, FR-VT-5). Pass
+    /// the effective exact-mode colours, not tone-mapped ones.
+    pub fn set_palette(&self, palette: Palette) {
+        self.shared.engine.lock().set_palette(palette);
+    }
+
+    /// Effective exact-mode colour of a colour slot (see [`crate::NamedColor::index`]): an
+    /// OSC 4/10/11/12 override if set, else the palette.
+    #[must_use]
+    pub fn color(&self, index: usize) -> Rgb {
+        self.shared.engine.lock().color(index)
+    }
+
+    /// Reports a focus change: writes `CSI I` (focused) or `CSI O` when the application
+    /// enabled focus reporting (mode 1004); nothing otherwise.
+    pub fn focus_changed(&self, focused: bool) {
+        if !self.shared.engine.lock().input_modes().focus_reporting {
+            return;
+        }
+        let report: &[u8] = if focused { b"\x1b[I" } else { b"\x1b[O" };
+        self.shared.writes.lock().push_reply(report);
+        self.notify();
     }
 
     /// Last working directory reported by OSC 7 / OSC 1337 (host, path).
@@ -310,7 +391,19 @@ impl Terminal {
         self.shared.engine.lock().set_config(config);
     }
 
-    /// Answers the oldest OSC 52 read request after the user confirmed it (SEC-2).
+    /// Declines the oldest OSC 52 read request (SEC-2): nothing is sent to the program.
+    pub fn deny_clipboard_load(&self) {
+        self.shared.engine.lock().deny_clipboard_load();
+    }
+
+    /// OSC 52 read requests waiting for the user's decision.
+    #[must_use]
+    pub fn pending_clipboard_loads(&self) -> usize {
+        self.shared.engine.lock().pending_clipboard_loads()
+    }
+
+    /// Answers the oldest OSC 52 read request after the user confirmed it (SEC-2). Does
+    /// nothing when reading is disabled or no request is pending.
     pub fn answer_clipboard_load(&self, text: &str) {
         let reply = self.shared.engine.lock().answer_clipboard_load(text);
         if let Some(reply) = reply {

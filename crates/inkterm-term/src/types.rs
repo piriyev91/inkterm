@@ -423,7 +423,8 @@ pub enum ImageProtocol {
     Iterm2,
 }
 
-/// Clipboard selector of OSC 52 (all map to the system clipboard, SEC-2).
+/// Clipboard selector of OSC 52. SEC-2 maps `c`, `p` and `s` to the system clipboard, so
+/// events always carry `Clipboard`; `Selection` is kept for API compatibility only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipboardKind {
     Clipboard,
@@ -529,9 +530,20 @@ pub struct TerminalConfig {
     /// Scrollback lines (0..=1 000 000, FR-VT-3).
     pub scrollback: usize,
     pub palette: Palette,
-    /// Allow OSC 52 reads (off by default, SEC-2).
+    /// Allow OSC 52 reads (off by default, SEC-2). A read is only ever answered through
+    /// [`crate::Terminal::answer_clipboard_load`] after the user confirmed it.
     pub osc52_read: bool,
+    /// Allow OSC 52 writes (`clipboard.osc52_write`, on by default).
+    pub osc52_write: bool,
+    /// Largest OSC 52 write in decoded bytes (`clipboard.osc52_max_bytes`, SEC-2). The
+    /// SEC-6 OSC payload limit (1 MiB of base64) applies on top, so larger values act as
+    /// 786 432 (docs/DEVIATIONS.md D60).
+    pub osc52_max_bytes: usize,
 }
+
+/// Default `clipboard.osc52_max_bytes`: 786 432 bytes, the most that fits in the SEC-6
+/// 1 MiB OSC payload as base64 (docs/DEVIATIONS.md D60).
+pub const OSC52_MAX_BYTES_DEFAULT: usize = 786_432;
 
 impl Default for TerminalConfig {
     fn default() -> Self {
@@ -539,8 +551,117 @@ impl Default for TerminalConfig {
             scrollback: 10_000,
             palette: Palette::default(),
             osc52_read: false,
+            osc52_write: true,
+            osc52_max_bytes: OSC52_MAX_BYTES_DEFAULT,
         }
     }
+}
+
+/// A cell position anchored to an absolute line id (SPEC 5.3 "Line identity"): stays valid
+/// while new output scrolls the screen, until the line is evicted from history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LinePoint {
+    pub line: LineId,
+    pub col: usize,
+}
+
+/// An inclusive cell range in absolute line ids (may span soft-wrapped rows).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LineRange {
+    pub start: LinePoint,
+    pub end: LinePoint,
+}
+
+/// Search request (FR-SEA-1).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SearchQuery {
+    /// The text to find (a literal string unless `regex` is set).
+    pub pattern: String,
+    /// Interpret `pattern` as a regular expression.
+    pub regex: bool,
+    /// Match case exactly; otherwise case-insensitive.
+    pub case_sensitive: bool,
+}
+
+/// Search counter state (FR-SEA-1 "match counter").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SearchStatus {
+    /// Matches over screen and scrollback (at most [`SEARCH_COUNT_MAX`]).
+    pub total: usize,
+    /// More than [`SEARCH_COUNT_MAX`] matches exist; `total` is the cap.
+    pub capped: bool,
+    /// Zero-based index of the focused match among all matches, oldest first.
+    pub focused: Option<usize>,
+}
+
+/// Most matches counted by [`crate::Terminal::search_status`].
+pub const SEARCH_COUNT_MAX: usize = 10_000;
+
+/// An OSC 8 hyperlink referenced by snapshot cells.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HyperlinkInfo {
+    /// The number stored in [`Cell::hyperlink`].
+    pub number: u32,
+    /// The `id=` parameter when the program gave one (at most 250 bytes, SEC-6).
+    pub id: Option<String>,
+    /// The URI as sent (at most 2083 bytes, SEC-6); check it with [`crate::check_link`]
+    /// before opening.
+    pub uri: String,
+}
+
+/// Where a link on screen comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LinkSource {
+    /// OSC 8 hyperlink.
+    Osc8,
+    /// URL detected in the text.
+    Detected,
+}
+
+/// A clickable link in the viewport (FR-LNK-1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedLink {
+    /// First cell (inclusive), viewport coordinates.
+    pub start: ViewportPoint,
+    /// Last cell (inclusive), viewport coordinates; may be on a later row (wrapped line).
+    pub end: ViewportPoint,
+    /// The URI as written.
+    pub uri: String,
+    /// What opening it means (scheme allowed, `file://` local only).
+    pub target: LinkTarget,
+    pub source: LinkSource,
+}
+
+/// Link policy (`[links]`, SEC-4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkPolicy {
+    /// Allowed schemes, lower case (`links.schemes`).
+    pub schemes: Vec<String>,
+    /// Host names accepted as "local" in `file://host/path` besides the empty host and
+    /// `localhost` (the app passes the machine's host name).
+    pub local_hosts: Vec<String>,
+}
+
+impl Default for LinkPolicy {
+    fn default() -> Self {
+        Self {
+            schemes: ["http", "https", "mailto", "file"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            local_hosts: Vec::new(),
+        }
+    }
+}
+
+/// An allowed link target.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum LinkTarget {
+    /// A URL to hand to the system (allowed non-`file` scheme).
+    Url(String),
+    /// A local file (`file://` on the local host), decoded; revealed in Finder, never
+    /// executed (SEC-4).
+    File(PathBuf),
 }
 
 /// Characters that end a word for double-click selection (SPEC 7 `word_separators`

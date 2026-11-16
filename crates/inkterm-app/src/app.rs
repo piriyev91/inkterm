@@ -22,14 +22,18 @@ use inkterm_render::gpu::{FrameParams, Gpu, Offscreen, Renderer};
 use inkterm_render::grid::{CursorStyle, GridCell, GridCursor, flags};
 use inkterm_render::model::blink::{BlinkConfig, BlinkInputs, CursorBlink};
 use inkterm_render::model::geometry::{Geometry, LayoutOpts, TITLEBAR_PT};
+use inkterm_render::model::ink::STATE_DARK;
 use inkterm_render::model::look::{
     EffectiveLook, LampCandidate, LampModel, LampParams, Look, ThemeKind,
 };
 use inkterm_render::model::palette::{ColorMode, TermColor};
-use inkterm_render::skin::{FLICKER_FPS, FLICKER_MIN_STEP, MapJob, MapResult, Skin};
+use inkterm_render::skin::{
+    FLICKER_FPS, FLICKER_MIN_STEP, LampTarget, MapJob, MapResult, Skin, Transition,
+};
 use inkterm_render::text::{TextSystem, bundled_family};
 use inkterm_term::{
-    PtyOptions, Scroll, Snapshot, TermEvent, TermSize, Terminal, TerminalConfig, ViewportPoint,
+    Direction, PtyOptions, Scroll, Snapshot, TermEvent, TermSize, Terminal, TerminalConfig,
+    ViewportPoint,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -44,11 +48,13 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 use winit::window::{CursorIcon, Fullscreen, Theme, UserAttentionType, Window, WindowId};
 
 use crate::a11y;
+use crate::carry::{Carry, CarryState, Gesture, KeyKind, PressCtx, PressRoute};
 use crate::cli::{CursorSkin, OnExit, Options};
 use crate::convert;
 use crate::keys::{self, WheelAccumulator};
 use crate::macos;
 use crate::paste;
+use crate::search::{self, SearchUi};
 use crate::select::{self, Clicks};
 use crate::shortcuts::{self, Shortcut};
 
@@ -178,10 +184,12 @@ struct Mouse {
     selecting: bool,
     /// Next auto-scroll step while dragging past the grid edge.
     autoscroll_at: Option<Instant>,
+    /// Press point of an undecided Option gesture (rectangular selection start).
+    rect_start: Option<(ViewportPoint, inkterm_term::Side)>,
     /// Pointer hidden while typing (KEY-5).
     hidden: bool,
-    /// Pointer shows the arrow (an application has the mouse) instead of the I-beam (KEY-6).
-    arrow: bool,
+    /// Pointer shape last set (I-beam, arrow in a mouse mode, open / closed hand for carry).
+    icon: Option<CursorIcon>,
 }
 
 /// Everything that exists while the window is open.
@@ -270,6 +278,18 @@ struct Running {
     base_font_size: f32,
     /// Command-line options that shape the layout.
     opts_layout: Options,
+    /// Lamp carry (SPEC 3.3 Carry, 3.3.1).
+    carry: Carry,
+    /// Keys whose press Inkterm consumed (their releases are swallowed).
+    consumed: keys::Consumed,
+    /// The open search overlay (FR-SEA-1) and whether its bar is drawn on the current rows.
+    search: Option<SearchUi>,
+    search_drawn: bool,
+    /// Link policy (SEC-4) with this machine's host name for `file://` links.
+    link_policy: inkterm_term::LinkPolicy,
+    /// Links of the current snapshot (computed on Cmd-hover) and the hovered one.
+    links: Option<Vec<inkterm_term::DetectedLink>>,
+    hover_link: Option<usize>,
     /// Short message on the last row (refused paste) and when it ends.
     notice: Option<(String, Instant)>,
     notice_drawn: bool,
@@ -573,6 +593,16 @@ impl App {
             last_beep: None,
             base_font_size: font_size,
             opts_layout: self.opts.clone(),
+            carry: Carry::default(),
+            consumed: keys::Consumed::default(),
+            search: None,
+            search_drawn: false,
+            link_policy: inkterm_term::LinkPolicy {
+                local_hosts: macos::host_name().into_iter().collect(),
+                ..inkterm_term::LinkPolicy::default()
+            },
+            links: None,
+            hover_link: None,
             notice: None,
             notice_drawn: false,
         })
@@ -681,9 +711,16 @@ impl App {
                     ));
                     r.force_frame = true;
                 }
-                TermEvent::ClipboardStore(..)
-                | TermEvent::ClipboardLoadRequest(_)
-                | TermEvent::Cwd { .. }
+                TermEvent::ClipboardStore(_, text) => {
+                    // OSC 52 write (SEC-2: allowed by default, size-capped by the core).
+                    if let Some(cb) = r.clipboard()
+                        && let Err(e) = cb.set_text(text)
+                    {
+                        tracing::warn!("clipboard: {e}");
+                    }
+                }
+                TermEvent::ClipboardLoadRequest(_) => r.clipboard_load_request(),
+                TermEvent::Cwd { .. }
                 | TermEvent::PromptMark(_)
                 | TermEvent::CursorBlinkingChange
                 | TermEvent::MouseCursorDirty
@@ -761,6 +798,11 @@ impl Running {
     /// Applies a changed look: pass A is rebuilt if the effective look changed, the ink-state
     /// map is recomputed, a frame is drawn.
     fn apply_look(&mut self) {
+        self.sync_palette();
+        // Lamp off or plain mode ends a carry (SPEC 3.3 Carry "Ends immediately").
+        if !self.carry_enabled() {
+            self.end_carry();
+        }
         let eff = self.eff();
         self.renderer.set_look(&eff, self.mode);
         self.skin.settings_changed();
@@ -980,6 +1022,9 @@ impl Running {
             self.renderer
                 .set_selection(&convert::selection_spans(&self.snap));
             self.notice_drawn = false;
+            self.search_drawn = false;
+            self.links = None;
+            self.refresh_marks();
             cursor_changed = true;
             let pos = (cur.row, cur.col);
             if pos != self.blink_pos {
@@ -1064,12 +1109,224 @@ impl Running {
             Some((msg, _)) if !self.notice_drawn => {
                 let len = msg.chars().count().min(cols);
                 if let Some(out) = self.renderer.row_mut(row) {
+                    convert::row_into(&self.snap, row, cols, out);
                     out.write_str(cols - len, msg, TermColor::Default, flags::REVERSE);
                 }
                 self.notice_drawn = true;
             }
             _ => {}
         }
+        // The search bar on the top row (FR-SEA-1; interim text bar until the M4 overlay
+        // layer draws the 3.9 pill).
+        if let Some(ui) = &self.search
+            && !self.search_drawn
+        {
+            let bar = ui.bar(self.term.search_status());
+            let len = bar.chars().count().min(cols);
+            if let Some(out) = self.renderer.row_mut(0) {
+                convert::row_into(&self.snap, 0, cols, out);
+                out.write_str(cols - len, &bar, TermColor::Default, flags::REVERSE);
+            }
+            self.search_drawn = true;
+        }
+    }
+
+    /// Removes the notice now (hover target overlay).
+    fn clear_notice(&mut self) {
+        if self.notice.take().is_some() {
+            let row = self.geo.rows.saturating_sub(1) as usize;
+            let cols = self.geo.cols as usize;
+            if let Some(out) = self.renderer.row_mut(row) {
+                convert::row_into(&self.snap, row, cols, out);
+            }
+            self.force_frame = true;
+            self.window.request_redraw();
+        }
+    }
+
+    /// Search highlights and the hovered link as renderer marks (SPEC 3.9, FR-LNK-1).
+    fn refresh_marks(&mut self) {
+        use inkterm_render::content::MarkKind;
+        let mut marks = Vec::new();
+        let cols = self.snap.cols;
+        if self.search.is_some() {
+            let focused = self.term.search_focused();
+            for m in self.term.search_viewport_matches() {
+                if Some(m) == focused {
+                    continue;
+                }
+                if let Some(r) = search::range_rows(&self.snap, &m) {
+                    search::push_marks(&mut marks, r, cols, MarkKind::Match);
+                }
+            }
+            if let Some(r) = focused.and_then(|f| search::range_rows(&self.snap, &f)) {
+                search::push_marks(&mut marks, r, cols, MarkKind::FocusedMatch);
+            }
+        }
+        if let (Some(i), Some(links)) = (self.hover_link, &self.links)
+            && let Some(l) = links.get(i)
+        {
+            search::push_viewport(
+                &mut marks,
+                l.start,
+                l.end,
+                self.snap.rows,
+                cols,
+                MarkKind::Link,
+            );
+        }
+        self.renderer.set_marks(&marks);
+    }
+
+    /// Cmd+F: opens the search overlay (reading-mode light while open, SPEC 3.3).
+    fn open_search(&mut self) {
+        self.end_carry();
+        if self.search.is_none() {
+            self.search = Some(SearchUi {
+                saved_offset: self.snap.display_offset,
+                ..SearchUi::default()
+            });
+        }
+        self.search_changed();
+    }
+
+    /// Esc: closes the overlay and restores the viewport it opened on.
+    fn close_search(&mut self) {
+        let Some(ui) = self.search.take() else { return };
+        let _ = self.term.set_search_query(None);
+        self.term.scroll(Scroll::Bottom);
+        if ui.saved_offset > 0 {
+            self.term.scroll(Scroll::Lines(
+                i32::try_from(ui.saved_offset).unwrap_or(i32::MAX),
+            ));
+        }
+        let cols = self.geo.cols as usize;
+        if let Some(out) = self.renderer.row_mut(0) {
+            convert::row_into(&self.snap, 0, cols, out);
+        }
+        self.search_changed();
+    }
+
+    /// The query or its switches changed: re-run it and focus the nearest match above.
+    fn search_edit(&mut self) {
+        let Some(ui) = &mut self.search else { return };
+        let q = ui.query();
+        ui.invalid = self.term.set_search_query(q.as_ref()).is_err();
+        if q.is_some() && !ui.invalid {
+            let _ = self.term.search_next_range(Direction::Backward);
+        }
+        self.search_changed();
+    }
+
+    /// Enter / Cmd+G (older, `Backward`) and Shift+Enter / Cmd+Shift+G (newer), wrapping.
+    fn search_step(&mut self, older: bool) {
+        if self.search.is_some() {
+            let dir = if older {
+                Direction::Backward
+            } else {
+                Direction::Forward
+            };
+            let _ = self.term.search_next_range(dir);
+            self.search_changed();
+        }
+    }
+
+    fn search_changed(&mut self) {
+        self.search_drawn = false;
+        self.snapshot_due = true;
+        self.force_frame = true;
+        self.window.request_redraw();
+    }
+
+    /// Keys while the search overlay is open: they edit the query and never reach the PTY.
+    /// Returns `true` when the key was handled.
+    fn search_key(&mut self, event: &KeyEvent, mods: inkterm_input::Modifiers) -> bool {
+        if self.search.is_none() || mods.super_key() || mods.ctrl() {
+            return false;
+        }
+        match &event.logical_key {
+            WKey::Named(WNamed::Escape) => self.close_search(),
+            WKey::Named(WNamed::Enter) => self.search_step(!mods.shift()),
+            WKey::Named(WNamed::Backspace) => {
+                if let Some(ui) = &mut self.search {
+                    ui.query.pop();
+                }
+                self.search_edit();
+            }
+            WKey::Named(WNamed::Shift | WNamed::Alt | WNamed::Control | WNamed::Super) => {}
+            _ => {
+                if let Some(text) = event
+                    .text
+                    .as_ref()
+                    .filter(|t| !t.chars().any(char::is_control))
+                {
+                    self.search_type(text);
+                }
+            }
+        }
+        true
+    }
+
+    /// Text typed into the search field (keys or IME commit).
+    fn search_type(&mut self, text: &str) {
+        if let Some(ui) = &mut self.search
+            && ui.query.len() + text.len() <= 4096
+        {
+            ui.query.push_str(text);
+        }
+        self.search_edit();
+    }
+
+    /// Cmd-hover over links (FR-LNK-1): underline and show the target; nothing opens.
+    fn update_link_hover(&mut self) {
+        let mods = keys::modifiers(self.modifiers);
+        // Links work while the lamp is held too (SPEC 3.3 Carry).
+        let hover = if mods.super_key() {
+            if self.links.is_none() {
+                self.links = Some(self.term.detect_links(&self.link_policy));
+            }
+            let (p, _) = self.pointer_point();
+            self.links.as_ref().and_then(|ls| {
+                ls.iter()
+                    .position(|l| search::contains(l.start, l.end, p.row, p.col))
+            })
+        } else {
+            None
+        };
+        if hover == self.hover_link {
+            return;
+        }
+        self.hover_link = hover;
+        match hover.and_then(|i| self.links.as_ref().and_then(|l| l.get(i))) {
+            Some(l) => {
+                let target = match &l.target {
+                    inkterm_term::LinkTarget::Url(u) => u.clone(),
+                    inkterm_term::LinkTarget::File(p) => {
+                        format!("reveal in Finder: {}", p.display())
+                    }
+                };
+                let msg = format!(" {} ", convert::sanitize_title(&target));
+                self.notice = Some((msg, Instant::now() + Duration::from_secs(3600)));
+                self.notice_drawn = false;
+            }
+            None => self.clear_notice(),
+        }
+        self.refresh_marks();
+        self.force_frame = true;
+        self.window.request_redraw();
+    }
+
+    /// Cmd-click on the hovered link: opens it (SEC-4: allowed scheme, `file://` revealed in
+    /// Finder, never executed). Returns `true` when a link was under the pointer.
+    fn click_link(&mut self) -> bool {
+        let Some(link) = self
+            .hover_link
+            .and_then(|i| self.links.as_ref().and_then(|l| l.get(i)))
+        else {
+            return false;
+        };
+        macos::open_link(&link.target);
+        true
     }
 
     /// Shows `msg` on the last row for a few seconds.
@@ -1116,6 +1373,47 @@ impl Running {
         }
     }
 
+    /// OSC 52 read (SEC-2): asks, naming the pane's program, then answers with the clipboard
+    /// or declines. Nothing is sent without the user's yes.
+    fn clipboard_load_request(&mut self) {
+        let who = self
+            .term
+            .foreground_job()
+            .or_else(|| self.term.child_pid())
+            .and_then(macos::process_name)
+            .map(|n| inkterm_term::sanitize_text(&n, 256))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "the program".to_owned());
+        let title = convert::sanitize_title(&self.window.title());
+        if macos::confirm_clipboard_read(&who, &title) {
+            let text = self
+                .clipboard()
+                .and_then(|cb| cb.get_text().ok())
+                .unwrap_or_default();
+            self.term.answer_clipboard_load(&text);
+        } else {
+            self.term.deny_clipboard_load();
+        }
+    }
+
+    /// Colour queries (OSC 4/10/11/12) answer with the exact-mode colours of the theme
+    /// (FR-VT-5): xterm's 16 colours, ink as foreground and cursor, the paper as background.
+    fn sync_palette(&self) {
+        use inkterm_render::model::palette::XTERM_16;
+        let rgb = |v: u32| inkterm_term::Rgb::new((v >> 16) as u8, (v >> 8) as u8, v as u8);
+        let paper = match self.look.theme {
+            ThemeKind::Lamp => 0xEA_DB_D0,
+            ThemeKind::Daylight => 0xEF_E6_D6,
+        };
+        let ink = inkterm_render::model::look::INK_BLACK;
+        self.term.set_palette(inkterm_term::Palette {
+            foreground: rgb(ink),
+            background: rgb(paper),
+            cursor: rgb(ink),
+            ansi: XTERM_16.map(rgb),
+        });
+    }
+
     /// Cmd+V.
     fn paste_clipboard(&mut self) {
         let text = self.clipboard().and_then(|cb| cb.get_text().ok());
@@ -1126,23 +1424,42 @@ impl Running {
 
     /// Paste and drag-and-drop (SEC-3): bracketed when the application asked for it.
     fn paste_text(&mut self, text: &str) {
-        let bracketed = self.term.input_modes().bracketed_paste;
-        match paste::paste_bytes(text, bracketed) {
-            Ok(bytes) => {
-                self.typed();
-                if self.snap.display_offset > 0 {
-                    self.term.scroll(Scroll::Bottom);
-                }
-                self.write(&bytes);
-            }
-            Err(paste::Refused::MultiLine) => {
-                macos::beep();
-                self.show_notice(
-                    " multi-line paste refused: the program did not enable bracketed paste ",
-                );
-            }
-            Err(paste::Refused::Empty) => {}
+        if let Some(line) = paste::into_search(text, self.search.is_some()) {
+            self.search_type(&line);
+            return;
         }
+        // Paste into the PTY returns a carried lamp (SPEC 3.3 Carry "Release" b).
+        if self.carry.paste() {
+            self.return_lamp();
+        }
+        let bracketed = self.term.input_modes().bracketed_paste;
+        let bytes = match paste::plan(text, bracketed) {
+            paste::Plan::Empty => return,
+            paste::Plan::Send(bytes) => bytes,
+            paste::Plan::Confirm {
+                preview,
+                bytes,
+                reason,
+            } => {
+                // SEC-3: show the text with control characters made visible, paste only on
+                // confirmation.
+                let message = match reason {
+                    paste::Reason::MultiLine => {
+                        "Paste several lines? The shell runs each line as a command."
+                    }
+                    paste::Reason::Controls => "Paste text that contains control characters?",
+                };
+                if !macos::confirm_paste(message, &preview) {
+                    return;
+                }
+                bytes
+            }
+        };
+        self.typed();
+        if self.snap.display_offset > 0 {
+            self.term.scroll(Scroll::Bottom);
+        }
+        self.write(&bytes);
     }
 
     /// Selects everything, history included (Cmd+A).
@@ -1218,15 +1535,81 @@ impl Running {
 
     /// I-beam over the text, arrow while an application has the mouse and Shift is up.
     fn update_pointer_icon(&mut self) {
+        let mods = keys::modifiers(self.modifiers);
         let app_mouse = keys::mouse_mode(&self.term.input_modes()).is_some();
-        let arrow = app_mouse && !keys::modifiers(self.modifiers).shift();
-        if arrow != self.mouse.arrow {
-            self.mouse.arrow = arrow;
-            self.window.set_cursor(if arrow {
-                CursorIcon::Default
-            } else {
-                CursorIcon::Text
-            });
+        let icon = if self.carry.held() {
+            // Closed hand while carried (SPEC 3.3 Carry).
+            CursorIcon::Grabbing
+        } else if self.carry_enabled()
+            && mods.alt()
+            && !mods.ctrl()
+            && !mods.super_key()
+            && (!app_mouse || mods.shift())
+            && self.pointer_on_lit()
+        {
+            // Open hand over the lit area while the carry modifier is held.
+            CursorIcon::Grab
+        } else if app_mouse && !mods.shift() {
+            CursorIcon::Default
+        } else {
+            CursorIcon::Text
+        };
+        if self.mouse.icon != Some(icon) {
+            self.mouse.icon = Some(icon);
+            self.window.set_cursor(icon);
+        }
+    }
+
+    /// Carry is possible: lamp on (not plain mode, not lamp off) (SPEC 3.3 Carry "Disabled").
+    fn carry_enabled(&self) -> bool {
+        self.eff().lamp_on
+    }
+
+    /// The pointer is on the lit area: a grid cell of the focused sheet whose ink state is
+    /// dark (SPEC 3.3 Carry "Lit area"; the whole sheet with the bottom model).
+    fn pointer_on_lit(&self) -> bool {
+        let x = self.mouse.pos.x as f32 - self.geo.grid_x;
+        let y = self.mouse.pos.y as f32 - self.geo.grid_y;
+        if x < 0.0 || y < 0.0 {
+            return false;
+        }
+        let (col, row) = ((x / self.geo.cell_w) as u32, (y / self.geo.cell_h) as u32);
+        col < self.geo.cols && row < self.geo.rows && self.skin.map().get(col, row) == STATE_DARK
+    }
+
+    /// The carried lamp's target: the pointer (px).
+    fn carry_follow(&mut self, transition: Transition) {
+        let eff = self.eff();
+        let (x, y) = (self.mouse.pos.x as f32, self.mouse.pos.y as f32);
+        self.skin
+            .move_target(&self.geo, &eff, LampTarget::Point { x, y }, transition);
+        self.window.request_redraw();
+    }
+
+    /// Returns the lamp to the text cursor: always eased (SPEC 3.3 Carry "Return").
+    fn return_lamp(&mut self) {
+        let eff = self.eff();
+        let c = self.snap.cursor;
+        if let Some(row) = c.row {
+            let col = u32::try_from(c.col)
+                .unwrap_or(0)
+                .min(self.geo.cols.saturating_sub(1));
+            let row = u32::try_from(row).unwrap_or(0);
+            self.skin.move_target(
+                &self.geo,
+                &eff,
+                LampTarget::Cell { col, row },
+                Transition::Sweep,
+            );
+        }
+        self.update_pointer_icon();
+        self.window.request_redraw();
+    }
+
+    /// Ends a carry without a key ("Ends immediately"): the lamp returns, eased.
+    fn end_carry(&mut self) {
+        if self.carry.end() {
+            self.return_lamp();
         }
     }
 
@@ -1291,9 +1674,15 @@ impl Running {
             .cursor_hidden_since
             .is_some_and(|t| now >= t + HIDDEN_CURSOR_READING);
         let scrolled_away = self.snap.display_offset > 0 && c.row.is_none();
-        let reading = self.look.lamp.reading_mode && (scrolled_away || hidden_long);
+        // While carried the reading-mode triggers are suspended and the lamp stays with the
+        // pointer (SPEC 3.3 Carry).
+        let held = self.carry.held();
+        let reading = !held
+            && self.look.lamp.reading_mode
+            && (scrolled_away || hidden_long || self.search.is_some());
         self.skin.set_reading(reading);
-        if c.visible
+        if !held
+            && c.visible
             && let Some(row) = c.row
         {
             let eff = self.eff();
@@ -1540,23 +1929,63 @@ impl Running {
     }
 
     fn write(&self, bytes: &[u8]) {
+        // Nothing reaches the PTY while the search overlay has the input (keys, paste, drops,
+        // Cmd+K, mouse reports).
+        if self.search.is_some() {
+            return;
+        }
         if self.term.write_input(bytes).is_err() {
             tracing::warn!("input queue full; key dropped");
         }
     }
 
     /// Key press. Returns `true` if the app should quit.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one routing order: consumed releases, carry, search, Cmd shortcuts, PTY"
+    )]
     fn key(&mut self, event: &KeyEvent) -> bool {
         let mods = keys::modifiers(self.modifiers);
         let modifier_only = matches!(
             event.logical_key,
             WKey::Named(WNamed::Shift | WNamed::Control | WNamed::Alt | WNamed::Super)
         );
+        // The release of a key whose press Inkterm consumed is swallowed too (kitty flag 2
+        // must never see a release without its press).
+        if event.state == ElementState::Released && self.consumed.release(event.physical_key) {
+            return false;
+        }
         if event.state == ElementState::Pressed {
             if self.hold.is_some() && !modifier_only {
                 return true;
             }
+            // Keys while the lamp is carried (SPEC 3.3.1 e): a key delivered to the PTY
+            // releases it, Esc releases it and is consumed, modifier-only keys never do; Cmd
+            // shortcuts are classified below.
+            if self.carry.held() && !mods.super_key() {
+                let kind = if modifier_only {
+                    KeyKind::ModifierOnly
+                } else if event.logical_key == WKey::Named(WNamed::Escape) {
+                    KeyKind::Esc
+                } else {
+                    KeyKind::Delivered
+                };
+                let route = self.carry.key(kind);
+                if route.release {
+                    self.return_lamp();
+                }
+                if route.consume {
+                    self.consumed.press(event.physical_key);
+                    return false;
+                }
+            }
+            if self.search_key(event, mods) {
+                self.consumed.press(event.physical_key);
+                return false;
+            }
             if mods.super_key() {
+                // Every Cmd key press is Inkterm's (SPEC 6), its release too.
+                self.consumed.press(event.physical_key);
                 // Cmd shortcuts belong to the app and never reach the PTY. Temporary look
                 // shortcuts until the M4 menus: Cmd+L lamp, Cmd+Shift+L theme, Cmd+Shift+P
                 // plain mode.
@@ -1578,6 +2007,19 @@ impl Running {
                 if let Some(action) = action
                     && (action.repeats() || !event.repeat)
                 {
+                    // Shortcuts that end a carry: lamp off, theme, plain mode, paste (3.3.1 e).
+                    let ends = matches!(
+                        action,
+                        Shortcut::ToggleLamp
+                            | Shortcut::ToggleTheme
+                            | Shortcut::TogglePlain
+                            | Shortcut::Paste
+                            | Shortcut::CycleLampModel
+                            | Shortcut::Find
+                    );
+                    if self.carry.key(KeyKind::Shortcut { ends }).release {
+                        self.return_lamp();
+                    }
                     if action == Shortcut::Quit {
                         return true;
                     }
@@ -1586,7 +2028,9 @@ impl Running {
                 return false;
             }
         }
-        if mods.super_key() || modifier_only || self.hold.is_some() {
+        // Cmd keys are Inkterm's even with the kitty protocol active (SPEC 6); nothing goes to
+        // the PTY while the search field has the keyboard.
+        if mods.super_key() || self.hold.is_some() || self.search.is_some() {
             return false;
         }
         let base = event.key_without_modifiers();
@@ -1604,9 +2048,13 @@ impl Running {
         {
             return false;
         }
+        // Modifier keys (kitty "report all keys") carry the state after the event; releases
+        // and repeats are encoded too and the encoder drops them unless kitty flag 2 asks.
+        let pressed = event.state == ElementState::Pressed;
+        let mods = keys::modifiers_after(mods, &key, pressed);
         let ev = keys::key_event(key, mods, event.state, event.repeat);
         if let Some(bytes) = encode_key(&ev, &keys::key_modes(&modes), OPTION_AS_META) {
-            if event.state == ElementState::Pressed {
+            if pressed && !modifier_only {
                 self.typed();
             }
             if self.snap.display_offset > 0 {
@@ -1624,6 +2072,7 @@ impl Running {
             Shortcut::Copy => self.copy_selection(),
             Shortcut::Paste => self.paste_clipboard(),
             Shortcut::SelectAll => self.select_all(),
+            Shortcut::ClearBuffer if self.search.is_some() => {}
             Shortcut::ClearBuffer => {
                 // Clear buffer (SCR-10, Alacritty): history, then ^L so the shell clears the
                 // screen and redraws its prompt.
@@ -1644,6 +2093,21 @@ impl Running {
             Shortcut::CycleLampModel => self.cycle_lamp_model(),
             Shortcut::CycleBottomGates => self.cycle_bottom_gates(),
             Shortcut::ToggleBlink => self.toggle_blink(),
+            Shortcut::Find => self.open_search(),
+            Shortcut::FindNext => self.search_step(true),
+            Shortcut::FindPrev => self.search_step(false),
+            Shortcut::SearchRegex => {
+                if let Some(ui) = &mut self.search {
+                    ui.regex = !ui.regex;
+                    self.search_edit();
+                }
+            }
+            Shortcut::SearchCase => {
+                if let Some(ui) = &mut self.search {
+                    ui.case_sensitive = !ui.case_sensitive;
+                    self.search_edit();
+                }
+            }
         }
     }
 
@@ -1733,8 +2197,12 @@ impl Running {
             return false;
         };
         let mods = keys::modifiers(self.modifiers);
-        if mods.shift() {
-            // Shift forces local selection (FR-IN-5; selection arrives in M3).
+        // Shift forces local selection (FR-IN-5); nothing is forwarded while the lamp is
+        // carried or during a carry gesture (SPEC 3.3 Carry).
+        if !self
+            .carry
+            .forwards_mouse(true, mods.shift(), self.search.is_some())
+        {
             return false;
         }
         let (col, row, x, y) = self.cell_at(self.mouse.pos);
@@ -1749,6 +2217,10 @@ impl Running {
         true
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one routing table: application report, carry gesture, link click, selection"
+    )]
     fn mouse_button(&mut self, state: ElementState, button: winit::event::MouseButton) {
         let b = match button {
             winit::event::MouseButton::Left => MouseButton::Left,
@@ -1771,8 +2243,65 @@ impl Running {
                 MouseEventKind::Release(b)
             }
         };
-        if self.report_mouse(kind) || b != MouseButton::Left {
+        if b != MouseButton::Left {
+            self.report_mouse(kind);
             return;
+        }
+        let mods = keys::modifiers(self.modifiers);
+        let pos_pt = [
+            self.mouse.pos.x as f32 / self.geo.scale,
+            self.mouse.pos.y as f32 / self.geo.scale,
+        ];
+        match state {
+            ElementState::Pressed => {
+                if mods.super_key() && self.click_link() {
+                    return;
+                }
+                let ctx = PressCtx {
+                    mouse_mode: keys::mouse_mode(&self.term.input_modes()).is_some(),
+                    shift: mods.shift(),
+                    alt: mods.alt(),
+                    ctrl: mods.ctrl(),
+                    cmd: mods.super_key(),
+                    on_lit: self.pointer_on_lit(),
+                    enabled: self.carry_enabled(),
+                };
+                match self.carry.press(pos_pt, ctx) {
+                    PressRoute::App => {
+                        self.report_mouse(kind);
+                        return;
+                    }
+                    PressRoute::Pending => {
+                        // Decided on mouse-up (carry) or past 4 pt (rectangular selection).
+                        self.mouse.rect_start = Some(self.pointer_point());
+                        return;
+                    }
+                    PressRoute::Select => {}
+                }
+            }
+            ElementState::Released => {
+                let was_rect = matches!(self.carry.state(), CarryState::Rect { .. });
+                let pending = matches!(self.carry.state(), CarryState::Pending { .. });
+                match self.carry.release() {
+                    Gesture::Grab => {
+                        // Picked up: the lamp jumps or crossfades to the pointer (40% rule).
+                        self.mouse.rect_start = None;
+                        self.carry_follow(Transition::Auto);
+                        self.update_pointer_icon();
+                        return;
+                    }
+                    Gesture::None | Gesture::StartRect if pending => {
+                        // An Option+click that did not grab: nothing (no selection, no copy).
+                        self.mouse.rect_start = None;
+                        return;
+                    }
+                    _ => {}
+                }
+                if !was_rect && self.report_mouse(kind) {
+                    return;
+                }
+                self.mouse.rect_start = None;
+            }
         }
         // Local selection (FR-SEL-1): drag = characters, double click = word, triple click
         // = logical line, Shift-click extends.
@@ -1807,6 +2336,23 @@ impl Running {
         self.mouse.pos = pos;
         self.show_pointer();
         self.update_pointer_icon();
+        self.update_link_hover();
+        if self.carry.held() {
+            // The carried lamp follows the pointer (eased; never a crossfade).
+            self.carry_follow(Transition::Follow);
+        }
+        if self.mouse.held == Some(MouseButton::Left)
+            && self
+                .carry
+                .drag([pos.x as f32 / self.geo.scale, pos.y as f32 / self.geo.scale])
+                == Gesture::StartRect
+            && let Some((start, side)) = self.mouse.rect_start.take()
+        {
+            // Option+drag past 4 pt: rectangular selection from the press point (FR-SEL-1).
+            self.term
+                .start_selection(inkterm_term::SelectionKind::Block, start, side);
+            self.mouse.selecting = true;
+        }
         if self.mouse.selecting && self.mouse.held == Some(MouseButton::Left) {
             let (p, side) = self.pointer_point();
             self.term.update_selection(p, side);
@@ -1839,7 +2385,13 @@ impl Running {
         let modes = self.term.input_modes();
         let mouse = keys::mouse_mode(&modes).map(|(m, _)| m);
         let shift = keys::modifiers(self.modifiers).shift();
-        let action = wheel_action(mouse.filter(|_| !shift), modes.alt_screen, true);
+        // While the lamp is carried the wheel scrolls scrollback only (SPEC 3.3 Carry).
+        let held = self.carry.held();
+        let action = wheel_action(
+            mouse.filter(|_| !shift && !held),
+            modes.alt_screen && !held,
+            true,
+        );
         match action {
             WheelAction::Scrollback => {
                 let n = self.mouse.wheel.take(lines, 1.0);
@@ -1879,10 +2431,13 @@ impl Running {
     fn focus(&mut self, focused: bool) {
         let focused = self.pinned_focus.unwrap_or(focused);
         self.focused = focused;
-        if self.term.input_modes().focus_reporting {
-            self.write(if focused { b"\x1b[I" } else { b"\x1b[O" });
+        // Focus events (mode 1004) through the core, ordered with its replies.
+        self.term.focus_changed(focused);
+        // Losing key status dims the scene to 70% over 200 ms and stops the flicker; it ends
+        // a carry (SPEC 3.3 Carry "Ends immediately").
+        if !focused {
+            self.end_carry();
         }
-        // Losing key status dims the scene to 70% over 200 ms and stops the flicker.
         self.skin.set_focused(focused);
         self.set_drawn_cursor();
         self.window.request_redraw();
@@ -1950,6 +2505,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         match self.init(el) {
             Ok(r) => {
+                r.sync_palette();
                 r.window.request_redraw();
                 self.run = Some(r);
                 let proxy = self.proxy.clone();
@@ -2002,6 +2558,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Focused(f) => r.focus(f),
             WindowEvent::Occluded(o) => {
+                if o {
+                    r.end_carry();
+                }
                 r.occluded = o;
                 r.no_drawable = false;
                 if !o {
@@ -2012,6 +2571,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::ModifiersChanged(m) => {
                 r.modifiers = m;
                 r.update_pointer_icon();
+                r.update_link_hover();
             }
             WindowEvent::ThemeChanged(t) => r.system_theme(t),
             WindowEvent::KeyboardInput { event, .. } => {
@@ -2019,12 +2579,26 @@ impl ApplicationHandler<UserEvent> for App {
                     self.finish(el);
                 }
             }
+            WindowEvent::Ime(Ime::Preedit(text, _)) => {
+                // The start of marked text releases a carried lamp (SPEC 3.3 Carry).
+                if r.carry.ime(&text) {
+                    r.return_lamp();
+                }
+            }
             WindowEvent::Ime(Ime::Commit(text)) => {
+                if r.carry.ime(&text) {
+                    r.return_lamp();
+                }
                 if r.hold.is_some() {
                     self.finish(el);
                 } else {
-                    // IME commit text is sent as UTF-8 (FR-IN-3; pre-edit drawing is M4).
-                    r.commit(&text);
+                    // IME commit text is sent as UTF-8 (FR-IN-3; pre-edit drawing is M4);
+                    // into the search field while it is open.
+                    if r.search.is_some() {
+                        r.search_type(&text);
+                    } else {
+                        r.commit(&text);
+                    }
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => r.wheel(delta),

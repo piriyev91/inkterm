@@ -3,51 +3,125 @@
 //! Bracketed paste (mode 2004): `CSI 200 ~` + text + `CSI 201 ~`, with C0 and C1 controls
 //! other than TAB, LF and CR removed so the text cannot end the bracket or inject sequences
 //! (the xterm list Ghostty's `input/paste.zig` uses; Alacritty strips only ESC and ETX).
-//! Unbracketed: LF and CRLF become CR, as typed Return. An unbracketed paste with more than
-//! one line is refused until the M3 confirmation sheet exists (SEC-3 (a)): the shell would run
-//! every line.
+//! Unbracketed: LF and CRLF become CR, as typed Return.
+//!
+//! SEC-3 confirmation: a paste with more than one line while bracketed paste is off, or with
+//! control characters (other than TAB, LF, CR), is shown first with the control characters
+//! made visible ([`visible`]) and sent only after the user confirms.
 
-/// Why a paste was not sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Refused {
-    /// Unbracketed text with a line break (would run commands on paste).
-    MultiLine,
-    /// Nothing left to send.
-    Empty,
+/// Where pasted text goes: into the search field while the overlay is open (nothing reaches
+/// the PTY then; the field takes one line, controls removed), else the PTY path of [`plan`].
+#[must_use]
+pub fn into_search(text: &str, search_open: bool) -> Option<String> {
+    search_open.then(|| {
+        text.lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !is_control(*c))
+            .collect()
+    })
 }
 
-/// Bytes to write to the PTY for pasted `text`.
-///
-/// # Errors
-/// [`Refused`] when the paste must not be sent.
-pub fn paste_bytes(text: &str, bracketed: bool) -> Result<Vec<u8>, Refused> {
-    if bracketed {
+/// What to do with a paste.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Plan {
+    /// Nothing to send.
+    Empty,
+    /// Send these bytes now.
+    Send(Vec<u8>),
+    /// Ask first (SEC-3): show `preview`, send `bytes` on confirmation.
+    Confirm {
+        /// The text with control characters made visible.
+        preview: String,
+        /// What is sent when the user confirms.
+        bytes: Vec<u8>,
+        /// Why (for the sheet's message).
+        reason: Reason,
+    },
+}
+
+/// Why a paste needs confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// More than one line and the application did not enable bracketed paste.
+    MultiLine,
+    /// Control characters (other than TAB, LF, CR).
+    Controls,
+}
+
+/// Decides how `text` is pasted.
+#[must_use]
+pub fn plan(text: &str, bracketed: bool) -> Plan {
+    if text.is_empty() {
+        return Plan::Empty;
+    }
+    let controls = text
+        .chars()
+        .any(|c| is_control(c) && !matches!(c, '\t' | '\n' | '\r'));
+    // Any line break counts: a single trailing newline already runs the command.
+    let multi_line = !bracketed && text.contains(['\n', '\r']);
+    let bytes = if bracketed {
         let clean: String = text
             .chars()
             .filter(|&c| matches!(c, '\t' | '\n' | '\r') || !is_control(c))
             .collect();
         if clean.is_empty() {
-            return Err(Refused::Empty);
+            return Plan::Empty;
         }
         let mut out = Vec::with_capacity(clean.len() + 12);
         out.extend_from_slice(b"\x1b[200~");
         out.extend_from_slice(clean.as_bytes());
         out.extend_from_slice(b"\x1b[201~");
-        return Ok(out);
+        out
+    } else {
+        text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+    };
+    let reason = if controls {
+        Some(Reason::Controls)
+    } else if multi_line {
+        Some(Reason::MultiLine)
+    } else {
+        None
+    };
+    match reason {
+        Some(reason) => Plan::Confirm {
+            preview: visible(text),
+            bytes,
+            reason,
+        },
+        None => Plan::Send(bytes),
     }
-    let text = text.replace("\r\n", "\r").replace('\n', "\r");
-    // A single trailing line break is still a command run on paste.
-    if text.contains('\r') {
-        return Err(Refused::MultiLine);
+}
+
+/// The text with control characters made visible: C0 as the Unicode control pictures
+/// (`ESC` -> `␛`), DEL as `␡`, C1 as `<U+009B>`; TAB as `␉` followed by the tab; line breaks
+/// kept as line breaks, with `⏎` marking each (so a trailing newline that would run a command
+/// is visible).
+#[must_use]
+pub fn visible(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' if chars.peek() == Some(&'\n') => {
+                chars.next();
+                out.push_str("⏎\n");
+            }
+            '\n' | '\r' => out.push_str("⏎\n"),
+            '\t' => out.push_str("␉\t"),
+            '\u{0}'..='\u{1f}' => {
+                out.push(char::from_u32(0x2400 + c as u32).unwrap_or('?'));
+            }
+            '\u{7f}' => out.push('␡'),
+            '\u{80}'..='\u{9f}' => {
+                let _ = write!(out, "<U+{:04X}>", c as u32);
+            }
+            _ => out.push(c),
+        }
     }
-    let clean: String = text
-        .chars()
-        .filter(|&c| c == '\t' || !is_control(c))
-        .collect();
-    if clean.is_empty() {
-        return Err(Refused::Empty);
-    }
-    Ok(clean.into_bytes())
+    out
 }
 
 /// C0 (including DEL) and C1 controls.
@@ -83,33 +157,79 @@ pub fn shell_escape_path(path: &str) -> String {
 mod tests {
     use super::*;
 
+    fn bytes(p: &Plan) -> &[u8] {
+        match p {
+            Plan::Send(b) | Plan::Confirm { bytes: b, .. } => b,
+            Plan::Empty => &[],
+        }
+    }
+
     #[test]
     fn bracketed_wraps_and_strips_controls() {
+        // Multi-line bracketed text goes straight through (the application gets the bracket).
         assert_eq!(
-            paste_bytes("ls\n-la\r\n", true).unwrap(),
-            b"\x1b[200~ls\n-la\r\n\x1b[201~"
+            plan("ls\n-la\r\n", true),
+            Plan::Send(b"\x1b[200~ls\n-la\r\n\x1b[201~".to_vec())
         );
-        // ESC, the end marker, BEL, NUL, DEL and C1 CSI are removed; TAB stays.
-        assert_eq!(
-            paste_bytes("a\x1b[201~b\x07\0\x7f\u{9b}c\td", true).unwrap(),
-            b"\x1b[200~a[201~bc\td\x1b[201~"
-        );
-        assert_eq!(paste_bytes("\x1b\x07", true), Err(Refused::Empty));
+        // ESC, the end marker, BEL, NUL, DEL and C1 CSI are removed; TAB stays; but the paste
+        // had control characters, so it is confirmed first (SEC-3 b).
+        let p = plan("a\x1b[201~b\x07\0\x7f\u{9b}c\td", true);
+        assert!(matches!(
+            p,
+            Plan::Confirm {
+                reason: Reason::Controls,
+                ..
+            }
+        ));
+        assert_eq!(bytes(&p), b"\x1b[200~a[201~bc\td\x1b[201~");
+        assert_eq!(plan("\x1b\x07", true), Plan::Empty);
         // Non-ASCII text is kept byte for byte.
         assert_eq!(
-            paste_bytes("caf\u{e9} \u{4e2d}", true).unwrap(),
+            bytes(&plan("caf\u{e9} \u{4e2d}", true)),
             "\x1b[200~caf\u{e9} \u{4e2d}\x1b[201~".as_bytes()
         );
     }
 
     #[test]
-    fn unbracketed_single_line_and_multi_line_refused() {
-        assert_eq!(paste_bytes("echo hi", false).unwrap(), b"echo hi");
-        assert_eq!(paste_bytes("a\tb\x1b[31m", false).unwrap(), b"a\tb[31m");
-        assert_eq!(paste_bytes("rm -rf x\n", false), Err(Refused::MultiLine));
-        assert_eq!(paste_bytes("a\r\nb", false), Err(Refused::MultiLine));
-        assert_eq!(paste_bytes("a\rb", false), Err(Refused::MultiLine));
-        assert_eq!(paste_bytes("", false), Err(Refused::Empty));
+    fn unbracketed_single_line_is_sent_multi_line_is_confirmed() {
+        assert_eq!(plan("echo hi", false), Plan::Send(b"echo hi".to_vec()));
+        assert_eq!(plan("a\tb", false), Plan::Send(b"a\tb".to_vec()));
+        for (text, sent) in [
+            ("rm -rf x\n", &b"rm -rf x\r"[..]),
+            ("a\r\nb", b"a\rb"),
+            ("a\rb", b"a\rb"),
+        ] {
+            let p = plan(text, false);
+            assert!(
+                matches!(
+                    p,
+                    Plan::Confirm {
+                        reason: Reason::MultiLine,
+                        ..
+                    }
+                ),
+                "{text:?}"
+            );
+            assert_eq!(bytes(&p), sent, "LF / CRLF -> CR after confirmation");
+        }
+        // Control characters without bracketed paste: confirmed, and shown.
+        let p = plan("printf '\x1b]52;c;x\x07'", false);
+        let Plan::Confirm {
+            preview, reason, ..
+        } = p
+        else {
+            panic!("not confirmed");
+        };
+        assert_eq!(reason, Reason::Controls);
+        assert_eq!(preview, "printf '␛]52;c;x␇'");
+        assert_eq!(plan("", false), Plan::Empty);
+    }
+
+    #[test]
+    fn controls_are_made_visible() {
+        assert_eq!(visible("a\tb"), "a␉\tb");
+        assert_eq!(visible("one\r\ntwo\n"), "one⏎\ntwo⏎\n");
+        assert_eq!(visible("\0\x1b\x7f\u{9b}"), "␀␛␡<U+009B>");
     }
 
     #[test]
@@ -121,5 +241,15 @@ mod tests {
         );
         assert_eq!(shell_escape_path("/a\nb"), "/ab ");
         assert_eq!(shell_escape_path("/caf\u{e9}"), "/caf\u{e9} ");
+    }
+
+    #[test]
+    fn paste_goes_to_the_search_field_while_it_is_open() {
+        assert_eq!(into_search("ls\nrm -rf /", false), None, "closed: PTY path");
+        assert_eq!(
+            into_search("foo\x1b[31mbar\nsecond line", true).as_deref(),
+            Some("foo[31mbar"),
+            "open: first line, controls removed, never the PTY"
+        );
     }
 }

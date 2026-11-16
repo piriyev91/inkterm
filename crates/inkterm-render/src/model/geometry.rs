@@ -239,3 +239,47 @@ impl Geometry {
         [self.window_w as f32 * 0.5, self.window_h as f32 * 0.5]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T-LAMP: the resting fixture (height `0.667 fs` centred in the bottom padding, width
+    /// `2 fs`) never intersects a grid cell, for every font size, scale, window size and desk
+    /// margin (SPEC 3.3.3 minimum bottom padding).
+    #[test]
+    fn resting_fixture_never_intersects_the_grid() {
+        for scale in [1.0f32, 2.0] {
+            for font_pt in (6..=48).map(|f| f as f32) {
+                // Courier-like cell: 0.6 em wide, 1.27 em high (integer px).
+                let cell_w = (0.6 * font_pt * scale).round().max(1.0) as u32;
+                let cell_h = (1.27 * font_pt * scale).round().max(1.0) as u32;
+                for margin in [0.0, 8.0] {
+                    let opts = LayoutOpts {
+                        desk_margin_pt: margin,
+                        top_inset_pt: TITLEBAR_PT,
+                        font_pt,
+                        fixture: true,
+                    };
+                    for (cols, rows) in [(80, 24), (100, 30), (20, 3)] {
+                        let (w, h) =
+                            Geometry::window_for_grid_with(cols, rows, scale, cell_w, cell_h, opts);
+                        for extra in [0, 1, 7, cell_h - 1] {
+                            let g = Geometry::fit_with(w, h + extra, scale, cell_w, cell_h, opts);
+                            let grid_bottom = g.grid_y + g.rows as f32 * g.cell_h;
+                            let half_h = 0.667 * g.font_px * 0.5;
+                            let top = g.fixture_y() - half_h;
+                            assert!(
+                                top >= grid_bottom,
+                                "fs {font_pt} @{scale}x margin {margin} {cols}x{rows}+{extra}: \
+                                 fixture top {top} above grid bottom {grid_bottom}"
+                            );
+                            assert!(g.fixture_y() + half_h <= g.sheet.y1);
+                            assert!(g.fixture_w() <= g.sheet.w() - 2.0 * g.pad);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

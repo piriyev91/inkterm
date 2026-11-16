@@ -29,6 +29,30 @@ pub const FLAG_COLOR: u32 = 64;
 /// Bit position of the atlas layer inside the flags word.
 pub const LAYER_SHIFT: u32 = 16;
 
+/// A highlighted span of one viewport row (search match, focused match, hovered link).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    /// Viewport row.
+    pub row: u32,
+    /// First column.
+    pub c0: u32,
+    /// Last column (inclusive).
+    pub c1: u32,
+    /// What it marks.
+    pub kind: MarkKind,
+}
+
+/// Kind of [`Mark`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkKind {
+    /// A search match (highlighter 30%).
+    Match,
+    /// The focused search match (60%, 1 px ink outline).
+    FocusedMatch,
+    /// The Cmd-hovered link (underline).
+    Link,
+}
+
 /// Selection highlighter colour (SPEC 3.9).
 const SELECTION: u32 = 0x00E8_B45A;
 /// Wash alpha giving a 38% mix with the paper after pass B's wash strength 0.55.
@@ -130,6 +154,8 @@ pub struct Content {
     /// Selected cells per viewport row (row, first column, last column), drawn with the
     /// cursor overlay as highlighter washes (SPEC 3.9).
     selection: Vec<(u32, u32, u32)>,
+    /// Search matches, the focused match and the hovered link (SPEC 3.9, FR-LNK-1).
+    marks: Vec<Mark>,
     cursor_dirty: bool,
     geo: Option<Geometry>,
     eff: Option<EffectiveLook>,
@@ -158,6 +184,7 @@ impl Content {
             any_dirty: true,
             cursor: None,
             selection: Vec::new(),
+            marks: Vec::new(),
             cursor_dirty: true,
             geo: None,
             eff: None,
@@ -275,6 +302,16 @@ impl Content {
     pub fn set_cursor(&mut self, cursor: Option<GridCursor>) {
         if self.cursor != cursor {
             self.cursor = cursor;
+            self.cursor_dirty = true;
+        }
+    }
+
+    /// Sets the selected spans `(row, first column, last column)` of the viewport.
+    /// Sets the marks (search matches, focused match, link underline) of the viewport.
+    pub fn set_marks(&mut self, marks: &[Mark]) {
+        if self.marks != marks {
+            self.marks.clear();
+            self.marks.extend_from_slice(marks);
             self.cursor_dirty = true;
         }
     }
@@ -687,6 +724,55 @@ impl Content {
                 (x + w * 0.5).to_bits(),
                 (y + geo.cell_h * 0.5).to_bits(),
             ]);
+        }
+        // Search matches #E8B45A at 30% (focused 60%, capped at the wash strength 55%) with a
+        // 1 px ink outline on the focused one; hovered link: 1 px ink underline (SPEC 3.9,
+        // FR-LNK-1).
+        let ink = hex(INK_BLACK);
+        let t = geo.scale.round().max(1.0);
+        for m in &self.marks {
+            if m.row >= geo.rows || m.c0 > m.c1 {
+                continue;
+            }
+            let c1 = m.c1.min(geo.cols.saturating_sub(1));
+            let x = geo.grid_x + m.c0 as f32 * geo.cell_w;
+            let y = geo.grid_y + m.row as f32 * geo.cell_h;
+            let w = (c1 + 1 - m.c0) as f32 * geo.cell_w;
+            let h = geo.cell_h;
+            let centre = [x + w * 0.5, y + h * 0.5];
+            let mut out = Out {
+                wash: &mut cur.wash,
+                ink: &mut cur.ink,
+                knock: &mut cur.knock,
+                over: &mut cur.over,
+            };
+            let solid = FLAG_SOLID | FLAG_PLAIN;
+            let ink_col = [ink[0], ink[1], ink[2], 1.0];
+            match m.kind {
+                MarkKind::Match | MarkKind::FocusedMatch => {
+                    let a = if m.kind == MarkKind::Match {
+                        0.30
+                    } else {
+                        0.60
+                    };
+                    let col = [sel[0], sel[1], sel[2], (a / 0.55f32).min(1.0)];
+                    out.push(Layer::Wash, [x, y, w, h], [0.0; 4], col, 0, solid, centre);
+                    if m.kind == MarkKind::FocusedMatch {
+                        for r in [
+                            [x, y, w, t],
+                            [x, y + h - t, w, t],
+                            [x, y, t, h],
+                            [x + w - t, y, t, h],
+                        ] {
+                            out.push(Layer::Ink, r, [0.0; 4], ink_col, 1, solid, centre);
+                        }
+                    }
+                }
+                MarkKind::Link => {
+                    let r = [x, y + h - 2.0 * t, w, t];
+                    out.push(Layer::Ink, r, [0.0; 4], ink_col, 1, solid, centre);
+                }
+            }
         }
         if let Some(c) = self.cursor
             && c.col < geo.cols

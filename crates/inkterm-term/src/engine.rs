@@ -10,7 +10,7 @@ use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll as CoreScroll};
 use alacritty_terminal::index::{
-    Column, Direction as CoreDirection, Line, Point, Side as CoreSide,
+    Boundary, Column, Direction as CoreDirection, Line, Point, Side as CoreSide,
 };
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::{Cell as CoreCell, Flags};
@@ -27,9 +27,11 @@ use crate::listener::{Listener, Pending};
 use crate::preparse::{PreEvent, PreParser, Sink};
 use crate::snapshot::Snapshot;
 use crate::types::{
-    COLOR_SLOTS, Cell, ClipboardKind, CursorState, Damage, Direction, InputModes, LineId, LineInfo,
-    MAX_SCROLLBACK, MouseEncoding, MouseMode, PromptMarkKind, Rgb, Screen, Scroll, SearchMatch,
-    SelectionKind, SelectionRange, Side, TermEvent, TermSize, TerminalConfig, ViewportPoint,
+    COLOR_SLOTS, Cell, ClipboardKind, CursorState, Damage, DetectedLink, Direction, HyperlinkInfo,
+    InputModes, LineId, LineInfo, LinePoint, LineRange, LinkPolicy, LinkSource, MAX_SCROLLBACK,
+    MouseEncoding, MouseMode, Palette, PromptMarkKind, Rgb, SEARCH_COUNT_MAX, Screen, Scroll,
+    SearchMatch, SearchQuery, SearchStatus, SelectionKind, SelectionRange, Side, TermEvent,
+    TermSize, TerminalConfig, ViewportPoint,
 };
 
 /// Synchronized output hold timeout (SPEC 5.3).
@@ -76,7 +78,8 @@ type ClipboardFormatter = Arc<dyn Fn(&str) -> String + Sync + Send + 'static>;
 #[derive(Debug, Default)]
 struct Hyperlinks {
     by_key: HashMap<(String, String), u32>,
-    by_id: HashMap<u32, String>,
+    /// Number -> (core id, URI).
+    by_id: HashMap<u32, (String, String)>,
     next: u32,
 }
 
@@ -94,9 +97,47 @@ impl Hyperlinks {
         self.next = self.next.wrapping_add(1).max(1);
         self.by_key
             .insert((id.to_owned(), uri.to_owned()), self.next);
-        self.by_id.insert(self.next, uri.to_owned());
+        self.by_id
+            .insert(self.next, (id.to_owned(), uri.to_owned()));
         self.next
     }
+
+    fn info(&self, number: u32) -> Option<HyperlinkInfo> {
+        let (id, uri) = self.by_id.get(&number)?;
+        Some(HyperlinkInfo {
+            number,
+            id: explicit_link_id(id),
+            uri: uri.clone(),
+        })
+    }
+}
+
+/// The program's OSC 8 `id=`, or `None` for the id the core generates when there is none
+/// (`<number>_alacritty`).
+fn explicit_link_id(id: &str) -> Option<String> {
+    let generated = id
+        .strip_suffix("_alacritty")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    (!generated).then(|| id.to_owned())
+}
+
+/// Most matches kept for one viewport.
+const VIEWPORT_MATCHES_MAX: usize = 1000;
+/// Longest search pattern accepted.
+const SEARCH_PATTERN_MAX: usize = 4096;
+
+/// Cached match list over the whole buffer for the counter.
+#[derive(Debug)]
+struct SearchCount {
+    version: u64,
+    matches: Vec<LineRange>,
+    capped: bool,
+}
+
+/// Compiled URL detector for one scheme set.
+struct UrlDetector {
+    schemes: Vec<String>,
+    regex: Option<RegexSearch>,
 }
 
 /// What the previous snapshot showed, for damage.
@@ -122,7 +163,12 @@ pub(crate) struct Engine {
     hyperlinks: Hyperlinks,
     previous: Previous,
     search: Option<RegexSearch>,
-    focused: Option<Match>,
+    /// Focused match in absolute line ids (stable while new output scrolls).
+    focused: Option<LineRange>,
+    search_count: Option<SearchCount>,
+    /// Bumped whenever the content or the search changes (invalidates `search_count`).
+    version: u64,
+    urls: Option<UrlDetector>,
     cwd: Option<(Option<String>, String)>,
 }
 
@@ -130,10 +176,11 @@ fn core_config(config: &TerminalConfig, lines: usize) -> Config {
     Config {
         scrolling_history: config.scrollback.min(MAX_SCROLLBACK) + handler::headroom(lines),
         kitty_keyboard: false,
-        osc52: if config.osc52_read {
-            Osc52::CopyPaste
-        } else {
-            Osc52::OnlyCopy
+        osc52: match (config.osc52_write, config.osc52_read) {
+            (true, true) => Osc52::CopyPaste,
+            (true, false) => Osc52::OnlyCopy,
+            (false, true) => Osc52::OnlyPaste,
+            (false, false) => Osc52::Disabled,
         },
         semantic_escape_chars: crate::types::WORD_SEPARATORS.to_owned(),
         ..Config::default()
@@ -160,10 +207,12 @@ impl Engine {
         let listener = Listener::default();
         let st = CoreState::new(lines, config.scrollback.min(MAX_SCROLLBACK), &listener);
         let term = Term::new(core_config(&config, lines), &core_size(size), listener);
+        let mut pre = PreParser::new();
+        pre.set_osc52_max(config.osc52_max_bytes);
         Self {
             term,
             processor: Processor::new(),
-            pre: PreParser::new(),
+            pre,
             st,
             size,
             config,
@@ -173,12 +222,16 @@ impl Engine {
             previous: Previous::default(),
             search: None,
             focused: None,
+            search_count: None,
+            version: 0,
+            urls: None,
             cwd: None,
         }
     }
 
     /// Parses `bytes`. Outputs (replies and events) are appended to `out` in stream order.
     pub(crate) fn advance(&mut self, bytes: &[u8], now: Instant, out: &mut Vec<Output>) {
+        self.version = self.version.wrapping_add(1);
         self.st.tracker.begin_batch();
         {
             let Self {
@@ -278,16 +331,26 @@ impl Engine {
                 let color = self.effective_color(index);
                 out.push(Output::Pty(format(convert::core_rgb(color)).into_bytes()));
             }
-            Event::Title(title) => out.push(Output::Event(TermEvent::Title(title))),
+            // SEC-8: titles leave the core as plain text (the length is capped by the
+            // pre-parser, SEC-6).
+            Event::Title(title) => out.push(Output::Event(TermEvent::Title(
+                crate::links::sanitize_text(&title, crate::preparse::TITLE_MAX),
+            ))),
             Event::ResetTitle => out.push(Output::Event(TermEvent::ResetTitle)),
             Event::Bell => out.push(Output::Event(TermEvent::Bell)),
             Event::ClipboardStore(kind, text) => {
-                out.push(Output::Event(TermEvent::ClipboardStore(
-                    clipboard_kind(kind),
-                    text,
-                )));
+                // SEC-2: size limit on the decoded text (invalid base64 or UTF-8 never gets
+                // here: the core drops it).
+                if self.config.osc52_write && text.len() <= self.config.osc52_max_bytes {
+                    out.push(Output::Event(TermEvent::ClipboardStore(
+                        clipboard_kind(kind),
+                        text,
+                    )));
+                }
             }
             Event::ClipboardLoad(kind, format) => {
+                // SEC-2: reads become a request event only; the reply is written solely by
+                // `answer_clipboard_load` after the user confirmed.
                 if self.config.osc52_read {
                     let kind = clipboard_kind(kind);
                     if self.clipboard_loads.len() >= 16 {
@@ -305,8 +368,33 @@ impl Engine {
 
     /// Answers the oldest pending OSC 52 read with `text` (after the user confirmed, SEC-2).
     pub(crate) fn answer_clipboard_load(&mut self, text: &str) -> Option<Vec<u8>> {
+        if !self.config.osc52_read {
+            self.clipboard_loads.clear();
+            return None;
+        }
         let (_, format) = self.clipboard_loads.pop_front()?;
         Some(format(text).into_bytes())
+    }
+
+    /// Drops the oldest pending OSC 52 read (the user declined); nothing is written.
+    pub(crate) fn deny_clipboard_load(&mut self) {
+        self.clipboard_loads.pop_front();
+    }
+
+    /// Pending OSC 52 reads.
+    pub(crate) fn pending_clipboard_loads(&self) -> usize {
+        self.clipboard_loads.len()
+    }
+
+    /// Replaces the palette that answers colour queries (FR-VT-5: the app passes the
+    /// effective exact-mode colours).
+    pub(crate) fn set_palette(&mut self, palette: Palette) {
+        self.config.palette = palette;
+    }
+
+    /// Effective exact-mode colour of a slot (OSC override, else the palette).
+    pub(crate) fn color(&self, index: usize) -> Rgb {
+        self.effective_color(index)
     }
 
     /// Exact-mode colour of slot `index` (OSC override, else the configured palette).
@@ -323,6 +411,11 @@ impl Engine {
     pub(crate) fn set_config(&mut self, config: TerminalConfig) {
         let limit = config.scrollback.min(MAX_SCROLLBACK);
         self.st.history_limit = limit;
+        self.pre.set_osc52_max(config.osc52_max_bytes);
+        if !config.osc52_read {
+            self.clipboard_loads.clear();
+        }
+        self.version = self.version.wrapping_add(1);
         self.config = config;
         let lines = self.term.screen_lines();
         if !self.term.mode().contains(TermMode::ALT_SCREEN) {
@@ -357,6 +450,7 @@ impl Engine {
         let size = size.sanitized();
         let old = self.size;
         self.size = size;
+        self.version = self.version.wrapping_add(1);
         // The hold ends on resize.
         self.end_sync();
         if old.rows == size.rows && old.cols == size.cols {
@@ -427,6 +521,7 @@ impl Engine {
     /// application (the app sends `^L` so the shell redraws).
     pub(crate) fn clear_history(&mut self) {
         use alacritty_terminal::vte::ansi::{ClearMode, Handler as _};
+        self.version = self.version.wrapping_add(1);
         let mut wrapper = Wrapper {
             term: &mut self.term,
             st: &mut self.st,
@@ -524,42 +619,329 @@ impl Engine {
     }
 
     pub(crate) fn set_search(&mut self, pattern: Option<&str>) -> Result<(), SearchError> {
+        self.install_search(pattern)
+    }
+
+    /// Literal or regex search with an explicit case mode (FR-SEA-1); an empty pattern
+    /// clears the search.
+    pub(crate) fn set_search_query(
+        &mut self,
+        query: Option<&SearchQuery>,
+    ) -> Result<(), SearchError> {
+        let pattern = query.filter(|q| !q.pattern.is_empty()).map(|q| {
+            let body = if q.regex {
+                q.pattern.clone()
+            } else {
+                crate::links::escape_regex(&q.pattern)
+            };
+            // An inline flag overrides the core's smart case for the whole pattern.
+            let flag = if q.case_sensitive { "(?-i)" } else { "(?i)" };
+            format!("{flag}{body}")
+        });
+        self.install_search(pattern.as_deref())
+    }
+
+    fn install_search(&mut self, pattern: Option<&str>) -> Result<(), SearchError> {
         self.focused = None;
+        self.search_count = None;
         self.search = match pattern {
             None => None,
+            Some(p) if p.len() > SEARCH_PATTERN_MAX => {
+                return Err(SearchError("pattern too long".to_owned()));
+            }
             Some(p) => Some(RegexSearch::new(p).map_err(|e| SearchError(e.to_string()))?),
         };
         Ok(())
     }
 
-    /// Moves to the next match from the focused match (or the cursor) and scrolls it into view.
-    pub(crate) fn search_next(&mut self, direction: Direction) -> Option<SearchMatch> {
-        let regex = self.search.as_mut()?;
-        let (origin, dir, side) = match (direction, &self.focused) {
-            (Direction::Forward, Some(m)) => (*m.end(), CoreDirection::Right, CoreSide::Right),
-            (Direction::Backward, Some(m)) => (*m.start(), CoreDirection::Left, CoreSide::Left),
-            (Direction::Forward, None) => (
-                self.term.grid().cursor.point,
-                CoreDirection::Right,
-                CoreSide::Left,
-            ),
-            (Direction::Backward, None) => (
-                self.term.grid().cursor.point,
-                CoreDirection::Left,
-                CoreSide::Right,
-            ),
+    /// Core point of a cell anchored to a line id, if the line is still on this screen.
+    fn line_point_to_point(&self, p: LinePoint) -> Option<Point> {
+        let grid = self.term.grid();
+        let col = p.col.min(grid.columns() - 1);
+        let line = match (p.line.screen, self.alt()) {
+            (Screen::Alternate, true) => {
+                let row = usize::try_from(p.line.value).ok()?;
+                (row < grid.screen_lines()).then(|| to_i32(row))?
+            }
+            (Screen::Primary, false) => {
+                let index = self.st.tracker.index_of(p.line.value)?;
+                to_i32(index) - to_i32(grid.history_size())
+            }
+            _ => return None,
         };
-        let found = self.term.search_next(regex, origin, dir, side, None)?;
-        self.term.scroll_to_point(*found.start());
-        self.focused = Some(found.clone());
+        Some(Point::new(Line(line), Column(col)))
+    }
+
+    fn point_to_line_point(&self, p: Point) -> LinePoint {
+        LinePoint {
+            line: self.line_info(p.line).id,
+            col: p.column.0,
+        }
+    }
+
+    fn match_to_range(&self, m: &Match) -> LineRange {
+        LineRange {
+            start: self.point_to_line_point(*m.start()),
+            end: self.point_to_line_point(*m.end()),
+        }
+    }
+
+    fn range_to_viewport(&self, r: LineRange) -> Option<SearchMatch> {
         Some(SearchMatch {
-            start: self.point_to_viewport(*found.start()),
-            end: self.point_to_viewport(*found.end()),
+            start: self.point_to_viewport(self.line_point_to_point(r.start)?),
+            end: self.point_to_viewport(self.line_point_to_point(r.end)?),
         })
     }
 
+    /// Moves to the next match from the focused match (or the cursor), wrapping around the
+    /// buffer, and scrolls it into view.
+    fn search_step(&mut self, direction: Direction) -> Option<LineRange> {
+        let focused = self.focused.and_then(|r| {
+            Some((
+                self.line_point_to_point(r.start)?,
+                self.line_point_to_point(r.end)?,
+            ))
+        });
+        let cursor = self.term.grid().cursor.point;
+        // From a focused match the search starts one cell past it, so the match itself is
+        // not found again; `Boundary::None` wraps around the buffer.
+        let (origin, dir, side) = match (direction, focused) {
+            (Direction::Forward, Some((_, end))) => (
+                end.add(&self.term, Boundary::None, 1),
+                CoreDirection::Right,
+                CoreSide::Left,
+            ),
+            (Direction::Backward, Some((start, _))) => (
+                start.sub(&self.term, Boundary::None, 1),
+                CoreDirection::Left,
+                CoreSide::Right,
+            ),
+            (Direction::Forward, None) => (cursor, CoreDirection::Right, CoreSide::Left),
+            (Direction::Backward, None) => (cursor, CoreDirection::Left, CoreSide::Right),
+        };
+        let regex = self.search.as_mut()?;
+        let found = self.term.search_next(regex, origin, dir, side, None)?;
+        self.term.scroll_to_point(*found.start());
+        let range = self.match_to_range(&found);
+        self.focused = Some(range);
+        Some(range)
+    }
+
+    pub(crate) fn search_next(&mut self, direction: Direction) -> Option<SearchMatch> {
+        let range = self.search_step(direction)?;
+        self.range_to_viewport(range)
+    }
+
+    pub(crate) fn search_next_range(&mut self, direction: Direction) -> Option<LineRange> {
+        self.search_step(direction)
+    }
+
+    /// The focused match, if its lines still exist.
+    pub(crate) fn search_focused(&self) -> Option<LineRange> {
+        self.focused
+            .filter(|r| self.line_point_to_point(r.start).is_some())
+    }
+
+    /// Viewport rows as core points, widened to whole logical lines (so a match that starts
+    /// on a soft-wrapped row above or ends below the viewport is found).
+    fn viewport_logical_bounds(&self) -> (Point, Point, Line, Line) {
+        let grid = self.term.grid();
+        let rows = grid.screen_lines();
+        let offset = grid.display_offset();
+        let top = Line(-to_i32(offset));
+        let bottom = Line(to_i32(rows) - 1 - to_i32(offset));
+        let start = self.term.line_search_left(Point::new(top, Column(0)));
+        let end = self
+            .term
+            .line_search_right(Point::new(bottom, grid.last_column()));
+        (start, end, top, bottom)
+    }
+
+    /// Matches intersecting the viewport, in reading order (at most 1000).
+    fn viewport_matches(&mut self) -> Vec<Match> {
+        let (start, end, top, bottom) = self.viewport_logical_bounds();
+        let Some(regex) = self.search.as_mut() else {
+            return Vec::new();
+        };
+        RegexIter::new(start, end, CoreDirection::Right, &self.term, regex)
+            .filter(|m| m.end().line >= top && m.start().line <= bottom)
+            .take(VIEWPORT_MATCHES_MAX)
+            .collect()
+    }
+
+    /// Matches intersecting the viewport in absolute line ids.
+    pub(crate) fn search_viewport_matches(&mut self) -> Vec<LineRange> {
+        let matches = self.viewport_matches();
+        matches.iter().map(|m| self.match_to_range(m)).collect()
+    }
+
+    /// Match counter over screen and scrollback (recomputed after new output).
+    pub(crate) fn search_status(&mut self) -> SearchStatus {
+        if self.search.is_none() {
+            return SearchStatus::default();
+        }
+        if self
+            .search_count
+            .as_ref()
+            .is_none_or(|c| c.version != self.version)
+        {
+            let grid = self.term.grid();
+            let start = Point::new(grid.topmost_line(), Column(0));
+            let end = Point::new(grid.bottommost_line(), grid.last_column());
+            let mut found = Vec::new();
+            if let Some(regex) = self.search.as_mut() {
+                found.extend(
+                    RegexIter::new(start, end, CoreDirection::Right, &self.term, regex)
+                        .take(SEARCH_COUNT_MAX + 1),
+                );
+            }
+            let capped = found.len() > SEARCH_COUNT_MAX;
+            found.truncate(SEARCH_COUNT_MAX);
+            let matches = found.iter().map(|m| self.match_to_range(m)).collect();
+            self.search_count = Some(SearchCount {
+                version: self.version,
+                matches,
+                capped,
+            });
+        }
+        let focused = self.search_focused();
+        self.search_count
+            .as_ref()
+            .map_or_else(SearchStatus::default, |c| SearchStatus {
+                total: c.matches.len(),
+                capped: c.capped,
+                focused: focused.and_then(|f| c.matches.iter().position(|m| *m == f)),
+            })
+    }
+
     pub(crate) fn hyperlink(&self, id: u32) -> Option<String> {
-        self.hyperlinks.by_id.get(&id).cloned()
+        self.hyperlinks.by_id.get(&id).map(|(_, uri)| uri.clone())
+    }
+
+    pub(crate) fn hyperlink_info(&self, number: u32) -> Option<HyperlinkInfo> {
+        self.hyperlinks.info(number)
+    }
+
+    /// Clickable links in the viewport (FR-LNK-1, SEC-4): OSC 8 hyperlinks whose URI the
+    /// policy allows, then URLs detected in the text over logical lines (soft-wrapped rows
+    /// joined), skipping text that already is an OSC 8 link.
+    pub(crate) fn detect_links(&mut self, policy: &LinkPolicy) -> Vec<DetectedLink> {
+        let mut links = self.osc8_links(policy);
+        let schemes = crate::links::policy_schemes(policy);
+        if self.urls.as_ref().is_none_or(|u| u.schemes != schemes) {
+            let regex = crate::links::url_pattern(&schemes).and_then(|p| RegexSearch::new(&p).ok());
+            self.urls = Some(UrlDetector { schemes, regex });
+        }
+        let (start, end, top, bottom) = self.viewport_logical_bounds();
+        let Some(regex) = self.urls.as_mut().and_then(|u| u.regex.as_mut()) else {
+            return links;
+        };
+        let found: Vec<Match> = RegexIter::new(start, end, CoreDirection::Right, &self.term, regex)
+            .filter(|m| m.end().line >= top && m.start().line <= bottom)
+            .take(VIEWPORT_MATCHES_MAX)
+            .collect();
+        let cols = self.term.columns();
+        for m in found {
+            let (first, mut last) = (*m.start(), *m.end());
+            // Too long before trimming: skipped without building or scanning the text (a
+            // character takes at most two cells, so more than 2 * max cells is over the limit).
+            let rows = usize::try_from(last.line.0 - first.line.0).unwrap_or(0);
+            let cells = (rows * cols + last.column.0 + 1).saturating_sub(first.column.0);
+            if cells > 2 * crate::links::DETECTED_URL_MAX {
+                continue;
+            }
+            let text = self.term.bounds_to_string(first, last);
+            if text.len() > crate::links::DETECTED_URL_MAX || self.has_hyperlink(first, last) {
+                continue;
+            }
+            let mut text = text;
+            let trim = crate::links::trailing_trim(&text);
+            for _ in 0..trim {
+                last = self.step_back(last);
+                text.pop();
+            }
+            if text.len() > crate::links::DETECTED_URL_MAX || last < first {
+                continue;
+            }
+            if let Some(target) = crate::links::check_link(&text, policy) {
+                links.push(DetectedLink {
+                    start: self.point_to_viewport(first),
+                    end: self.point_to_viewport(last),
+                    uri: text,
+                    target,
+                    source: LinkSource::Detected,
+                });
+            }
+        }
+        links
+    }
+
+    /// Some cell of `first..=last` (reading order) is part of an OSC 8 link.
+    fn has_hyperlink(&self, first: Point, last: Point) -> bool {
+        let mut p = first;
+        loop {
+            if self.term.grid()[p].hyperlink().is_some() {
+                return true;
+            }
+            if p >= last {
+                return false;
+            }
+            p = p.add(&self.term, Boundary::None, 1);
+        }
+    }
+
+    /// The cell of the character before `p` (skipping wide-char spacers).
+    fn step_back(&self, p: Point) -> Point {
+        let mut p = p.sub(&self.term, Boundary::None, 1);
+        while self.term.grid()[p]
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            p = p.sub(&self.term, Boundary::None, 1);
+        }
+        p
+    }
+
+    /// Runs of OSC 8 cells in the viewport (a run continues over a soft wrap).
+    fn osc8_links(&mut self, policy: &LinkPolicy) -> Vec<DetectedLink> {
+        let grid = self.term.grid();
+        let rows = grid.screen_lines();
+        let cols = grid.columns();
+        let offset = grid.display_offset();
+        let mut runs: Vec<(Point, Point, alacritty_terminal::term::cell::Hyperlink)> = Vec::new();
+        let mut open = false;
+        for vrow in 0..rows {
+            let line = Line(to_i32(vrow) - to_i32(offset));
+            let row = &grid[line];
+            for col in 0..cols {
+                let point = Point::new(line, Column(col));
+                match row[Column(col)].hyperlink() {
+                    Some(link) => match runs.last_mut() {
+                        Some((_, end, prev)) if open && *prev == link => *end = point,
+                        _ => {
+                            runs.push((point, point, link));
+                            open = true;
+                        }
+                    },
+                    None => open = false,
+                }
+            }
+            if !row[grid.last_column()].flags.contains(Flags::WRAPLINE) {
+                open = false;
+            }
+        }
+        runs.into_iter()
+            .filter_map(|(start, end, link)| {
+                let target = crate::links::check_link(link.uri(), policy)?;
+                Some(DetectedLink {
+                    start: self.point_to_viewport(start),
+                    end: self.point_to_viewport(end),
+                    uri: link.uri().to_owned(),
+                    target,
+                    source: LinkSource::Osc8,
+                })
+            })
+            .collect()
     }
 
     pub(crate) fn cwd(&self) -> Option<(Option<String>, String)> {
@@ -665,6 +1047,16 @@ impl Engine {
             }
         }
 
+        s.hyperlinks.clear();
+        let mut prev = 0;
+        for cell in &s.cells {
+            let n = cell.hyperlink;
+            if n != 0 && n != prev && !s.hyperlinks.iter().any(|h| h.number == n) {
+                s.hyperlinks.extend(hyperlinks.info(n));
+            }
+            prev = n;
+        }
+
         s.lines.clear();
         for vrow in 0..rows {
             let line = Line(to_i32(vrow) - to_i32(offset));
@@ -714,31 +1106,17 @@ impl Engine {
     }
 
     fn snapshot_search(&mut self, s: &mut Snapshot) {
-        let (rows, cols, offset) = (s.rows, s.cols, s.display_offset);
         s.search_matches.clear();
         s.focused_match = None;
         if self.search.is_some() {
-            let top = Point::new(Line(-to_i32(offset)), Column(0));
-            let bottom = Point::new(Line(to_i32(rows) - 1 - to_i32(offset)), Column(cols - 1));
-            let mut matches = Vec::new();
-            if let Some(regex) = self.search.as_mut() {
-                for m in
-                    RegexIter::new(top, bottom, CoreDirection::Right, &self.term, regex).take(1000)
-                {
-                    matches.push(m);
-                }
-            }
-            s.search_matches = matches
-                .iter()
-                .map(|m| SearchMatch {
-                    start: self.point_to_viewport(*m.start()),
-                    end: self.point_to_viewport(*m.end()),
-                })
-                .collect();
-            s.focused_match = self.focused.as_ref().map(|m| SearchMatch {
+            let matches = self.viewport_matches();
+            s.search_matches.extend(matches.iter().map(|m| SearchMatch {
                 start: self.point_to_viewport(*m.start()),
                 end: self.point_to_viewport(*m.end()),
-            });
+            }));
+            s.focused_match = self
+                .search_focused()
+                .and_then(|r| self.range_to_viewport(r));
         }
     }
 
@@ -857,11 +1235,10 @@ fn core_side(side: Side) -> CoreSide {
     }
 }
 
-fn clipboard_kind(kind: ClipboardType) -> ClipboardKind {
-    match kind {
-        ClipboardType::Clipboard => ClipboardKind::Clipboard,
-        ClipboardType::Selection => ClipboardKind::Selection,
-    }
+/// SEC-2: every OSC 52 selector (`c`, `p`, `s`) maps to the system clipboard; macOS has no
+/// separate selection pasteboard.
+fn clipboard_kind(_kind: ClipboardType) -> ClipboardKind {
+    ClipboardKind::Clipboard
 }
 
 #[inline]

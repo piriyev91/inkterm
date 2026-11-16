@@ -916,6 +916,14 @@ impl Handler for Wrapper<'_> {
     }
 
     fn set_hyperlink(&mut self, link: Option<Hyperlink>) {
+        // SEC-6 again at the core boundary (the pre-parser already drops longer OSC 8): a
+        // link over the limits ends the current link instead of starting a new one.
+        let link = link.filter(|l| {
+            l.uri.len() <= crate::preparse::HYPERLINK_URI_MAX
+                && l.id
+                    .as_ref()
+                    .is_none_or(|id| id.len() <= crate::preparse::HYPERLINK_ID_MAX)
+        });
         self.term.set_hyperlink(link);
     }
 

@@ -27,7 +27,7 @@ use inkterm_render::grid::{CursorStyle, GridCell, GridCursor, GridRow, flags};
 use inkterm_render::model::geometry::{Geometry, LayoutOpts};
 use inkterm_render::model::look::{BottomGates, InkStyle, LampModel, Look, Preset, ThemeKind};
 use inkterm_render::model::palette::{ColorMode, TermColor};
-use inkterm_render::skin::Skin;
+use inkterm_render::skin::{LampTarget, Skin};
 use inkterm_render::text::{TextSystem, bundled_family};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -210,6 +210,8 @@ struct Scene {
     reading: bool,
     /// `window.desk_margin` in points (0 = paper edge to edge).
     margin: f32,
+    /// Carried lamp at this pointer position (fraction of the window), SPEC 3.3 Carry.
+    carry: Option<(f32, f32)>,
 }
 
 impl Scene {
@@ -224,6 +226,7 @@ impl Scene {
             focused: true,
             reading: false,
             margin: 0.0,
+            carry: None,
         }
     }
 }
@@ -339,6 +342,18 @@ fn scenes() -> Vec<Scene> {
             cursor: Some((0, 11, CursorStyle::Guide)),
             ..Scene::new("bottom_cursor_corner", shell)
         },
+        // Lamp carry (SPEC 3.3 Carry, Q15): the detached fixture 1.5 cell heights below the
+        // pointer in the upper middle of the sheet, light rising from it; and the fan model's
+        // carried source.
+        Scene {
+            carry: Some((0.62, 0.30)),
+            ..Scene::new("carried", shell)
+        },
+        Scene {
+            look: fan(),
+            carry: Some((0.62, 0.30)),
+            ..Scene::new("carried_fan", shell)
+        },
         cursor("cursor_block", CursorStyle::Block),
         cursor("cursor_underline", CursorStyle::Underline),
         cursor("cursor_bar", CursorStyle::Bar),
@@ -418,6 +433,16 @@ impl Golden {
         // Reading scenes keep the lamp's last position (cursor hidden).
         let lamp_cell = sc.cursor.map_or((21, 8), |(c, r, _)| (c, r));
         skin.set_cursor(&geo, &eff, Some(lamp_cell));
+        if let Some((fx, fy)) = sc.carry {
+            skin.set_target(
+                &geo,
+                &eff,
+                LampTarget::Point {
+                    x: geo.window_w as f32 * fx,
+                    y: geo.window_h as f32 * fy,
+                },
+            );
+        }
         skin.set_reading(sc.reading);
         skin.snap();
         skin.update_map(&geo, &eff);

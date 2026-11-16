@@ -71,6 +71,20 @@ pub enum LampTarget {
     },
 }
 
+/// How the lamp moves to a new target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transition {
+    /// Cursor moves and the grab: eased, a jump over 40% of the window diagonal crossfades;
+    /// reduced motion crossfades every move.
+    Auto,
+    /// The return after a carry: always eased (never a jump or crossfade), except the
+    /// reduced-motion crossfade.
+    Sweep,
+    /// Pointer motion while carried: eased (reduced motion: at the pointer at once), never a
+    /// crossfade.
+    Follow,
+}
+
 /// Skin state of one pane.
 #[allow(
     clippy::struct_excessive_bools,
@@ -244,6 +258,20 @@ impl Skin {
     /// longer than 40% of the window diagonal crossfades (150 ms) instead of sweeping, and
     /// under reduced motion every move is a 100 ms crossfade (SPEC 3.3, 3.11).
     pub fn set_target(&mut self, geo: &Geometry, eff: &EffectiveLook, target: LampTarget) {
+        self.move_target(geo, eff, target, Transition::Auto);
+    }
+
+    /// [`set_target`](Self::set_target) with an explicit transition (SPEC 3.3 Carry: the grab
+    /// follows the 40% crossfade rule, pointer motion while carried never crossfades, the
+    /// return is always a sweep; under reduced motion grab and return are the 100 ms
+    /// crossfade and the carried lamp sits at the pointer).
+    pub fn move_target(
+        &mut self,
+        geo: &Geometry,
+        eff: &EffectiveLook,
+        target: LampTarget,
+        transition: Transition,
+    ) {
         let (pose, carried) = match target {
             LampTarget::Cell { col, row } => (
                 LampPose::for_cursor(geo, eff, col as f32, row as f32),
@@ -271,12 +299,11 @@ impl Skin {
         };
         let diag = (geo.window_w as f32).hypot(geo.window_h as f32);
         let jump = (pose.origin[0] - before.origin[0]).hypot(pose.origin[1] - before.origin[1]);
-        let duration = if eff.crossfade_follow {
-            Some(REDUCED_MOTION_FADE_S)
-        } else if jump > CROSSFADE_JUMP * diag {
-            Some(CROSSFADE_S)
-        } else {
-            None
+        let duration = match transition {
+            Transition::Follow => None,
+            _ if eff.crossfade_follow => Some(REDUCED_MOTION_FADE_S),
+            Transition::Auto if jump > CROSSFADE_JUMP * diag => Some(CROSSFADE_S),
+            Transition::Auto | Transition::Sweep => None,
         };
         if let Some(duration) = duration {
             self.xfade = Some(Crossfade {
@@ -820,6 +847,106 @@ mod tests {
         skin.set_cursor(&geo, &eff, Some((30, 20)));
         skin.snap();
         assert!((skin.light_state(&geo, &eff).a.origin[1] - geo.fixture_y()).abs() < 1e-3);
+    }
+
+    /// T-LAMP (skin part): the carried lamp follows the pointer without crossfades, the return
+    /// to the cursor is a sweep even across the window (never a jump or crossfade), the grab
+    /// follows the 40% rule, and reduced motion turns grab and return into the 100 ms
+    /// crossfade while the carried lamp sits at the pointer.
+    #[test]
+    fn carry_grab_follow_and_eased_return() {
+        let (geo, eff) = setup();
+        let mut skin = Skin::new();
+        skin.set_cursor(&geo, &eff, Some((2, 2)));
+        skin.snap();
+        let home = skin.light_state(&geo, &eff).a.origin;
+        // Grab far away: crossfade (40% rule applies to the grab).
+        let far = [geo.window_w as f32 - 20.0, 30.0];
+        skin.move_target(
+            &geo,
+            &eff,
+            LampTarget::Point {
+                x: far[0],
+                y: far[1],
+            },
+            Transition::Auto,
+        );
+        assert!(skin.light_state(&geo, &eff).mix.abs() < f32::EPSILON);
+        skin.step(&eff, 0.05);
+        assert!(skin.light_state(&geo, &eff).mix > 0.0, "grab crossfades");
+        skin.step(&eff, 0.3);
+        // Pointer motion: eased, no crossfade even for a long move.
+        skin.move_target(
+            &geo,
+            &eff,
+            LampTarget::Point { x: 40.0, y: 40.0 },
+            Transition::Follow,
+        );
+        skin.step(&eff, 1.0 / 120.0);
+        let l = skin.light_state(&geo, &eff);
+        assert!(l.mix.abs() < f32::EPSILON, "no crossfade while carried");
+        for _ in 0..240 {
+            skin.step(&eff, 1.0 / 120.0);
+        }
+        // Return across the window: a sweep, every frame a small continuous step.
+        skin.move_target(
+            &geo,
+            &eff,
+            LampTarget::Cell { col: 2, row: 2 },
+            Transition::Sweep,
+        );
+        let mut last = skin.light_state(&geo, &eff).a.origin;
+        let mut steps = 0;
+        while skin.animating() && steps < 2000 {
+            skin.step(&eff, 1.0 / 120.0);
+            let l = skin.light_state(&geo, &eff);
+            assert!(l.mix.abs() < f32::EPSILON, "the return never crossfades");
+            let p = l.a.origin;
+            assert!(
+                (p[0] - last[0]).hypot(p[1] - last[1]) < geo.window_w as f32 * 0.2,
+                "no jump"
+            );
+            last = p;
+            steps += 1;
+        }
+        assert!(steps > 5, "eased over several frames");
+        let back = skin.light_state(&geo, &eff).a.origin;
+        assert!((back[0] - home[0]).abs() < 0.5 && (back[1] - home[1]).abs() < 0.5);
+        // Reduced motion: grab and return crossfade (100 ms); motion sits at the pointer.
+        let rm = Look {
+            reduce_motion: true,
+            ..Look::default()
+        }
+        .effective();
+        skin.move_target(
+            &geo,
+            &rm,
+            LampTarget::Point { x: 300.0, y: 200.0 },
+            Transition::Auto,
+        );
+        skin.step(&rm, 0.02);
+        assert!(skin.light_state(&geo, &rm).mix > 0.0);
+        skin.step(&rm, 0.2);
+        skin.move_target(
+            &geo,
+            &rm,
+            LampTarget::Point { x: 500.0, y: 260.0 },
+            Transition::Follow,
+        );
+        skin.step(&rm, 1.0 / 120.0);
+        let p = skin.light_state(&geo, &rm).a.origin;
+        assert!((p[0] - 500.0).abs() < 1e-3, "at the pointer at once");
+        skin.move_target(
+            &geo,
+            &rm,
+            LampTarget::Cell { col: 2, row: 2 },
+            Transition::Sweep,
+        );
+        skin.step(&rm, 0.02);
+        assert!(
+            skin.light_state(&geo, &rm).mix > 0.0,
+            "reduced-motion return crossfades"
+        );
     }
 
     #[test]

@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Inkterm app icon. Original drawing for Inkterm (SPEC 5.8): a typed sheet coming out of a
+     typewriter platen under a desk lamp. Drawn by hand in SVG; not derived from any other
+     artwork. Rendered to Inkterm.icns by `just icon`. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2e251c"/>
+      <stop offset="1" stop-color="#110d0a"/>
+    </linearGradient>
+    <radialGradient id="pool" cx="470" cy="640" r="430" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffcf7a" stop-opacity="0.50"/>
+      <stop offset="0.55" stop-color="#e8b45a" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#e8b45a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="beam" x1="0.75" y1="0.05" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#ffe0a3" stop-opacity="0.42"/>
+      <stop offset="1" stop-color="#ffd58a" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff6e2"/>
+      <stop offset="0.7" stop-color="#eadcbf"/>
+      <stop offset="1" stop-color="#b9a787"/>
+    </linearGradient>
+    <linearGradient id="platen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4a4038"/>
+      <stop offset="0.35" stop-color="#1d1814"/>
+      <stop offset="1" stop-color="#0b0907"/>
+    </linearGradient>
+    <linearGradient id="knob" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8a7a66"/>
+      <stop offset="1" stop-color="#2a231d"/>
+    </linearGradient>
+    <linearGradient id="shade" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d9893a"/>
+      <stop offset="1" stop-color="#7a3f17"/>
+    </linearGradient>
+    <radialGradient id="bulb" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#fffbe9"/>
+      <stop offset="0.5" stop-color="#ffe1a0"/>
+      <stop offset="1" stop-color="#ffcf7a" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="soft" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+    <clipPath id="tile">
+      <rect x="100" y="100" width="824" height="824" rx="185"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#tile)">
+    <!-- Desk at night. -->
+    <rect x="100" y="100" width="824" height="824" fill="url(#bg)"/>
+    <rect x="100" y="100" width="824" height="824" fill="url(#pool)"/>
+
+    <!-- The sheet, slightly askew, with typed lines and a caret. -->
+    <g transform="rotate(-3.5 500 700)">
+      <rect x="282" y="410" width="440" height="600" rx="8" fill="url(#paper)"/>
+      <g fill="#2b2420">
+        <rect x="330" y="486" width="230" height="20" rx="3" opacity="0.92"/>
+        <rect x="330" y="540" width="330" height="20" rx="3" opacity="0.85"/>
+        <rect x="330" y="594" width="280" height="20" rx="3" opacity="0.8"/>
+        <rect x="330" y="648" width="120" height="20" rx="3" opacity="0.72"/>
+        <rect x="330" y="702" width="300" height="20" rx="3" opacity="0.6"/>
+        <rect x="330" y="756" width="180" height="20" rx="3" opacity="0.5"/>
+      </g>
+      <!-- Prompt and caret on the last line. -->
+      <path d="M330 812 l22 14 -22 14" fill="none" stroke="#2b2420" stroke-width="8"
+            stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>
+      <rect x="372" y="808" width="20" height="38" fill="#c8862f"/>
+    </g>
+
+    <!-- Typewriter platen holding the sheet. -->
+    <rect x="214" y="360" width="596" height="88" rx="44" fill="url(#platen)"/>
+    <rect x="236" y="372" width="552" height="10" rx="5" fill="#ffffff" opacity="0.10"/>
+    <rect x="168" y="372" width="62" height="64" rx="18" fill="url(#knob)"/>
+    <rect x="794" y="372" width="62" height="64" rx="18" fill="url(#knob)"/>
+
+    <!-- Light falling from the lamp onto the sheet. -->
+    <path d="M618 268 L770 312 L900 1000 L160 1000 Z" fill="url(#beam)" filter="url(#soft)"/>
+
+    <!-- Desk lamp: arm from the top right, shade tilted toward the sheet. -->
+    <path d="M940 120 L842 214 L736 196" fill="none" stroke="#3b3029" stroke-width="26"
+          stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="842" cy="214" r="20" fill="#5b4b3f"/>
+    <g transform="rotate(28 700 236)">
+      <path d="M650 170 L750 170 L792 290 L608 290 Z" fill="url(#shade)"/>
+      <rect x="640" y="160" width="120" height="18" rx="9" fill="#a5612a"/>
+      <ellipse cx="700" cy="292" rx="94" ry="16" fill="#3a2414"/>
+      <ellipse cx="700" cy="294" rx="70" ry="26" fill="url(#bulb)"/>
+    </g>
+  </g>
+</svg>

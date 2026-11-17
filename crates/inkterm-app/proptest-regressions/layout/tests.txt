@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 701a98d86af39171314da3c1c6b601c6af17f1843a5b1df9f9937b932bea6826 # shrinks to ops = [Split(Up), Split(Right), Split(Left), Split(Left), Close(2162909153516284571), Split(Up), Equalise, FocusDir(Right), Split(Left)], scale = 2.0, w = 1756.6162589997014, h = 200.0, margin = 0.0, tab_bar = false
+cc 296e8b34ff3c4ff1f2acdcb1662645a421505b9c47c841fbd794c98cbb587f1d # shrinks to ops = [Split(Left), Split(Right), Split(Left), Resize(Left, 49), Resize(Right, 5)], scale = 1.0, w = 1375.1858693891065, h = 200.0, margin = 8.0, tab_bar = false
+cc a354a316f9b371b140449c5c77825df5c1f56e467e9f472ffb4e0137c432bbbf # shrinks to ops = [Split(Right), Split(Left), Split(Left), Split(Right), Split(Left), Drag(957836691170949491, 0.0, 0.0), Zoom, Split(Left), Split(Up), Equalise, Split(Left), Focus(4747919432216208178), Split(Left), Split(Up), Split(Up), Split(Left), Focus(30939631558655748), Split(Left), Focus(67540528560213135), Split(Up), Focus(3043643145295033839), Split(Left), Split(Up)], scale = 1.0, w = 1668.058618276889, h = 666.1032447828363, margin = 0.0, tab_bar = false

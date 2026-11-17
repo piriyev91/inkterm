@@ -12,7 +12,7 @@ use crate::model::color::{Rgb, hex};
 use crate::model::geometry::Geometry;
 use crate::model::look::{EffectiveLook, INK_BLACK, InkStyle};
 use crate::model::palette::{ColorMode, map_cell, map_fg};
-use crate::text::{CellMetrics, TextSystem};
+use crate::text::{CellMetrics, Shaped, TextSystem};
 
 /// Geometry-critical: no offset or rotation, density at 30% strength.
 pub const FLAG_EXEMPT: u32 = 1;
@@ -138,14 +138,107 @@ pub struct PrepareStats {
     pub atlas_overflow: bool,
 }
 
-/// CPU side of pass A for one pane.
+/// Inline IME composition drawn at a cell of the pane (SPEC 4.4): the text is underlined and
+/// washed like a marked range; double-width characters take two cells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preedit {
+    /// Viewport row.
+    pub row: u32,
+    /// First column.
+    pub col: u32,
+    /// Composition text.
+    pub text: String,
+    /// Selected (converted) segment in characters `(start, end)`, drawn with a thicker
+    /// underline.
+    pub selected: Option<(usize, usize)>,
+}
+
+/// What every pane of a window shares: the text system and the glyph atlases (SPEC 5.6: one
+/// atlas per window).
 #[derive(Debug)]
-pub struct Content {
+pub struct GlyphCache {
     pub(crate) text: TextSystem,
     /// Coverage atlas (text, procedural glyphs).
     pub(crate) mask: Atlas,
     /// RGBA atlas (colour emoji).
     pub(crate) color: Atlas,
+    /// Bumped whenever atlas entries may have moved (eviction, clear): panes whose cached
+    /// instances were built under an older epoch rebuild everything.
+    pub(crate) epoch: u64,
+}
+
+impl GlyphCache {
+    /// Glyph cache with a text system and empty atlases.
+    #[must_use]
+    pub fn new(text: TextSystem) -> Self {
+        Self {
+            text,
+            mask: Atlas::new(1),
+            color: Atlas::new(4),
+            epoch: 0,
+        }
+    }
+
+    /// Glyph cache with custom atlases (tests).
+    #[cfg(test)]
+    fn with_atlases(text: TextSystem, mask: Atlas, color: Atlas) -> Self {
+        Self {
+            text,
+            mask,
+            color,
+            epoch: 0,
+        }
+    }
+
+    /// Cell metrics of the grid font.
+    #[must_use]
+    pub fn metrics(&self) -> CellMetrics {
+        self.text.metrics()
+    }
+
+    /// Replaces the text system (font or size change) and clears the atlases.
+    pub fn set_text(&mut self, text: TextSystem) {
+        self.text = text;
+        self.clear();
+    }
+
+    /// Text system (for size changes).
+    pub fn text_mut(&mut self) -> &mut TextSystem {
+        &mut self.text
+    }
+
+    /// Drops every cached glyph (size, scale or font change, ink style bleed); every pane
+    /// rebuilds.
+    pub fn clear(&mut self) {
+        self.mask.clear();
+        self.color.clear();
+        self.epoch += 1;
+    }
+
+    /// Looks up or rasterises a coverage glyph.
+    pub(crate) fn mask_glyph(
+        &mut self,
+        key: GlyphKey,
+        make: impl FnOnce() -> Option<crate::text::GlyphBitmap>,
+    ) -> Option<AtlasEntry> {
+        if let Some(e) = self.mask.get(&key) {
+            return e;
+        }
+        if let Some(bmp) = make() {
+            self.mask.insert(key, bmp)
+        } else {
+            self.mask.insert_blank(key);
+            None
+        }
+    }
+}
+
+/// CPU side of pass A for one pane. Glyphs come from the window's shared [`GlyphCache`],
+/// passed to [`Content::prepare`].
+#[derive(Debug)]
+pub struct Content {
+    /// [`GlyphCache::epoch`] the cached instances were built under.
+    epoch: u64,
     rows: Vec<GridRow>,
     cache: Vec<RowInstances>,
     dirty: Vec<bool>,
@@ -156,6 +249,12 @@ pub struct Content {
     selection: Vec<(u32, u32, u32)>,
     /// Search matches, the focused match and the hovered link (SPEC 3.9, FR-LNK-1).
     marks: Vec<Mark>,
+    /// Inline IME composition (SPEC 4.4 FR-IN-2), drawn over the cells with the overlay.
+    preedit: Option<Preedit>,
+    /// `colors.selection` override (linear), `None` = the SPEC 3.9 highlighter.
+    selection_colour: Option<Rgb>,
+    /// `colors.cursor` override (linear), `None` = ink.
+    cursor_colour: Option<Rgb>,
     cursor_dirty: bool,
     geo: Option<Geometry>,
     eff: Option<EffectiveLook>,
@@ -170,14 +269,18 @@ pub struct Content {
     stats: PrepareStats,
 }
 
+impl Default for Content {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Content {
-    /// Content with a text system and empty atlases.
+    /// Empty content (no geometry yet).
     #[must_use]
-    pub fn new(text: TextSystem) -> Self {
+    pub fn new() -> Self {
         Self {
-            text,
-            mask: Atlas::new(1),
-            color: Atlas::new(4),
+            epoch: 0,
             rows: Vec::new(),
             cache: Vec::new(),
             dirty: Vec::new(),
@@ -185,6 +288,9 @@ impl Content {
             cursor: None,
             selection: Vec::new(),
             marks: Vec::new(),
+            preedit: None,
+            selection_colour: None,
+            cursor_colour: None,
             cursor_dirty: true,
             geo: None,
             eff: None,
@@ -197,44 +303,10 @@ impl Content {
         }
     }
 
-    /// Cell metrics of the grid font.
-    #[must_use]
-    pub fn metrics(&self) -> CellMetrics {
-        self.text.metrics()
-    }
-
-    /// Content with custom atlases (tests).
-    #[cfg(test)]
-    fn with_atlases(text: TextSystem, mask: Atlas, color: Atlas) -> Self {
-        Self {
-            mask,
-            color,
-            ..Self::new(text)
-        }
-    }
-
     /// Statistics of the last prepare.
     #[must_use]
     pub fn stats(&self) -> PrepareStats {
         self.stats
-    }
-
-    /// Replaces the text system (font or size change): clears the atlases, all rows dirty.
-    pub fn set_text(&mut self, text: TextSystem) {
-        self.text = text;
-        self.clear_glyphs();
-    }
-
-    /// Text system (for size changes).
-    pub fn text_mut(&mut self) -> &mut TextSystem {
-        &mut self.text
-    }
-
-    /// Drops every cached glyph (size, scale or font change, ink style bleed).
-    pub fn clear_glyphs(&mut self) {
-        self.mask.clear();
-        self.color.clear();
-        self.invalidate_all();
     }
 
     /// Marks every row and the cursor for rebuild.
@@ -325,51 +397,100 @@ impl Content {
         }
     }
 
+    /// Sets the inline IME composition (`None` = none); drawn over the cells with the cursor
+    /// overlay, so a change rebuilds no row.
+    pub fn set_preedit(&mut self, preedit: Option<Preedit>) {
+        if self.preedit != preedit {
+            self.preedit = preedit;
+            self.cursor_dirty = true;
+        }
+    }
+
+    /// The composition as last set.
+    #[must_use]
+    pub fn preedit(&self) -> Option<&Preedit> {
+        self.preedit.as_ref()
+    }
+
+    /// `colors.selection`: sRGB `0xRRGGBB` of the selection highlighter (`None` = SPEC 3.9
+    /// `#E8B45A`; the alpha stays 38%).
+    pub fn set_selection_colour(&mut self, srgb: Option<u32>) {
+        let c = srgb.map(hex);
+        if self.selection_colour != c {
+            self.selection_colour = c;
+            self.cursor_dirty = true;
+        }
+    }
+
+    /// `colors.cursor`: sRGB `0xRRGGBB` of the cursor (`None` = ink). Recolours the cursor
+    /// shape; the glyph under a block cursor stays paper-coloured.
+    pub fn set_cursor_colour(&mut self, srgb: Option<u32>) {
+        let c = srgb.map(hex);
+        if self.cursor_colour != c {
+            self.cursor_colour = c;
+            self.cursor_dirty = true;
+        }
+    }
+
     /// True when [`Content::prepare`] has work to do.
     #[must_use]
     pub fn needs_prepare(&self) -> bool {
         self.any_dirty || self.cursor_dirty || self.globals_dirty
     }
 
+    /// [`needs_prepare`](Self::needs_prepare), or the shared atlases moved glyphs since the
+    /// cached instances were built.
+    #[must_use]
+    pub fn needs_prepare_with(&self, g: &GlyphCache) -> bool {
+        self.needs_prepare() || self.epoch != g.epoch
+    }
+
     /// Rebuilds damaged rows and the cursor and concatenates the frame's instances into
     /// `staging`. Returns `false` when nothing changed.
-    pub fn prepare(&mut self) -> bool {
+    pub fn prepare(&mut self, g: &mut GlyphCache) -> bool {
         let (Some(geo), Some(eff)) = (self.geo, self.eff) else {
             return false;
         };
+        if self.epoch != g.epoch {
+            // Another pane evicted atlas pages (or the cache was cleared) since this pane's
+            // instances were built.
+            self.invalidate_all();
+        }
         if !self.needs_prepare() {
             self.stats.rows_rebuilt = 0;
             return false;
         }
-        self.mask.begin_frame();
-        self.color.begin_frame();
+        g.mask.begin_frame();
+        g.color.begin_frame();
         let mut rebuilt = 0;
         self.stats.atlas_overflow = false;
         for pass in 0..MAX_BUILD_PASSES {
             for i in 0..self.rows.len() {
                 if self.dirty[i] {
-                    self.build_row(i, &geo, &eff);
+                    self.build_row(i, &geo, &eff, g);
                     self.dirty[i] = false;
                     rebuilt += 1;
                 }
             }
-            self.build_cursor(&geo, &eff);
-            if self.mask.overflow || self.color.overflow {
+            self.build_cursor(&geo, &eff, g);
+            if g.mask.overflow || g.color.overflow {
                 // More distinct glyphs than the atlas holds: another pass cannot converge.
-                self.mask.overflow = false;
-                self.color.overflow = false;
-                self.mask.evicted = false;
-                self.color.evicted = false;
+                g.mask.overflow = false;
+                g.color.overflow = false;
+                g.mask.evicted = false;
+                g.color.evicted = false;
+                g.epoch += 1;
                 self.stats.atlas_overflow = true;
                 break;
             }
             // A page evicted while building may have held glyphs of rows kept from earlier
-            // frames: rebuild everything until a pass evicts nothing.
-            if !(self.mask.evicted || self.color.evicted) {
+            // frames (or of other panes): rebuild everything until a pass evicts nothing.
+            if !(g.mask.evicted || g.color.evicted) {
                 break;
             }
-            self.mask.evicted = false;
-            self.color.evicted = false;
+            g.mask.evicted = false;
+            g.color.evicted = false;
+            g.epoch += 1;
             if pass + 1 == MAX_BUILD_PASSES {
                 self.stats.atlas_overflow = true;
                 break;
@@ -378,6 +499,9 @@ impl Content {
         }
         self.any_dirty = false;
         self.cursor_dirty = false;
+        // The renderer writes the pass A globals itself (compare and write).
+        self.globals_dirty = false;
+        self.epoch = g.epoch;
         self.concat();
         self.stats.rows_rebuilt = rebuilt;
         true
@@ -402,7 +526,7 @@ impl Content {
         self.stats.instances = a + b + c + d;
     }
 
-    fn build_row(&mut self, i: usize, geo: &Geometry, eff: &EffectiveLook) {
+    fn build_row(&mut self, i: usize, geo: &Geometry, eff: &EffectiveLook, g: &mut GlyphCache) {
         let row = std::mem::take(&mut self.rows[i]);
         let mut out_row = std::mem::take(&mut self.cache[i]);
         out_row.wash.clear();
@@ -417,8 +541,14 @@ impl Content {
                 over: &mut out_row.over,
             };
             let y = geo.grid_y + i as f32 * geo.cell_h;
+            let lig = if g.text.ligatures() {
+                Self::ligature_cells(&row, geo.cols as usize, g)
+            } else {
+                Vec::new()
+            };
             for (col, cell) in row.cells.iter().enumerate().take(geo.cols as usize) {
-                self.build_cell(&row, cell, col as u32, y, geo, eff, &mut out);
+                let shaped = lig.get(col).and_then(Option::as_ref);
+                self.build_cell(&row, cell, col as u32, y, geo, eff, g, shaped, &mut out);
             }
         }
         self.rows[i] = row;
@@ -438,9 +568,11 @@ impl Content {
         y: f32,
         geo: &Geometry,
         eff: &EffectiveLook,
+        g: &mut GlyphCache,
+        shaped: Option<&Shaped>,
         out: &mut Out<'_>,
     ) {
-        let m = self.text.metrics();
+        let m = g.text.metrics();
         let x = geo.grid_x + col as f32 * geo.cell_w;
         let centre = [x + geo.cell_w * 0.5, y + geo.cell_h * 0.5];
         let cell_rect = [x, y, geo.cell_w, geo.cell_h];
@@ -490,7 +622,9 @@ impl Content {
         let zw = row.zerowidth_of(cell);
         if cell.ch != ' ' || !zw.is_empty() {
             let target = if reverse { Layer::Knock } else { Layer::Ink };
-            self.emit_glyphs(cell, zw, x, y, fg, seed, ink_flags, eff, target, out);
+            Self::emit_glyphs(
+                g, cell, zw, shaped, x, y, fg, seed, ink_flags, eff, target, out,
+            );
         }
         if f & (flags::ANY_UNDERLINE | flags::STRIKE) == 0 {
             return;
@@ -538,7 +672,7 @@ impl Content {
             }
             let t = stroke as u32;
             let cell_w = geo.cell_w as u32;
-            let Some(e) = self.mask_glyph(GlyphKey::Underline(kind), || {
+            let Some(e) = g.mask_glyph(GlyphKey::Underline(kind), || {
                 boxdraw::underline(kind, cell_w, t)
             }) else {
                 continue;
@@ -575,29 +709,13 @@ impl Content {
         }
     }
 
-    /// Looks up or rasterises a coverage glyph.
-    fn mask_glyph(
-        &mut self,
-        key: GlyphKey,
-        make: impl FnOnce() -> Option<crate::text::GlyphBitmap>,
-    ) -> Option<AtlasEntry> {
-        if let Some(e) = self.mask.get(&key) {
-            return e;
-        }
-        if let Some(bmp) = make() {
-            self.mask.insert(key, bmp)
-        } else {
-            self.mask.insert_blank(key);
-            None
-        }
-    }
-
     /// Emits the glyph instances of one cell (procedural or shaped) with anchor at the cell.
     #[allow(clippy::too_many_arguments, reason = "cell context")]
     fn emit_glyphs(
-        &mut self,
+        g: &mut GlyphCache,
         cell: &GridCell,
         zw: &[char],
+        shaped: Option<&Shaped>,
         x: f32,
         y: f32,
         fg: Rgb,
@@ -607,13 +725,12 @@ impl Content {
         target: Layer,
         out: &mut Out<'_>,
     ) {
-        let m = self.text.metrics();
+        let m = g.text.metrics();
         let centre = [x + m.cell_w as f32 * 0.5, y + m.cell_h as f32 * 0.5];
         let col = [fg[0], fg[1], fg[2], 1.0];
         if zw.is_empty() && boxdraw::is_procedural(cell.ch) {
             let (ch, w, h) = (cell.ch, m.cell_w, m.cell_h);
-            if let Some(e) =
-                self.mask_glyph(GlyphKey::Procedural(ch), || boxdraw::rasterize(ch, w, h))
+            if let Some(e) = g.mask_glyph(GlyphKey::Procedural(ch), || boxdraw::rasterize(ch, w, h))
             {
                 out.push(
                     target,
@@ -628,13 +745,16 @@ impl Content {
             return;
         }
         let f = cell.flags;
-        let shaped = self.text.shape_cell(
-            cell.ch,
-            zw,
-            f & flags::BOLD != 0,
-            f & flags::ITALIC != 0,
-            f & flags::WIDE != 0,
-        );
+        let shaped = match shaped {
+            Some(s) => s.clone(),
+            None => g.text.shape_cell(
+                cell.ch,
+                zw,
+                f & flags::BOLD != 0,
+                f & flags::ITALIC != 0,
+                f & flags::WIDE != 0,
+            ),
+        };
         // Geometry-critical glyphs drawn from fonts (Powerline) carry no bleed (SPEC 3.5).
         let style = if boxdraw::is_geometry_critical(cell.ch) {
             InkStyle::Clean
@@ -642,33 +762,33 @@ impl Content {
             eff.style
         };
         let bleed = style.params().bleed_px;
-        for g in shaped.iter() {
-            let (ix, sub) = TextSystem::subpixel(g.x);
-            let raster = self.text.raster_key(g, sub);
+        for pg in shaped.iter() {
+            let (ix, sub) = TextSystem::subpixel(pg.x);
+            let raster = g.text.raster_key(pg, sub);
             let key = GlyphKey::Font {
                 raster,
                 style: style.index(),
             };
-            let (entry, color) = if let Some(e) = self.mask.get(&key) {
+            let (entry, color) = if let Some(e) = g.mask.get(&key) {
                 (e, false)
-            } else if let Some(e) = self.color.get(&key) {
+            } else if let Some(e) = g.color.get(&key) {
                 (e, true)
             } else {
-                match self.text.rasterize(&raster, bleed) {
+                match g.text.rasterize(&raster, bleed) {
                     Some(img) if img.color => {
                         // Colour glyphs carry no bleed; one copy per raster key.
-                        (self.color.insert(key, img.bitmap), true)
+                        (g.color.insert(key, img.bitmap), true)
                     }
-                    Some(img) => (self.mask.insert(key, img.bitmap), false),
+                    Some(img) => (g.mask.insert(key, img.bitmap), false),
                     None => {
-                        self.mask.insert_blank(key);
+                        g.mask.insert_blank(key);
                         (None, false)
                     }
                 }
             };
             let Some(e) = entry else { continue };
             let ax = x + ix as f32;
-            let ay = y + m.baseline + g.y.round();
+            let ay = y + m.baseline + pg.y.round();
             let mut fl = ink_flags | (e.layer << LAYER_SHIFT);
             let mut c = col;
             if color {
@@ -693,7 +813,7 @@ impl Content {
         }
     }
 
-    fn build_cursor(&mut self, geo: &Geometry, eff: &EffectiveLook) {
+    fn build_cursor(&mut self, geo: &Geometry, eff: &EffectiveLook, g: &mut GlyphCache) {
         let mut cur = std::mem::take(&mut self.cursor_out);
         cur.wash.clear();
         cur.ink.clear();
@@ -702,7 +822,8 @@ impl Content {
         // Selection: translucent warm highlighter #E8B45A at 38% over paper (SPEC 3.9). Washes
         // are multiplied into the paper at WASH_STRENGTH (0.55) times their alpha in pass B,
         // so alpha 0.38 / 0.55 gives the 38% mix; the text keeps its ink.
-        let sel = hex(SELECTION);
+        let hl = hex(SELECTION);
+        let sel = self.selection_colour.unwrap_or(hl);
         for &(row, c0, c1) in &self.selection {
             if row >= geo.rows || c0 > c1 {
                 continue;
@@ -755,7 +876,7 @@ impl Content {
                     } else {
                         0.60
                     };
-                    let col = [sel[0], sel[1], sel[2], (a / 0.55f32).min(1.0)];
+                    let col = [hl[0], hl[1], hl[2], (a / 0.55f32).min(1.0)];
                     out.push(Layer::Wash, [x, y, w, h], [0.0; 4], col, 0, solid, centre);
                     if m.kind == MarkKind::FocusedMatch {
                         for r in [
@@ -774,6 +895,15 @@ impl Content {
                 }
             }
         }
+        if let Some(p) = self.preedit.clone() {
+            let mut out = Out {
+                wash: &mut cur.wash,
+                ink: &mut cur.ink,
+                knock: &mut cur.knock,
+                over: &mut cur.over,
+            };
+            Self::preedit_instances(&p, geo, eff, hl, g, &mut out);
+        }
         if let Some(c) = self.cursor
             && c.col < geo.cols
             && c.row < geo.rows
@@ -784,16 +914,145 @@ impl Content {
                 knock: &mut cur.knock,
                 over: &mut cur.over,
             };
-            self.cursor_instances(c, geo, eff, &mut out);
+            self.cursor_instances(c, geo, eff, g, &mut out);
         }
         self.cursor_out = cur;
     }
 
+    /// The IME composition: a highlighter wash, the ink under it knocked out, the characters
+    /// on top and an underline (2 px under the selected segment, 1 px elsewhere; SPEC 4.4).
+    fn preedit_instances(
+        p: &Preedit,
+        geo: &Geometry,
+        eff: &EffectiveLook,
+        hl: Rgb,
+        g: &mut GlyphCache,
+        out: &mut Out<'_>,
+    ) {
+        if p.row >= geo.rows {
+            return;
+        }
+        let ink = hex(INK_BLACK);
+        let m = g.text.metrics();
+        let y = geo.grid_y + p.row as f32 * geo.cell_h;
+        let t = geo.scale.round().max(1.0);
+        let solid = FLAG_SOLID | FLAG_PLAIN;
+        let (clusters, start_col) = preedit_layout(&p.text, p.col, geo.cols);
+        let mut col = start_col;
+        for (ch, zw, i, cells) in clusters {
+            let wide = cells == 2;
+            if col + cells > geo.cols {
+                break;
+            }
+            let x = geo.grid_x + col as f32 * geo.cell_w;
+            let w = cells as f32 * geo.cell_w;
+            let centre = [x + w * 0.5, y + geo.cell_h * 0.5];
+            let chosen = p.selected.is_some_and(|(a, b)| (a..b).contains(&i));
+            let a = if chosen { 0.60 } else { 0.30 };
+            // Knockout first (drawn after the ink), then the wash and the new glyph.
+            out.push(
+                Layer::Knock,
+                [x, y, w, geo.cell_h],
+                [0.0; 4],
+                [1.0; 4],
+                0,
+                solid,
+                centre,
+            );
+            out.push(
+                Layer::Wash,
+                [x, y, w, geo.cell_h],
+                [0.0; 4],
+                [hl[0], hl[1], hl[2], (a / 0.55f32).min(1.0)],
+                0,
+                solid,
+                centre,
+            );
+            if ch != ' ' || !zw.is_empty() {
+                let cell = GridCell {
+                    ch,
+                    flags: if wide { flags::WIDE } else { 0 },
+                    ..GridCell::default()
+                };
+                let seed = 0x1ee7 ^ (start_col + i as u32);
+                Self::emit_glyphs(
+                    g,
+                    &cell,
+                    &zw,
+                    None,
+                    x,
+                    y,
+                    ink,
+                    seed,
+                    0,
+                    eff,
+                    Layer::Over,
+                    out,
+                );
+            }
+            let th = if chosen { 2.0 * t } else { t };
+            let uy = (y + m.baseline + m.descent * 0.35).round();
+            out.push(
+                Layer::Over,
+                [x, uy, w, th],
+                [0.0; 4],
+                [ink[0], ink[1], ink[2], 1.0],
+                1,
+                solid | FLAG_EXEMPT,
+                centre,
+            );
+            col += cells;
+        }
+    }
+
+    /// `font.ligatures`: per cell the glyphs of runs of symbol cells shaped together
+    /// ([`TextSystem::shape_run`]); `None` where the cell draws as usual.
+    fn ligature_cells(row: &GridRow, cols: usize, g: &mut GlyphCache) -> Vec<Option<Shaped>> {
+        let mut out: Vec<Option<Shaped>> = vec![None; cols];
+        let style = |c: &GridCell| c.flags & (flags::BOLD | flags::ITALIC);
+        let ok = |c: &GridCell| {
+            c.zw_len == 0
+                && c.flags & (flags::WIDE | flags::SPACER | flags::HIDDEN) == 0
+                && is_ligature_char(c.ch)
+        };
+        let cells = &row.cells[..cols.min(row.cells.len())];
+        let mut i = 0;
+        while i < cells.len() {
+            if !ok(&cells[i]) {
+                i += 1;
+                continue;
+            }
+            let mut j = i + 1;
+            while j < cells.len() && ok(&cells[j]) && style(&cells[j]) == style(&cells[i]) {
+                j += 1;
+            }
+            if j - i >= 2 {
+                let chars: Vec<char> = cells[i..j].iter().map(|c| c.ch).collect();
+                let f = cells[i].flags;
+                if let Some(v) =
+                    g.text
+                        .shape_run(&chars, f & flags::BOLD != 0, f & flags::ITALIC != 0)
+                {
+                    for (k, sh) in v.into_iter().enumerate() {
+                        out[i + k] = Some(sh);
+                    }
+                }
+            }
+            i = j;
+        }
+        out
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one match over the five cursor shapes plus the hollow outline"
+    )]
     fn cursor_instances(
         &mut self,
         c: GridCursor,
         geo: &Geometry,
         eff: &EffectiveLook,
+        g: &mut GlyphCache,
         out: &mut Out<'_>,
     ) {
         let x = geo.grid_x + c.col as f32 * geo.cell_w;
@@ -806,7 +1065,7 @@ impl Content {
             };
         let h = geo.cell_h;
         let centre = [x + w * 0.5, y + h * 0.5];
-        let ink = hex(INK_BLACK);
+        let ink = self.cursor_colour.unwrap_or_else(|| hex(INK_BLACK));
         let col = [ink[0], ink[1], ink[2], 1.0];
         let solid = FLAG_SOLID | FLAG_PLAIN;
         let bar = (geo.cell_w * 0.14).round().max(1.0);
@@ -846,7 +1105,20 @@ impl Content {
                     if !hidden && (cell.ch != ' ' || !zw.is_empty()) {
                         let fg = map_cell(cell.fg, cell.bg, self.mode).fg;
                         let seed = row.seed(c.col as usize);
-                        self.emit_glyphs(cell, zw, x, y, fg, seed, 0, eff, glyph_layer, out);
+                        Self::emit_glyphs(
+                            g,
+                            cell,
+                            zw,
+                            None,
+                            x,
+                            y,
+                            fg,
+                            seed,
+                            0,
+                            eff,
+                            glyph_layer,
+                            out,
+                        );
                     }
                 }
             }
@@ -865,9 +1137,9 @@ impl Content {
                 out.push(shape_layer, [x, y, bar, h], [0.0; 4], col, 1, solid, centre);
             }
             CursorStyle::IBeam => {
-                let m = self.text.metrics();
+                let m = g.text.metrics();
                 let (cw, ch, fs) = (m.cell_w, m.cell_h, m.size_px);
-                if let Some(e) = self.mask_glyph(GlyphKey::IBeamCursor, || {
+                if let Some(e) = g.mask_glyph(GlyphKey::IBeamCursor, || {
                     Some(boxdraw::ibeam_cursor(cw, ch, fs))
                 }) {
                     out.push(
@@ -882,9 +1154,9 @@ impl Content {
                 }
             }
             CursorStyle::Guide => {
-                let m = self.text.metrics();
+                let m = g.text.metrics();
                 let (cw, ch, base, scale) = (m.cell_w, m.cell_h, m.baseline, m.scale);
-                if let Some(e) = self.mask_glyph(GlyphKey::GuideCursor, || {
+                if let Some(e) = g.mask_glyph(GlyphKey::GuideCursor, || {
                     Some(boxdraw::guide_cursor(cw, ch, base, scale))
                 }) {
                     out.push(
@@ -902,6 +1174,47 @@ impl Content {
     }
 }
 
+/// Characters that take part in programming ligatures (ASCII symbols).
+fn is_ligature_char(ch: char) -> bool {
+    "-<>=!/*+|&:.~#$%^?@\\_;".contains(ch)
+}
+
+/// Zero-width characters that attach to the previous character: combining marks,
+/// variation selectors, ZWJ and the zero-width space.
+fn is_zero_width(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x200B..=0x200D
+            | 0x20D0..=0x20FF
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0xE0100..=0xE01EF
+    )
+}
+
+/// Double-width characters (East Asian wide and fullwidth ranges, emoji presentation): two
+/// cells.
+#[must_use]
+pub fn is_wide(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1F64F
+            | 0x1F900..=0x1F9FF
+            | 0x20000..=0x3FFFD
+    )
+}
+
 fn uv(e: &AtlasEntry) -> [f32; 4] {
     [
         e.x as f32,
@@ -911,6 +1224,37 @@ fn uv(e: &AtlasEntry) -> [f32; 4] {
     ]
 }
 
+/// Cluster of a composition: base character, its zero-width followers, index of the base in
+/// characters and its width in cells.
+type PreeditCluster = (char, Vec<char>, usize, u32);
+
+/// Splits a composition into clusters (a base character with its combining marks, variation
+/// selectors and ZWJ joined characters take the width of the base: one or two cells) and
+/// returns them with the first column. At the right edge the composition shifts left instead
+/// of being cut off; one longer than the row starts at column 0 and is cut at the edge.
+fn preedit_layout(text: &str, col: u32, cols: u32) -> (Vec<PreeditCluster>, u32) {
+    let mut clusters: Vec<PreeditCluster> = Vec::new();
+    let mut join = false;
+    for (i, ch) in text.chars().enumerate() {
+        if let Some(last) = clusters.last_mut()
+            && (join || is_zero_width(ch))
+        {
+            last.1.push(ch);
+            join = ch == '\u{200D}';
+            continue;
+        }
+        join = false;
+        clusters.push((ch, Vec::new(), i, if is_wide(ch) { 2 } else { 1 }));
+    }
+    let total: u32 = clusters.iter().map(|c| c.3).sum();
+    let start = if col.saturating_add(total) > cols {
+        cols.saturating_sub(total)
+    } else {
+        col
+    };
+    (clusters, start)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -918,32 +1262,33 @@ mod tests {
     use crate::text::bundled_family;
 
     /// Every glyph instance must point at an atlas entry that still holds its glyph.
-    fn glyph_layers_valid(c: &mut Content) -> bool {
+    fn glyph_layers_valid(c: &mut Content, g: &mut GlyphCache) -> bool {
         let rows: Vec<GridRow> = (0..c.rows.len())
             .filter_map(|i| c.row(i).cloned())
             .collect();
         rows.iter().flat_map(|r| r.cells.iter()).all(|cell| {
             let key = GlyphKey::Procedural(cell.ch);
-            cell.ch == ' ' || c.mask.get(&key).is_some_and(|e| e.is_some())
+            cell.ch == ' ' || g.mask.get(&key).is_some_and(|e| e.is_some())
         })
     }
 
-    fn content(pages: u32) -> (Content, Geometry, EffectiveLook) {
+    fn content(pages: u32) -> (Content, GlyphCache, Geometry, EffectiveLook) {
         let text = TextSystem::with_chain(&bundled_family(), None, 15.0, 1.0).unwrap();
         let m = text.metrics();
         // Pages of 64 texels hold 2 procedural cell glyphs (9 x 19 px + padding) per shelf row.
-        let c = Content::with_atlases(
+        let g = GlyphCache::with_atlases(
             text,
             Atlas::with_size(1, 64, pages),
             Atlas::with_size(4, 64, 1),
         );
+        let c = Content::new();
         let geo = Geometry::fit(400, 200, 1.0, m.cell_w, m.cell_h);
         let eff = Look {
             plain: true,
             ..Look::default()
         }
         .effective();
-        (c, geo, eff)
+        (c, g, geo, eff)
     }
 
     fn fill(c: &mut Content, geo: &Geometry, first: u32, n: u32) {
@@ -959,15 +1304,15 @@ mod tests {
 
     #[test]
     fn eviction_rebuilds_until_every_instance_is_valid() {
-        let (mut c, geo, eff) = content(4);
+        let (mut c, mut g, geo, eff) = content(4);
         c.set_layout(&geo);
         c.set_look(&eff, ColorMode::Ink);
         let per_page = {
             fill(&mut c, &geo, 0, 1);
-            c.prepare();
+            c.prepare(&mut g);
             // Count how many cell glyphs fit one page.
             let mut a = Atlas::with_size(1, 64, 1);
-            let m = c.metrics();
+            let m = g.metrics();
             let mut n = 0;
             while a
                 .insert(
@@ -986,20 +1331,20 @@ mod tests {
         // Frame 1 fills every page; frame 2 uses as many new glyphs as fit without overflow,
         // which forces evictions of frame 1's pages while row 0 keeps changing.
         fill(&mut c, &geo, 0, capacity);
-        c.prepare();
+        c.prepare(&mut g);
         assert!(!c.stats().atlas_overflow);
         fill(&mut c, &geo, 0x50, capacity - per_page);
-        c.prepare();
+        c.prepare(&mut g);
         assert!(!c.stats().atlas_overflow);
-        assert!(glyph_layers_valid(&mut c));
+        assert!(glyph_layers_valid(&mut c, &mut g));
     }
 
     fn range_len(c: &Content, k: usize) -> u32 {
         c.ranges[k].end - c.ranges[k].start
     }
 
-    fn one_cell(flags_: u16, cursor: Option<CursorStyle>) -> Content {
-        let (mut c, geo, eff) = content(4);
+    fn one_cell(flags_: u16, cursor: Option<CursorStyle>) -> (Content, GlyphCache) {
+        let (mut c, mut g, geo, eff) = content(4);
         c.set_layout(&geo);
         c.set_look(&eff, ColorMode::Ink);
         for r in 0..geo.rows as usize {
@@ -1015,19 +1360,19 @@ mod tests {
             wide: false,
             focused: true,
         }));
-        c.prepare();
-        c
+        c.prepare(&mut g);
+        (c, g)
     }
 
     #[test]
     fn underline_on_a_reversed_cell_is_knocked_out_not_lost_in_the_block() {
         // Normal: glyph + underline in ink, nothing knocked out.
-        let c = one_cell(flags::UNDERLINE, None);
+        let (c, _g) = one_cell(flags::UNDERLINE, None);
         assert_eq!((range_len(&c, 1), range_len(&c, 2)), (2, 0));
         // Reversed (screen reverse video XOR): block in ink; glyph and underline knocked out.
-        let c = one_cell(flags::UNDERLINE | flags::REVERSE, None);
+        let (c, _g) = one_cell(flags::UNDERLINE | flags::REVERSE, None);
         assert_eq!((range_len(&c, 1), range_len(&c, 2)), (1, 2));
-        let c = one_cell(
+        let (c, _g) = one_cell(
             flags::STRIKE | flags::DOUBLE_UNDERLINE | flags::REVERSE,
             None,
         );
@@ -1037,19 +1382,19 @@ mod tests {
     #[test]
     fn cursor_on_a_reversed_cell_is_drawn_inverted() {
         // Normal cell: ink block + glyph knocked out.
-        let c = one_cell(0, Some(CursorStyle::Block));
+        let (c, _g) = one_cell(0, Some(CursorStyle::Block));
         assert_eq!(
             (range_len(&c, 1), range_len(&c, 2), range_len(&c, 3)),
             (2, 1, 0)
         );
         // Reversed cell: cell block in ink, cursor block knocked out, glyph in ink over it.
-        let c = one_cell(flags::REVERSE, Some(CursorStyle::Block));
+        let (c, _g) = one_cell(flags::REVERSE, Some(CursorStyle::Block));
         assert_eq!(
             (range_len(&c, 1), range_len(&c, 2), range_len(&c, 3)),
             (1, 2, 1)
         );
         for style in [CursorStyle::Bar, CursorStyle::Underline] {
-            let c = one_cell(flags::REVERSE, Some(style));
+            let (c, _g) = one_cell(flags::REVERSE, Some(style));
             assert_eq!((range_len(&c, 1), range_len(&c, 2)), (1, 2), "{style:?}");
         }
     }
@@ -1065,15 +1410,15 @@ mod tests {
             wide: false,
             focused: true,
         });
-        let mut c = one_cell(0, guide.map(|g| g.style));
+        let (mut c, mut g) = one_cell(0, guide.map(|g| g.style));
         let on = c.stats().instances;
         c.set_cursor(None);
         assert!(c.needs_prepare());
-        assert!(c.prepare());
+        assert!(c.prepare(&mut g));
         assert_eq!(c.stats().rows_rebuilt, 0);
         assert_eq!(c.stats().instances, on - 1, "the I-beam is one instance");
         c.set_cursor(guide);
-        assert!(c.prepare());
+        assert!(c.prepare(&mut g));
         assert_eq!(c.stats().rows_rebuilt, 0);
         assert_eq!(c.stats().instances, on);
         // The same phase again leaves nothing to rebuild.
@@ -1083,11 +1428,42 @@ mod tests {
 
     #[test]
     fn more_glyphs_than_four_pages_in_one_frame_is_reported() {
-        let (mut c, geo, eff) = content(4);
+        let (mut c, mut g, geo, eff) = content(4);
         c.set_layout(&geo);
         c.set_look(&eff, ColorMode::Ink);
         fill(&mut c, &geo, 0, geo.cols.min(0x7F));
-        c.prepare();
+        c.prepare(&mut g);
         assert!(c.stats().atlas_overflow);
+    }
+
+    #[test]
+    fn preedit_wide_char_at_last_column_shifts_left() {
+        let (cl, start) = preedit_layout("\u{3042}", 9, 10);
+        assert_eq!(cl.len(), 1);
+        assert_eq!(cl[0].3, 2);
+        assert_eq!(start, 8, "a 2-cell char at cols-1 starts at cols-2");
+    }
+
+    #[test]
+    fn preedit_longer_than_the_row_starts_at_zero_and_is_cut() {
+        let (cl, start) = preedit_layout("abcdefghijkl", 4, 10);
+        assert_eq!(start, 0);
+        assert_eq!(cl.len(), 12, "all clusters kept; drawing stops at the edge");
+        let (_, start) = preedit_layout("\u{3042}\u{3044}\u{3046}\u{3048}\u{304a}\u{304b}", 3, 10);
+        assert_eq!(start, 0);
+    }
+
+    #[test]
+    fn preedit_combining_and_zwj_clusters_take_the_base_width() {
+        // e + combining acute: one 1-cell cluster; ZWJ family: man ZWJ woman is one 2-cell one.
+        let (cl, _) = preedit_layout("e\u{301}x", 0, 10);
+        assert_eq!(cl.len(), 2);
+        assert_eq!((cl[0].1.clone(), cl[0].3), (vec!['\u{301}'], 1));
+        assert_eq!(cl[1].2, 2, "indices stay in characters");
+        let (cl, start) = preedit_layout("\u{1f468}\u{200d}\u{1f469}b", 0, 10);
+        assert_eq!(cl.len(), 2);
+        assert_eq!(cl[0].1, vec!['\u{200d}', '\u{1f469}']);
+        assert_eq!(cl[0].3, 2);
+        assert_eq!((cl[1].0, cl[1].3, start), ('b', 1, 0));
     }
 }

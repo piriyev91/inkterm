@@ -1,8 +1,75 @@
-//! Configuration schema, defaults, validation and live reload (SPEC 7, FR-CFG-*).
+//! Configuration schema, defaults, validation and live reload (SPEC 7, FR-CFG-1..3).
 //!
-//! M0 stub: the schema arrives in M4. Until then the look defaults live in
-//! `inkterm-render::model`.
+//! - [`schema`]: typed tables of SPEC 7 whose defaults equal the implemented defaults, and the
+//!   field table that drives validation, profiles and the default file.
+//! - [`parse()`]: TOML text -> [`Config`] with located warnings (clamped numbers, unknown keys),
+//!   or the located errors that reject the whole file (wrong type, invalid enum value).
+//! - [`Config::resolve`]: profiles (FR-CFG-2).
+//! - [`default_config_toml`]: the fully commented default file (FR-CFG-3).
+//! - [`ConfigWatcher`] / [`LiveConfig`]: debounced live reload keeping the last good config.
+//! - [`keys`]: chords, the action list of SPEC 6 and the default bindings.
+//!
+//! No windowing, GPU or `AppKit` types: the app converts these values into its own.
 #![forbid(unsafe_code)]
+
+pub mod diag;
+pub mod keys;
+mod parse;
+mod path;
+pub mod profile;
+pub mod schema;
+mod template;
+mod watch;
+
+pub use diag::{Diagnostic, Severity};
+pub use keys::{Action, Binding, Chord, list_actions};
+pub use parse::{LoadResult, Loaded, load_file, load_or_default, parse};
+pub use path::{config_path_from, create_default_file, default_config_path};
+pub use profile::{Profile, Resolved, UnknownProfile};
+pub use schema::Config;
+pub use template::default_config_toml;
+pub use watch::{ConfigWatcher, DEBOUNCE, LiveConfig};
 
 /// Crate version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_file_round_trips_to_the_defaults() {
+        let text = default_config_toml();
+        let loaded = parse(&text, None).expect("default file rejected");
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(loaded.config, Config::default());
+    }
+
+    #[test]
+    fn default_file_snapshot() {
+        insta::assert_snapshot!(default_config_toml());
+    }
+
+    #[test]
+    fn commented_examples_are_valid() {
+        // Uncommenting every example of the default file (except the `...` palette
+        // placeholder) still parses without errors.
+        let text: String = default_config_toml()
+            .lines()
+            .map(|l| match l.strip_prefix("# ") {
+                Some(rest)
+                    if rest.split_once(" = ").is_some_and(|(k, _)| {
+                        k.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                    }) && !rest.contains("...") =>
+                {
+                    rest.to_owned()
+                }
+                _ => l.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Err(d) = parse(&text, None) {
+            panic!("{d:#?}");
+        }
+    }
+}

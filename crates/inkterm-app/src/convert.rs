@@ -10,6 +10,40 @@ use inkterm_term::{
     Cell, CellFlags, Color, CursorShape, Damage, LineId, NamedColor, Screen, Snapshot,
 };
 
+/// How the configuration recolours cells (`font.bold_is_bright`, `colors.palette`,
+/// `colors.foreground`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ColorPolicy {
+    /// Bold text in ANSI colours 0..7 uses the bright 8..15.
+    pub bold_is_bright: bool,
+    /// Replacement of the 16 ANSI colours, `0xRRGGBB`.
+    pub palette: Option<[u32; 16]>,
+    /// Replacement of the default foreground, `0xRRGGBB`.
+    pub foreground: Option<u32>,
+}
+
+fn rgb_of(v: u32) -> TermColor {
+    TermColor::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+impl ColorPolicy {
+    fn apply(&self, c: TermColor, bold: bool, is_fg: bool) -> TermColor {
+        match c {
+            TermColor::Indexed(i) if i < 16 => {
+                let i = if self.bold_is_bright && bold && is_fg && i < 8 {
+                    i + 8
+                } else {
+                    i
+                };
+                self.palette
+                    .map_or(TermColor::Indexed(i), |p| rgb_of(p[usize::from(i)]))
+            }
+            TermColor::Default if is_fg => self.foreground.map_or(c, rgb_of),
+            _ => c,
+        }
+    }
+}
+
 /// Resolves a cell colour to the renderer's colour; `true` when the colour is a dim variant
 /// (drawn as faint).
 #[must_use]
@@ -85,9 +119,11 @@ pub fn line_id(id: LineId) -> u64 {
     }
 }
 
-fn convert_cell(cell: &Cell, zw_start: u32) -> GridCell {
+fn convert_cell(cell: &Cell, zw_start: u32, policy: &ColorPolicy) -> GridCell {
+    let bold = cell.flags.contains(CellFlags::BOLD);
     let (fg, dim_fg) = color(cell.fg);
     let (bg, _) = color(cell.bg);
+    let (fg, bg) = (policy.apply(fg, bold, true), policy.apply(bg, bold, false));
     let mut f = cell_flags(cell.flags);
     if dim_fg {
         f |= flags::FAINT;
@@ -96,15 +132,17 @@ fn convert_cell(cell: &Cell, zw_start: u32) -> GridCell {
         ch: cell.ch,
         fg,
         bg,
-        underline: cell.underline_color.map(|c| color(c).0),
+        underline: cell
+            .underline_color
+            .map(|c| policy.apply(color(c).0, false, false)),
         flags: f,
         zw_start,
         zw_len: cell.zw_len,
     }
 }
 
-/// Copies viewport row `row` of `snap` into `out` (sized to `cols`).
-pub fn row_into(snap: &Snapshot, row: usize, cols: usize, out: &mut GridRow) {
+/// Copies viewport row `row` of `snap` into `out` (sized to `cols`), recoloured by `policy`.
+pub fn row_into(snap: &Snapshot, row: usize, cols: usize, out: &mut GridRow, policy: &ColorPolicy) {
     let id = snap.lines.get(row).map_or(row as u64, |l| line_id(l.id));
     out.reset(cols, id);
     if row >= snap.rows {
@@ -116,7 +154,7 @@ pub fn row_into(snap: &Snapshot, row: usize, cols: usize, out: &mut GridRow) {
         };
         let zw = snap.zerowidth_of(cell);
         let start = u32::try_from(out.zerowidth.len()).unwrap_or(u32::MAX);
-        *dst = convert_cell(cell, start);
+        *dst = convert_cell(cell, start, policy);
         if zw.is_empty() {
             dst.zw_len = 0;
         } else {
@@ -301,7 +339,7 @@ mod tests {
     fn sgr_wide_and_combining_reach_the_grid() {
         let snap = term("\x1b[1;4:3;7;31mA\x1b[0m\u{4e2d}e\u{301}".as_bytes());
         let mut row = GridRow::default();
-        row_into(&snap, 0, 20, &mut row);
+        row_into(&snap, 0, 20, &mut row, &ColorPolicy::default());
         let a = row.cells[0];
         assert_eq!(a.ch, 'A');
         assert_eq!(a.fg, TermColor::Indexed(1));
@@ -317,11 +355,46 @@ mod tests {
     }
 
     #[test]
+    fn colour_policy_recolours_palette_foreground_and_bold() {
+        let snap = term(b"\x1b[1;31mA\x1b[0mB\x1b[44mC");
+        let row_of = |policy: &ColorPolicy| {
+            let mut row = GridRow::default();
+            row_into(&snap, 0, 20, &mut row, policy);
+            row
+        };
+        // font.bold_is_bright: bold red is bright red; plain text is untouched.
+        let bright = row_of(&ColorPolicy {
+            bold_is_bright: true,
+            ..ColorPolicy::default()
+        });
+        assert_eq!(bright.cells[0].fg, TermColor::Indexed(9));
+        assert_eq!(bright.cells[1].fg, TermColor::Default);
+        assert_eq!(
+            row_of(&ColorPolicy::default()).cells[0].fg,
+            TermColor::Indexed(1)
+        );
+        // colors.palette and colors.foreground.
+        let mut palette = [0u32; 16];
+        palette[1] = 0x11_22_33;
+        palette[4] = 0x44_55_66;
+        let custom = row_of(&ColorPolicy {
+            palette: Some(palette),
+            foreground: Some(0xAA_BB_CC),
+            ..ColorPolicy::default()
+        });
+        assert_eq!(custom.cells[0].fg, TermColor::Rgb(0x11, 0x22, 0x33));
+        assert_eq!(custom.cells[1].fg, TermColor::Rgb(0xAA, 0xBB, 0xCC));
+        assert_eq!(custom.cells[2].bg, TermColor::Rgb(0x44, 0x55, 0x66));
+        // The default background stays the paper.
+        assert_eq!(custom.cells[1].bg, TermColor::Default);
+    }
+
+    #[test]
     fn screen_reverse_video_toggles_every_cell() {
         let snap = term(b"\x1b[?5ha\x1b[7mb");
         assert!(snap.modes.reverse_video);
         let mut row = GridRow::default();
-        row_into(&snap, 0, 20, &mut row);
+        row_into(&snap, 0, 20, &mut row, &ColorPolicy::default());
         assert_ne!(row.cells[0].flags & flags::REVERSE, 0);
         assert_eq!(row.cells[1].flags & flags::REVERSE, 0);
         assert_ne!(row.cells[5].flags & flags::REVERSE, 0);
@@ -517,7 +590,13 @@ mod tests {
                 if !text.starts_with('L') || text.len() < 5 {
                     continue;
                 }
-                row_into(&snap, r, snap.cols, &mut row);
+                row_into(
+                    &snap,
+                    r,
+                    snap.cols,
+                    &mut row,
+                    &super::super::ColorPolicy::default(),
+                );
                 out.insert(text, (0..snap.cols).map(|c| row.seed(c)).collect());
             }
             out

@@ -50,9 +50,34 @@ pub enum Reason {
     Controls,
 }
 
-/// Decides how `text` is pasted.
+/// Which pastes ask first (`paste.confirm_multiline`, `paste.confirm_control_chars`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Confirm {
+    /// An unbracketed multi-line paste.
+    pub multiline: bool,
+    /// A paste with control characters.
+    pub control_chars: bool,
+}
+
+impl Default for Confirm {
+    fn default() -> Self {
+        Self {
+            multiline: true,
+            control_chars: true,
+        }
+    }
+}
+
+/// Decides how `text` is pasted, asking for everything SEC-3 names.
+#[cfg(test)]
 #[must_use]
 pub fn plan(text: &str, bracketed: bool) -> Plan {
+    plan_with(text, bracketed, Confirm::default())
+}
+
+/// Decides how `text` is pasted; `confirm` says which pastes ask first.
+#[must_use]
+pub fn plan_with(text: &str, bracketed: bool, confirm: Confirm) -> Plan {
     if text.is_empty() {
         return Plan::Empty;
     }
@@ -77,9 +102,9 @@ pub fn plan(text: &str, bracketed: bool) -> Plan {
     } else {
         text.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
     };
-    let reason = if controls {
+    let reason = if controls && confirm.control_chars {
         Some(Reason::Controls)
-    } else if multi_line {
+    } else if multi_line && confirm.multiline {
         Some(Reason::MultiLine)
     } else {
         None
@@ -155,6 +180,40 @@ pub fn shell_escape_path(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn confirmations_can_be_switched_off_one_by_one() {
+        use super::*;
+        let off = Confirm {
+            multiline: false,
+            control_chars: false,
+        };
+        assert!(matches!(
+            plan_with("a\nb", false, Confirm::default()),
+            Plan::Confirm { .. }
+        ));
+        assert!(matches!(plan_with("a\nb", false, off), Plan::Send(_)));
+        let multiline_only = Confirm {
+            control_chars: false,
+            ..Confirm::default()
+        };
+        assert!(matches!(
+            plan_with("a\x1bb", false, multiline_only),
+            Plan::Send(_)
+        ));
+        let controls_only = Confirm {
+            multiline: false,
+            ..Confirm::default()
+        };
+        assert!(matches!(
+            plan_with("a\x1bb", false, controls_only),
+            Plan::Confirm { .. }
+        ));
+        assert!(matches!(
+            plan_with("a\nb", false, controls_only),
+            Plan::Send(_)
+        ));
+    }
+
     use super::*;
 
     fn bytes(p: &Plan) -> &[u8] {

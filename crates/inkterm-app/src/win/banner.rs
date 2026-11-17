@@ -1,0 +1,102 @@
+//! The banner and the search pill as chrome (SPEC 3.9): config errors and notices in a pill
+//! at the top of the sheet area (the same notice API as before: `show_notice` /
+//! `show_notice_for`), a link target tip at the bottom left while Cmd-hovering, and the
+//! per-pane search pill at the top right of the focused sheet. Layout and drawing are in
+//! [`inkterm_render::chrome`]; this file reads the window state.
+
+use super::Win;
+use super::tabbar::px_rect;
+use inkterm_render::chrome::{self, Metrics, PillButton, PillLayout};
+use inkterm_render::model::geometry::Rect;
+use inkterm_render::window::Chrome;
+use winit::dpi::PhysicalPosition;
+
+impl Win {
+    /// The sheet area and the first y below the title-bar strip and the tab bar.
+    fn content_area(&self) -> Option<(Rect, f32)> {
+        let c = self.model.computed()?;
+        let strip = c
+            .panes
+            .iter()
+            .map(|p| p.grid_top_inset)
+            .fold(0.0_f64, f64::max);
+        let top = c.area.y as f32 + (strip * f64::from(self.geo.scale)).round() as f32;
+        Some((px_rect(c.area), top))
+    }
+
+    /// Adds the banner of the pane's notice and the link tip; both can show at once.
+    pub(super) fn banner_chrome(&self, ch: &mut Chrome, m: &Metrics) {
+        let Some((area, top)) = self.content_area() else {
+            return;
+        };
+        if let Some((msg, _, kind)) = &self.pane.notice {
+            let y = top + m.pt(8.0);
+            chrome::banner(ch, m, &area, y, msg, *kind);
+        }
+        if let Some(tip) = &self.pane.link_tip {
+            chrome::tip(ch, m, &area, tip);
+        }
+    }
+
+    /// Whether a window px position is over the quick bar or the search pill.
+    pub(crate) fn over_overlay(&self, pos: PhysicalPosition<f64>) -> bool {
+        let (x, y) = (pos.x as f32, pos.y as f32);
+        (self.overlays.quick && self.quick_contains(x, y))
+            || self.pill_layout().is_some_and(|l| l.contains(x, y))
+    }
+
+    /// The pill's layout while the focused pane's search is open.
+    fn pill_layout(&self) -> Option<PillLayout> {
+        self.pane.search.as_ref()?;
+        let c = self.model.computed()?;
+        let p = c.pane(self.model.focused())?;
+        let top = p.px.y as f32 + (p.grid_top_inset * f64::from(self.geo.scale)).round() as f32;
+        Some(chrome::pill_layout(
+            &px_rect(p.px),
+            top,
+            &self.chrome_metrics(),
+        ))
+    }
+
+    /// Adds the search pill of the focused pane.
+    pub(super) fn pill_chrome(&self, ch: &mut Chrome, m: &Metrics) {
+        let (Some(ui), Some(l)) = (&self.pane.search, self.pill_layout()) else {
+            return;
+        };
+        let pill = ui.pill(self.pane.term.search_status());
+        chrome::search_pill(ch, m, &l, &pill, self.overlays.pill_hover);
+    }
+
+    /// A press on the pill: runs the control. Returns `true` when it landed on the pill.
+    pub(crate) fn pill_press(&mut self, pos: PhysicalPosition<f64>) -> bool {
+        let Some(l) = self.pill_layout() else {
+            return false;
+        };
+        let (x, y) = (pos.x as f32, pos.y as f32);
+        if !l.contains(x, y) {
+            return false;
+        }
+        match l.hit(x, y) {
+            Some(PillButton::Regex) => self.toggle_search_regex(),
+            Some(PillButton::Case) => self.toggle_search_case(),
+            Some(PillButton::Previous) => self.search_step(true),
+            Some(PillButton::Next) => self.search_step(false),
+            Some(PillButton::Close) => self.close_search(),
+            None => {}
+        }
+        true
+    }
+
+    /// The pointer moved: updates the hovered control. Returns `true` while it is over the
+    /// pill.
+    pub(crate) fn pill_hover(&mut self, pos: PhysicalPosition<f64>) -> bool {
+        let layout = self.pill_layout();
+        let (x, y) = (pos.x as f32, pos.y as f32);
+        let hover = layout.as_ref().and_then(|l| l.hit(x, y));
+        if hover != self.overlays.pill_hover {
+            self.overlays.pill_hover = hover;
+            self.redraw_overlays();
+        }
+        layout.is_some_and(|l| l.contains(x, y))
+    }
+}

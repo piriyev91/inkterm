@@ -8,10 +8,12 @@
 //! - [`content`]: pass A instance lists, rebuilt per damaged row.
 //! - [`gpu`]: the wgpu (Metal) renderer with pass A and pass B.
 //! - [`skin`]: lamp follow, crossfades, reading mode, focus dim, strikes, ink-state map.
+//! - [`window`]: the window scene (N pane sheets, one lamp), chrome layer, pane ids.
 #![deny(unsafe_code)]
 
 pub mod atlas;
 pub mod boxdraw;
+pub mod chrome;
 pub mod content;
 pub mod fxhash;
 pub mod gpu;
@@ -20,3 +22,4 @@ pub mod model;
 pub mod scene;
 pub mod skin;
 pub mod text;
+pub mod window;

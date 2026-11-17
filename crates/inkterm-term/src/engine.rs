@@ -1191,6 +1191,39 @@ impl Engine {
         self.st.modes.kitty_depth(self.alt())
     }
 
+    /// Every row of the active screen and its scrollback, oldest first, as (text, wraps):
+    /// wide-character spacers skipped, zero-width marks kept, tabs and other control
+    /// characters mapped to a space / dropped, trailing blanks kept (the caller joins wrapped
+    /// rows and trims). Read-only; never moves the viewport.
+    pub(crate) fn buffer_rows(&self) -> Vec<(String, bool)> {
+        let grid = self.term.grid();
+        let hist = to_i32(grid.history_size());
+        let screen = to_i32(grid.screen_lines());
+        (-hist..screen)
+            .map(|n| {
+                let row = &grid[Line(n)];
+                let mut text = String::new();
+                for c in &row[..] {
+                    if c.flags
+                        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                    {
+                        continue;
+                    }
+                    match c.c {
+                        '\t' => text.push(' '),
+                        ch if ch.is_control() => {}
+                        ch => text.push(ch),
+                    }
+                    if let Some(zw) = c.zerowidth() {
+                        text.extend(zw.iter().filter(|z| !z.is_control()));
+                    }
+                }
+                let wraps = row[grid.last_column()].flags.contains(Flags::WRAPLINE);
+                (text, wraps)
+            })
+            .collect()
+    }
+
     /// Every primary row as (id, text, wraps), oldest first (tests).
     #[cfg(test)]
     pub(crate) fn primary_rows(&self) -> Vec<(u64, String, bool)> {

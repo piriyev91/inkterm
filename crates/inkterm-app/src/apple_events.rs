@@ -1,0 +1,608 @@
+//! Launch Services entry points (SPEC FR-CFG-6, FR-CFG-7, risk 13): open-document, reopen and
+//! get-URL Apple Events, and the Finder services "New Inkterm Window at Folder" / "New Inkterm
+//! Tab at Folder".
+//!
+//! winit 0.30 owns the `NSApplication` delegate and implements neither
+//! `application:openURLs:` nor `applicationShouldHandleReopen:` (docs/STACK.md, "macOS glue").
+//! So the handlers are registered directly with `NSAppleEventManager` and one object of our
+//! own class is set as `NSApp.servicesProvider`; winit's delegate stays untouched. Everything
+//! that arrives is reduced to a folder: a directory opens itself, any other existing path opens
+//! its parent directory. Nothing that arrives is ever executed or opened as a document.
+//!
+//! Handlers run on the main thread and hand a [`Request`] to the sink given to [`install`]
+//! (the app forwards it to the event loop through its proxy).
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
+use std::rc::Rc;
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSApplicationDidFinishLaunchingNotification,
+    NSApplicationWillFinishLaunchingNotification, NSPasteboard, NSPasteboardTypeFileURL,
+};
+use objc2_foundation::{
+    NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter, NSString,
+};
+
+/// Where an opened folder goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// A new window (open-document events, "New Inkterm Window at Folder").
+    Window,
+    /// A new tab in the key window ("New Inkterm Tab at Folder").
+    Tab,
+}
+
+/// What Launch Services asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    /// Open a pane whose working directory is `folder` (already reduced by [`folder_for`]).
+    OpenFolder {
+        /// Existing directory.
+        folder: PathBuf,
+        /// Window or tab.
+        target: Target,
+    },
+    /// The Dock icon was clicked or the app was launched again (`kAEReopenApplication`):
+    /// bring a window forward, or create one if there is none.
+    Reopen,
+}
+
+/// `FourCharCode` of a four-byte ASCII code.
+const fn four_cc(code: [u8; 4]) -> u32 {
+    u32::from_be_bytes(code)
+}
+
+/// `kCoreEventClass`.
+const CORE_EVENT_CLASS: u32 = four_cc(*b"aevt");
+/// `kAEOpenDocuments`.
+const OPEN_DOCUMENTS: u32 = four_cc(*b"odoc");
+/// `kAEReopenApplication`.
+const REOPEN_APPLICATION: u32 = four_cc(*b"rapp");
+/// `kAEQuitApplication`.
+const QUIT_APPLICATION: u32 = four_cc(*b"quit");
+/// `keyErrorNumber` and `userCanceledErr`: the reply that aborts a logout or shutdown.
+const ERROR_NUMBER: u32 = four_cc(*b"errn");
+const USER_CANCELED: i32 = -128;
+/// `kInternetEventClass` and `kAEGetURL` (both `'GURL'`).
+const INTERNET_EVENT_CLASS: u32 = four_cc(*b"GURL");
+const GET_URL: u32 = four_cc(*b"GURL");
+/// `keyDirectObject`.
+const DIRECT_OBJECT: u32 = four_cc(*b"----");
+
+/// The folder a path opens (FR-CFG-7): a directory opens itself, any other existing path
+/// (file, socket, device, ...) opens its parent directory. Symbolic links are followed, the
+/// way Finder resolves them. `None` for relative paths and paths that do not exist. The path
+/// is only inspected with `stat`; it is never opened, read or executed.
+#[must_use]
+pub fn folder_for(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    // Normalises `a//b/` to `a/b` so `dir` and `dir/` are the same folder.
+    let path: PathBuf = path.components().collect();
+    let meta = std::fs::metadata(&path).ok()?;
+    if meta.is_dir() {
+        return Some(path);
+    }
+    let parent = path.parent()?;
+    std::fs::metadata(parent)
+        .ok()
+        .filter(std::fs::Metadata::is_dir)
+        .map(|_| parent.to_path_buf())
+}
+
+/// Path of a local `file:` URL (`file:///p`, `file://localhost/p`), percent-decoded. `None`
+/// for other schemes, remote hosts, non-UTF-8 escapes, an embedded NUL, or a query.
+#[must_use]
+pub fn file_url_path(url: &str) -> Option<PathBuf> {
+    let (scheme, rest) = url.split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("file") {
+        return None;
+    }
+    let rest = rest.strip_prefix("//")?;
+    let slash = rest.find('/')?;
+    let (host, path) = rest.split_at(slash);
+    if !(host.is_empty() || host.eq_ignore_ascii_case("localhost")) {
+        return None;
+    }
+    if path.contains('?') {
+        return None;
+    }
+    let path = path.split('#').next().unwrap_or(path);
+    let decoded = percent_decode(path)?;
+    if decoded.contains('\0') {
+        return None;
+    }
+    Some(PathBuf::from(decoded))
+}
+
+/// `%XX` decoding into UTF-8; `None` on a malformed escape or invalid UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = bytes.get(i + 1..i + 3)?;
+            // `from_str_radix` alone would accept a sign (`%+f`).
+            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            let hex = std::str::from_utf8(hex).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Requests for a list of paths: one per distinct folder, in order.
+pub(crate) fn folder_requests(
+    paths: impl IntoIterator<Item = PathBuf>,
+    target: Target,
+) -> Vec<Request> {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        match folder_for(&path) {
+            Some(folder) if !seen.contains(&folder) => seen.push(folder),
+            Some(_) => {}
+            None => tracing::info!(
+                "apple events: ignored a path that is not an existing folder or file"
+            ),
+        }
+    }
+    seen.into_iter()
+        .map(|folder| Request::OpenFolder { folder, target })
+        .collect()
+}
+
+/// What a quit event (Dock menu Quit, logout, `AppleScript` `quit`) does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitReply {
+    /// Nothing runs: quit now, without a dialog.
+    Proceed,
+    /// A program runs: reply "user canceled" (a logout aborts cleanly) and let the app ask;
+    /// it quits itself when the user agrees.
+    Ask,
+}
+
+/// The decision of a quit event from whether a program runs in any window.
+#[must_use]
+pub fn quit_reply(busy: bool) -> QuitReply {
+    if busy {
+        QuitReply::Ask
+    } else {
+        QuitReply::Proceed
+    }
+}
+
+/// How quit events reach the app: `busy` asks now whether a program runs in some window,
+/// `ask` tells the event loop to run the quit dialog.
+pub struct QuitHook {
+    pub busy: Box<dyn Fn() -> bool>,
+    pub ask: Box<dyn Fn()>,
+}
+
+thread_local! {
+    static QUIT: RefCell<Option<Rc<QuitHook>>> = const { RefCell::new(None) };
+}
+
+/// Sets the quit hook; without one a quit event quits at once.
+pub fn set_quit_hook(hook: QuitHook) {
+    QUIT.with_borrow_mut(|q| *q = Some(Rc::new(hook)));
+}
+
+/// Registration state (main thread only).
+struct State {
+    /// Kept alive here: `NSAppleEventManager` and `servicesProvider` do not retain it.
+    handler: Retained<Handler>,
+    /// Launch notification observers (see [`install`]).
+    observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+}
+
+/// The app's sink (shared, so it can be cloned out of the cell before it runs).
+type Sink = Rc<dyn Fn(Request)>;
+
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
+}
+
+/// Hands the requests to the sink. The sink is cloned out and the cell's borrow released
+/// before it runs: it is called from an Objective-C callback, where a panic from a re-entrant
+/// [`install`] (a `RefCell` double borrow) would abort the process.
+fn deliver(requests: Vec<Request>) {
+    let Some(sink) = SINK.with_borrow(Clone::clone) else {
+        return;
+    };
+    for r in requests {
+        sink(r);
+    }
+}
+
+define_class!(
+    /// Apple Event handler and services provider (one object for both).
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "InktermLaunchServicesHandler"]
+    struct Handler;
+
+    impl Handler {
+        #[unsafe(method(handleOpenDocuments:withReplyEvent:))]
+        fn handle_open_documents(
+            &self,
+            event: &NSAppleEventDescriptor,
+            _reply: &NSAppleEventDescriptor,
+        ) {
+            let paths = document_paths(event);
+            tracing::info!(count = paths.len(), "apple event: open documents");
+            deliver(folder_requests(paths, Target::Window));
+        }
+
+        #[unsafe(method(handleQuit:withReplyEvent:))]
+        fn handle_quit(&self, _event: &NSAppleEventDescriptor, reply: &NSAppleEventDescriptor) {
+            let hook = QUIT.with_borrow(Clone::clone);
+            let busy = hook.as_ref().is_some_and(|h| (h.busy)());
+            tracing::info!(busy, "apple event: quit");
+            match quit_reply(busy) {
+                QuitReply::Proceed => {
+                    // AppKit's own quit handler is replaced by ours, so quit as it would.
+                    NSApplication::sharedApplication(self.mtm()).terminate(None);
+                }
+                QuitReply::Ask => {
+                    let code = NSAppleEventDescriptor::descriptorWithInt32(USER_CANCELED);
+                    // SAFETY: `setParamDescriptor:forKeyword:` takes a descriptor and an
+                    // `AEKeyword` (`u32`); both are valid and the reply outlives the call.
+                    unsafe {
+                        let _: () =
+                            msg_send![reply, setParamDescriptor: &*code, forKeyword: ERROR_NUMBER];
+                    }
+                    if let Some(h) = hook {
+                        (h.ask)();
+                    }
+                }
+            }
+        }
+
+        #[unsafe(method(handleReopen:withReplyEvent:))]
+        fn handle_reopen(&self, _event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
+            tracing::info!("apple event: reopen");
+            deliver(vec![Request::Reopen]);
+        }
+
+        #[unsafe(method(handleGetURL:withReplyEvent:))]
+        fn handle_get_url(&self, event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
+            let url = direct_object(event)
+                .and_then(|d| d.stringValue())
+                .map(|s| s.to_string());
+            let path = url.as_deref().and_then(file_url_path);
+            tracing::info!(file = path.is_some(), "apple event: get URL");
+            deliver(folder_requests(path, Target::Window));
+        }
+
+        #[unsafe(method(newWindowAtFolder:userData:error:))]
+        fn new_window_at_folder(
+            &self,
+            pboard: &NSPasteboard,
+            _user_data: Option<&NSString>,
+            _error: *mut *mut NSString,
+        ) {
+            tracing::info!("service: new window at folder");
+            deliver(folder_requests(pasteboard_paths(pboard), Target::Window));
+        }
+
+        #[unsafe(method(newTabAtFolder:userData:error:))]
+        fn new_tab_at_folder(
+            &self,
+            pboard: &NSPasteboard,
+            _user_data: Option<&NSString>,
+            _error: *mut *mut NSString,
+        ) {
+            tracing::info!("service: new tab at folder");
+            deliver(folder_requests(pasteboard_paths(pboard), Target::Tab));
+        }
+    }
+);
+
+/// The event's direct object (`keyDirectObject`).
+fn direct_object(event: &NSAppleEventDescriptor) -> Option<Retained<NSAppleEventDescriptor>> {
+    // SAFETY: `paramDescriptorForKeyword:` takes an `AEKeyword` (`FourCharCode`, `u32`) and
+    // returns a nullable autoreleased descriptor, which `Option<Retained<_>>` retains. Sent
+    // through `msg_send!` because the typed binding needs the `objc2-core-services` crate.
+    unsafe { msg_send![event, paramDescriptorForKeyword: DIRECT_OBJECT] }
+}
+
+/// File paths of an open-documents event (a list of file URLs, or a single one).
+fn document_paths(event: &NSAppleEventDescriptor) -> Vec<PathBuf> {
+    let Some(direct) = direct_object(event) else {
+        return Vec::new();
+    };
+    let count = direct.numberOfItems();
+    let items: Vec<Retained<NSAppleEventDescriptor>> = if count > 0 {
+        // AppleEvent lists are 1-based.
+        (1..=count)
+            .filter_map(|i| direct.descriptorAtIndex(i))
+            .collect()
+    } else {
+        vec![direct]
+    };
+    items
+        .iter()
+        .filter_map(|d| d.fileURLValue())
+        .filter_map(|url| url.path())
+        .map(|p| PathBuf::from(p.to_string()))
+        .collect()
+}
+
+/// File URLs on a services pasteboard, one per item.
+fn pasteboard_paths(pboard: &NSPasteboard) -> Vec<PathBuf> {
+    let Some(items) = pboard.pasteboardItems() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        // SAFETY: `NSPasteboardTypeFileURL` is an immutable framework constant.
+        .filter_map(|item| item.stringForType(unsafe { NSPasteboardTypeFileURL }))
+        .filter_map(|s| file_url_path(&s.to_string()))
+        .collect()
+}
+
+/// Registers the Apple Event handlers and the services provider (the sink replaces an
+/// earlier one). Call it on the main thread after the winit event loop is built and before it
+/// runs. AppKit installs its own open-document and reopen handlers while it finishes
+/// launching (they would call delegate methods winit does not implement), so the handlers are
+/// registered again from the `NSApplicationWillFinishLaunching` notification, which comes
+/// after AppKit's installation and before the launch event (`open -a Inkterm DIR` when Inkterm
+/// is not running) is dispatched, and once more on `NSApplicationDidFinishLaunching`.
+/// Verified in the M4 spike (docs/STACK.md, "macOS glue").
+pub fn install(mtm: MainThreadMarker, sink: impl Fn(Request) + 'static) {
+    let existing = STATE.with_borrow(|s| s.as_ref().map(|st| st.handler.clone()));
+    let handler = existing.unwrap_or_else(|| {
+        let this = Handler::alloc(mtm).set_ivars(());
+        // SAFETY: `NSObject`'s `init` on a freshly allocated instance of our subclass.
+        unsafe { msg_send![super(this), init] }
+    });
+    let observers = STATE
+        .with_borrow_mut(|s| s.take().map(|st| st.observers))
+        .unwrap_or_else(launch_observers);
+    SINK.with_borrow_mut(|s| *s = Some(Rc::new(sink)));
+    STATE.with_borrow_mut(|s| {
+        *s = Some(State {
+            handler: handler.clone(),
+            observers,
+        });
+    });
+    register(mtm, &handler);
+}
+
+/// Registers again with the existing handler and sink; no-op before [`install`].
+pub fn reinstall(mtm: MainThreadMarker) {
+    if let Some(handler) = STATE.with_borrow(|s| s.as_ref().map(|st| st.handler.clone())) {
+        register(mtm, &handler);
+    }
+}
+
+/// Observers that call [`reinstall`] when the application will / did finish launching.
+fn launch_observers() -> Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>> {
+    let centre = NSNotificationCenter::defaultCenter();
+    // SAFETY: immutable `NSString` constants exported by AppKit.
+    let names = unsafe {
+        [
+            NSApplicationWillFinishLaunchingNotification,
+            NSApplicationDidFinishLaunchingNotification,
+        ]
+    };
+    names
+        .into_iter()
+        .map(|name| {
+            let block = RcBlock::new(|_note: NonNull<NSNotification>| {
+                if let Some(mtm) = MainThreadMarker::new() {
+                    reinstall(mtm);
+                }
+            });
+            // SAFETY: any sender (`None`) and no queue (`None`): the block runs synchronously
+            // on the posting thread, which for these application notifications is the main
+            // thread; the block checks that before touching main-thread state. It captures
+            // nothing.
+            unsafe {
+                centre.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+            }
+        })
+        .collect()
+}
+
+fn register(mtm: MainThreadMarker, handler: &Handler) {
+    let manager = NSAppleEventManager::sharedAppleEventManager();
+    let object: &AnyObject = handler.as_ref();
+    let pairs: [(Sel, u32, u32); 4] = [
+        (
+            sel!(handleQuit:withReplyEvent:),
+            CORE_EVENT_CLASS,
+            QUIT_APPLICATION,
+        ),
+        (
+            sel!(handleOpenDocuments:withReplyEvent:),
+            CORE_EVENT_CLASS,
+            OPEN_DOCUMENTS,
+        ),
+        (
+            sel!(handleReopen:withReplyEvent:),
+            CORE_EVENT_CLASS,
+            REOPEN_APPLICATION,
+        ),
+        (
+            sel!(handleGetURL:withReplyEvent:),
+            INTERNET_EVENT_CLASS,
+            GET_URL,
+        ),
+    ];
+    for (selector, class, id) in pairs {
+        // SAFETY: `setEventHandler:andSelector:forEventClass:andEventID:` takes an object, a
+        // selector with the `(NSAppleEventDescriptor *, NSAppleEventDescriptor *)` signature
+        // that the handler class implements (above), and two `FourCharCode`s (`u32`). The
+        // manager does not retain the handler; `STATE` keeps it alive for the process.
+        unsafe {
+            let _: () = msg_send![
+                &*manager,
+                setEventHandler: object,
+                andSelector: selector,
+                forEventClass: class,
+                andEventID: id
+            ];
+        }
+    }
+    let app = NSApplication::sharedApplication(mtm);
+    // SAFETY: the provider implements the `NSMessage` selectors declared under `NSServices`
+    // in Info.plist with the `(NSPasteboard *, NSString *, NSString **)` signature; AppKit
+    // does not retain it and `STATE` keeps it alive.
+    unsafe { app.setServicesProvider(Some(object)) };
+    // No `NSUpdateDynamicServices()`: the services are declared under `NSServices` in
+    // Info.plist, which Launch Services reads at registration; the call only re-scans
+    // dynamically provided services and cost a pass on each of the three registrations.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("inkterm-ae-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn percent_decoding_accepts_only_hex_digits() {
+        assert_eq!(percent_decode("/a%20b%2Fc").as_deref(), Some("/a b/c"));
+        for bad in ["%+f", "%f+", "%-1", "% 1", "%g0", "%4", "%"] {
+            assert_eq!(percent_decode(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn quit_event_quits_at_once_unless_a_program_runs() {
+        assert_eq!(quit_reply(false), QuitReply::Proceed);
+        assert_eq!(quit_reply(true), QuitReply::Ask);
+    }
+
+    #[test]
+    fn deliver_releases_the_cell_before_calling_the_sink() {
+        use std::cell::Cell;
+        let seen = Rc::new(Cell::new(0));
+        let counter = Rc::clone(&seen);
+        let replaced = Rc::new(Cell::new(false));
+        let flag = Rc::clone(&replaced);
+        SINK.with_borrow_mut(|s| {
+            *s = Some(Rc::new(move |_| {
+                counter.set(counter.get() + 1);
+                // What a re-entrant `install` does: replace the sink while it runs.
+                SINK.with_borrow_mut(|s| *s = None);
+                flag.set(true);
+            }));
+        });
+        deliver(vec![Request::Reopen, Request::Reopen]);
+        assert_eq!(
+            seen.get(),
+            2,
+            "the batch is delivered to the sink that started it"
+        );
+        assert!(replaced.get());
+        SINK.with_borrow_mut(|s| *s = None);
+        deliver(vec![Request::Reopen]);
+        assert_eq!(seen.get(), 2);
+    }
+
+    #[test]
+    fn folders_open_themselves_and_files_their_parent() {
+        let dir = temp_dir("folders");
+        let sub = dir.join("a b");
+        std::fs::create_dir(&sub).unwrap();
+        let file = sub.join("run.sh");
+        std::fs::write(&file, "#!/bin/sh\ntouch SHOULD_NOT_EXIST\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(folder_for(&sub), Some(sub.clone()));
+        let mut slashed = sub.clone().into_os_string();
+        slashed.push("/");
+        assert_eq!(folder_for(Path::new(&slashed)), Some(sub.clone()));
+        // An executable script opens its folder and is never run.
+        assert_eq!(folder_for(&file), Some(sub.clone()));
+        assert!(!sub.join("SHOULD_NOT_EXIST").exists());
+        // Missing and relative paths are refused.
+        assert_eq!(folder_for(&dir.join("missing")), None);
+        assert_eq!(folder_for(Path::new("relative/dir")), None);
+        // A symlink to a directory is followed.
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&sub, &link).unwrap();
+        assert_eq!(folder_for(&link), Some(link.clone()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn file_urls_decode_and_other_urls_are_refused() {
+        assert_eq!(
+            file_url_path("file:///Users/me/My%20Folder/"),
+            Some(PathBuf::from("/Users/me/My Folder/"))
+        );
+        assert_eq!(
+            file_url_path("file://localhost/tmp/%C3%A7"),
+            Some(PathBuf::from("/tmp/\u{e7}"))
+        );
+        assert_eq!(
+            file_url_path("FILE:///tmp#frag"),
+            Some(PathBuf::from("/tmp"))
+        );
+        for bad in [
+            "https://example.com/x",
+            "file://otherhost/tmp",
+            "file:/tmp",
+            "file:///tmp/%zz",
+            "file:///tmp/%",
+            "file:///tmp/%00x",
+            "file:///tmp/%FF",
+            "file:///tmp?x=1",
+            "x-man-page://ls",
+            "",
+        ] {
+            assert_eq!(file_url_path(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn requests_are_one_per_distinct_folder() {
+        let dir = temp_dir("requests");
+        let a = dir.join("a.txt");
+        let b = dir.join("b.txt");
+        std::fs::write(&a, "").unwrap();
+        std::fs::write(&b, "").unwrap();
+        let got = folder_requests([a, b, dir.clone(), dir.join("missing")], Target::Tab);
+        assert_eq!(
+            got,
+            vec![Request::OpenFolder {
+                folder: dir.clone(),
+                target: Target::Tab
+            }]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn four_char_codes() {
+        assert_eq!(CORE_EVENT_CLASS, 0x6165_7674);
+        assert_eq!(OPEN_DOCUMENTS, 0x6F64_6F63);
+        assert_eq!(DIRECT_OBJECT, 0x2D2D_2D2D);
+    }
+}

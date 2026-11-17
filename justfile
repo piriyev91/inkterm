@@ -62,6 +62,44 @@ audit:
 run *ARGS:
     cargo run --release --locked -p inkterm-app -- {{ARGS}}
 
+# arm64 only for now (universal arm64 + x86_64 via lipo is M6). Fonts are compiled into the
+# binary; sounds (M5) and shell-integration scripts are added when they exist.
+# Build target/release/Inkterm.app (SPEC 5.8): release binary, Info.plist, icon, ad-hoc signature.
+bundle:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build --release --locked -p inkterm-app
+    version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+    app=target/release/Inkterm.app
+    rm -rf "$app"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+    sed "s/@VERSION@/$version/g" assets/macos/Info.plist > "$app/Contents/Info.plist"
+    plutil -lint -s "$app/Contents/Info.plist"
+    printf 'APPL????' > "$app/Contents/PkgInfo"
+    cp target/release/inkterm "$app/Contents/MacOS/inkterm"
+    cp assets/macos/Inkterm.icns "$app/Contents/Resources/Inkterm.icns"
+    codesign --force --sign - --timestamp=none "$app"
+    codesign --verify --strict "$app"
+    echo "bundle: $app $version ($(lipo -archs "$app/Contents/MacOS/inkterm"))"
+
+# Run after editing the SVG and commit both.
+# Render assets/macos/icon.svg into assets/macos/Inkterm.icns (macOS sips + iconutil).
+icon:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    set="$work/Inkterm.iconset"
+    mkdir "$set"
+    sips -s format png assets/macos/icon.svg --out "$work/1024.png" >/dev/null
+    for s in 16 32 128 256 512; do
+        sips -z "$s" "$s" "$work/1024.png" --out "$set/icon_${s}x${s}.png" >/dev/null
+        d=$((s * 2))
+        sips -z "$d" "$d" "$work/1024.png" --out "$set/icon_${s}x${s}@2x.png" >/dev/null
+    done
+    iconutil -c icns "$set" -o assets/macos/Inkterm.icns
+    echo "icon: assets/macos/Inkterm.icns"
+
 # Throughput of SPEC 9: `cat` of a generated 100 MB mixed ASCII/UTF-8 file inside Inkterm.
 # Add --render-occluded when the screen is locked (no drawable).
 bench-cat *ARGS:
@@ -120,7 +158,7 @@ shots-m2:
 # Needs `magick`.
 shots-m2-proposals:
     cargo build --release --locked -p inkterm-app
-    target/release/inkterm --render-occluded --focus on --lamp-half-angle 45 --shot-after 4500 target/m2-ha45.png -e /bin/sh tests/tools/m2/shell.sh
+    target/release/inkterm --render-occluded --focus on --lamp-set half_angle=45 --shot-after 4500 target/m2-ha45.png -e /bin/sh tests/tools/m2/shell.sh
     target/release/inkterm --render-occluded --focus on --lamp-candidate a --shot-after 4500 target/m2-cand-a.png -e /bin/sh tests/tools/m2/shell.sh
     target/release/inkterm --render-occluded --focus on --lamp-candidate b --shot-after 4500 target/m2-cand-b.png -e /bin/sh tests/tools/m2/shell.sh
     magick docs/m2/lamp-shell.png target/m2-ha45.png -resize 50% +append docs/m2/lamp-half45.png

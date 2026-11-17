@@ -10,7 +10,8 @@ use crate::fxhash::FxHashMap;
 use std::sync::Arc;
 
 use cosmic_text::{
-    Attrs, Buffer, CacheKeyFlags, Family, Font, FontSystem, Metrics, Shaping, Style, Weight, fontdb,
+    Attrs, Buffer, CacheKeyFlags, Family, FeatureTag, Font, FontFeatures, FontSystem, Metrics,
+    Shaping, Style, Weight, fontdb,
 };
 use swash::scale::image::Content;
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
@@ -22,6 +23,21 @@ pub const LINE_HEIGHT: f32 = 1.25;
 pub const BUNDLED_FAMILY: &str = "Courier Prime";
 /// System monospace fallback (SPEC 3.7).
 pub const SYSTEM_MONO: &str = "Menlo";
+/// OpenType features enabled for a ligature run (`font.ligatures`).
+const RUN_FEATURES: [FeatureTag; 4] = [
+    FeatureTag::STANDARD_LIGATURES,
+    FeatureTag::CONTEXTUAL_LIGATURES,
+    FeatureTag::CONTEXTUAL_ALTERNATES,
+    FeatureTag::DISCRETIONARY_LIGATURES,
+];
+/// Range of `font.line_height`.
+pub const MIN_LINE_HEIGHT: f32 = 0.8;
+/// Range of `font.line_height`.
+pub const MAX_LINE_HEIGHT: f32 = 3.0;
+/// Range of `font.letter_spacing` in points.
+pub const MIN_LETTER_SPACING_PT: f32 = -2.0;
+/// Range of `font.letter_spacing` in points.
+pub const MAX_LETTER_SPACING_PT: f32 = 10.0;
 /// Subpixel positions per pixel in x (SPEC 5.6: "subpixel bucket (4 in x)").
 pub const SUBPIXEL_BUCKETS: u8 = 4;
 
@@ -216,6 +232,14 @@ pub struct TextSystem {
     weight: FontWeight,
     /// Extra emboldening of every text glyph in points.
     embolden_pt: f32,
+    /// `font.line_height`: cell height as a multiple of the font size.
+    line_height: f32,
+    /// `font.letter_spacing` in points, added to the cell width.
+    letter_spacing_pt: f32,
+    /// `font.ligatures`: runs of symbol cells are shaped as one string.
+    ligatures: bool,
+    /// OpenType features asked for while shaping a ligature run (none for single cells).
+    run_features: Option<FontFeatures>,
 }
 
 impl std::fmt::Debug for TextSystem {
@@ -285,6 +309,10 @@ impl TextSystem {
             scratch: String::new(),
             weight: FontWeight::Regular,
             embolden_pt: 0.0,
+            line_height: LINE_HEIGHT,
+            letter_spacing_pt: 0.0,
+            ligatures: false,
+            run_features: None,
         };
         // Drop chain entries that cannot shape 'M' in their own family (unknown configured
         // family, Menlo missing). The bundled family must work.
@@ -313,7 +341,7 @@ impl TextSystem {
     /// after construction).
     pub fn set_size(&mut self, size_pt: f32, scale: f32) -> Result<(), TextError> {
         let size_px = size_pt * scale;
-        let line_px = (size_pt * LINE_HEIGHT * scale).round().max(1.0);
+        let line_px = (size_pt * self.line_height * scale).round().max(1.0);
         self.buffer = Buffer::new(&mut self.fs, Metrics::new(size_px, line_px));
         self.size_pt = size_pt;
         self.single.clear();
@@ -333,7 +361,7 @@ impl TextSystem {
             .glyph_metrics(&[])
             .scale(size_px)
             .advance_width(m.glyph_id);
-        let cell_w = advance.round().max(1.0) as u32;
+        let cell_w = (advance + self.letter_spacing_pt * scale).round().max(1.0) as u32;
         let top_pad = ((line_px - (fm.ascent + fm.descent)) * 0.5).max(0.0);
         self.metrics = CellMetrics {
             cell_w,
@@ -344,6 +372,49 @@ impl TextSystem {
             scale,
         };
         Ok(())
+    }
+
+    /// `font.line_height` (0.8..3, a multiple of the font size) and `font.letter_spacing`
+    /// (points, -2..10, added to the cell width): the cell metrics change, so the caller
+    /// relays out and clears the atlas. Glyphs stay centred in their cell.
+    ///
+    /// # Errors
+    /// [`TextError::FamilyNotFound`] when the grid font cannot be measured again.
+    pub fn set_spacing(
+        &mut self,
+        line_height: f32,
+        letter_spacing_pt: f32,
+    ) -> Result<(), TextError> {
+        let lh = line_height.clamp(MIN_LINE_HEIGHT, MAX_LINE_HEIGHT);
+        let ls = letter_spacing_pt.clamp(MIN_LETTER_SPACING_PT, MAX_LETTER_SPACING_PT);
+        if (lh - self.line_height).abs() < f32::EPSILON
+            && (ls - self.letter_spacing_pt).abs() < f32::EPSILON
+        {
+            return Ok(());
+        }
+        self.line_height = lh;
+        self.letter_spacing_pt = ls;
+        self.set_size(self.size_pt, self.metrics.scale)
+    }
+
+    /// Line height factor and letter spacing in points as set.
+    #[must_use]
+    pub fn spacing(&self) -> (f32, f32) {
+        (self.line_height, self.letter_spacing_pt)
+    }
+
+    /// `font.ligatures`: shape runs of symbol cells across cells ([`TextSystem::shape_run`]).
+    /// Returns `true` when the setting changed (the caller clears the atlas and rebuilds).
+    pub fn set_ligatures(&mut self, on: bool) -> bool {
+        let changed = self.ligatures != on;
+        self.ligatures = on;
+        changed
+    }
+
+    /// `font.ligatures` as set.
+    #[must_use]
+    pub fn ligatures(&self) -> bool {
+        self.ligatures
     }
 
     /// Sets the weight of normal text and an extra emboldening in points (0..1); clears the
@@ -403,10 +474,13 @@ impl TextSystem {
         // Ask for a weight the family really has (CSS matching); a weight it lacks would
         // send cosmic-text to another family. The difference is synthesised when rasterising.
         let weight = self.nearest_weight(family, wanted);
-        let attrs = Attrs::new()
+        let mut attrs = Attrs::new()
             .family(Family::Name(family))
             .weight(Weight(weight))
             .style(if italic { Style::Italic } else { Style::Normal });
+        if let Some(f) = &self.run_features {
+            attrs = attrs.font_features(f.clone());
+        }
         self.buffer.set_text(text, &attrs, Shaping::Advanced, None);
         self.buffer.shape_until_scroll(&mut self.fs, false);
         let glyphs: Vec<_> = self
@@ -536,48 +610,108 @@ impl TextSystem {
         }
         let placed: Vec<PlacedGlyph> = glyphs
             .iter()
-            .map(|g| {
-                let face_weight = self.fs.db().face(g.font_id).map_or(400, |f| f.weight.0);
-                let wanted = if bold {
-                    self.weight.bold_value()
-                } else {
-                    self.weight.value()
-                };
-                let text_face = self.is_text_face(g.font_id);
-                // Bold below 600 is emboldened by swash's synthetic bold; other missing weight
-                // (medium on a regular-only face) by outline dilation, text faces only.
-                let missing = if bold && face_weight < 600 {
-                    wanted.saturating_sub(700)
-                } else {
-                    wanted.saturating_sub(face_weight)
-                };
-                let embolden_pt = if text_face {
-                    f32::from(missing) / 100.0 * EMBOLDEN_PT_PER_100 + self.embolden_pt
-                } else {
-                    0.0
-                };
-                let embolden_64 = (embolden_pt * m.scale * 64.0)
-                    .round()
-                    .clamp(0.0, f32::from(u16::MAX)) as u16;
-                let face_italic = self
-                    .fs
-                    .db()
-                    .face(g.font_id)
-                    .is_some_and(|f| f.style != fontdb::Style::Normal);
-                PlacedGlyph {
-                    font_id: g.font_id,
-                    glyph_id: g.glyph_id,
-                    weight: g.font_weight,
-                    x: offset + g.x + g.x_offset * g.font_size,
-                    y: -(g.y_offset * g.font_size),
-                    synthetic_bold: bold && face_weight < 600,
-                    fake_italic: g.cache_key_flags.contains(CacheKeyFlags::FAKE_ITALIC)
-                        || (italic && !face_italic && text_face),
-                    embolden_64,
-                }
-            })
+            .map(|g| self.place_glyph(g, offset, bold, italic))
             .collect();
         Arc::from(placed)
+    }
+
+    /// A shaped glyph as a [`PlacedGlyph`] of the cell it is drawn from; `offset` is added to
+    /// its x (centring in the box, or the run start for a ligature run).
+    fn place_glyph(
+        &self,
+        g: &cosmic_text::LayoutGlyph,
+        offset: f32,
+        bold: bool,
+        italic: bool,
+    ) -> PlacedGlyph {
+        let m = self.metrics;
+        let face_weight = self.fs.db().face(g.font_id).map_or(400, |f| f.weight.0);
+        let wanted = if bold {
+            self.weight.bold_value()
+        } else {
+            self.weight.value()
+        };
+        let text_face = self.is_text_face(g.font_id);
+        // Bold below 600 is emboldened by swash's synthetic bold; other missing weight
+        // (medium on a regular-only face) by outline dilation, text faces only.
+        let missing = if bold && face_weight < 600 {
+            wanted.saturating_sub(700)
+        } else {
+            wanted.saturating_sub(face_weight)
+        };
+        let embolden_pt = if text_face {
+            f32::from(missing) / 100.0 * EMBOLDEN_PT_PER_100 + self.embolden_pt
+        } else {
+            0.0
+        };
+        let embolden_64 = (embolden_pt * m.scale * 64.0)
+            .round()
+            .clamp(0.0, f32::from(u16::MAX)) as u16;
+        let face_italic = self
+            .fs
+            .db()
+            .face(g.font_id)
+            .is_some_and(|f| f.style != fontdb::Style::Normal);
+        PlacedGlyph {
+            font_id: g.font_id,
+            glyph_id: g.glyph_id,
+            weight: g.font_weight,
+            x: offset + g.x + g.x_offset * g.font_size,
+            y: -(g.y_offset * g.font_size),
+            synthetic_bold: bold && face_weight < 600,
+            fake_italic: g.cache_key_flags.contains(CacheKeyFlags::FAKE_ITALIC)
+                || (italic && !face_italic && text_face),
+            embolden_64,
+        }
+    }
+
+    /// Shapes a run of single-width ASCII symbol cells as one string (`font.ligatures`).
+    /// `Some(per cell glyphs)` when the font substituted anything (a ligature, or a
+    /// contextual alternate), `None` when the run draws exactly as its cells do alone or the
+    /// setting is off. A continuation cell of a ligature gets no glyphs.
+    pub fn shape_run(&mut self, chars: &[char], bold: bool, italic: bool) -> Option<Vec<Shaped>> {
+        if !self.ligatures || chars.len() < 2 || !chars.iter().all(char::is_ascii) {
+            return None;
+        }
+        let text: String = chars.iter().collect();
+        let family = self.chain.first().cloned()?;
+        let mut features = FontFeatures::new();
+        for tag in RUN_FEATURES {
+            features.enable(tag);
+        }
+        self.run_features = Some(features);
+        let glyphs = self.shape_family(&text, &family, bold, italic);
+        self.run_features = None;
+        let glyphs = glyphs?;
+        if !self.all_from(&glyphs, &family) {
+            return None;
+        }
+        let cell_w = self.metrics.cell_w as f32;
+        let mut per_cell: Vec<Vec<PlacedGlyph>> = vec![Vec::new(); chars.len()];
+        for g in &glyphs {
+            let i = g.start.min(chars.len() - 1);
+            // Letter spacing widens the cell but not the glyph advance: centre like a cell.
+            let centre = (cell_w - self.single_advance(&family, bold, italic)) * 0.5;
+            let centre = if centre.abs() < 0.5 { 0.0 } else { centre };
+            per_cell[i].push(self.place_glyph(g, centre - i as f32 * cell_w, bold, italic));
+        }
+        let mut substituted = false;
+        for (i, ch) in chars.iter().enumerate() {
+            let alone = self.shape_cell(*ch, &[], bold, italic, false);
+            let run_ids: Vec<u16> = per_cell[i].iter().map(|g| g.glyph_id).collect();
+            let alone_ids: Vec<u16> = alone.iter().map(|g| g.glyph_id).collect();
+            if run_ids != alone_ids {
+                substituted = true;
+            }
+        }
+        substituted.then(|| per_cell.into_iter().map(Arc::from).collect())
+    }
+
+    /// Advance of one cell's glyph in the grid font, device px (`M`).
+    fn single_advance(&mut self, family: &str, bold: bool, italic: bool) -> f32 {
+        self.shape_family("M", family, bold, italic)
+            .and_then(|g| g.first().map(|g| g.w))
+            .unwrap_or(self.metrics.cell_w as f32)
     }
 
     /// Faces of the chain get a synthetic italic; system fallback faces (emoji, CJK) do not.

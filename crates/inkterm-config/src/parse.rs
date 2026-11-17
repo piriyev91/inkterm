@@ -1,0 +1,914 @@
+//! Loading: TOML text -> validated [`Config`] plus located warnings, or the located errors
+//! that reject the whole file (FR-CFG-1, SPEC 7 "Validation").
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::ops::Range;
+use std::path::Path;
+
+use toml::Spanned;
+use toml::de::{DeTable, DeValue};
+
+use crate::diag::{Diagnostic, LineIndex, Severity};
+use crate::keys::{Action, Binding, Chord};
+use crate::profile::{Override, Profile};
+use crate::schema::{Color, Config, Field, Kind, PROFILE_SECTIONS, SECTIONS, Val, field};
+
+/// A configuration that loaded, with its warnings (clamped values, unknown keys).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loaded {
+    /// The validated configuration.
+    pub config: Config,
+    /// Warnings for the banner; empty for a clean file.
+    pub warnings: Vec<Diagnostic>,
+}
+
+/// Result of a load: the configuration, or every diagnostic (at least one error) when the
+/// file is rejected and the last good configuration must stay active.
+pub type LoadResult = Result<Loaded, Vec<Diagnostic>>;
+
+/// Parses and validates config text. `file` only labels the diagnostics.
+///
+/// # Errors
+/// TOML syntax errors, wrong value types, invalid enum values, colours or chords, unknown
+/// actions: all diagnostics are returned (errors and warnings, in file order).
+pub fn parse(text: &str, file: Option<&Path>) -> LoadResult {
+    let mut cx = Cx {
+        text,
+        file,
+        lines: LineIndex::new(text),
+        diags: Vec::new(),
+        warnings: 0,
+        suppressed: 0,
+    };
+    let root = match DeTable::parse(text) {
+        Ok(root) => root,
+        Err(e) => {
+            let at = e.span().map_or(0, |s| s.start);
+            cx.push(Severity::Error, at, e.message().trim().to_owned());
+            return Err(cx.diags);
+        }
+    };
+    let config = cx.document(root.get_ref());
+    cx.diags.sort_by_key(|d| (d.line, d.column));
+    if cx.suppressed > 0 {
+        cx.diags.push(Diagnostic::summary(
+            file,
+            format!("{} more warnings suppressed", cx.suppressed),
+        ));
+    }
+    if cx.diags.iter().any(Diagnostic::is_error) {
+        Err(cx.diags)
+    } else {
+        Ok(Loaded {
+            config,
+            warnings: cx.diags,
+        })
+    }
+}
+
+/// Reads and parses a config file.
+///
+/// # Errors
+/// The file cannot be read or is not UTF-8 (one unplaced error), or [`parse`] rejects it.
+pub fn load_file(path: &Path) -> LoadResult {
+    let (bytes, size) = read_capped(path).map_err(|e| {
+        vec![Diagnostic::unplaced(
+            Some(path),
+            format!("cannot read: {e}"),
+        )]
+    })?;
+    parse_sized(&bytes, size, Some(path))
+}
+
+/// Like [`load_file`], but a missing file yields the defaults without warnings.
+///
+/// # Errors
+/// As [`load_file`] for any other failure.
+pub fn load_or_default(path: &Path) -> LoadResult {
+    match read_capped(path) {
+        Ok((bytes, size)) => parse_sized(&bytes, size, Some(path)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Loaded {
+            config: Config::default(),
+            warnings: Vec::new(),
+        }),
+        Err(e) => Err(vec![Diagnostic::unplaced(
+            Some(path),
+            format!("cannot read: {e}"),
+        )]),
+    }
+}
+
+/// Largest config accepted, bytes. A real file is a few KiB; the cap bounds parse time and
+/// memory for a hostile or runaway file.
+pub const MAX_CONFIG_BYTES: u64 = 1_048_576;
+
+/// Most warnings kept per load; the rest are counted in one summary warning.
+const MAX_WARNINGS: usize = 100;
+
+/// Reads at most `MAX_CONFIG_BYTES + 1` bytes of `path` (the file may grow after the metadata
+/// check) and the size to report when it is over the limit.
+pub(crate) fn read_capped(path: &Path) -> std::io::Result<(Vec<u8>, u64)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // O_NONBLOCK: opening a FIFO without a writer must not block; regular files ignore it.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    let meta_len = meta.len();
+    let mut bytes = Vec::new();
+    if meta_len <= MAX_CONFIG_BYTES {
+        file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes)?;
+    }
+    let size = meta_len.max(bytes.len() as u64);
+    Ok((bytes, size))
+}
+
+#[cfg(test)]
+pub(crate) fn parse_bytes(bytes: &[u8], file: Option<&Path>) -> LoadResult {
+    parse_sized(bytes, bytes.len() as u64, file)
+}
+
+/// Like [`parse_bytes`] for bytes of which only a prefix may have been read; `size` is the
+/// full size of the input.
+pub(crate) fn parse_sized(bytes: &[u8], size: u64, file: Option<&Path>) -> LoadResult {
+    if size > MAX_CONFIG_BYTES {
+        return Err(vec![Diagnostic::unplaced(
+            file,
+            format!("the file is too large: {size} bytes, the limit is {MAX_CONFIG_BYTES} bytes"),
+        )]);
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => parse(text, file),
+        Err(e) => {
+            let text = String::from_utf8_lossy(&bytes[..e.valid_up_to()]);
+            Err(vec![Diagnostic::at(
+                Severity::Error,
+                file,
+                &text,
+                text.len(),
+                "the file is not valid UTF-8".into(),
+            )])
+        }
+    }
+}
+
+type Table<'i> = DeTable<'i>;
+type Value<'i> = Spanned<DeValue<'i>>;
+
+struct Cx<'a> {
+    text: &'a str,
+    file: Option<&'a Path>,
+    lines: LineIndex,
+    diags: Vec<Diagnostic>,
+    /// Warnings kept so far (capped at `MAX_WARNINGS`).
+    warnings: usize,
+    /// Warnings dropped after the cap.
+    suppressed: usize,
+}
+
+fn type_name(v: &DeValue<'_>) -> &'static str {
+    match v {
+        DeValue::String(_) => "a string",
+        DeValue::Integer(_) => "an integer",
+        DeValue::Float(_) => "a float",
+        DeValue::Boolean(_) => "a boolean",
+        DeValue::Datetime(_) => "a date-time",
+        DeValue::Array(_) => "an array",
+        DeValue::Table(_) => "a table",
+    }
+}
+
+/// Formats a clamped float without float noise (`1.6`, not `1.600000023841858`).
+fn show(x: f32) -> String {
+    format!("{x}")
+}
+
+impl Cx<'_> {
+    fn push(&mut self, severity: Severity, at: usize, message: String) {
+        if severity == Severity::Warning {
+            if self.warnings >= MAX_WARNINGS {
+                self.suppressed += 1;
+                return;
+            }
+            self.warnings += 1;
+        }
+        let (line, column) = self.lines.line_column(self.text, at);
+        self.diags.push(Diagnostic {
+            severity,
+            file: self.file.map(Path::to_path_buf),
+            line,
+            column,
+            message,
+        });
+    }
+
+    fn warn(&mut self, span: &Range<usize>, message: String) {
+        self.push(Severity::Warning, span.start, message);
+    }
+
+    fn error(&mut self, span: &Range<usize>, message: String) {
+        self.push(Severity::Error, span.start, message);
+    }
+
+    fn table<'v, 'i>(&mut self, path: &str, v: &'v Value<'i>) -> Option<&'v Table<'i>> {
+        if let DeValue::Table(t) = v.get_ref() {
+            Some(t)
+        } else {
+            self.error(
+                &v.span(),
+                format!(
+                    "`{path}`: expected a table, found {}",
+                    type_name(v.get_ref())
+                ),
+            );
+            None
+        }
+    }
+
+    fn document(&mut self, root: &Table<'_>) -> Config {
+        let mut config = Config::default();
+        for (k, v) in root {
+            let name: &str = k.get_ref();
+            match name {
+                "keybindings" => {
+                    if let Some(t) = self.table(name, v) {
+                        config.keybindings = self.keybindings(t);
+                    }
+                }
+                "profiles" => {
+                    if let Some(t) = self.table(name, v) {
+                        self.profiles(t, &mut config.profiles);
+                    }
+                }
+                _ => {
+                    let section = SECTIONS
+                        .iter()
+                        .map(|(s, _)| *s)
+                        .find(|s| *s == name && !s.contains('.'));
+                    if let Some(section) = section {
+                        if let Some(t) = self.table(name, v) {
+                            for o in self.section(section, name, t) {
+                                (o.field.set)(&mut config, o.value);
+                            }
+                        }
+                    } else {
+                        self.warn(&k.span(), format!("unknown key `{name}` (ignored)"));
+                    }
+                }
+            }
+        }
+        self.check_profile_ref(root, &config, "general", "default_profile");
+        self.check_profile_ref(root, &config, "hotkey_window", "profile");
+        config
+    }
+
+    /// Warns when `section.key` names a profile that does not exist.
+    fn check_profile_ref(&mut self, root: &Table<'_>, config: &Config, section: &str, key: &str) {
+        let Some(DeValue::Table(t)) = root.get(section).map(Spanned::get_ref) else {
+            return;
+        };
+        let Some(v) = t.get(key) else { return };
+        let Some(name) = v.get_ref().as_str() else {
+            return;
+        };
+        if name != "default" && !config.profiles.contains_key(name) {
+            self.warn(
+                &v.span(),
+                format!("`{section}.{key}`: no profile named {name:?}; using \"default\""),
+            );
+        }
+    }
+
+    /// Validates the keys of one table; `path` is the table's path for messages (it differs
+    /// from `section` inside a profile).
+    fn section(&mut self, section: &'static str, path: &str, t: &Table<'_>) -> Vec<Override> {
+        let mut out = Vec::new();
+        for (k, v) in t {
+            let key: &str = k.get_ref();
+            if section == "lamp" && key == "bottom" {
+                let sub = format!("{path}.bottom");
+                if let Some(t) = self.table(&sub, v) {
+                    out.extend(self.section("lamp.bottom", &sub, t));
+                }
+            } else if let Some(f) = field(section, key) {
+                if let Some(value) = self.value(f, &format!("{path}.{key}"), v) {
+                    out.push(Override { field: f, value });
+                }
+            } else {
+                self.warn(&k.span(), format!("unknown key `{path}.{key}` (ignored)"));
+            }
+        }
+        out
+    }
+
+    /// Type-checks, validates and clamps one value.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per value kind, each with its own message"
+    )]
+    fn value(&mut self, f: &Field, path: &str, v: &Value<'_>) -> Option<Val> {
+        let span = v.span();
+        let found = type_name(v.get_ref());
+        let mismatch = |cx: &mut Self, want: &str| {
+            cx.error(&span, format!("`{path}`: expected {want}, found {found}"));
+            None
+        };
+        match (f.kind, v.get_ref()) {
+            (Kind::Bool, DeValue::Boolean(b)) => Some(Val::Bool(*b)),
+            (Kind::Bool, _) => mismatch(self, "true or false"),
+            (Kind::Int { min, max }, DeValue::Integer(i)) => {
+                let parsed = i64::from_str_radix(i.as_str(), i.radix()).unwrap_or(
+                    if i.as_str().starts_with('-') {
+                        i64::MIN
+                    } else {
+                        i64::MAX
+                    },
+                );
+                let clamped = parsed.clamp(min, max);
+                if clamped != parsed {
+                    self.warn(
+                        &span,
+                        format!(
+                            "`{path}` = {} is outside {min}..{max}; using {clamped}",
+                            i.as_str()
+                        ),
+                    );
+                }
+                Some(Val::Int(clamped))
+            }
+            (Kind::Int { .. }, _) => mismatch(self, "an integer"),
+            (Kind::Float { min, max }, DeValue::Integer(_) | DeValue::Float(_)) => {
+                let (text, wide): (&str, Option<f64>) = match v.get_ref() {
+                    DeValue::Integer(i) => (
+                        i.as_str(),
+                        i64::from_str_radix(i.as_str(), i.radix())
+                            .ok()
+                            .map(|n| n as f64),
+                    ),
+                    DeValue::Float(x) => (x.as_str(), x.as_str().parse::<f64>().ok()),
+                    _ => ("", None),
+                };
+                let Some(wide) = wide.filter(|x| x.is_finite()) else {
+                    self.error(&span, format!("`{path}`: {text} is not a finite number"));
+                    return None;
+                };
+                if wide < f64::from(min) || wide > f64::from(max) {
+                    let clamped = if wide < f64::from(min) { min } else { max };
+                    self.warn(
+                        &span,
+                        format!(
+                            "`{path}` = {text} is outside {}..{}; using {}",
+                            show(min),
+                            show(max),
+                            show(clamped)
+                        ),
+                    );
+                    Some(Val::Float(clamped))
+                } else {
+                    // Parse as f32 directly so `0.55` gives exactly `0.55_f32`.
+                    let exact = text.parse::<f32>().unwrap_or(wide as f32);
+                    Some(Val::Float(exact.clamp(min, max)))
+                }
+            }
+            (Kind::Float { .. }, _) => mismatch(self, "a number"),
+            (Kind::Str, DeValue::String(s)) => Some(Val::Str(s.to_string())),
+            (Kind::Str, _) => mismatch(self, "a string"),
+            (Kind::Enum(names), DeValue::String(s)) => {
+                if names.contains(&s.as_ref()) {
+                    Some(Val::Str(s.to_string()))
+                } else {
+                    self.error(
+                        &span,
+                        format!(
+                            "`{path}`: invalid value {:?} (expected one of: {})",
+                            s.as_ref(),
+                            names.join(", ")
+                        ),
+                    );
+                    None
+                }
+            }
+            (Kind::Enum(names), _) => mismatch(self, &format!("one of: {}", names.join(", "))),
+            (Kind::Color, DeValue::String(s)) => {
+                if let Some(c) = Color::parse(s) {
+                    Some(Val::Str(c.to_string()))
+                } else {
+                    self.error(
+                        &span,
+                        format!(
+                            "`{path}`: invalid colour {:?} (expected \"#RRGGBB\")",
+                            s.as_ref()
+                        ),
+                    );
+                    None
+                }
+            }
+            (Kind::Color, _) => mismatch(self, "a colour \"#RRGGBB\""),
+            (Kind::Palette, DeValue::Array(a)) => {
+                if a.len() != 16 {
+                    self.error(
+                        &span,
+                        format!("`{path}`: expected 16 colours, found {}", a.len()),
+                    );
+                    return None;
+                }
+                let mut out = Vec::with_capacity(16);
+                let mut ok = true;
+                for item in a {
+                    if let Some(c) = item.get_ref().as_str().and_then(Color::parse) {
+                        out.push(c.to_string());
+                    } else {
+                        ok = false;
+                        self.error(
+                            &item.span(),
+                            format!("`{path}`: expected a colour \"#RRGGBB\""),
+                        );
+                    }
+                }
+                ok.then_some(Val::List(out))
+            }
+            (Kind::Palette, _) => mismatch(self, "an array of 16 colours"),
+            (Kind::StrList, DeValue::Array(a)) => {
+                let mut out = Vec::with_capacity(a.len());
+                for item in a {
+                    if let Some(s) = item.get_ref().as_str() {
+                        out.push(s.to_owned());
+                    } else {
+                        let found = type_name(item.get_ref());
+                        self.error(
+                            &item.span(),
+                            format!("`{path}`: expected strings, found {found}"),
+                        );
+                        return None;
+                    }
+                }
+                Some(Val::List(out))
+            }
+            (Kind::StrList, _) => mismatch(self, "an array of strings"),
+            (Kind::Chord, DeValue::String(s)) => match Chord::parse(s) {
+                Ok(c) => Some(Val::Str(c.to_string())),
+                Err(e) => {
+                    self.error(&span, format!("`{path}`: {e}"));
+                    None
+                }
+            },
+            (Kind::Chord, _) => mismatch(self, "a key chord string"),
+        }
+    }
+
+    fn keybindings(&mut self, t: &Table<'_>) -> BTreeMap<Chord, Binding> {
+        let mut out: BTreeMap<Chord, Binding> = BTreeMap::new();
+        let mut first: BTreeMap<Chord, String> = BTreeMap::new();
+        for (k, v) in t {
+            let text: &str = k.get_ref();
+            let chord = match Chord::parse(text) {
+                Ok(c) => c,
+                Err(e) => {
+                    self.error(&k.span(), format!("`keybindings`: {e}"));
+                    continue;
+                }
+            };
+            let Some(name) = v.get_ref().as_str() else {
+                let found = type_name(v.get_ref());
+                self.error(
+                    &v.span(),
+                    format!("`keybindings.{text:?}`: expected an action name, found {found}"),
+                );
+                continue;
+            };
+            let binding = if name == "none" {
+                Binding::Unbind
+            } else if let Some(a) = Action::parse(name) {
+                Binding::Action(a)
+            } else {
+                self.error(
+                    &v.span(),
+                    format!(
+                        "`keybindings.{text:?}`: unknown action {name:?} (see `inkterm --list-actions`)"
+                    ),
+                );
+                continue;
+            };
+            if let Some(prev) = first.get(&chord) {
+                self.warn(
+                    &k.span(),
+                    format!(
+                        "`keybindings`: {text:?} is the same chord as {prev:?}; only one is used"
+                    ),
+                );
+            } else {
+                first.insert(chord, text.to_owned());
+            }
+            out.insert(chord, binding);
+        }
+        out
+    }
+
+    fn profiles(&mut self, t: &Table<'_>, out: &mut BTreeMap<String, Profile>) {
+        for (k, v) in t {
+            let name: &str = k.get_ref();
+            let path = format!("profiles.{name}");
+            if name.is_empty() {
+                self.error(&k.span(), "`profiles`: a profile name is empty".into());
+                continue;
+            }
+            if let Some(t) = self.table(&path, v)
+                && let Some(p) = self.profile(&path, t)
+            {
+                out.insert(name.to_owned(), p);
+            }
+        }
+    }
+
+    fn profile(&mut self, path: &str, t: &Table<'_>) -> Option<Profile> {
+        let mut p = Profile::default();
+        let errors_before = self.error_count();
+        for (k, v) in t {
+            let key: &str = k.get_ref();
+            let kpath = format!("{path}.{key}");
+            match key {
+                "command" => p.command = self.command(&kpath, v),
+                "cwd" => match v.get_ref().as_str() {
+                    Some(s) if !s.is_empty() && !s.contains('\0') => p.cwd = Some(s.to_owned()),
+                    Some(_) => self.error(&v.span(), format!("`{kpath}`: empty or invalid path")),
+                    None => {
+                        let found = type_name(v.get_ref());
+                        self.error(
+                            &v.span(),
+                            format!("`{kpath}`: expected a string, found {found}"),
+                        );
+                    }
+                },
+                "env" => {
+                    if let Some(t) = self.table(&kpath, v) {
+                        p.env = self.env(&kpath, t);
+                    }
+                }
+                _ => {
+                    if let Some(section) = PROFILE_SECTIONS
+                        .iter()
+                        .find(|s| **s == key && !s.contains('.'))
+                    {
+                        if let Some(t) = self.table(&kpath, v) {
+                            p.overrides.extend(self.section(section, &kpath, t));
+                        }
+                    } else if SECTIONS.iter().any(|(s, _)| *s == key) {
+                        self.warn(
+                            &k.span(),
+                            format!("`{kpath}`: [{key}] cannot be set per profile (ignored)"),
+                        );
+                    } else {
+                        self.warn(&k.span(), format!("unknown key `{kpath}` (ignored)"));
+                    }
+                }
+            }
+        }
+        (self.error_count() == errors_before).then_some(p)
+    }
+
+    fn error_count(&self) -> usize {
+        self.diags.iter().filter(|d| d.is_error()).count()
+    }
+
+    fn command(&mut self, path: &str, v: &Value<'_>) -> Option<Vec<String>> {
+        let DeValue::Array(a) = v.get_ref() else {
+            let found = type_name(v.get_ref());
+            self.error(
+                &v.span(),
+                format!("`{path}`: expected an array of strings, found {found}"),
+            );
+            return None;
+        };
+        let mut out = Vec::with_capacity(a.len());
+        for item in a {
+            match item.get_ref().as_str() {
+                Some(s) if !s.contains('\0') => out.push(s.to_owned()),
+                _ => {
+                    self.error(
+                        &item.span(),
+                        format!("`{path}`: expected strings without NUL"),
+                    );
+                    return None;
+                }
+            }
+        }
+        if out.first().is_none_or(String::is_empty) {
+            self.error(&v.span(), format!("`{path}`: the program name is missing"));
+            return None;
+        }
+        Some(out)
+    }
+
+    fn env(&mut self, path: &str, t: &Table<'_>) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for (k, v) in t {
+            let name: &str = k.get_ref();
+            if name.is_empty() || name.contains('=') || name.contains('\0') {
+                self.error(
+                    &k.span(),
+                    format!("`{path}`: invalid variable name {name:?}"),
+                );
+                continue;
+            }
+            match v.get_ref().as_str() {
+                Some(s) if !s.contains('\0') => {
+                    out.insert(name.to_owned(), s.to_owned());
+                }
+                _ => {
+                    let found = type_name(v.get_ref());
+                    self.error(
+                        &v.span(),
+                        format!("`{path}.{name}`: expected a string, found {found}"),
+                    );
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::float_cmp, reason = "values parsed from exact literals")]
+mod tests {
+    use super::*;
+    use crate::schema::{FontWeight, InkStyle, Theme};
+
+    fn ok(text: &str) -> Loaded {
+        match parse(text, None) {
+            Ok(l) => l,
+            Err(d) => panic!("rejected: {d:#?}"),
+        }
+    }
+
+    fn err(text: &str) -> Vec<Diagnostic> {
+        parse(text, None).expect_err("accepted")
+    }
+
+    #[test]
+    fn empty_file_is_the_defaults() {
+        let l = ok("");
+        assert_eq!(l.config, Config::default());
+        assert!(l.warnings.is_empty());
+    }
+
+    #[test]
+    fn values_are_read() {
+        let l = ok(r##"
+[font]
+size = 18
+weight = "bold"
+[ink]
+style = "worn"
+darkness = 0.8
+[appearance]
+theme = "daylight"
+vignette = 0.3
+[lamp.bottom]
+colour = "#ffffff"
+floor = 0.25
+[colors]
+palette = ["#000000", "#111111", "#222222", "#333333", "#444444", "#555555", "#666666",
+  "#777777", "#888888", "#999999", "#AAAAAA", "#BBBBBB", "#CCCCCC", "#DDDDDD", "#EEEEEE",
+  "#FFFFFF"]
+[hotkey_window]
+key = "Cmd+Shift+Space"
+"##);
+        let c = &l.config;
+        assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+        assert_eq!(c.font.size, 18.0);
+        assert_eq!(c.font.weight, FontWeight::Bold);
+        assert_eq!(c.ink.style, InkStyle::Worn);
+        assert_eq!(c.ink.darkness, 0.8);
+        assert_eq!(c.appearance.theme, Theme::Daylight);
+        assert_eq!(c.appearance.vignette, Some(0.3));
+        assert_eq!(c.lamp.bottom.colour, Color(0xFF_FF_FF));
+        assert_eq!(c.lamp.bottom.floor, Some(0.25));
+        assert_eq!(c.colors.palette.unwrap()[15], Color(0xFF_FF_FF));
+        assert_eq!(c.hotkey_window.key.to_string(), "cmd+shift+space");
+    }
+
+    #[test]
+    fn numbers_are_clamped_with_a_located_warning() {
+        let l = ok("[lamp]\nbrightness = 2.5\nflicker = -1\n[scrollback]\nlines = 5000000\n");
+        assert_eq!(l.config.lamp.brightness, 1.6);
+        assert_eq!(l.config.lamp.flicker, 0.0);
+        assert_eq!(l.config.scrollback.lines, 1_000_000);
+        let w: Vec<_> = l.warnings.iter().map(|d| (d.line, d.column)).collect();
+        assert_eq!(w, [(2, 14), (3, 11), (5, 9)]);
+        assert_eq!(
+            l.warnings[0].message,
+            "`lamp.brightness` = 2.5 is outside 0.3..1.6; using 1.6"
+        );
+        // OSC 52 above the transport limit acts as 786 432 (D60).
+        let l = ok("[clipboard]\nosc52_max_bytes = 1048576\n");
+        assert_eq!(l.config.clipboard.osc52_max_bytes, 786_432);
+        assert_eq!(l.warnings.len(), 1);
+    }
+
+    #[test]
+    fn unknown_keys_warn_with_line_numbers() {
+        let l = ok("[font]\nsize = 14\nsizee = 15\n\n[nope]\nx = 1\n[lamp.bottom]\nwat = 1\n");
+        let w: Vec<_> = l
+            .warnings
+            .iter()
+            .map(|d| (d.line, d.column, d.message.as_str()))
+            .collect();
+        assert_eq!(
+            w,
+            [
+                (3, 1, "unknown key `font.sizee` (ignored)"),
+                (5, 2, "unknown key `nope` (ignored)"),
+                (8, 1, "unknown key `lamp.bottom.wat` (ignored)"),
+            ]
+        );
+        assert_eq!(l.config.font.size, 14.0);
+    }
+
+    #[test]
+    fn invalid_type_or_enum_rejects_the_file() {
+        let d = err("[font]\nsize = \"big\"\n[ink]\nstyle = \"smudged\"\n[lamp]\nenabled = 1\n");
+        let errs: Vec<_> = d
+            .iter()
+            .filter(|d| d.is_error())
+            .map(|d| (d.line, d.message.as_str()))
+            .collect();
+        assert_eq!(
+            errs,
+            [
+                (2, "`font.size`: expected a number, found a string"),
+                (
+                    4,
+                    "`ink.style`: invalid value \"smudged\" (expected one of: fresh, seasoned, worn, clean)"
+                ),
+                (
+                    6,
+                    "`lamp.enabled`: expected true or false, found an integer"
+                ),
+            ]
+        );
+        for bad in [
+            "[paper]\ncolor = \"red\"\n",
+            "[colors]\npalette = [\"#000000\"]\n",
+            "[window]\ncolumns = 80.5\n",
+            "[lamp]\nbottom = 3\n",
+            "font = 3\n",
+            "[keybindings]\n\"cmd+d\" = \"explode\"\n",
+            "[keybindings]\n\"hyper+d\" = \"copy\"\n",
+            "[hotkey_window]\nkey = \"q\"\n",
+            "[lamp]\nwarmth = nan\n",
+            "[profiles.x]\ncommand = []\n",
+            "[profiles.x]\nfont = { size = \"x\" }\n",
+        ] {
+            assert!(parse(bad, None).is_err(), "{bad:?} accepted");
+        }
+    }
+
+    #[test]
+    fn syntax_errors_are_located() {
+        let d = err("[font]\nsize = = 3\n");
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].line, 2);
+        assert!(d[0].is_error());
+        let d = parse_bytes(b"[font]\nfamily = \"\xff\"\n", Some(Path::new("/x.toml")))
+            .expect_err("accepted");
+        assert_eq!((d[0].line, d[0].column), (2, 11));
+    }
+
+    #[test]
+    fn keybindings_parse() {
+        let l = ok(
+            "[keybindings]\n\"cmd+shift+d\" = \"split_right\"\n\"cmd+k\" = \"none\"\n\"shift+cmd+d\" = \"split_down\"\n",
+        );
+        assert_eq!(l.warnings.len(), 1, "{:?}", l.warnings);
+        let eff = l.config.keybindings();
+        assert_eq!(eff.get(&Chord::parse("cmd+k").unwrap()), None);
+        assert!(eff.contains_key(&Chord::parse("cmd+shift+d").unwrap()));
+    }
+
+    #[test]
+    fn missing_default_profile_warns() {
+        let l = ok("[general]\ndefault_profile = \"work\"\n");
+        assert_eq!(l.warnings.len(), 1);
+        assert_eq!(l.warnings[0].line, 2);
+        let l = ok("[general]\ndefault_profile = \"work\"\n[profiles.work]\n");
+        assert!(l.warnings.is_empty());
+    }
+
+    #[test]
+    fn oversized_input_is_rejected_fast() {
+        let big = vec![b'#'; 2 * 1024 * 1024];
+        let t = std::time::Instant::now();
+        let d = parse_bytes(&big, Some(Path::new("/x.toml"))).expect_err("accepted");
+        assert!(t.elapsed().as_secs() < 2);
+        assert_eq!(d.len(), 1);
+        assert!(d[0].is_error());
+        assert_eq!(d[0].line, 0);
+        let msg = d[0].to_string();
+        assert!(msg.contains("/x.toml"), "{msg}");
+        assert!(msg.contains("2097152") && msg.contains("1048576"), "{msg}");
+        // Exactly the limit is still read.
+        let edge = vec![b'#'; 1_048_576];
+        assert!(parse_bytes(&edge, None).is_ok());
+        assert!(parse_bytes(&vec![b'#'; 1_048_577], None).is_err());
+    }
+
+    #[test]
+    fn oversized_file_is_rejected_without_reading_it_all() {
+        let dir = std::env::temp_dir().join(format!("inkterm-cfg-big-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inkterm.toml");
+        std::fs::write(&path, vec![b'#'; 3 * 1024 * 1024]).unwrap();
+        for r in [load_file(&path), load_or_default(&path)] {
+            let d = r.expect_err("accepted");
+            assert!(d[0].to_string().contains("3145728"), "{}", d[0]);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn many_warnings_are_capped_and_fast() {
+        use std::fmt::Write as _;
+        let mut text = String::new();
+        let mut n = 0;
+        while text.len() + 16 < 1_048_576 {
+            let _ = writeln!(text, "k{n} = 1");
+            n += 1;
+        }
+        assert!(text.len() < 1_048_576);
+        let t = std::time::Instant::now();
+        let l = ok(&text);
+        assert!(t.elapsed().as_secs() < 2, "{:?}", t.elapsed());
+        assert_eq!(l.warnings.len(), 101);
+        assert_eq!(
+            l.warnings[100].message,
+            format!("{} more warnings suppressed", n - 100)
+        );
+        assert_eq!(l.warnings[100].line, 0);
+        // Kept warnings are the first 100 emitted, shown in file order.
+        assert!(l.warnings[..100].windows(2).all(|w| w[0].line <= w[1].line));
+        assert!(
+            l.warnings[..100]
+                .iter()
+                .all(|d| d.line >= 1 && d.column == 1)
+        );
+    }
+
+    #[test]
+    fn warning_positions_with_crlf_and_multibyte() {
+        let l = ok("# \u{e9}\u{4e2d}\r\nbad = 1\r\n[font]\r\n\"\u{e9}\" = 1\r\n  zzz = 2\r\n");
+        let w: Vec<_> = l.warnings.iter().map(|d| (d.line, d.column)).collect();
+        assert_eq!(w, vec![(2, 1), (4, 1), (5, 3)]);
+    }
+
+    #[test]
+    fn lamp_bottom_half_angle_and_tilt() {
+        let l = ok("");
+        assert!((l.config.lamp.bottom.half_angle - 56.0).abs() < f32::EPSILON);
+        assert!(l.config.lamp.bottom.tilt.abs() < f32::EPSILON);
+        let l = ok("[lamp.bottom]\nhalf_angle = 24\ntilt = -12.5\n");
+        assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+        assert!((l.config.lamp.bottom.half_angle - 24.0).abs() < f32::EPSILON);
+        assert!((l.config.lamp.bottom.tilt + 12.5).abs() < f32::EPSILON);
+        let l = ok("[lamp.bottom]\nhalf_angle = 10\ntilt = -45\n");
+        assert_eq!(l.warnings.len(), 2, "{:?}", l.warnings);
+        assert_eq!((l.warnings[0].line, l.warnings[1].line), (2, 3));
+        assert!((l.config.lamp.bottom.half_angle - 20.0).abs() < f32::EPSILON);
+        assert!((l.config.lamp.bottom.tilt + 30.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn non_regular_files_are_rejected_without_blocking() {
+        let dir = std::env::temp_dir().join(format!("inkterm-cfg-fifo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("inkterm.toml");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let paths = [fifo.clone(), std::path::PathBuf::from("/dev/zero")];
+        std::thread::spawn(move || {
+            for p in &paths {
+                let _ = tx.send((load_file(p), load_or_default(p)));
+            }
+        });
+        for _ in 0..2 {
+            let (a, b) = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("blocked");
+            for r in [a, b] {
+                let d = r.expect_err("accepted");
+                assert!(d[0].to_string().contains("not a regular file"), "{}", d[0]);
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

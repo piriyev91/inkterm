@@ -1,0 +1,514 @@
+//! Session save and restore glue (FR-WIN-2): the debounced writer, the snapshot of the open
+//! windows, window frame clamping and the folder a restored pane starts in. The file format
+//! and the atomic write live in [`crate::layout::session`].
+//!
+//! Restore keeps windows, tabs, split layout (sizes) and folders only: no scrollback (Q6).
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use inkterm_term::Terminal;
+use winit::dpi::{LogicalPosition, LogicalSize};
+use winit::event_loop::ActiveEventLoop;
+use winit::window::{Fullscreen, Window as WinitWindow};
+
+use crate::layout::session::{Debounce, PaneState, Restored, Session};
+use crate::layout::tree::PaneId;
+use crate::layout::window::{Frame, Window, Workspace};
+
+/// The change check runs at most this often (a snapshot clones the layout and reads each
+/// pane's folder).
+const CHECK_EVERY: Duration = Duration::from_millis(250);
+/// Height the title bar adds above the inner size when a restored frame is clamped (pt).
+const TITLE_ALLOWANCE: f64 = 32.0;
+/// A restored window is never made smaller than this (pt).
+const MIN_SIZE: f64 = 120.0;
+
+/// Debounced session writer with a caller-supplied clock: a change arms a write 1 s later
+/// ([`Debounce`]); Quit writes at once.
+#[derive(Debug)]
+pub(crate) struct Saver {
+    path: Option<PathBuf>,
+    enabled: bool,
+    debounce: Debounce,
+    /// The last state seen (change detection) and the last state written.
+    seen: Option<Session>,
+    saved: Option<Session>,
+    next_check: Option<Instant>,
+    /// A change check was skipped by the throttle and is owed.
+    skipped: bool,
+}
+
+impl Saver {
+    /// A writer to `path` (`None`: nothing is written); `enabled` is `window.restore` in a
+    /// normal run (off for `-e` and automation runs).
+    pub(crate) fn new(path: Option<PathBuf>, enabled: bool) -> Self {
+        Self {
+            path,
+            enabled,
+            debounce: Debounce::default(),
+            seen: None,
+            saved: None,
+            next_check: None,
+            skipped: false,
+        }
+    }
+
+    pub(crate) fn set_enabled(&mut self, enabled: bool) {
+        if self.enabled && !enabled {
+            self.debounce.flush();
+            self.skipped = false;
+        }
+        self.enabled = enabled;
+    }
+
+    /// Looks for a change at `now` (throttled); `snap` builds the current state.
+    pub(crate) fn observe(&mut self, now: Instant, snap: impl FnOnce() -> Session) {
+        if !self.enabled {
+            return;
+        }
+        if self.next_check.is_some_and(|t| now < t) {
+            self.skipped = true;
+            return;
+        }
+        self.next_check = Some(now + CHECK_EVERY);
+        self.skipped = false;
+        let s = snap();
+        if self.seen.as_ref() != Some(&s) {
+            self.seen = Some(s);
+            self.debounce.mark(now);
+        }
+    }
+
+    /// Writes the state when the debounce has run out. Returns whether it wrote.
+    pub(crate) fn poll(&mut self, now: Instant, snap: impl FnOnce() -> Session) -> bool {
+        if !self.enabled || !self.debounce.poll(now) {
+            return false;
+        }
+        self.write(&snap())
+    }
+
+    /// Quit: writes the current state (when it differs from the file) and drops any pending
+    /// debounce.
+    pub(crate) fn flush(&mut self, snap: impl FnOnce() -> Session) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        self.debounce.flush();
+        self.write(&snap())
+    }
+
+    /// When the event loop must wake up: the debounce deadline, or the owed change check.
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        if !self.enabled {
+            return None;
+        }
+        let owed = self.skipped.then_some(self.next_check).flatten();
+        [self.debounce.deadline(), owed].into_iter().flatten().min()
+    }
+
+    fn write(&mut self, s: &Session) -> bool {
+        let Some(path) = &self.path else {
+            return false;
+        };
+        self.seen = Some(s.clone());
+        if self.saved.as_ref() == Some(s) {
+            return false;
+        }
+        match s.save(path) {
+            Ok(()) => {
+                tracing::debug!(path = %path.display(), windows = s.windows.len(), "session saved");
+                self.saved = Some(s.clone());
+                true
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, path = %path.display(), "session: cannot save");
+                false
+            }
+        }
+    }
+}
+
+/// The session of the open windows, oldest window first (`windows` pair each window's layout
+/// with its panes' profile and folder).
+pub(crate) fn capture(
+    mut windows: Vec<(Window, std::collections::HashMap<PaneId, PaneState>)>,
+) -> Session {
+    windows.sort_by_key(|(w, _)| w.id);
+    let mut ws = Workspace::new();
+    let mut info = std::collections::HashMap::new();
+    for (w, panes) in windows {
+        info.extend(panes);
+        ws.push_window(w);
+    }
+    Session::capture(&ws, |p| info.get(&p).cloned().unwrap_or_default())
+}
+
+/// Reads the saved session and builds its windows with ids from the app's counter. `None`
+/// (logged) when there is nothing usable: missing, corrupt, another version, empty.
+pub(crate) fn load_restored(path: &Path) -> Option<Restored> {
+    let session = Session::load(path)?;
+    let restored = session.restore_with(crate::layout::model::alloc_id);
+    if restored.is_none() {
+        tracing::warn!("session: nothing usable to restore, starting fresh");
+    }
+    restored
+}
+
+/// The folder a restored pane starts in: the saved one when it is still a directory, else the
+/// home folder (`None` keeps the default of the pty when there is no home either).
+pub(crate) fn restore_cwd(saved: Option<&str>) -> Option<PathBuf> {
+    let home = || {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|h| h.is_absolute())
+    };
+    match saved.map(PathBuf::from) {
+        Some(p) if p.is_absolute() && p.is_dir() => Some(p),
+        Some(p) => {
+            tracing::warn!(path = %p.display(), "session: folder is gone, using the home folder");
+            home()
+        }
+        None => home(),
+    }
+}
+
+/// A pane's folder for the session file: the OSC 7 report when it names a local absolute
+/// path, else the current directory of its foreground process.
+pub(crate) fn pane_cwd(term: &Terminal, local_hosts: &[String]) -> Option<String> {
+    local_path(term.cwd(), local_hosts)
+        .or_else(|| process_cwd(term))
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+/// The local absolute path of an OSC 7 report (`host`, `path`).
+pub(crate) fn local_path(
+    reported: Option<(Option<String>, String)>,
+    local_hosts: &[String],
+) -> Option<PathBuf> {
+    let (host, path) = reported?;
+    let local = host
+        .as_deref()
+        .is_none_or(|h| h.is_empty() || h == "localhost" || local_hosts.iter().any(|l| l == h));
+    let path = PathBuf::from(path);
+    (local && path.is_absolute() && !path.as_os_str().to_string_lossy().contains('\0'))
+        .then_some(path)
+}
+
+/// Current directory of the pane's foreground process (the shell when idle).
+pub(crate) fn process_cwd(term: &Terminal) -> Option<PathBuf> {
+    let pid = term.foreground_job().or_else(|| term.child_pid())?;
+    crate::macos::process_cwd(pid)
+}
+
+/// The window's frame in logical points: outer position and inner size.
+pub(crate) fn window_frame(window: &WinitWindow) -> Option<Frame> {
+    let scale = window.scale_factor();
+    let pos = window.outer_position().ok()?;
+    let size = window.inner_size();
+    let f = Frame {
+        x: f64::from(pos.x) / scale,
+        y: f64::from(pos.y) / scale,
+        width: f64::from(size.width) / scale,
+        height: f64::from(size.height) / scale,
+    };
+    f.is_valid().then_some(f)
+}
+
+/// The visible screens in logical points, the primary one first.
+fn screens(el: &ActiveEventLoop) -> Vec<Frame> {
+    let primary = el.primary_monitor();
+    let mut monitors: Vec<_> = primary.iter().cloned().collect();
+    monitors.extend(
+        el.available_monitors()
+            .filter(|m| Some(m) != primary.as_ref()),
+    );
+    monitors
+        .iter()
+        .map(|m| {
+            let scale = m.scale_factor();
+            let pos = m.position().to_logical::<f64>(scale);
+            let size = m.size().to_logical::<f64>(scale);
+            Frame {
+                x: pos.x,
+                y: pos.y,
+                width: size.width,
+                height: size.height,
+            }
+        })
+        .collect()
+}
+
+/// Moves and sizes `window` to the saved `frame`, kept on a visible screen, and enters full
+/// screen when it was in it.
+pub(crate) fn apply_frame(
+    el: &ActiveEventLoop,
+    window: &WinitWindow,
+    frame: Option<Frame>,
+    fullscreen: bool,
+) {
+    if let Some(f) = frame.filter(Frame::is_valid) {
+        let f = clamp_frame(f, &screens(el));
+        window.set_outer_position(LogicalPosition::new(f.x, f.y));
+        let _ = window.request_inner_size(LogicalSize::new(f.width, f.height));
+    }
+    if fullscreen {
+        window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+    }
+}
+
+fn overlap(a: &Frame, b: &Frame) -> f64 {
+    let w = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+    let h = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+    if w > 0.0 && h > 0.0 { w * h } else { 0.0 }
+}
+
+/// `f` moved and shrunk to lie on a screen: the one it overlaps most, else the first (the
+/// primary one). Without screens it is returned as is.
+pub(crate) fn clamp_frame(f: Frame, screens: &[Frame]) -> Frame {
+    let Some(first) = screens.first() else {
+        return f;
+    };
+    let mut best = first;
+    let mut best_area = overlap(&f, first);
+    for s in &screens[1..] {
+        let area = overlap(&f, s);
+        if area > best_area {
+            best = s;
+            best_area = area;
+        }
+    }
+    let width = f.width.min(best.width).max(MIN_SIZE.min(best.width));
+    let height = f
+        .height
+        .min((best.height - TITLE_ALLOWANCE).max(MIN_SIZE))
+        .max(MIN_SIZE.min(best.height));
+    let x = f.x.clamp(best.x, (best.x + best.width - width).max(best.x));
+    let y = f.y.clamp(
+        best.y,
+        (best.y + best.height - height - TITLE_ALLOWANCE).max(best.y),
+    );
+    Frame {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::geom::Direction::{Down, Right};
+    use crate::layout::tab::Viewport;
+    use std::collections::HashMap;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "inkterm-glue-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    /// Two windows, five tabs, nested splits, a rename, a zoom, frames and full screen.
+    fn two_windows() -> Workspace {
+        let v = Viewport::new(1200.0, 800.0, 2.0);
+        let mut ws = Workspace::new();
+        let (w1, t1, _) = ws.new_window();
+        ws.split(w1, Right, &v).unwrap();
+        ws.split(w1, Down, &v).unwrap();
+        ws.split(w1, Right, &v).unwrap();
+        assert!(ws.window_mut(w1).unwrap().tab_mut(t1).unwrap().resize(
+            crate::layout::geom::Direction::Left,
+            40.0,
+            &v
+        ));
+        let (t2, _) = ws.new_tab(w1).unwrap();
+        ws.split(w1, Down, &v).unwrap();
+        ws.window_mut(w1).unwrap().rename(t2, Some("logs"));
+        ws.new_tab(w1).unwrap();
+        ws.window_mut(w1).unwrap().select(1);
+        let (w2, _, _) = ws.new_window();
+        ws.split(w2, Down, &v).unwrap();
+        ws.new_tab(w2).unwrap();
+        let win = ws.window_mut(w2).unwrap();
+        win.frame = Some(Frame {
+            x: 1440.0,
+            y: 25.0,
+            width: 900.0,
+            height: 600.0,
+        });
+        win.fullscreen = true;
+        ws
+    }
+
+    fn info(p: PaneId) -> PaneState {
+        PaneState {
+            profile: None,
+            cwd: Some(format!("/Users/me/project-{}", p.0)),
+        }
+    }
+
+    #[test]
+    fn t_layout_session_2w_5t_nested_round_trip() {
+        let ws = two_windows();
+        let s1 = Session::capture(&ws, info);
+        assert_eq!(s1.windows.len(), 2);
+        assert_eq!(s1.windows.iter().map(|w| w.tabs.len()).sum::<usize>(), 5);
+        let dir = scratch("roundtrip");
+        let path = dir.join("Inkterm").join("session.json");
+        s1.save(&path).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
+
+        // Restore with ids from a counter that starts far above the originals, as the app's
+        // process-wide counter does: no id of the restored panes repeats.
+        let mut next = 1_000;
+        let loaded = Session::load(&path).unwrap();
+        let restored = loaded
+            .restore_with(|| {
+                next += 1;
+                next
+            })
+            .unwrap();
+        assert_eq!(restored.workspace.windows().len(), 2);
+        assert!(restored.panes.iter().all(|(id, _)| id.0 > 1_000));
+        let by_id: HashMap<PaneId, PaneState> = restored.panes.iter().cloned().collect();
+        let windows = restored
+            .workspace
+            .windows()
+            .iter()
+            .map(|w| (w.clone(), by_id.clone()))
+            .collect();
+        let s2 = capture(windows);
+        assert_eq!(s2, s1, "layout, sizes, folders, frames survive");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t_layout_restore_missing_cwd_falls_back_home() {
+        let dir = scratch("cwd");
+        std::fs::create_dir_all(&dir).unwrap();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        // An existing folder is kept.
+        assert_eq!(restore_cwd(dir.to_str()), Some(dir.clone()));
+        // A missing folder, a file and a relative path fall back to home.
+        assert_eq!(restore_cwd(Some("/definitely/not/here")), home);
+        let file = dir.join("f");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(restore_cwd(file.to_str()), home);
+        assert_eq!(restore_cwd(Some("relative/dir")), home);
+        assert_eq!(restore_cwd(None), home);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn t_layout_debounce_1s_and_write_on_quit() {
+        let dir = scratch("debounce");
+        let path = dir.join("session.json");
+        let ws = two_windows();
+        let s1 = Session::capture(&ws, info);
+        let mut s2 = s1.clone();
+        s2.windows.pop();
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut saver = Saver::new(Some(path.clone()), true);
+
+        // The first look arms the write one second later; nothing is on disk before.
+        saver.observe(ms(0), || s1.clone());
+        assert_eq!(saver.deadline(), Some(ms(1000)));
+        assert!(!saver.poll(ms(999), || s1.clone()));
+        assert!(!path.exists());
+        assert!(saver.poll(ms(1000), || s1.clone()));
+        assert_eq!(Session::load(&path).unwrap(), s1);
+        assert_eq!(saver.deadline(), None);
+
+        // No change: nothing is armed. A change inside the throttle window is owed a check.
+        saver.observe(ms(1300), || s1.clone());
+        assert_eq!(saver.deadline(), None);
+        saver.observe(ms(1400), || s2.clone());
+        assert_eq!(saver.deadline(), Some(ms(1550)), "check owed, not lost");
+        saver.observe(ms(1550), || s2.clone());
+        assert_eq!(saver.deadline(), Some(ms(2550)));
+        assert_eq!(Session::load(&path).unwrap(), s1, "not written yet");
+
+        // Quit writes at once, before the debounce ran out, and clears the pending write.
+        assert!(saver.flush(|| s2.clone()));
+        assert_eq!(Session::load(&path).unwrap(), s2);
+        assert_eq!(saver.deadline(), None);
+        assert!(!saver.poll(ms(9999), || s2.clone()));
+        // Writing the same state again does nothing.
+        assert!(!saver.flush(|| s2.clone()));
+
+        // Disabled (`window.restore = false`, `-e`, automation): never writes.
+        let off = dir.join("off.json");
+        let mut saver = Saver::new(Some(off.clone()), false);
+        saver.observe(ms(0), || s1.clone());
+        assert!(!saver.poll(ms(5000), || s1.clone()));
+        assert!(!saver.flush(|| s1.clone()));
+        assert!(!off.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn frames_are_clamped_to_a_visible_screen() {
+        let main = Frame {
+            x: 0.0,
+            y: 0.0,
+            width: 1440.0,
+            height: 900.0,
+        };
+        let side = Frame {
+            x: 1440.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1080.0,
+        };
+        let on = |x, y, w, h| Frame {
+            x,
+            y,
+            width: w,
+            height: h,
+        };
+        // Inside a screen: unchanged.
+        let f = on(100.0, 100.0, 800.0, 600.0);
+        assert_eq!(clamp_frame(f, &[main, side]), f);
+        // On a screen that is gone (far right): moved to the primary one.
+        let c = clamp_frame(on(5000.0, 300.0, 800.0, 600.0), &[main]);
+        assert!(c.x + c.width <= 1440.0 && c.x >= 0.0);
+        // Larger than the screen: shrunk.
+        let c = clamp_frame(on(0.0, 0.0, 4000.0, 3000.0), &[main]);
+        assert!(c.width <= 1440.0 && c.height <= 900.0 - TITLE_ALLOWANCE);
+        // Mostly on the second screen: stays there.
+        let c = clamp_frame(on(1500.0, 50.0, 900.0, 700.0), &[main, side]);
+        assert_eq!(c, on(1500.0, 50.0, 900.0, 700.0));
+        // Above the screen: pulled down.
+        assert!(clamp_frame(on(10.0, -500.0, 800.0, 600.0), &[main]).y >= 0.0);
+        // No screens: untouched.
+        assert_eq!(clamp_frame(f, &[]), f);
+    }
+
+    #[test]
+    fn osc7_paths_must_be_local_and_absolute() {
+        let hosts = vec!["mac.local".to_owned()];
+        let rep = |h: Option<&str>, p: &str| Some((h.map(str::to_owned), p.to_owned()));
+        assert_eq!(
+            local_path(rep(None, "/a/b"), &hosts),
+            Some(PathBuf::from("/a/b"))
+        );
+        assert_eq!(
+            local_path(rep(Some("mac.local"), "/a"), &hosts),
+            Some(PathBuf::from("/a"))
+        );
+        assert_eq!(local_path(rep(Some("remote"), "/a"), &hosts), None);
+        assert_eq!(local_path(rep(None, "rel"), &hosts), None);
+        assert_eq!(local_path(None, &hosts), None);
+    }
+}

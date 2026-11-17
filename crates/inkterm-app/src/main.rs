@@ -3,21 +3,42 @@
 //! `inkterm [-e COMMAND ARGS...]`; see `inkterm --help`.
 
 mod a11y;
+mod act;
 mod app;
+mod apple_events;
 mod carry;
 mod cli;
+mod close;
+mod config_bridge;
 mod convert;
+mod export;
+mod instance;
+#[allow(
+    dead_code,
+    reason = "M4 glue: the client helpers and error variants are used by tests and the CLI"
+)]
+mod ipc;
 mod keys;
+mod layout;
 mod logging;
 mod macos;
+mod menu;
+mod menu_glue;
+mod pane;
 mod paste;
+mod print;
+mod responder;
 mod search;
+mod secure_input;
 mod select;
+mod session_glue;
 mod shortcuts;
+mod win;
 
 use std::process::ExitCode;
 
 use winit::event_loop::EventLoop;
+use winit::platform::macos::EventLoopBuilderExtMacOS as _;
 
 use crate::app::{App, UserEvent};
 use crate::cli::Parsed;
@@ -27,7 +48,12 @@ fn main() -> ExitCode {
     let opts = match cli::parse(std::env::args().skip(1)) {
         Ok(Parsed::Run(o)) => *o,
         Ok(Parsed::Print(text)) => {
-            println!("{text}");
+            // The default config and the action list already end with a newline.
+            if text.ends_with('\n') {
+                print!("{text}");
+            } else {
+                println!("{text}");
+            }
             return ExitCode::SUCCESS;
         }
         Err(e) => {
@@ -37,14 +63,86 @@ fn main() -> ExitCode {
     };
     let log = logging::init();
     tracing::info!(version = inkterm_term::VERSION, log = ?log, "start");
-    let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
+    // Configuration (FR-CFG-1, FR-CFG-5): loaded before anything is forwarded or opened, so a
+    // launch with an unknown profile or a missing `--config` file ends here with exit 2 even
+    // when an instance is running; a broken file starts with the defaults and shows its
+    // errors in the banner.
+    let (mut config, effective) = match config_bridge::ConfigState::load(&opts) {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            eprintln!("inkterm: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    // Single instance (FR-CFG-6): every launch claims the instance lock first. A second
+    // launch forwards its request to the running instance and exits.
+    let intake = instance::Intake::new();
+    match instance::acquire(&opts) {
+        instance::Acquired::Forwarded => {
+            let ignored = instance::ignored_flags(&opts);
+            if !ignored.is_empty() {
+                eprintln!(
+                    "inkterm: forwarded to the running instance; ignored (they apply to a new \
+                     instance only): {}",
+                    ignored.join(" ")
+                );
+            }
+            return ExitCode::SUCCESS;
+        }
+        instance::Acquired::Refused(e) => {
+            eprintln!("inkterm: the running instance refused the request: {e}");
+            return ExitCode::from(2);
+        }
+        instance::Acquired::Primary(server) => {
+            if let Some(server) = server {
+                instance::serve(server, &intake, config.profile_names());
+            }
+        }
+    }
+    // The default menu stays off: `menu_glue::install` sets Inkterm's own bar, and winit must not
+    // replace it in `applicationDidFinishLaunching`.
+    let mut builder = EventLoop::<UserEvent>::with_user_event();
+    builder.with_default_menu(false);
+    let event_loop = match builder.build() {
         Ok(el) => el,
         Err(e) => {
             eprintln!("inkterm: cannot create the event loop: {e}");
             return ExitCode::FAILURE;
         }
     };
-    let mut app = App::new(opts, event_loop.create_proxy(), started);
+    // Apple Events (open folder, Dock reopen, Finder services): registered before the loop
+    // runs (and again on will / did finish launching by `apple_events` itself); requests
+    // that arrive before the loop is ready queue in the intake.
+    instance::install_apple_events(&intake);
+    let proxy = event_loop.create_proxy();
+    let reload_proxy = proxy.clone();
+    config.watch(move || {
+        let _ = reload_proxy.send_event(UserEvent::ConfigReloaded);
+    });
+    // The menu bar goes in right after the event loop created NSApp, before the loop runs and
+    // so before `applicationDidFinishLaunching`; its events come back as `UserEvent::Menu`.
+    let profiles = config
+        .profile_names()
+        .lock()
+        .map(|n| n.clone())
+        .unwrap_or_default();
+    let menu = menu_glue::install(proxy.clone(), &effective.keybindings, profiles);
+    let mut app = App::new(effective, proxy.clone(), started);
+    let quit_proxy = proxy.clone();
+    apple_events::set_quit_hook(apple_events::QuitHook {
+        busy: {
+            let ptys = app.ptys();
+            Box::new(move || ptys.busy())
+        },
+        ask: Box::new(move || {
+            let _ = quit_proxy.send_event(UserEvent::QuitRequested);
+        }),
+    });
+    if let Some(menu) = menu {
+        app.set_menu(menu);
+    }
+    app.set_config(config);
+    app.set_intake(intake);
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("inkterm: event loop: {e}");
         return ExitCode::FAILURE;

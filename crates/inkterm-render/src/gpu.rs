@@ -5,30 +5,37 @@ use std::time::Instant;
 
 use wgpu::util::DeviceExt as _;
 
+use crate::atlas::GlyphKey;
 use crate::atlas::{ATLAS_SIZE, Atlas};
 use crate::boxdraw;
-use crate::content::{Content, INSTANCE_WORDS, PrepareStats};
+use crate::content::{Content, FLAG_PLAIN, FLAG_SOLID, GlyphCache, INSTANCE_WORDS, PrepareStats};
 use crate::grid::{CursorStyle, GridCell, GridCursor, GridRow, flags};
 use crate::model::color::{Rgb, hex};
 use crate::model::geometry::{CORNER_RADIUS_PT, Geometry};
 use crate::model::ink::InkStateMap;
 use crate::model::lamp::{LampField, LampPose, LightState};
-use crate::model::look::EffectiveLook;
+use crate::model::look::{EffectiveLook, InkStyle};
 use crate::model::palette::ColorMode;
 use crate::scene::{CursorShape, Screen, attr};
 use crate::text::{CellMetrics, FontFamily, TextError, TextSystem};
+use crate::window::{Chrome, ChromeItem, MAX_PANES, PaneFrame, PaneId, SceneParams};
 
 const PASS_A_WGSL: &str = include_str!("../../../shaders/pass_a.wgsl");
 const PASS_B_WGSL: &str = include_str!("../../../shaders/pass_b.wgsl");
+const CHROME_WGSL: &str = include_str!("../../../shaders/chrome.wgsl");
 
 /// Format of the offscreen pass A layers.
 const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Amber of the type-guide dots (SPEC 3.8).
 const AMBER: u32 = 0xF2_A3_3A;
-/// `vec4`s in pass B's uniform block: 18 parameter rows plus the strike cells.
-/// Parameter rows of the pass B uniforms before the strike cells.
-const POST_PARAM_VEC4S: usize = 21;
-const POST_VEC4S: usize = POST_PARAM_VEC4S + MAX_STRIKES;
+/// Parameter rows of the pass B uniforms before the pane table.
+const POST_PARAM_VEC4S: usize = 20;
+/// Rows of the pane table (5 `vec4`s per pane).
+const POST_PANE_VEC4S: usize = MAX_PANES * 6;
+/// `vec4`s in pass B's uniform block: parameters, pane table, strike cells.
+const POST_VEC4S: usize = POST_PARAM_VEC4S + POST_PANE_VEC4S + MAX_STRIKES;
+/// `f32`s per chrome instance (rect, uv, colour, misc).
+const CHROME_WORDS: usize = 16;
 
 /// Renderer errors.
 #[derive(Debug, thiserror::Error)]
@@ -147,10 +154,15 @@ impl Default for Strikes {
 }
 
 impl Strikes {
-    /// Adds a cell (ignored when full).
+    /// Adds a cell of the primary pane (ignored when full).
     pub fn push(&mut self, col: u32, row: u32, density: f32) {
+        self.push_pane(PaneId::PRIMARY, col, row, density);
+    }
+
+    /// Adds a cell of a pane (ignored when full).
+    pub fn push_pane(&mut self, pane: PaneId, col: u32, row: u32, density: f32) {
         if let Some(slot) = self.cells.get_mut(self.n) {
-            *slot = [col as f32, row as f32, density, 0.0];
+            *slot = [col as f32, row as f32, density, pane.0 as f32];
             self.n += 1;
         }
     }
@@ -167,7 +179,7 @@ impl Strikes {
         self.n == 0
     }
 
-    /// Entry `i` (`[col, row, density, 0]`).
+    /// Entry `i` (`[col, row, density, pane id]`).
     #[must_use]
     pub fn get(&self, i: usize) -> [f32; 4] {
         self.cells.get(i).copied().unwrap_or_default()
@@ -223,6 +235,9 @@ pub struct FrameTiming {
     pub cpu_pass_a_us: f64,
     /// CPU time spent encoding pass B and submitting, microseconds.
     pub cpu_pass_b_us: f64,
+    /// Panes of the frame beyond [`MAX_PANES`] that were not drawn (the application refuses
+    /// splits past the limit; 0 normally).
+    pub panes_dropped: usize,
 }
 
 struct Targets {
@@ -230,13 +245,6 @@ struct Targets {
     h: u32,
     wash: wgpu::TextureView,
     ink: wgpu::TextureView,
-}
-
-struct InkMapTex {
-    cols: u32,
-    rows: u32,
-    tex: wgpu::Texture,
-    view: wgpu::TextureView,
 }
 
 struct Timestamps {
@@ -363,7 +371,92 @@ fn sync_atlas(
     recreated
 }
 
-/// The renderer for one window (one pane in M1).
+/// One pane of the window: its pass A content and the GPU buffers of it.
+struct Pane {
+    id: PaneId,
+    content: Content,
+    instances: wgpu::Buffer,
+    instance_cap: usize,
+    /// The instance buffer must be rewritten (content was rebuilt).
+    upload: bool,
+    /// Pass A of this pane must be re-rendered into the shared targets.
+    a_dirty: bool,
+    /// Ink-state map as last uploaded (`cols * rows` bytes) and its size.
+    ink_bytes: Vec<u8>,
+    ink_dims: (u32, u32),
+    ink_dirty: bool,
+}
+
+impl Pane {
+    fn new(device: &wgpu::Device, id: PaneId) -> Self {
+        let instance_cap = 1024;
+        Self {
+            id,
+            content: Content::new(),
+            instances: Self::buffer(device, instance_cap),
+            instance_cap,
+            upload: false,
+            a_dirty: true,
+            ink_bytes: Vec::new(),
+            ink_dims: (0, 0),
+            ink_dirty: false,
+        }
+    }
+
+    fn buffer(device: &wgpu::Device, cap: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("instances"),
+            size: (cap * INSTANCE_WORDS * 4) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// Writes the clear instance (the sheet rectangle, replaces the target with
+    /// transparent) followed by the content's instances.
+    fn write_instances(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &mut Vec<u8>) {
+        let count = self.content.staging.len() / INSTANCE_WORDS + 1;
+        if count > self.instance_cap {
+            self.instance_cap = count.next_power_of_two();
+            self.instances = Self::buffer(device, self.instance_cap);
+        }
+        let sheet = self.content.geometry().map_or([0.0; 4], |g| {
+            [g.sheet.x0, g.sheet.y0, g.sheet.w(), g.sheet.h()]
+        });
+        let mut clear = [0u32; INSTANCE_WORDS];
+        for (w, v) in clear.iter_mut().zip(sheet) {
+            *w = v.to_bits();
+        }
+        // Words 4..8 uv and 8..12 colour stay zero (transparent); 12 seed; 13 flags.
+        clear[13] = FLAG_SOLID | FLAG_PLAIN;
+        words_to_bytes(&clear, bytes);
+        bytes.reserve(self.content.staging.len() * 4);
+        for w in &self.content.staging {
+            bytes.extend_from_slice(&w.to_ne_bytes());
+        }
+        queue.write_buffer(&self.instances, 0, bytes);
+        self.upload = false;
+    }
+}
+
+/// The ink-state maps of every visible pane, stacked in one texture (`cols` = widest pane,
+/// `rows` = sum): pane `k` starts at row `offset[k]`.
+struct InkAtlas {
+    cols: u32,
+    rows: u32,
+    tex: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// `(pane, cols, rows)` per stacked pane, in order.
+    layout: Vec<(PaneId, u32, u32)>,
+}
+
+/// The renderer for one window: shared pipelines, glyph atlases and the window-sized pass A
+/// targets, plus one [`Content`] per pane.
+///
+/// The single-pane API ([`Renderer::row_mut`], [`Renderer::set_layout`],
+/// [`Renderer::render`], ...) addresses the primary pane ([`PaneId::PRIMARY`]); a window with
+/// splits adds panes with [`Renderer::add_pane`] and draws them with
+/// [`Renderer::render_scene`].
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -372,23 +465,33 @@ pub struct Renderer {
     pipe_wash: wgpu::RenderPipeline,
     pipe_ink: wgpu::RenderPipeline,
     pipe_knockout: wgpu::RenderPipeline,
+    pipe_clear: wgpu::RenderPipeline,
     pipe_post: wgpu::RenderPipeline,
+    pipe_chrome: wgpu::RenderPipeline,
     bgl_a: wgpu::BindGroupLayout,
     bgl_post: wgpu::BindGroupLayout,
+    bgl_chrome: wgpu::BindGroupLayout,
     bind_a: Option<wgpu::BindGroup>,
+    bind_chrome: Option<wgpu::BindGroup>,
     sampler: wgpu::Sampler,
     globals_a: wgpu::Buffer,
+    /// Bit patterns of the globals last written.
+    last_globals: [u32; 16],
     post_buf: wgpu::Buffer,
     mask_tex: AtlasTex,
     color_tex: AtlasTex,
-    instances: wgpu::Buffer,
-    instance_cap: usize,
+    glyphs: GlyphCache,
+    panes: Vec<Pane>,
     targets: Option<Targets>,
-    ink_map: Option<InkMapTex>,
+    ink: Option<InkAtlas>,
     bind_post: Option<wgpu::BindGroup>,
-    content: Content,
+    chrome_buf: wgpu::Buffer,
+    chrome_cap: usize,
+    chrome_words: Vec<f32>,
     bytes: Vec<u8>,
-    pass_a_dirty: bool,
+    look: Option<(EffectiveLook, ColorMode)>,
+    selection_colour: Option<u32>,
+    cursor_colour: Option<u32>,
     timestamps: Option<Timestamps>,
 }
 
@@ -396,7 +499,7 @@ impl std::fmt::Debug for Renderer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Renderer")
             .field("output_format", &self.output_format)
-            .field("content", &self.content)
+            .field("panes", &self.panes.len())
             .finish_non_exhaustive()
     }
 }
@@ -426,6 +529,13 @@ fn knockout_blend() -> wgpu::BlendState {
         operation: wgpu::BlendOperation::Add,
     };
     wgpu::BlendState { color: c, alpha: c }
+}
+
+/// Cells x cells of the stacked ink-state texture for `layout`.
+fn ink_dims(layout: &[(PaneId, u32, u32)]) -> (u32, u32) {
+    let cols = layout.iter().map(|l| l.1).max().unwrap_or(1).max(1);
+    let rows = layout.iter().map(|l| l.2).sum::<u32>().max(1);
+    (cols, rows)
 }
 
 impl Renderer {
@@ -461,6 +571,10 @@ impl Renderer {
         let shader_b = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pass_b"),
             source: wgpu::ShaderSource::Wgsl(PASS_B_WGSL.into()),
+        });
+        let shader_c = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("chrome"),
+            source: wgpu::ShaderSource::Wgsl(format!("{PASS_B_WGSL}\n{CHROME_WGSL}").into()),
         });
 
         let mask_tex = AtlasTex::new(&device, "atlas_mask", wgpu::TextureFormat::R8Unorm, 1);
@@ -522,6 +636,18 @@ impl Renderer {
                 array_entry(3),
             ],
         });
+        let bgl_chrome = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("chrome"),
+            entries: &[
+                array_entry(0),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
         let tex_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -537,7 +663,7 @@ impl Renderer {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -559,6 +685,11 @@ impl Renderer {
         let layout_b = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("pass_b"),
             bind_group_layouts: &[Some(&bgl_post)],
+            immediate_size: 0,
+        });
+        let layout_c = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("chrome"),
+            bind_group_layouts: &[Some(&bgl_post), Some(&bgl_chrome)],
             immediate_size: 0,
         });
         let attrs = [
@@ -620,6 +751,7 @@ impl Renderer {
         let pipe_wash = make_a("wash", premultiplied_over());
         let pipe_ink = make_a("ink", premultiplied_over());
         let pipe_knockout = make_a("knockout", knockout_blend());
+        let pipe_clear = make_a("clear", wgpu::BlendState::REPLACE);
         let pipe_post = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("post"),
             layout: Some(&layout_b),
@@ -645,11 +777,49 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let chrome_attrs: [wgpu::VertexAttribute; 4] =
+            std::array::from_fn(|i| wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 16 * i as u64,
+                shader_location: i as u32,
+            });
+        let pipe_chrome = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("chrome"),
+            layout: Some(&layout_c),
+            vertex: wgpu::VertexState {
+                module: &shader_c,
+                entry_point: Some("vs_chrome"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: (CHROME_WORDS * 4) as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &chrome_attrs,
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader_c,
+                entry_point: Some("fs_chrome"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: output_format,
+                    blend: Some(premultiplied_over()),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
 
-        let instance_cap = 4096;
-        let instances = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("instances"),
-            size: (instance_cap * INSTANCE_WORDS * 4) as u64,
+        let chrome_cap = 256;
+        let chrome_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("chrome"),
+            size: (chrome_cap * CHROME_WORDS * 4) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -675,6 +845,7 @@ impl Renderer {
             period_ns: queue.get_timestamp_period(),
         });
 
+        let primary = Pane::new(&device, PaneId::PRIMARY);
         Self {
             device,
             queue,
@@ -684,23 +855,32 @@ impl Renderer {
             pipe_wash,
             pipe_ink,
             pipe_knockout,
+            pipe_clear,
             pipe_post,
+            pipe_chrome,
             bgl_a,
             bgl_post,
+            bgl_chrome,
             bind_a: None,
+            bind_chrome: None,
             sampler,
             globals_a,
+            last_globals: [u32::MAX; 16],
             post_buf,
             mask_tex,
             color_tex,
-            instances,
-            instance_cap,
+            glyphs: GlyphCache::new(text),
+            panes: vec![primary],
             targets: None,
-            ink_map: None,
+            ink: None,
             bind_post: None,
-            content: Content::new(text),
+            chrome_buf,
+            chrome_cap,
+            chrome_words: Vec::new(),
             bytes: Vec::new(),
-            pass_a_dirty: true,
+            look: None,
+            selection_colour: None,
+            cursor_colour: None,
             timestamps,
         }
     }
@@ -708,13 +888,13 @@ impl Renderer {
     /// Cell metrics of the active font.
     #[must_use]
     pub fn cell_metrics(&self) -> CellMetrics {
-        self.content.metrics()
+        self.glyphs.metrics()
     }
 
     /// Family of the active grid font.
     #[must_use]
     pub fn font_family(&self) -> &str {
-        self.content.text.family()
+        self.glyphs.text.family()
     }
 
     /// Replaces the font (clears the atlas).
@@ -727,9 +907,13 @@ impl Renderer {
         size_pt: f32,
         scale: f32,
     ) -> Result<(), RenderError> {
-        self.content
-            .set_text(TextSystem::new(font, size_pt, scale)?);
-        self.pass_a_dirty = true;
+        let (lh, ls) = self.glyphs.text.spacing();
+        let ligatures = self.glyphs.text.ligatures();
+        let mut text = TextSystem::new(font, size_pt, scale)?;
+        text.set_ligatures(ligatures);
+        text.set_spacing(lh, ls)?;
+        self.glyphs.set_text(text);
+        self.mark_all_a();
         Ok(())
     }
 
@@ -739,26 +923,64 @@ impl Renderer {
     /// # Errors
     /// When the grid font cannot be shaped at the new size.
     pub fn set_font_size(&mut self, size_pt: f32, scale: f32) -> Result<(), RenderError> {
-        self.content.text_mut().set_size(size_pt, scale)?;
-        self.content.clear_glyphs();
-        self.pass_a_dirty = true;
+        self.glyphs.text_mut().set_size(size_pt, scale)?;
+        self.glyphs.clear();
+        self.mark_all_a();
         Ok(())
+    }
+
+    /// `font.line_height` (0.8..3, multiple of the font size) and `font.letter_spacing`
+    /// (points, -2..10, added to the cell width). The cell metrics change when they differ
+    /// from the current ones: read [`Renderer::cell_metrics`] and lay the panes out again
+    /// ([`Geometry::for_pane`]); the atlas is rebuilt on the next frame.
+    ///
+    /// # Errors
+    /// When the grid font cannot be measured at the new spacing.
+    pub fn set_cell_spacing(
+        &mut self,
+        line_height: f32,
+        letter_spacing_pt: f32,
+    ) -> Result<(), RenderError> {
+        let before = self.glyphs.text.spacing();
+        self.glyphs
+            .text_mut()
+            .set_spacing(line_height, letter_spacing_pt)?;
+        if self.glyphs.text.spacing() != before {
+            self.glyphs.clear();
+            self.mark_all_a();
+        }
+        Ok(())
+    }
+
+    /// `font.ligatures`: runs of symbol cells are shaped across cells (off by default,
+    /// SPEC 3.7). Rebuilds every row when it changes.
+    pub fn set_ligatures(&mut self, on: bool) {
+        if self.glyphs.text_mut().set_ligatures(on) {
+            self.glyphs.clear();
+            self.mark_all_a();
+        }
     }
 
     /// Sets the weight of normal text and an extra emboldening in points (1x pixels);
     /// re-rasterises every glyph.
     pub fn set_font_weight(&mut self, weight: crate::text::FontWeight, embolden_pt: f32) {
-        if self.content.text.weight() != (weight, embolden_pt.clamp(0.0, 1.0)) {
-            self.content.text_mut().set_weight(weight, embolden_pt);
-            self.content.clear_glyphs();
-            self.pass_a_dirty = true;
+        if self.glyphs.text.weight() != (weight, embolden_pt.clamp(0.0, 1.0)) {
+            self.glyphs.text_mut().set_weight(weight, embolden_pt);
+            self.glyphs.clear();
+            self.mark_all_a();
         }
     }
 
     /// Clears the atlas and rebuilds every row.
     pub fn invalidate_glyphs(&mut self) {
-        self.content.clear_glyphs();
-        self.pass_a_dirty = true;
+        self.glyphs.clear();
+        self.mark_all_a();
+    }
+
+    fn mark_all_a(&mut self) {
+        for p in &mut self.panes {
+            p.a_dirty = true;
+        }
     }
 
     /// Output format.
@@ -767,56 +989,138 @@ impl Renderer {
         self.output_format
     }
 
-    /// Sets the window geometry (rows are added or dropped; everything is rebuilt on change).
+    // ---- panes -------------------------------------------------------------------------
+
+    /// Adds a pane (or returns the existing one) and gives it the current look and colours.
+    pub fn add_pane(&mut self, id: PaneId) -> &mut Content {
+        if let Some(i) = self.panes.iter().position(|p| p.id == id) {
+            return &mut self.panes[i].content;
+        }
+        let mut pane = Pane::new(&self.device, id);
+        if let Some((eff, mode)) = &self.look {
+            pane.content.set_look(eff, *mode);
+        }
+        pane.content.set_selection_colour(self.selection_colour);
+        pane.content.set_cursor_colour(self.cursor_colour);
+        self.panes.push(pane);
+        let last = self.panes.len() - 1;
+        &mut self.panes[last].content
+    }
+
+    /// Drops a pane and its buffers. The primary pane stays (it only loses its content).
+    pub fn remove_pane(&mut self, id: PaneId) {
+        if id == PaneId::PRIMARY {
+            return;
+        }
+        self.panes.retain(|p| p.id != id);
+        self.bind_post = None;
+    }
+
+    /// The content of a pane (rows, cursor, marks, selection, preedit).
+    pub fn pane_mut(&mut self, id: PaneId) -> Option<&mut Content> {
+        self.panes
+            .iter_mut()
+            .find(|p| p.id == id)
+            .map(|p| &mut p.content)
+    }
+
+    /// The content of a pane, read only.
+    #[must_use]
+    pub fn pane(&self, id: PaneId) -> Option<&Content> {
+        self.panes.iter().find(|p| p.id == id).map(|p| &p.content)
+    }
+
+    /// Ids of every pane the renderer holds.
+    #[must_use]
+    pub fn pane_ids(&self) -> Vec<PaneId> {
+        self.panes.iter().map(|p| p.id).collect()
+    }
+
+    fn primary_mut(&mut self) -> &mut Content {
+        self.add_pane(PaneId::PRIMARY)
+    }
+
+    /// Sets the window geometry of the primary pane (rows are added or dropped; everything
+    /// is rebuilt on change).
     pub fn set_layout(&mut self, geo: &Geometry) {
-        self.content.set_layout(geo);
+        self.primary_mut().set_layout(geo);
     }
 
-    /// Sets the look and colour mode (everything is rebuilt on change).
+    /// Sets the look and colour mode of every pane (everything is rebuilt on change).
     pub fn set_look(&mut self, eff: &EffectiveLook, mode: ColorMode) {
-        self.content.set_look(eff, mode);
+        self.look = Some((*eff, mode));
+        for p in &mut self.panes {
+            p.content.set_look(eff, mode);
+        }
     }
 
-    /// A row to overwrite; marks it damaged so only it is rebuilt.
+    /// `colors.selection`: sRGB `0xRRGGBB` of the selection highlighter in every pane
+    /// (`None` = the SPEC 3.9 highlighter).
+    pub fn set_selection_colour(&mut self, srgb: Option<u32>) {
+        self.selection_colour = srgb;
+        for p in &mut self.panes {
+            p.content.set_selection_colour(srgb);
+        }
+    }
+
+    /// `colors.cursor`: sRGB `0xRRGGBB` of the cursor shape in every pane (`None` = ink).
+    pub fn set_cursor_colour(&mut self, srgb: Option<u32>) {
+        self.cursor_colour = srgb;
+        for p in &mut self.panes {
+            p.content.set_cursor_colour(srgb);
+        }
+    }
+
+    /// A row of the primary pane to overwrite; marks it damaged so only it is rebuilt.
     pub fn row_mut(&mut self, row: usize) -> Option<&mut GridRow> {
-        self.content.row_mut(row)
+        self.primary_mut().row_mut(row)
     }
 
-    /// The row as last set.
+    /// The row of the primary pane as last set.
     #[must_use]
     pub fn row(&self, row: usize) -> Option<&GridRow> {
-        self.content.row(row)
+        self.pane(PaneId::PRIMARY)?.row(row)
     }
 
-    /// Sets the cursor (`None` = hidden).
+    /// Sets the cursor of the primary pane (`None` = hidden).
     pub fn set_cursor(&mut self, cursor: Option<GridCursor>) {
-        self.content.set_cursor(cursor);
+        self.primary_mut().set_cursor(cursor);
     }
 
-    /// Sets search-match and link marks (SPEC 3.9, FR-LNK-1).
+    /// Sets search-match and link marks of the primary pane (SPEC 3.9, FR-LNK-1).
     pub fn set_marks(&mut self, marks: &[crate::content::Mark]) {
-        self.content.set_marks(marks);
+        self.primary_mut().set_marks(marks);
     }
 
-    /// Sets the selected spans `(row, first column, last column)` (SPEC 3.9 highlighter).
+    /// Sets the selected spans `(row, first column, last column)` of the primary pane
+    /// (SPEC 3.9 highlighter).
     pub fn set_selection(&mut self, spans: &[(u32, u32, u32)]) {
-        self.content.set_selection(spans);
+        self.primary_mut().set_selection(spans);
     }
 
     /// True when content changed since the last frame (a frame must be rendered).
     #[must_use]
     pub fn needs_frame(&self) -> bool {
-        self.pass_a_dirty || self.content.needs_prepare()
+        self.panes
+            .iter()
+            .any(|p| p.a_dirty || p.upload || p.content.needs_prepare_with(&self.glyphs))
     }
 
-    /// Statistics of the last content rebuild.
+    /// Statistics of the last content rebuild (summed over the panes).
     #[must_use]
     pub fn prepare_stats(&self) -> PrepareStats {
-        self.content.stats()
+        let mut s = PrepareStats::default();
+        for p in &self.panes {
+            let st = p.content.stats();
+            s.rows_rebuilt += st.rows_rebuilt;
+            s.instances += st.instances;
+            s.atlas_overflow |= st.atlas_overflow;
+        }
+        s
     }
 
-    /// Rebuilds the pass A instance lists from a full screen (M0 prototype path): every row
-    /// is replaced and rebuilt.
+    /// Rebuilds the pass A instance lists of the primary pane from a full screen (M0
+    /// prototype path): every row is replaced and rebuilt.
     pub fn set_content(
         &mut self,
         screen: &Screen,
@@ -824,10 +1128,11 @@ impl Renderer {
         eff: &EffectiveLook,
         mode: ColorMode,
     ) {
-        self.content.set_layout(geo);
-        self.content.set_look(eff, mode);
+        self.set_look(eff, mode);
+        let content = self.primary_mut();
+        content.set_layout(geo);
         for r in 0..geo.rows {
-            let Some(row) = self.content.row_mut(r as usize) else {
+            let Some(row) = content.row_mut(r as usize) else {
                 continue;
             };
             row.reset(geo.cols as usize, screen.first_line_id + u64::from(r));
@@ -858,7 +1163,7 @@ impl Renderer {
             }
         }
         let c = screen.cursor;
-        self.content.set_cursor(c.visible.then_some(GridCursor {
+        content.set_cursor(c.visible.then_some(GridCursor {
             col: c.col,
             row: c.row,
             style: match c.shape {
@@ -873,38 +1178,49 @@ impl Renderer {
         self.prepare();
     }
 
-    /// Rebuilds damaged rows and the cursor, uploads instances and new glyphs. Returns `true`
-    /// when pass A must be re-rendered. Called by [`Renderer::render`]; call it earlier to
-    /// separate CPU build time from encoding.
+    /// Rebuilds damaged rows and cursors of every pane, uploads instances and new glyphs.
+    /// Returns `true` when pass A must be re-rendered for some pane. Called by
+    /// [`Renderer::render`]; call it earlier to separate CPU build time from encoding.
     pub fn prepare(&mut self) -> bool {
-        if !self.content.prepare() {
-            return false;
+        self.prepare_panes(None, &Chrome::new())
+    }
+
+    /// Prepares the panes in `only` (all when `None`) and the chrome text glyphs; the shared
+    /// atlases are synced once at the end. Pane instances built before another pane (or the
+    /// chrome) evicted atlas pages are rebuilt, so every instance points at a live glyph.
+    fn prepare_panes(&mut self, only: Option<&[PaneId]>, chrome: &Chrome) -> bool {
+        let mut any = false;
+        let mut settled = false;
+        for _ in 0..4 {
+            let (changed, stable) = self.prepare_round(only, chrome);
+            any |= changed;
+            if stable {
+                settled = true;
+                break;
+            }
         }
-        let count = self.content.staging.len() / INSTANCE_WORDS;
-        if count > self.instance_cap {
-            self.instance_cap = count.next_power_of_two();
-            self.instances = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("instances"),
-                size: (self.instance_cap * INSTANCE_WORDS * 4) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+        if !settled {
+            // Evictions keep invalidating each other (more glyphs than the atlas holds across
+            // the panes): start over with an empty atlas, one more round.
+            self.glyphs.clear();
+            any |= self.prepare_round(only, chrome).0;
         }
-        if count > 0 {
-            words_to_bytes(&self.content.staging, &mut self.bytes);
-            self.queue.write_buffer(&self.instances, 0, &self.bytes);
+        for pane in &mut self.panes {
+            if pane.upload {
+                pane.write_instances(&self.device, &self.queue, &mut self.bytes);
+            }
         }
         let grew_mask = sync_atlas(
             &self.device,
             &self.queue,
-            &mut self.content.mask,
+            &mut self.glyphs.mask,
             &mut self.mask_tex,
             "atlas_mask",
         );
         let grew_color = sync_atlas(
             &self.device,
             &self.queue,
-            &mut self.content.color,
+            &mut self.glyphs.color,
             &mut self.color_tex,
             "atlas_color",
         );
@@ -931,44 +1247,202 @@ impl Renderer {
                     },
                 ],
             }));
+            self.bind_chrome = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("chrome"),
+                layout: &self.bgl_chrome,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&self.mask_tex.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            }));
         }
-        if self.content.globals_dirty
-            && let (Some(geo), Some(eff)) = (self.content.geometry(), self.content.look())
-        {
-            let p = eff.style.params();
-            let globals = [
-                geo.window_w as f32,
-                geo.window_h as f32,
-                1.0 / ATLAS_SIZE as f32,
-                0.0,
-                p.density_min,
-                p.density_max,
-                p.offset_x,
-                p.offset_y,
-                p.rotation_deg.to_radians(),
-                p.ribbon,
-                eff.darkness,
-                0.3,
-                1.06,
-                0.6,
-                1.4 * geo.scale,
-                0.0,
-            ];
-            self.queue
-                .write_buffer(&self.globals_a, 0, &f32s_to_bytes(&globals));
-            self.content.globals_dirty = false;
-        }
-        self.pass_a_dirty = true;
-        true
+        any
     }
 
-    /// Uploads the ink-state map (one byte per cell).
+    /// One round of content preparation for the panes in `only` plus the chrome layout.
+    /// Returns `(some pane was rebuilt, no eviction invalidated anything meanwhile)`.
+    fn prepare_round(&mut self, only: Option<&[PaneId]>, chrome: &Chrome) -> (bool, bool) {
+        let mut any = false;
+        for pane in &mut self.panes {
+            if only.is_some_and(|ids| !ids.contains(&pane.id)) {
+                continue;
+            }
+            if pane.content.prepare(&mut self.glyphs) {
+                pane.upload = true;
+                pane.a_dirty = true;
+                any = true;
+            }
+        }
+        let epoch = self.glyphs.epoch;
+        self.layout_chrome(chrome);
+        let stale = self.panes.iter().any(|p| {
+            only.is_none_or(|ids| ids.contains(&p.id)) && p.content.needs_prepare_with(&self.glyphs)
+        });
+        (any, !stale && epoch == self.glyphs.epoch)
+    }
+
+    /// Pass A globals: target size, ink style, scale (identical for every pane).
+    fn write_globals(&mut self, window: (u32, u32), scale: f32, eff: &EffectiveLook) {
+        let p = eff.style.params();
+        let globals = [
+            window.0 as f32,
+            window.1 as f32,
+            1.0 / ATLAS_SIZE as f32,
+            0.0,
+            p.density_min,
+            p.density_max,
+            p.offset_x,
+            p.offset_y,
+            p.rotation_deg.to_radians(),
+            p.ribbon,
+            eff.darkness,
+            0.3,
+            1.06,
+            0.6,
+            1.4 * scale,
+            0.0,
+        ];
+        let bits = globals.map(f32::to_bits);
+        if bits != self.last_globals {
+            self.queue
+                .write_buffer(&self.globals_a, 0, &f32s_to_bytes(&globals));
+            self.last_globals = bits;
+        }
+    }
+
+    /// Lays the chrome out as instance words (16 `f32` each) in `chrome_words`; returns the
+    /// instance count. Text glyphs are rasterised into the shared coverage atlas.
+    fn layout_chrome(&mut self, chrome: &Chrome) -> usize {
+        self.chrome_words.clear();
+        let m = self.glyphs.text.metrics();
+        let style = InkStyle::Clean;
+        for item in &chrome.items {
+            match item {
+                ChromeItem::Rect(r) => {
+                    self.chrome_words.extend_from_slice(&[
+                        r.rect.x0,
+                        r.rect.y0,
+                        r.rect.w(),
+                        r.rect.h(),
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        r.colour[0],
+                        r.colour[1],
+                        r.colour[2],
+                        r.colour[3],
+                        0.0,
+                        if r.lit { 1.0 } else { 0.0 },
+                        r.radius,
+                        0.0,
+                    ]);
+                }
+                ChromeItem::Text(t) => {
+                    let limit = t.max_cols.unwrap_or(usize::MAX);
+                    let chars: Vec<char> = t.text.chars().collect();
+                    let n = chars.len().min(limit);
+                    for (i, &ch0) in chars.iter().take(n).enumerate() {
+                        let ch = if chars.len() > limit && i + 1 == n {
+                            '\u{2026}'
+                        } else {
+                            ch0
+                        };
+                        if ch == ' ' {
+                            continue;
+                        }
+                        let shaped = self.glyphs.text.shape_cell(ch, &[], t.bold, false, false);
+                        for pg in shaped.iter() {
+                            let (ix, sub) = TextSystem::subpixel(pg.x);
+                            let raster = self.glyphs.text.raster_key(pg, sub);
+                            let key = GlyphKey::Font {
+                                raster,
+                                style: style.index(),
+                            };
+                            let entry = if let Some(e) = self.glyphs.mask.get(&key) {
+                                e
+                            } else {
+                                match self.glyphs.text.rasterize(&raster, style.params().bleed_px) {
+                                    Some(img) if !img.color => {
+                                        self.glyphs.mask.insert(key, img.bitmap)
+                                    }
+                                    _ => {
+                                        self.glyphs.mask.insert_blank(key);
+                                        None
+                                    }
+                                }
+                            };
+                            let Some(e) = entry else { continue };
+                            let ax = t.x + i as f32 * m.cell_w as f32 + ix as f32;
+                            let ay = t.y + m.baseline + pg.y.round();
+                            self.chrome_words.extend_from_slice(&[
+                                ax + e.left as f32,
+                                ay + e.top as f32,
+                                e.w as f32,
+                                e.h as f32,
+                                e.x as f32,
+                                e.y as f32,
+                                (e.x + e.w) as f32,
+                                (e.y + e.h) as f32,
+                                t.colour[0],
+                                t.colour[1],
+                                t.colour[2],
+                                t.colour[3],
+                                1.0,
+                                if t.lit { 1.0 } else { 0.0 },
+                                0.0,
+                                e.layer as f32,
+                            ]);
+                        }
+                    }
+                }
+            }
+        }
+        self.chrome_words.len() / CHROME_WORDS
+    }
+
+    /// Uploads the ink-state map of the primary pane (one byte per cell).
     pub fn upload_ink_map(&mut self, map: &InkStateMap) {
-        let (cols, rows) = (map.cols().max(1), map.rows().max(1));
+        self.upload_pane_ink_map(PaneId::PRIMARY, map);
+    }
+
+    /// Uploads the ink-state map of a pane (one byte per cell). The map is placed in the
+    /// shared texture at the next frame; a map whose size differs from the pane's grid is
+    /// ignored until the pane's map is recomputed for the new layout.
+    pub fn upload_pane_ink_map(&mut self, id: PaneId, map: &InkStateMap) {
+        let Some(pane) = self.panes.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        pane.ink_bytes.clear();
+        pane.ink_bytes.extend_from_slice(map.bytes());
+        pane.ink_dims = (map.cols(), map.rows());
+        pane.ink_dirty = true;
+    }
+
+    /// Stacks the maps of the visible panes in one texture and writes the changed ones.
+    /// Returns the row offset of each pane in `panes` order.
+    fn sync_ink(&mut self, panes: &[PaneFrame]) -> Vec<u32> {
+        let layout: Vec<(PaneId, u32, u32)> = panes
+            .iter()
+            .map(|p| (p.id, p.geo.cols.max(1), p.geo.rows.max(1)))
+            .collect();
+        let (cols, rows) = ink_dims(&layout);
         let recreate = self
-            .ink_map
+            .ink
             .as_ref()
-            .is_none_or(|m| m.cols != cols || m.rows != rows);
+            .is_none_or(|m| m.cols != cols || m.rows != rows || m.layout != layout);
+        let mut offsets = Vec::with_capacity(panes.len());
+        let mut off = 0;
+        for l in &layout {
+            offsets.push(off);
+            off += l.2;
+        }
         if recreate {
             let tex = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("ink_state"),
@@ -985,37 +1459,54 @@ impl Renderer {
                 view_formats: &[],
             });
             let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-            self.ink_map = Some(InkMapTex {
+            self.ink = Some(InkAtlas {
                 cols,
                 rows,
                 tex,
                 view,
+                layout: layout.clone(),
             });
             self.bind_post = None;
         }
-        if let Some(m) = &self.ink_map
-            && map.bytes().len() as u32 == cols * rows
-        {
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &m.tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                map.bytes(),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(cols),
-                    rows_per_image: Some(rows),
-                },
-                wgpu::Extent3d {
-                    width: cols,
-                    height: rows,
-                    depth_or_array_layers: 1,
-                },
-            );
+        if let Some(atlas) = &self.ink {
+            for (pf, off) in panes.iter().zip(&offsets) {
+                let Some(pane) = self.panes.iter_mut().find(|p| p.id == pf.id) else {
+                    continue;
+                };
+                if !(recreate || pane.ink_dirty) {
+                    continue;
+                }
+                pane.ink_dirty = false;
+                let (c, r) = (pf.geo.cols.max(1), pf.geo.rows.max(1));
+                if pane.ink_dims != (c, r) || pane.ink_bytes.len() as u32 != c * r {
+                    continue;
+                }
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &atlas.tex,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: 0,
+                            y: *off,
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &pane.ink_bytes,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(c),
+                        rows_per_image: Some(r),
+                    },
+                    wgpu::Extent3d {
+                        width: c,
+                        height: r,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
         }
+        offsets
     }
 
     fn ensure_targets(&mut self, w: u32, h: u32) {
@@ -1048,25 +1539,30 @@ impl Renderer {
             ink: make("pass_a_ink"),
         });
         self.bind_post = None;
-        self.pass_a_dirty = true;
+        self.mark_all_a();
     }
 
+    /// The pass B uniform block for a frame (see `shaders/pass_b.wgsl`, `struct Post`): the
+    /// parameter rows, the pane table (`MAX_PANES` x 6 rows), the strike cells.
     #[allow(
         clippy::too_many_lines,
         reason = "one flat list mirroring the WGSL uniform struct row by row"
     )]
-    fn post_uniforms(&self, f: &FrameParams) -> Vec<f32> {
-        let geo = &f.geo;
+    fn post_uniforms(&self, f: &SceneParams, panes: &[PaneFrame], ink_off: &[u32]) -> Vec<f32> {
+        let geo = &panes[0].geo;
         let eff = &f.eff;
         let field = LampField::new(geo, eff);
-        let m = self.content.metrics();
+        let m = self.glyphs.metrics();
         let (d1, d2, r) = boxdraw::guide_dots(m.cell_w, m.cell_h, m.baseline, geo.scale);
         let (dots_on, dots) = match f.guide_dots {
-            Some((c, rr)) => {
-                let x = geo.grid_x + c as f32 * geo.cell_w;
-                let y = geo.grid_y + rr as f32 * geo.cell_h;
-                (1.0, [x + d1[0], y + d1[1], x + d2[0], y + d2[1]])
-            }
+            Some((id, c, rr)) => match panes.iter().find(|p| p.id == id) {
+                Some(p) => {
+                    let x = p.geo.grid_x + c as f32 * p.geo.cell_w;
+                    let y = p.geo.grid_y + rr as f32 * p.geo.cell_h;
+                    (1.0, [x + d1[0], y + d1[1], x + d2[0], y + d2[1]])
+                }
+                None => (0.0, [-100.0; 4]),
+            },
             None => (0.0, [-100.0; 4]),
         };
         let amber: Rgb = hex(AMBER);
@@ -1078,29 +1574,43 @@ impl Renderer {
         } else {
             pb.origin
         };
-        let resting = (fixture[1] - geo.fixture_y()).abs() < 0.5;
+        // The pane whose bottom padding holds the fixture (resting): the one at that height
+        // containing its x, else the nearest in x. A carried fixture has none.
+        let holder = panes
+            .iter()
+            .filter(|p| (fixture[1] - p.geo.fixture_y()).abs() < 0.5)
+            .min_by(|a, b| {
+                let dx = |p: &PaneFrame| {
+                    (p.geo.sheet.x0 - fixture[0])
+                        .max(fixture[0] - p.geo.sheet.x1)
+                        .max(0.0)
+                };
+                dx(a).total_cmp(&dx(b))
+            });
+        let any_desk = panes.iter().any(|p| p.geo.faces_desk().iter().any(|&d| d));
+        let (clip_y, clip_x) = match holder {
+            Some(p) => {
+                let faces = p.geo.faces_desk();
+                (
+                    [p.geo.sheet.y1 - p.geo.pad_bottom, p.geo.sheet.y1],
+                    [
+                        if faces[0] { p.geo.sheet.x0 } else { -1.0e6 },
+                        if faces[2] { p.geo.sheet.x1 } else { 1.0e6 },
+                    ],
+                )
+            }
+            None => ([0.0, geo.window_h as f32], [-1.0e6, 1.0e6]),
+        };
         let mut u = vec![
             geo.window_w as f32,
             geo.window_h as f32,
             geo.scale,
             f.time,
-            geo.sheet.x0,
-            geo.sheet.y0,
-            geo.sheet.x1,
-            geo.sheet.y1,
-            geo.grid_x,
-            geo.grid_y,
-            geo.cell_w,
-            geo.cell_h,
-            geo.cols as f32,
-            geo.rows as f32,
-            // Radius and darker edge only where the sheet faces desk (SPEC 3.2).
-            if geo.desk_margin > 0.0 {
-                CORNER_RADIUS_PT * geo.scale
-            } else {
-                0.0
-            },
-            if geo.desk_margin > 0.0 { 1.0 } else { 0.0 },
+            // hdr: pane count, darker paper edge on desk-facing sides (px), 1 / atlas size.
+            panes.len().min(MAX_PANES) as f32,
+            if any_desk { 1.0 } else { 0.0 },
+            1.0 / ATLAS_SIZE as f32,
+            0.0,
             eff.theme.paper[0],
             eff.theme.paper[1],
             eff.theme.paper[2],
@@ -1115,12 +1625,22 @@ impl Renderer {
             if field.on { 1.0 } else { 0.0 },
             field.ambient,
             field.brightness * f.flicker,
-            field.rx,
-            field.ry,
+            // The bottom model needs only its source height; the fan its radii.
+            if field.bottom { field.height } else { field.rx },
+            if field.bottom { 0.0 } else { field.ry },
             field.half_angle,
             field.edge,
-            field.core,
-            field.band,
+            // Bottom model: the cone's early-out bounds instead of the fan's core / band.
+            if field.bottom {
+                field.cos_lo
+            } else {
+                field.core
+            },
+            if field.bottom {
+                field.cos_hi
+            } else {
+                field.band
+            },
             field.spill,
             field.below_ratio,
             field.tail,
@@ -1154,8 +1674,8 @@ impl Renderer {
             amber[2],
             r,
             f.strikes.len() as f32,
-            0.0,
-            0.0,
+            field.tilt_sc[0],
+            field.tilt_sc[1],
             0.0,
             // Bottom model (SPEC 3.3.2): on, light floor, vignette radius factor, tint.
             if eff.bottom { 1.0 } else { 0.0 },
@@ -1167,47 +1687,135 @@ impl Renderer {
             fixture[1],
             geo.font_px,
             if eff.bottom { 1.0 } else { 0.0 },
-            // Glow clip: the bottom padding while the fixture rests there, the whole window
-            // while it is carried (SPEC 3.3.3); desk visible; flicker multiplier.
-            if resting {
-                geo.sheet.y1 - geo.pad_bottom
-            } else {
-                0.0
-            },
-            if resting {
-                geo.sheet.y1
-            } else {
-                geo.window_h as f32
-            },
-            if geo.desk_margin > 0.0 { 1.0 } else { 0.0 },
+            // Glow clip: the bottom padding of the pane holding the fixture while it rests
+            // there, the whole window while it is carried (SPEC 3.3.3); desk visible;
+            // flicker multiplier.
+            clip_y[0],
+            clip_y[1],
+            if any_desk { 1.0 } else { 0.0 },
             f.flicker,
+            clip_x[0],
+            clip_x[1],
+            0.0,
+            0.0,
         ];
+        let radius = CORNER_RADIUS_PT * geo.scale;
+        for i in 0..MAX_PANES {
+            let Some(p) = panes.get(i) else {
+                u.extend_from_slice(&[0.0; 24]);
+                continue;
+            };
+            let g = &p.geo;
+            let [l, t, rt, b] = g.faces_desk();
+            let rad = |a: bool, c: bool| if a && c { radius } else { 0.0 };
+            u.extend_from_slice(&[
+                g.sheet.x0,
+                g.sheet.y0,
+                g.sheet.x1,
+                g.sheet.y1,
+                g.grid_x,
+                g.grid_y,
+                g.cell_w,
+                g.cell_h,
+                g.cols as f32,
+                g.rows as f32,
+                ink_off.get(i).copied().unwrap_or(0) as f32,
+                p.id.0 as f32,
+                rad(l, t),
+                rad(t, rt),
+                rad(rt, b),
+                rad(b, l),
+                f32::from(u8::from(l)),
+                f32::from(u8::from(t)),
+                f32::from(u8::from(rt)),
+                f32::from(u8::from(b)),
+                p.dim,
+                0.0,
+                0.0,
+                0.0,
+            ]);
+        }
         for i in 0..MAX_STRIKES {
             u.extend_from_slice(&f.strikes.get(i));
         }
         u
     }
 
-    /// Marks pass A for re-render (content unchanged, e.g. forced full redraw for timing).
+    /// Marks pass A of every pane for re-render (content unchanged, e.g. forced full redraw
+    /// for timing).
     pub fn force_pass_a(&mut self) {
-        self.pass_a_dirty = true;
+        self.mark_all_a();
     }
 
-    /// Renders one frame into `view` (size `geo.window_w` x `geo.window_h`). Pass A runs only
-    /// when content changed; a lamp-only change re-runs pass B alone.
+    /// Renders one frame of the primary pane into `view` (size `geo.window_w` x
+    /// `geo.window_h`). Pass A runs only when content changed; a lamp-only change re-runs
+    /// pass B alone. Shorthand for [`Renderer::render_scene`] with one pane and no chrome.
+    pub fn render(&mut self, view: &wgpu::TextureView, f: &FrameParams) -> FrameTiming {
+        let pane = PaneFrame {
+            id: PaneId::PRIMARY,
+            geo: f.geo,
+            dim: 1.0,
+        };
+        let scene = SceneParams {
+            eff: f.eff,
+            light: f.light,
+            flicker: f.flicker,
+            dim: f.dim,
+            time: f.time,
+            dither: f.dither,
+            guide_dots: f.guide_dots.map(|(c, r)| (PaneId::PRIMARY, c, r)),
+            strikes: f.strikes,
+        };
+        self.render_scene(view, &scene, &[pane], &Chrome::new())
+    }
+
+    /// Renders one frame of the whole window into `view`: every pane of `panes` as a sheet
+    /// (pass A per pane with damage, then pass B once with the window's lamp, so light
+    /// crosses the dividers), then the `chrome` layer. `view` has the window's size.
+    ///
+    /// Panes are created on demand; their contents are addressed by id
+    /// ([`Renderer::pane_mut`]). A pane's layout is set from its [`PaneFrame::geo`].
     #[allow(
         clippy::too_many_lines,
         reason = "two passes encoded in one place keep the pass order obvious"
     )]
-    pub fn render(&mut self, view: &wgpu::TextureView, f: &FrameParams) -> FrameTiming {
+    pub fn render_scene(
+        &mut self,
+        view: &wgpu::TextureView,
+        scene: &SceneParams,
+        panes: &[PaneFrame],
+        chrome: &Chrome,
+    ) -> FrameTiming {
         let t0 = Instant::now();
-        self.prepare();
-        self.ensure_targets(f.geo.window_w, f.geo.window_h);
-        if self.ink_map.is_none() {
-            self.upload_ink_map(&InkStateMap::new(f.geo.cols, f.geo.rows));
+        let panes_dropped = panes.len().saturating_sub(MAX_PANES);
+        let panes = &panes[..panes.len().min(MAX_PANES)];
+        let Some(first) = panes.first() else {
+            return FrameTiming::default();
+        };
+        let (win_w, win_h) = (first.geo.window_w, first.geo.window_h);
+        let ids: Vec<PaneId> = panes.iter().map(|p| p.id).collect();
+        for pf in panes {
+            self.add_pane(pf.id).set_layout(&pf.geo);
         }
-        let (Some(targets), Some(ink_map), Some(bind_a)) =
-            (&self.targets, &self.ink_map, &self.bind_a)
+        self.write_globals((win_w, win_h), first.geo.scale, &scene.eff);
+        self.prepare_panes(Some(&ids), chrome);
+        self.ensure_targets(win_w, win_h);
+        let ink_off = self.sync_ink(panes);
+        let n_chrome = self.chrome_words.len() / CHROME_WORDS;
+        if n_chrome > self.chrome_cap {
+            self.chrome_cap = n_chrome.next_power_of_two();
+            self.chrome_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("chrome"),
+                size: (self.chrome_cap * CHROME_WORDS * 4) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        if n_chrome > 0 {
+            self.queue
+                .write_buffer(&self.chrome_buf, 0, &f32s_to_bytes(&self.chrome_words));
+        }
+        let (Some(targets), Some(ink), Some(bind_a)) = (&self.targets, &self.ink, &self.bind_a)
         else {
             return FrameTiming::default();
         };
@@ -1230,7 +1838,7 @@ impl Renderer {
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&ink_map.view),
+                        resource: wgpu::BindingResource::TextureView(&ink.view),
                     },
                 ],
             }));
@@ -1241,19 +1849,38 @@ impl Renderer {
                 label: Some("frame"),
             });
         let ts = self.timestamps.as_ref();
-        let mut timing = FrameTiming::default();
-        if self.pass_a_dirty {
+        let mut timing = FrameTiming {
+            panes_dropped,
+            ..FrameTiming::default()
+        };
+        let dirty: Vec<usize> = (0..self.panes.len())
+            .filter(|&i| self.panes[i].a_dirty && ids.contains(&self.panes[i].id))
+            .collect();
+        let n_passes = dirty.len() * 2;
+        let mut pass_i = 0;
+        for &pi in &dirty {
+            let pane = &self.panes[pi];
+            let Some(sheet) = pane.content.geometry().map(|g| g.sheet) else {
+                continue;
+            };
+            // Scissor to the sheet: glyph jitter never reaches a neighbour's cells.
+            let x = (sheet.x0.max(0.0) as u32).min(win_w.saturating_sub(1));
+            let y = (sheet.y0.max(0.0) as u32).min(win_h.saturating_sub(1));
+            let w = (sheet.x1.ceil() as u32).min(win_w).saturating_sub(x).max(1);
+            let h = (sheet.y1.ceil() as u32).min(win_h).saturating_sub(y).max(1);
             for (i, (view_a, pipe, ranges)) in [
                 (
                     &targets.wash,
                     &self.pipe_wash,
-                    self.content.ranges[0].clone(),
+                    pane.content.ranges[0].clone(),
                 ),
-                (&targets.ink, &self.pipe_ink, self.content.ranges[1].clone()),
+                (&targets.ink, &self.pipe_ink, pane.content.ranges[1].clone()),
             ]
             .into_iter()
             .enumerate()
             {
+                // Instance 0 is the clear quad: ranges start one later.
+                let shift = |r: std::ops::Range<u32>| r.start + 1..r.end + 1;
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("pass_a"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1261,43 +1888,53 @@ impl Renderer {
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            load: wgpu::LoadOp::Load,
                             store: wgpu::StoreOp::Store,
                         },
                     })],
                     depth_stencil_attachment: None,
-                    timestamp_writes: ts.map(|t| wgpu::RenderPassTimestampWrites {
-                        query_set: &t.set,
-                        beginning_of_pass_write_index: (i == 0).then_some(0),
-                        end_of_pass_write_index: (i == 1).then_some(1),
-                    }),
+                    timestamp_writes: ts.filter(|_| pass_i == 0 || pass_i + 1 == n_passes).map(
+                        |t| wgpu::RenderPassTimestampWrites {
+                            query_set: &t.set,
+                            beginning_of_pass_write_index: (pass_i == 0).then_some(0),
+                            end_of_pass_write_index: (pass_i + 1 == n_passes).then_some(1),
+                        },
+                    ),
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                pass_i += 1;
+                pass.set_scissor_rect(x, y, w, h);
                 pass.set_bind_group(0, bind_a, &[]);
-                pass.set_vertex_buffer(0, self.instances.slice(..));
+                pass.set_vertex_buffer(0, pane.instances.slice(..));
+                pass.set_pipeline(&self.pipe_clear);
+                pass.draw(0..4, 0..1);
                 if !ranges.is_empty() {
                     pass.set_pipeline(pipe);
-                    pass.draw(0..4, ranges);
+                    pass.draw(0..4, shift(ranges));
                 }
-                let knock = self.content.ranges[2].clone();
+                let knock = pane.content.ranges[2].clone();
                 if i == 1 && !knock.is_empty() {
                     pass.set_pipeline(&self.pipe_knockout);
-                    pass.draw(0..4, knock);
+                    pass.draw(0..4, shift(knock));
                 }
-                let over = self.content.ranges[3].clone();
+                let over = pane.content.ranges[3].clone();
                 if i == 1 && !over.is_empty() {
                     pass.set_pipeline(&self.pipe_ink);
-                    pass.draw(0..4, over);
+                    pass.draw(0..4, shift(over));
                 }
             }
-            self.pass_a_dirty = false;
+        }
+        if !dirty.is_empty() {
             timing.cpu_pass_a_us = t0.elapsed().as_secs_f64() * 1e6;
         }
+        for &pi in &dirty {
+            self.panes[pi].a_dirty = false;
+        }
         let t1 = Instant::now();
-        let mut uniforms = self.post_uniforms(f);
-        // Only the strike cells in use are uploaded (parameter rows + n cells).
-        uniforms.truncate((POST_PARAM_VEC4S + f.strikes.len()) * 4);
+        let mut uniforms = self.post_uniforms(scene, panes, &ink_off);
+        // Only the strike cells in use are uploaded (parameter rows, pane table, n cells).
+        uniforms.truncate((POST_PARAM_VEC4S + POST_PANE_VEC4S + scene.strikes.len()) * 4);
         self.queue
             .write_buffer(&self.post_buf, 0, &f32s_to_bytes(&uniforms));
         {
@@ -1326,6 +1963,15 @@ impl Renderer {
                 pass.set_bind_group(0, b, &[]);
             }
             pass.draw(0..3, 0..1);
+            if n_chrome > 0
+                && let (Some(b), Some(c)) = (&self.bind_post, &self.bind_chrome)
+            {
+                pass.set_pipeline(&self.pipe_chrome);
+                pass.set_bind_group(0, b, &[]);
+                pass.set_bind_group(1, c, &[]);
+                pass.set_vertex_buffer(0, self.chrome_buf.slice(..));
+                pass.draw(0..4, 0..n_chrome as u32);
+            }
         }
         if let Some(t) = ts {
             encoder.resolve_query_set(&t.set, 0..4, &t.resolve, 0);

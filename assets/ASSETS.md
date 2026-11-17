@@ -46,6 +46,16 @@ None yet (M4 / M5).
 | `crates/inkterm-term/tests/ref/upstream/*/` (39 directories: `alacritty.recording`, `grid.json`, `size.json`, `config.json`) | `alacritty_terminal` 0.26.0 crate package, `tests/ref/` (crates.io, as fetched by `cargo fetch`) | Apache-2.0, text in `crates/inkterm-term/tests/ref/upstream/LICENSE-APACHE` | Copied unmodified. Every upstream fixture of at most 700 KB is included (39 of 45); `underline` (768 KB), `vim_large_window_scroll` (1.1 MB), `grid_reset` (1.2 MB), `vim_24bitcolors_bce` (2.0 MB), `history` (9.5 MB) and `row_reset` (18.8 MB) are left out for repository size. Used by T-REF (`src/tests/ref_upstream.rs`). |
 | `crates/inkterm-term/tests/ref/ours/*.bin`, `*.size` | written for Inkterm | project | T-REF streams for scroll regions, alt screen (1049, 47, 1047), wrap, wide chars, combining and emoji, tabs, charsets, SGR, erase, insert/delete line, origin mode, cursor save/restore, DECALN/RIS, hyperlinks, history, consumed protocols. |
 
+## App bundle (original, SPEC 5.8)
+
+Drawn and written for Inkterm; no third-party material.
+
+| File | Origin | Licence | SHA-256 |
+|---|---|---|---|
+| `macos/icon.svg` | original drawing for Inkterm (typed sheet in a typewriter platen under a desk lamp), not derived from any other artwork | project | `86d6f7423fecee6f1cd88e821e9683754da0ccda016a9653f4d11ddf44578d22` |
+| `macos/Inkterm.icns` | generated from `macos/icon.svg` by `just icon` (macOS `sips` + `iconutil`) | project | `8ebda850ba9adab993d42cbf7f45b5c086536a3420a2ddd5b756c4afbafc7a92` |
+| `macos/Info.plist` | written for Inkterm; `just bundle` fills in the version | project | `abef9c56e316ec6379cf89b99bdd4cdd2719b9f32a82ad80a6650206295dfb59` |
+
 ## Test tools (fetched, not in the repository)
 
 | Path | Source | Licence | Notes |

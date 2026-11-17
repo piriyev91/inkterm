@@ -1,0 +1,367 @@
+---
+source: crates/inkterm-config/src/lib.rs
+expression: default_config_toml()
+---
+# Inkterm configuration (SPEC 7).
+#
+# Location: $XDG_CONFIG_HOME/inkterm/inkterm.toml, else ~/.config/inkterm/inkterm.toml
+# (`inkterm --config PATH` selects another file). Every key is optional: this file lists
+# each key with its default. Changes apply live (200 ms after saving). A numeric value outside
+# its range is clamped with a warning; a wrong type or an unknown name rejects the whole file
+# and the last good configuration stays active; unknown keys are ignored with a warning.
+
+# General behaviour.
+[general]
+# Profile for new windows and tabs when none is chosen.
+default_profile = "default"
+# Ask before closing a pane whose foreground program is not the shell.
+confirm_close_running = true
+# When the program exits: close, hold until a key, or auto (close on status 0). One of: close
+# | hold | auto.
+on_exit = "auto"
+
+# New windows and the sheet layout (SPEC 3.2).
+[window]
+# Initial columns. Range 2..1000.
+columns = 100
+# Initial rows. Range 1..500.
+rows = 30
+# Sheet inner padding, pt; the bottom is raised to the lamp fixture's minimum (3.3.3). Range
+# 0..100.
+padding = 14.0
+# Desk frame around the sheets, pt; 0 = paper edge to edge. Range 0..40.
+desk_margin = 0.0
+# Tab bar visibility. One of: auto | always | never.
+tab_bar = "auto"
+# Show the quick bar.
+quick_bar = false
+# Restore windows, tabs, splits and working directories at launch.
+restore = true
+# Working directory of a new tab: the focused pane's or home. One of: inherit | home.
+new_tab_cwd = "inherit"
+
+# Theme and plain mode (SPEC 3.10, 3.11).
+[appearance]
+# Theme. One of: lamp | daylight.
+theme = "lamp"
+# Follow macOS: Light selects daylight, Dark selects lamp.
+follow_system = false
+# Plain mode: no legibility-reducing effect.
+plain = false
+# Vignette strength; theme default when absent (lamp 0.55, daylight 0.15). Range 0..1.
+# vignette = 0.55
+
+# The desk lamp (SPEC 3.3). Lengths in cell heights unless noted.
+[lamp]
+# Lamp switch; theme default when absent (lamp theme on, daylight off).
+# enabled = true
+# Light field: fixture under the cursor column (bottom) or cursor-anchored fan. One of: bottom
+# | fan.
+model = "bottom"
+# Pool size: 0..1 maps to a radius of 260..900 pt. Range 0..1.
+coverage = 0.5
+# Peak intensity. Range 0.3..1.6.
+brightness = 1.0
+# Lamp colour #FFE9D6 (0) to #FFB98A (1); fan model (bottom uses lamp.bottom.colour). Range
+# 0..1.
+warmth = 0.55
+# Light floor of the room. Range 0.05..0.6.
+ambient = 0.16
+# Lamp distance below the cursor cell; fan model only. Range 0..6.
+drop = 3.5
+# Fan half opening, degrees from vertical; fan model. Range 40..90.
+half_angle = 56.0
+# Fan edge softness, degrees; fan model. Range 2..30.
+edge = 18.0
+# Radius of the round glow around the lamp. Range 0..8.
+core_radius = 4.0
+# Half-height of the cursor-row band; fan model. Range 0..3.
+band_height = 2.0
+# Fraction of light outside the fan. Range 0..0.3.
+spill = 0.06
+# Reach below the lamp relative to above. Range 0.05..0.15.
+below_ratio = 0.12
+# Weight of the long soft tail. Range 0..1.
+tail = 0.35
+# Flicker amplitude. Range 0..0.05.
+flicker = 0.015
+# Time constant of the follow spring, ms. Range 0..400.
+follow_ms = 60.0
+# Light multiplier of unfocused panes. Range 0.5..1.
+unfocused_dim = 0.85
+# Wide round light when there is no meaningful cursor.
+reading_mode = true
+# Pick the lamp up with the mouse.
+carry = true
+# Modifier of the carry click; none disables the gesture. One of: option | none.
+carry_modifier = "option"
+
+# Bottom lamp model (SPEC 3.3.2): fixture in the bottom padding under the cursor column.
+[lamp.bottom]
+# Half opening of the upward cone from the fixture, degrees. Range 20..90.
+half_angle = 56.0
+# Angular half-width of its penumbra, degrees (the linear width grows with the distance).
+# Range 2..30.
+edge = 8.0
+# Contrast gates, the light floor follows: mock (no floor, as dark as the design mock),
+# midway (4.5:1 / 3.0:1) or strict (7:1 / 4.5:1). One of: mock | midway | strict.
+gates = "mock"
+# Advanced: explicit light floor overriding the one derived from gates (0 = none). Range 0..1.
+# floor = 0.0
+# Lamp colour of the bottom model (used instead of warmth).
+colour = "#F9E3DD"
+# Tilt of the beam axis from vertical, degrees (positive = to the right). Range -30..30.
+tilt = 0.0
+
+# The paper sheet (SPEC 3.4).
+[paper]
+# Paper colour; theme default when absent (lamp #EADBD0, daylight #EFE6D6).
+# color = "#EADBD0"
+# Paper texture strength. Range 0..2.
+texture = 1.0
+
+# Ink rendering (SPEC 3.5).
+[ink]
+# Ink style. One of: fresh | seasoned | worn | clean.
+style = "fresh"
+# Ink alpha multiplier (capped at full density). Range 0.6..1.2.
+darkness = 1.2
+# Glowing ink in shadow; fan model only (the bottom model always uses dark ink).
+glow_in_shadow = true
+# Hysteresis of the dark / glowing ink switch. Range 1..1.25.
+glow_hysteresis = 1.1
+# Typewriter strike animation.
+strike_animation = true
+
+# Colour mapping (SPEC 3.6). Optional: foreground, background, cursor, selection
+# ("#RRGGBB") and palette (16 colours, ANSI 0..15).
+[colors]
+# ink: ink palette and tone mapping; exact: colours as sent. One of: ink | exact.
+mode = "ink"
+# Default foreground.
+# foreground = "#1A1210"
+# Default background.
+# background = "#EADBD0"
+# Cursor colour.
+# cursor = "#1A1210"
+# Selection highlighter.
+# selection = "#E8B45A"
+# ANSI colours 0..15.
+# palette = ["#000000", ...16 colours]
+
+# Typography (SPEC 3.7).
+[font]
+# Family; fallback: Courier Prime, Menlo, system.
+family = "Courier Prime"
+# Size, pt. Range 4..96.
+size = 15.0
+# Line height, times the size. Range 0.8..3.
+line_height = 1.25
+# Extra letter spacing, pt. Range -2..10.
+letter_spacing = 0.0
+# Programming ligatures.
+ligatures = false
+# Weight of normal text; a missing face is synthesised (bold text uses 700). One of: regular |
+# medium | semibold | bold.
+weight = "medium"
+# Extra synthetic emboldening, device px. Range 0..1.
+embolden = 0.0
+# Bold text uses the bright colours.
+bold_is_bright = false
+
+# Cursor (SPEC 3.8).
+[cursor]
+# Default cursor: guide (serifed I-beam) or classic (block). One of: guide | classic.
+skin = "guide"
+# Blink; DECSCUSR / mode 12 from the application override it.
+blink = true
+# Blink half period, ms (visible this long, then hidden this long). Range 100..5000.
+blink_interval_ms = 600
+# Stop blinking after this many seconds without input; 0 = never. Range 0..86400.
+blink_timeout_s = 0
+
+# Scrollback buffer (FR-VT-3).
+[scrollback]
+# Lines kept per pane. Range 0..1000000.
+lines = 10000
+
+# Mouse wheel.
+[scroll]
+# Lines per wheel step. Range 1..100.
+multiplier = 3
+# On the alternate screen without mouse reporting, the wheel sends arrow keys.
+alt_screen_arrows = true
+
+# Keyboard (FR-IN-2).
+[input]
+# Option keys that act as Meta (the others compose characters). One of: none | left | right |
+# both.
+option_as_meta = "left"
+
+# Mouse selection (FR-SEL-1).
+[selection]
+# Copy a mouse selection to the clipboard.
+copy_on_select = true
+# Characters that end a word for double-click selection.
+word_separators = " \t\"'`()[]{}<>|,;:"
+
+# Paste protection (SEC-3).
+[paste]
+# Confirm an unbracketed paste with line breaks.
+confirm_multiline = true
+# Confirm a paste containing control characters.
+confirm_control_chars = true
+
+# OSC 52 clipboard access (SEC-2).
+[clipboard]
+# Programs may write the clipboard (OSC 52).
+osc52_write = true
+# Programs may ask to read the clipboard (asks every time).
+osc52_read = false
+# Largest OSC 52 write, decoded bytes (at most what fits in the 1 MiB sequence limit). Range
+# 0..786432.
+osc52_max_bytes = 786432
+
+# Hyperlinks and URL detection (FR-LNK-1, SEC-4).
+[links]
+# URL schemes that may be opened.
+schemes = ["http", "https", "mailto", "file"]
+# Detect URLs in plain text (Cmd+click opens).
+detect_urls = true
+
+# Terminal bell.
+[bell]
+# Audible bell.
+audio = true
+# Visual bell.
+visual = true
+# Bell strength. One of: soft | medium | strong.
+strength = "medium"
+
+# Typewriter sounds (FR-SND).
+[sound]
+# Typewriter sounds.
+enabled = false
+# Volume. Range 0..1.
+volume = 0.5
+# Silent while Secure Keyboard Entry is on.
+mute_on_secure_input = true
+
+# Shell integration (FR-SH).
+[shell_integration]
+# Notify when a command in an unfocused pane ran longer than this, s; 0 = never. Range
+# 0..86400.
+notify_after_s = 30
+# Record OSC 133 prompt marks (jump to prompt, select output).
+prompt_marks = true
+
+# Inline images (FR-IMG, SEC-5).
+[images]
+# Kitty, iTerm2 and sixel images.
+enabled = true
+# Kitty graphics from files (t=f/t/s).
+kitty_file_transfer = false
+# Pixels per image. Range 1..268435456.
+max_pixels = 67108864
+# Width or height per image, px. Range 1..65535.
+max_dimension = 16384
+# Image memory per pane, MB (least recently used images are evicted). Range 0..4096.
+memory_limit_mb = 320
+# Sixel colour registers. Range 2..4096.
+sixel_color_registers = 256
+
+# Drop-down hotkey window (FR-HK).
+[hotkey_window]
+# Register the global hotkey (off by default: it collides with other apps' shortcuts).
+enabled = false
+# The global chord.
+key = "ctrl+grave"
+# Height as a fraction of the screen. Range 0.1..1.
+height = 0.45
+# Hide when it loses focus.
+hide_on_blur = true
+# Profile of its panes.
+profile = "default"
+
+# Key bindings: "chord" = "action" (SPEC 6). Modifiers cmd, ctrl, opt, shift; keys are
+# characters or names (enter, tab, escape, space, backspace, delete, up, down, left,
+# right, home, end, page_up, page_down, f1..f20, grave, plus, ...). "none" removes a
+# default binding. `inkterm --list-actions` lists the actions. The defaults:
+[keybindings]
+# "cmd+n" = "new_window"
+# "cmd+t" = "new_tab"
+# "cmd+w" = "close_pane"
+# "cmd+shift+w" = "close_window"
+# "cmd+d" = "split_right"
+# "cmd+shift+d" = "split_down"
+# "cmd+opt+left" = "focus_pane_left"
+# "cmd+opt+right" = "focus_pane_right"
+# "cmd+opt+up" = "focus_pane_up"
+# "cmd+opt+down" = "focus_pane_down"
+# "cmd+]" = "next_pane"
+# "cmd+[" = "previous_pane"
+# "cmd+ctrl+left" = "resize_pane_left"
+# "cmd+ctrl+right" = "resize_pane_right"
+# "cmd+ctrl+up" = "resize_pane_up"
+# "cmd+ctrl+down" = "resize_pane_down"
+# "cmd+shift+enter" = "zoom_pane"
+# "cmd+ctrl+=" = "equalize_panes"
+# "cmd+shift+]" = "next_tab"
+# "cmd+shift+[" = "previous_tab"
+# "ctrl+tab" = "next_tab"
+# "ctrl+shift+tab" = "previous_tab"
+# "cmd+1" = "goto_tab_1"
+# "cmd+2" = "goto_tab_2"
+# "cmd+3" = "goto_tab_3"
+# "cmd+4" = "goto_tab_4"
+# "cmd+5" = "goto_tab_5"
+# "cmd+6" = "goto_tab_6"
+# "cmd+7" = "goto_tab_7"
+# "cmd+8" = "goto_tab_8"
+# "cmd+9" = "last_tab"
+# "cmd+c" = "copy"
+# "cmd+v" = "paste"
+# "cmd+opt+v" = "paste_escaped"
+# "cmd+a" = "select_all"
+# "cmd+f" = "find"
+# "cmd+g" = "find_next"
+# "cmd+shift+g" = "find_previous"
+# "cmd+k" = "clear_buffer"
+# "cmd+opt+k" = "clear_scrollback"
+# "cmd+s" = "export_text"
+# "cmd+p" = "print"
+# "cmd+shift+up" = "scroll_line_up"
+# "cmd+shift+down" = "scroll_line_down"
+# "shift+page_up" = "scroll_page_up"
+# "shift+page_down" = "scroll_page_down"
+# "cmd+home" = "scroll_to_top"
+# "cmd+end" = "scroll_to_bottom"
+# "cmd+up" = "previous_prompt"
+# "cmd+down" = "next_prompt"
+# "cmd+shift+a" = "select_last_output"
+# "cmd+=" = "zoom_in"
+# "cmd+-" = "zoom_out"
+# "cmd+0" = "zoom_reset"
+# "cmd+ctrl+f" = "fullscreen"
+# "cmd+," = "open_settings"
+# "cmd+l" = "toggle_lamp"
+# "cmd+shift+l" = "toggle_theme"
+# "cmd+opt+[" = "narrow_light"
+# "cmd+opt+]" = "widen_light"
+# "cmd+opt+," = "tilt_light_left"
+# "cmd+opt+." = "tilt_light_right"
+# "cmd+shift+p" = "toggle_plain"
+# "cmd+shift+b" = "toggle_quick_bar"
+# "cmd+shift+/" = "help"
+# "cmd+q" = "quit"
+
+# Profiles (FR-CFG-2): named override sets. `default` applies to every window; another
+# profile is chosen with `--profile NAME`, the menu or general.default_profile, and is
+# applied over `default`. A profile may set command, cwd, env and the tables
+# [appearance] [lamp] [lamp.bottom] [paper] [ink] [colors] [font] [cursor] [scrollback]
+# nested under it, for example [profiles.work.font] or [profiles.work.lamp.bottom].
+[profiles.default]
+# command = ["/bin/zsh", "-l"]
+# cwd = "~"
+# env = { KEY = "value" }
+# font = { size = 16.0 }

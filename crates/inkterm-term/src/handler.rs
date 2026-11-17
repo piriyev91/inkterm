@@ -23,6 +23,7 @@ use alacritty_terminal::vte::ansi::{
 };
 use parking_lot::Mutex;
 
+use crate::image_engine::ImageState;
 use crate::lines::LineTracker;
 use crate::listener::{Listener, Pending};
 use crate::logical::{self, SavedAnchors};
@@ -71,9 +72,15 @@ pub(crate) struct CoreState {
     /// Mirror of the core's private scroll region (screen lines, end exclusive).
     pub(crate) region: (usize, usize),
     pub(crate) modes: ModeStore,
+    /// Inline images (SPEC 4.8): store, parsers, decode queue.
+    pub(crate) img: ImageState,
     /// User scrollback limit.
     pub(crate) history_limit: usize,
     pub(crate) marks: Vec<StoredMark>,
+    /// `shell_integration.prompt_marks`: marks are recorded and reported.
+    pub(crate) marks_enabled: bool,
+    /// Start of the running command (OSC 133 `C`, else `B`), for `CommandFinished`.
+    pub(crate) cmd_start: Option<std::time::Instant>,
     /// The terminal was resized while the alternate screen was active: the primary grid is
     /// hidden by the core, so its ids are rebuilt when the primary screen returns.
     pub(crate) alt_resized: bool,
@@ -98,8 +105,11 @@ impl CoreState {
             tracker: LineTracker::new(lines),
             region: (0, lines),
             modes: ModeStore::default(),
+            img: ImageState::new(),
             history_limit,
             marks: Vec::new(),
+            marks_enabled: true,
+            cmd_start: None,
             alt_resized: false,
             hidden: None,
             primary_max_history: history_limit + headroom(lines),
@@ -165,6 +175,7 @@ impl CoreState {
     }
 
     pub(crate) fn prune_marks(&mut self, evicted: &[u64]) {
+        self.img.prune_evicted(evicted);
         if self.marks.is_empty() || evicted.is_empty() {
             return;
         }
@@ -175,6 +186,22 @@ impl CoreState {
             m.screen != Screen::Primary || m.id < lo || m.id > hi || !evicted.contains(&m.id)
         });
     }
+}
+
+/// Id of the row at screen `line` (primary: tracker id, alternate: the row index).
+pub(crate) fn row_id(term: &Term<Listener>, tracker: &LineTracker, line: usize) -> Option<LineId> {
+    if term.mode().contains(TermMode::ALT_SCREEN) {
+        return Some(LineId {
+            screen: Screen::Alternate,
+            value: line as u64,
+        });
+    }
+    tracker
+        .get(term.grid().history_size() + line)
+        .map(|m| LineId {
+            screen: Screen::Primary,
+            value: m.id,
+        })
 }
 
 /// History headroom above the user's limit: more than any single call can push.
@@ -321,6 +348,13 @@ impl Wrapper<'_> {
     /// Bookkeeping after a call that may have switched screens.
     fn after_switch(&mut self, was_alt: bool) {
         let alt = self.alt();
+        if was_alt != alt {
+            // Alternate screen content never survives a switch; placements of the primary
+            // screen whose rows vanished (fixed up below) go too.
+            self.st
+                .img
+                .drop_screen(&mut self.st.tracker, Screen::Alternate);
+        }
         if !was_alt && alt {
             let lines = self.lines();
             self.st.tracker.alt_resize(lines);
@@ -340,6 +374,7 @@ impl Wrapper<'_> {
             self.st.alt_resized = false;
             self.st.saved_marks.clear();
             self.st.saved_anchors = SavedAnchors::default();
+            self.st.img.drop_dead_anchors(&mut self.st.tracker);
             self.trim();
         }
     }
@@ -390,9 +425,90 @@ impl Wrapper<'_> {
             .reply(format!("\x1b[?{mode};{state}$y").into_bytes());
     }
 
+    /// Image cells `from..to` of screen `line` are about to be erased or overwritten.
+    fn img_span(&mut self, line: usize, from: usize, to: usize) {
+        if !self.st.img.active() || from >= to {
+            return;
+        }
+        if let Some(id) = row_id(self.term, &self.st.tracker, line) {
+            self.st.img.damage_span(&mut self.st.tracker, id, from, to);
+        }
+    }
+
+    /// Image placements touching screen rows `start..end` are about to be erased or their
+    /// content moved.
+    fn img_rows(&mut self, start: usize, end: usize) {
+        if !self.st.img.active() || start >= end {
+            return;
+        }
+        let (mut lo, mut hi) = (u64::MAX, 0);
+        let mut screen = Screen::Primary;
+        for line in start..end.min(self.lines()) {
+            if let Some(id) = row_id(self.term, &self.st.tracker, line) {
+                lo = lo.min(id.value);
+                hi = hi.max(id.value);
+                screen = id.screen;
+            }
+        }
+        if lo <= hi {
+            self.st.img.damage_ids(&mut self.st.tracker, screen, lo, hi);
+        }
+    }
+
+    /// The scroll region's rows move without their ids (alternate screen, regions that do
+    /// not start at the top): placements in it cannot follow.
+    fn img_region_moves(&mut self, alt: bool) {
+        let (start, end) = self.st.region;
+        if alt || start > 0 {
+            self.img_rows(start, end);
+        }
+    }
+
+    /// Damage of a written character: the cells it covers on the row it landed on.
+    fn img_input(
+        &mut self,
+        id_before: Option<LineId>,
+        wrapped: bool,
+        col_before: usize,
+        line: usize,
+        end: usize,
+    ) {
+        if !self.st.img.active() {
+            return;
+        }
+        if wrapped {
+            // A wide character that does not fit leaves a spacer cell at the end of the old
+            // row; a plain wrap changes nothing there (the cell was written before).
+            if let Some(id) = id_before {
+                let cols = self.term.columns();
+                self.st
+                    .img
+                    .damage_span(&mut self.st.tracker, id, col_before, cols);
+            }
+            // The write continued on the next row (the row index is final after scrolls).
+            if let Some(id) = row_id(self.term, &self.st.tracker, line) {
+                self.st.img.damage_span(&mut self.st.tracker, id, 0, end);
+            }
+        } else if let Some(id) = id_before {
+            self.st
+                .img
+                .damage_span(&mut self.st.tracker, id, col_before, end);
+        }
+    }
+
     fn input_like(&mut self, f: impl FnOnce(&mut Term<Listener>)) {
         let b = self.before();
         let cols = self.term.columns();
+        let id_before = if self.st.img.active() {
+            // A write at the end of the bottom margin line scrolls the region.
+            let bottom = b.line + 1 == self.st.region.1;
+            if bottom && self.term.grid().cursor.input_needs_wrap {
+                self.img_region_moves(b.alt);
+            }
+            row_id(self.term, &self.st.tracker, b.line)
+        } else {
+            None
+        };
         f(self.term);
         let cursor = self.term.grid().cursor.point;
         let line = line_index(cursor.line.0);
@@ -400,7 +516,14 @@ impl Wrapper<'_> {
         let wrapped = line != b.line || col < b.col || cols <= 2;
         let (start, end) = self.st.region;
         let scrolled = wrapped && b.line + 1 == end;
+        // Insert mode (IRM) shifts the rest of the row right.
+        let written_end = if self.term.mode().contains(TermMode::INSERT) {
+            cols
+        } else {
+            col + usize::from(self.term.grid().cursor.input_needs_wrap)
+        };
         if b.alt {
+            self.img_input(id_before, wrapped, b.col, line, written_end);
             self.st.tracker.alt_touch(b.line);
             self.st.tracker.alt_touch(line);
             if scrolled {
@@ -413,6 +536,7 @@ impl Wrapper<'_> {
         } else {
             self.sync_history(b.hist, end)
         };
+        self.img_input(id_before, wrapped, b.col, line, written_end);
         let after = self.hist();
         // Index of the row the cursor was on, after pushes and a possible trim.
         let moved = Self::moved_index(&b, pushed, end);
@@ -448,6 +572,8 @@ pub(crate) fn save_marks_logical(term: &Term<Listener>, st: &mut CoreState) {
 pub(crate) fn rebuild_primary(term: &Term<Listener>, st: &mut CoreState) {
     let total = term.grid().total_lines();
     st.tracker.renumber(total);
+    // Every primary id changed: placements cannot be matched to their rows (reflow).
+    st.img.drop_screen(&mut st.tracker, Screen::Primary);
     let saved = std::mem::take(&mut st.saved_marks);
     let anchors = std::mem::take(&mut st.saved_anchors);
     st.marks.retain(|m| m.screen != Screen::Primary);
@@ -498,6 +624,12 @@ impl Handler for Wrapper<'_> {
     }
 
     fn insert_blank(&mut self, count: usize) {
+        let (line, col, cols) = (
+            self.cursor_line(),
+            self.term.grid().cursor.point.column.0,
+            self.term.columns(),
+        );
+        self.img_span(line, col, cols);
         self.term.insert_blank(count);
         self.touch_cursor_line();
     }
@@ -513,6 +645,11 @@ impl Handler for Wrapper<'_> {
     }
 
     fn identify_terminal(&mut self, intermediate: Option<char>) {
+        if intermediate.is_none() && self.st.img.advertises_sixel() {
+            // DA1 with sixel (4) and ANSI colour (22) while images are on (FR-VT-5, 4.8).
+            self.st.reply(b"\x1b[?62;4;22c".to_vec());
+            return;
+        }
         self.term.identify_terminal(intermediate);
     }
 
@@ -554,6 +691,9 @@ impl Handler for Wrapper<'_> {
     fn linefeed(&mut self) {
         let b = self.before();
         let scrolled = b.line + 1 == self.st.region.1;
+        if scrolled {
+            self.img_region_moves(b.alt);
+        }
         self.term.linefeed();
         self.after_line_feed(&b, scrolled);
         // LF, VT and FF also return the carriage in LNM (the core applies LNM only to NEL).
@@ -573,6 +713,9 @@ impl Handler for Wrapper<'_> {
     fn newline(&mut self) {
         let b = self.before();
         let scrolled = b.line + 1 == self.st.region.1;
+        if scrolled {
+            self.img_region_moves(b.alt);
+        }
         self.term.newline();
         self.after_line_feed(&b, scrolled);
     }
@@ -583,6 +726,7 @@ impl Handler for Wrapper<'_> {
 
     fn scroll_up(&mut self, count: usize) {
         let b = self.before();
+        self.img_region_moves(b.alt);
         self.term.scroll_up(count);
         let (start, end) = self.st.region;
         if b.alt {
@@ -596,6 +740,8 @@ impl Handler for Wrapper<'_> {
     }
 
     fn scroll_down(&mut self, count: usize) {
+        let (start, end) = self.st.region;
+        self.img_rows(start, end);
         self.term.scroll_down(count);
         let (start, end) = self.st.region;
         self.touch_lines(start, end);
@@ -603,6 +749,9 @@ impl Handler for Wrapper<'_> {
 
     fn insert_blank_lines(&mut self, count: usize) {
         let b = self.before();
+        if (self.st.region.0..self.st.region.1).contains(&b.line) {
+            self.img_rows(b.line, self.st.region.1);
+        }
         self.term.insert_blank_lines(count);
         let (start, end) = self.st.region;
         if (start..end).contains(&b.line) {
@@ -612,6 +761,11 @@ impl Handler for Wrapper<'_> {
 
     fn delete_lines(&mut self, count: usize) {
         let b = self.before();
+        if (self.st.region.0..self.st.region.1).contains(&b.line) {
+            // Rows scrolled into history at line 0 keep their content and id, but the rows
+            // below move up without theirs.
+            self.img_rows(b.line, self.st.region.1);
+        }
         self.term.delete_lines(count);
         let (start, end) = self.st.region;
         if !(start..end).contains(&b.line) {
@@ -629,11 +783,19 @@ impl Handler for Wrapper<'_> {
     }
 
     fn erase_chars(&mut self, count: usize) {
+        let (line, col) = (self.cursor_line(), self.term.grid().cursor.point.column.0);
+        self.img_span(line, col, col.saturating_add(count.max(1)));
         self.term.erase_chars(count);
         self.touch_cursor_line();
     }
 
     fn delete_chars(&mut self, count: usize) {
+        let (line, col, cols) = (
+            self.cursor_line(),
+            self.term.grid().cursor.point.column.0,
+            self.term.columns(),
+        );
+        self.img_span(line, col, cols);
         self.term.delete_chars(count);
         self.touch_cursor_line();
     }
@@ -655,12 +817,37 @@ impl Handler for Wrapper<'_> {
     }
 
     fn clear_line(&mut self, mode: LineClearMode) {
+        let (line, col, cols) = (
+            self.cursor_line(),
+            self.term.grid().cursor.point.column.0,
+            self.term.columns(),
+        );
+        match mode {
+            LineClearMode::Right => self.img_span(line, col, cols),
+            LineClearMode::Left => self.img_span(line, 0, col + 1),
+            LineClearMode::All => self.img_span(line, 0, cols),
+        }
         self.term.clear_line(mode);
         self.touch_cursor_line();
     }
 
     fn clear_screen(&mut self, mode: ClearMode) {
         let b = self.before();
+        {
+            let (cols, lines) = (self.term.columns(), self.lines());
+            match mode {
+                ClearMode::Below => {
+                    self.img_span(b.line, b.col, cols);
+                    self.img_rows(b.line + 1, lines);
+                }
+                ClearMode::Above => {
+                    self.img_rows(0, b.line);
+                    self.img_span(b.line, 0, b.col + 1);
+                }
+                ClearMode::All => self.img_rows(0, lines),
+                ClearMode::Saved => {}
+            }
+        }
         let kind = match mode {
             ClearMode::Above => 0,
             ClearMode::Below => 1,
@@ -692,6 +879,7 @@ impl Handler for Wrapper<'_> {
 
     fn reset_state(&mut self) {
         self.term.reset_state();
+        self.st.img.clear_all();
         self.st.cursor_style_set = false;
         self.st.cursor_blink = None;
         let lines = self.lines();
@@ -716,6 +904,10 @@ impl Handler for Wrapper<'_> {
 
     fn reverse_index(&mut self) {
         let b = self.before();
+        if b.line == self.st.region.0 {
+            let (start, end) = self.st.region;
+            self.img_rows(start, end);
+        }
         self.term.reverse_index();
         let (start, end) = self.st.region;
         if b.line == start {
@@ -752,6 +944,7 @@ impl Handler for Wrapper<'_> {
                 self.st.modes.x10_mouse = true;
             }
             PrivateMode::Unknown(1016) => self.st.modes.sgr_pixels = true,
+            PrivateMode::Unknown(80) => self.st.modes.sixel_display = true,
             PrivateMode::Unknown(5) => self.st.modes.reverse_video = true,
             // DECNKM is DECKPAM / DECKPNM as a mode.
             PrivateMode::Unknown(66) => self.term.set_keypad_application_mode(),
@@ -781,6 +974,8 @@ impl Handler for Wrapper<'_> {
                 self.term.set_private_mode(mode);
             }
             PrivateMode::Named(NamedPrivateMode::ColumnMode) => {
+                let lines = self.lines();
+                self.img_rows(0, lines);
                 self.term.set_private_mode(mode);
                 let lines = self.lines();
                 self.st.region = (0, lines);
@@ -794,6 +989,7 @@ impl Handler for Wrapper<'_> {
         match mode {
             PrivateMode::Unknown(9) => self.st.modes.x10_mouse = false,
             PrivateMode::Unknown(1016) => self.st.modes.sgr_pixels = false,
+            PrivateMode::Unknown(80) => self.st.modes.sixel_display = false,
             PrivateMode::Unknown(1048) => self.term.restore_cursor_position(),
             // Mode 12 reset stops an application-chosen blink; on the default cursor it
             // returns to the configured default, because terminfo `cnorm` (sent by every
@@ -825,6 +1021,8 @@ impl Handler for Wrapper<'_> {
                 self.switch_screen(false, |t| t.unset_private_mode(mode));
             }
             PrivateMode::Named(NamedPrivateMode::ColumnMode) => {
+                let lines = self.lines();
+                self.img_rows(0, lines);
                 self.term.unset_private_mode(mode);
                 let lines = self.lines();
                 self.st.region = (0, lines);
@@ -838,6 +1036,7 @@ impl Handler for Wrapper<'_> {
         match mode {
             PrivateMode::Unknown(9) => self.report_mode_state(9, self.st.modes.x10_mouse),
             PrivateMode::Unknown(1016) => self.report_mode_state(1016, self.st.modes.sgr_pixels),
+            PrivateMode::Unknown(80) => self.report_mode_state(80, self.st.modes.sixel_display),
             PrivateMode::Unknown(m @ (47 | 1047)) => self.report_mode_state(m, self.alt()),
             PrivateMode::Unknown(5) => self.report_mode_state(5, self.st.modes.reverse_video),
             PrivateMode::Unknown(66) => {
@@ -894,6 +1093,8 @@ impl Handler for Wrapper<'_> {
     }
 
     fn decaln(&mut self) {
+        let lines = self.lines();
+        self.img_rows(0, lines);
         self.term.decaln();
         let lines = self.lines();
         self.touch_lines(0, lines);

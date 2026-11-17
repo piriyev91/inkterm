@@ -2,7 +2,7 @@
 
 use proptest::prelude::*;
 
-use crate::preparse::{PreEvent, PreParser, Sink};
+use crate::preparse::{ItermEv, PreEvent, PreParser, Sink, SixelEv};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Collect {
@@ -183,5 +183,101 @@ proptest! {
         let mut payload = b"file://".to_vec();
         payload.extend_from_slice(text.as_bytes());
         prop_assert_eq!(out, vec![Out::Event(PreEvent::Osc7(payload))]);
+    }
+}
+
+// ---------- image streams (images on) ----------
+
+fn run_images(input: &[u8], cuts: &[usize]) -> Vec<Out> {
+    let mut parser = PreParser::new();
+    parser.set_image_streams(true, true, true, 1 << 20);
+    let mut sink = Collect::default();
+    let mut points: Vec<usize> = cuts.iter().map(|c| c % (input.len() + 1)).collect();
+    points.sort_unstable();
+    let mut last = 0;
+    for p in points {
+        parser.feed(&input[last..p], &mut sink);
+        last = p;
+    }
+    parser.feed(&input[last..], &mut sink);
+    // Data events are chunked by the feed boundaries: coalesce them.
+    let mut merged: Vec<Out> = Vec::new();
+    for out in sink.out {
+        match (&out, merged.last_mut()) {
+            (
+                Out::Event(PreEvent::Iterm(ItermEv::Data(d))),
+                Some(Out::Event(PreEvent::Iterm(ItermEv::Data(prev)))),
+            )
+            | (
+                Out::Event(PreEvent::Sixel(SixelEv::Data(d))),
+                Some(Out::Event(PreEvent::Sixel(SixelEv::Data(prev)))),
+            ) => prev.extend_from_slice(d),
+            _ => merged.push(out),
+        }
+    }
+    merged
+}
+
+/// Whole text fragments (complete UTF-8 characters, encodings with bytes 0x80..0x9F).
+const TEXT_FRAGS: &[&[u8]] = &[
+    b"plain",
+    b"\r\n",
+    "\u{DB}\u{15D}\u{9F90}\u{20AC}\u{1F600}".as_bytes(),
+    b"\x1b[1;31m",
+];
+
+/// Complete image sequences whose payloads carry UTF-8 continuation bytes (0x80..0x9F,
+/// including the 8-bit C1 values 0x9B, 0x9C, 0x9D, 0x90, 0x9F).
+const IMAGE_FRAGS: &[&[u8]] = &[
+    b"\x1b_Ga=T,f=100;QUJD\x9b\x9c\x90\x9d\x9fQUJD\x1b\\",
+    b"\x1b_Gi=1,m=1;\xC3\x9C\xE4\xB8\x9C\x1b\\",
+    b"\x1bPq#0;2;0;0;0\x9f\x9c\x9b~~-~\x1b\\",
+    b"\x1bP7;1q\"1;1;4;6\xC3\x9C~\x1b\\",
+    b"\x1b]1337;File=inline=1:QUJD\x9d\x9c\x07",
+    b"\x1b]1337;MultipartFile=inline=1\x1b\\",
+    b"\x1b]1337;FilePart=QUJD\xE4\xB8\x9C\x07",
+    b"\x1b]1337;FileEnd\x07",
+];
+
+fn image_stream() -> impl Strategy<Value = (Vec<u8>, Vec<u8>)> {
+    prop::collection::vec(
+        prop_oneof![
+            3 => prop::sample::select(TEXT_FRAGS).prop_map(|f| (f.to_vec(), f.to_vec())),
+            2 => prop::sample::select(IMAGE_FRAGS).prop_map(|f| (f.to_vec(), Vec::new())),
+        ],
+        0..30,
+    )
+    .prop_map(|parts| {
+        let full: Vec<u8> = parts.iter().flat_map(|p| p.0.clone()).collect();
+        let text: Vec<u8> = parts.iter().flat_map(|p| p.1.clone()).collect();
+        (full, text)
+    })
+}
+
+fn forwarded(out: &[Out]) -> Vec<u8> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::Bytes(b) => Some(b.clone()),
+            Out::Event(_) => None,
+        })
+        .flatten()
+        .collect()
+}
+
+proptest! {
+    /// Image payload bytes (UTF-8 continuation bytes, C1 look-alikes) never leak into the
+    /// forwarded text and never change it: it equals the forwarded text of the stream
+    /// without the image sequences, at any split.
+    #[test]
+    fn image_payloads_do_not_touch_text((full, text) in image_stream(), cuts in prop::collection::vec(any::<usize>(), 0..12)) {
+        let out = run_images(&full, &cuts);
+        let expected = run_images(&text, &[]);
+        prop_assert_eq!(forwarded(&out), forwarded(&expected));
+    }
+
+    /// Streamed image events are split-independent (after merging data chunks).
+    #[test]
+    fn image_streams_split_invariance((full, _text) in image_stream(), cuts in prop::collection::vec(any::<usize>(), 0..12)) {
+        prop_assert_eq!(run_images(&full, &[]), run_images(&full, &cuts));
     }
 }

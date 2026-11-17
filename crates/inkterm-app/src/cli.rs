@@ -3,7 +3,7 @@
 //! [`crate::config_bridge`] fills every other field from the configuration.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use inkterm_config::keys::{Binding, Chord};
@@ -152,8 +152,22 @@ pub struct Options {
     pub select: Option<SelectArg>,
     /// `--copy-on-select on|off` (`selection.copy_on_select`, default on: owner decision).
     pub copy_on_select: bool,
-    /// `--bell-audio on|off` (`bell.audio`, default on; interim system beep, BEL-1).
+    /// `--bell-audio on|off` (`bell.audio`, default on; the synthesised bell, BEL-1).
     pub bell_audio: bool,
+    /// `bell.strength` (file only).
+    pub bell_strength: inkterm_audio::BellStrength,
+    /// `sound.enabled` (file only; typing sounds, off by default).
+    pub sound_enabled: bool,
+    /// `sound.volume` 0..1 (file only).
+    pub sound_volume: f32,
+    /// `sound.mute_on_secure_input` (file only).
+    pub sound_mute_on_secure: bool,
+    /// `shell_integration.prompt_marks`: record OSC 133 marks (gutter marks, output selection).
+    pub prompt_marks: bool,
+    /// `shell_integration.notify_after_s`: notify when a command ran this long, s (0 = always).
+    pub notify_after_s: u32,
+    /// `[images]` (file only; FR-IMG, SEC-5): protocol switch and limits of the image layer.
+    pub images: inkterm_term::ImageConfig,
     /// `--cursor-blink on|off` (`cursor.blink`, default on; docs/DEVIATIONS.md D57).
     pub cursor_blink: bool,
     /// `--cursor-blink-timeout S`: blinking stops after S seconds without input or output
@@ -244,6 +258,13 @@ impl Default for Options {
             select: None,
             copy_on_select: true,
             bell_audio: true,
+            bell_strength: inkterm_audio::BellStrength::Medium,
+            sound_enabled: false,
+            sound_volume: 0.5,
+            sound_mute_on_secure: true,
+            prompt_marks: true,
+            notify_after_s: 30,
+            images: inkterm_term::ImageConfig::default(),
             cursor_blink: true,
             cursor_blink_timeout: None,
             lamp: None,
@@ -277,6 +298,7 @@ pub enum Parsed {
 
 /// Usage text.
 pub const USAGE: &str = "usage: inkterm [options] [-e COMMAND [ARGS...]]
+       inkterm shell-integration <zsh|bash|fish>
 
   -e, --command CMD ARGS...  run CMD instead of the login shell (rest of the line)
       --config PATH          configuration file (default: $XDG_CONFIG_HOME/inkterm/inkterm.toml,
@@ -285,6 +307,7 @@ pub const USAGE: &str = "usage: inkterm [options] [-e COMMAND [ARGS...]]
       --working-directory DIR  start directory of the first window
       --print-default-config print the commented default configuration file and exit
       --list-actions         print the bindable actions with their default chords and exit
+  shell-integration SHELL    print the line to add to the rc file of zsh, bash or fish
 
 Every flag below overrides the same setting of the configuration file, also after a live
 reload; settings without a flag come from the file.
@@ -515,6 +538,64 @@ fn look_flag(
     Ok(true)
 }
 
+/// Shells that have an integration script (`assets/shell-integration/inkterm.<shell>`).
+const SHELLS: [&str; 3] = ["zsh", "bash", "fish"];
+
+/// The folder of the integration scripts: `Contents/Resources/shell-integration/` of the app
+/// bundle when `exe` is `Contents/MacOS/<binary>`, else (a development build) the repository's
+/// `assets/shell-integration/`.
+fn scripts_dir(exe: Option<&Path>, repo_assets: &Path) -> Option<PathBuf> {
+    exe.and_then(Path::parent)
+        .and_then(Path::parent)
+        .map(|contents| contents.join("Resources").join("shell-integration"))
+        .filter(|dir| dir.is_dir())
+        .or_else(|| {
+            let dir = repo_assets.join("shell-integration");
+            dir.is_dir().then(|| dir.canonicalize().unwrap_or(dir))
+        })
+}
+
+/// `source 'DIR/inkterm.SHELL'` with the path single-quoted for that shell.
+fn source_line(shell: &str, dir: &Path) -> String {
+    let path = dir.join(format!("inkterm.{shell}")).display().to_string();
+    let quoted = if shell == "fish" {
+        // Inside fish single quotes only `\` and `\'` are special.
+        format!("'{}'", path.replace('\\', "\\\\").replace('\'', "\\'"))
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    };
+    format!("source {quoted}")
+}
+
+/// `inkterm shell-integration <shell>` (FR-SH-4): the line to add to the shell's rc file
+/// (`~/.zshrc`, `~/.bashrc`, `~/.config/fish/config.fish`), so it can be appended with `>>`.
+/// Nothing is written or injected.
+///
+/// # Errors
+/// A message for a missing or unknown shell (exit status 2).
+fn shell_integration(shell: Option<&str>) -> Result<String, String> {
+    let Some(shell) = shell else {
+        return Err(format!(
+            "shell-integration needs a shell: {}",
+            SHELLS.join(", ")
+        ));
+    };
+    if !SHELLS.contains(&shell) {
+        return Err(format!(
+            "shell-integration: unknown shell {shell:?} (use {})",
+            SHELLS.join(", ")
+        ));
+    }
+    // Resolved, so a symlink to the binary still finds the bundle it lives in.
+    let exe = std::env::current_exe()
+        .ok()
+        .map(|p| p.canonicalize().unwrap_or(p));
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let dir = scripts_dir(exe.as_deref(), &repo)
+        .ok_or("shell-integration: the integration scripts were not found")?;
+    Ok(source_line(shell, &dir))
+}
+
 /// Parses arguments (without the program name) with the environment's preset.
 ///
 /// # Errors
@@ -549,6 +630,13 @@ pub fn parse_with_env(
                 return Ok(Parsed::Print(
                     inkterm_config::list_actions() + &crate::shortcuts::fixed_chords_text(),
                 ));
+            }
+            "shell-integration" => {
+                let shell = it.next();
+                if let Some(extra) = it.next() {
+                    return Err(format!("shell-integration: unexpected argument {extra:?}"));
+                }
+                return shell_integration(shell.as_deref()).map(Parsed::Print);
             }
             "--config" => o.config = Some(PathBuf::from(it.next().ok_or("--config needs a path")?)),
             "--profile" => o.profile = Some(it.next().ok_or("--profile needs a name")?),
@@ -624,6 +712,78 @@ pub fn parse_with_env(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn print(args: &[&str]) -> Result<String, String> {
+        match parse_with_env(args.iter().map(|s| (*s).to_owned()), None) {
+            Ok(Parsed::Print(text)) => Ok(text),
+            Ok(Parsed::Run(_)) => Err("ran".to_owned()),
+            Err(e) => Err(e),
+        }
+    }
+
+    #[test]
+    fn shell_integration_prints_one_source_line_per_shell() {
+        // The development build finds the repository's scripts.
+        for shell in ["zsh", "bash", "fish"] {
+            let line = print(&["shell-integration", shell]).unwrap();
+            assert!(
+                line.starts_with("source '") && line.ends_with(&format!("/inkterm.{shell}'")),
+                "{line}"
+            );
+            assert_eq!(line.lines().count(), 1);
+            let path = line.trim_start_matches("source '").trim_end_matches('\'');
+            assert!(Path::new(path).is_file(), "{path}");
+        }
+    }
+
+    #[test]
+    fn shell_integration_rejects_an_unknown_or_missing_shell_and_extra_arguments() {
+        for args in [
+            &["shell-integration", "powershell"][..],
+            &["shell-integration", ""],
+            &["shell-integration"],
+            &["shell-integration", "zsh", "extra"],
+        ] {
+            assert!(print(args).is_err(), "{args:?}");
+        }
+        let e = print(&["shell-integration", "nu"]).unwrap_err();
+        assert!(
+            e.contains("unknown shell") && e.contains("zsh, bash, fish"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn scripts_come_from_the_bundle_when_it_has_them_else_from_the_repository() {
+        let root = std::env::temp_dir().join(format!("inkterm-si-{}", std::process::id()));
+        let exe = root.join("Inkterm.app/Contents/MacOS/inkterm");
+        let bundle = root.join("Inkterm.app/Contents/Resources/shell-integration");
+        let repo = root.join("repo");
+        std::fs::create_dir_all(repo.join("shell-integration")).unwrap();
+        // No bundle folder: the repository one.
+        let dir = scripts_dir(Some(&exe), &repo).unwrap();
+        assert!(dir.ends_with("repo/shell-integration"), "{dir:?}");
+        std::fs::create_dir_all(&bundle).unwrap();
+        assert_eq!(scripts_dir(Some(&exe), &repo).unwrap(), bundle);
+        // Neither.
+        std::fs::remove_dir_all(&bundle).unwrap();
+        std::fs::remove_dir_all(repo.join("shell-integration")).unwrap();
+        assert_eq!(scripts_dir(Some(&exe), &repo), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_source_line_quotes_the_path_for_the_shell() {
+        let dir = Path::new("/Users/o'neil/My Apps/Inkterm.app/shell-integration");
+        assert_eq!(
+            source_line("zsh", dir),
+            "source '/Users/o'\\''neil/My Apps/Inkterm.app/shell-integration/inkterm.zsh'"
+        );
+        assert_eq!(
+            source_line("fish", dir),
+            "source '/Users/o\\'neil/My Apps/Inkterm.app/shell-integration/inkterm.fish'"
+        );
+    }
 
     fn run(args: &[&str]) -> Options {
         match parse_with_env(args.iter().map(|s| (*s).to_owned()), None).unwrap() {

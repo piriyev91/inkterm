@@ -15,9 +15,9 @@ use crate::pane::{self, QueueFull, Shared};
 use crate::snapshot::Snapshot;
 use crate::sys;
 use crate::types::{
-    DetectedLink, Direction, HyperlinkInfo, InputModes, LineRange, LinkPolicy, Palette, PtyOptions,
-    Rgb, Scroll, SearchMatch, SearchQuery, SearchStatus, SelectionKind, Side, TermEvent, TermSize,
-    TerminalConfig, ViewportPoint,
+    DetectedLink, Direction, HyperlinkInfo, InputModes, LineId, LineRange, LinkPolicy, Palette,
+    PtyOptions, Rgb, Scroll, SearchMatch, SearchQuery, SearchStatus, SelectionKind, Side,
+    TermEvent, TermSize, TerminalConfig, ViewportPoint,
 };
 
 /// Serialises PTY creation: the core sets `FD_CLOEXEC` on the new PTY fds after `openpty`
@@ -208,8 +208,8 @@ impl Terminal {
     /// published snapshot.
     pub fn snapshot_into(&self, out: &mut Snapshot) -> bool {
         self.shared.ack_wakeup();
+        self.shared.tick(Instant::now());
         let mut engine = self.shared.engine.lock();
-        engine.tick(Instant::now());
         if engine.hold_active() {
             return false;
         }
@@ -217,10 +217,35 @@ impl Terminal {
         true
     }
 
+    /// Blocks until the image decodes in flight are finished and applied, at most `timeout`
+    /// (headless panes and tests; a live pane applies them from its own thread). Returns
+    /// `false` on timeout.
+    #[must_use]
+    pub fn wait_images(&self, timeout: std::time::Duration) -> bool {
+        let end = Instant::now() + timeout;
+        loop {
+            self.shared.tick(Instant::now());
+            if !self.shared.engine.lock().images_waiting() {
+                return true;
+            }
+            if Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Pixel memory held by the pane's images in bytes (`images.memory_limit_mb` bounds it).
+    #[must_use]
+    pub fn image_bytes(&self) -> usize {
+        self.shared.engine.lock().image_bytes()
+    }
+
     /// Convenience: a fresh snapshot (ignores the synchronized-output hold).
     #[must_use]
     pub fn snapshot(&self) -> Snapshot {
         let mut out = Snapshot::default();
+        self.shared.tick(Instant::now());
         let mut engine = self.shared.engine.lock();
         engine.invalidate_damage();
         engine.snapshot_into(&mut out);
@@ -255,6 +280,13 @@ impl Terminal {
             self.shared.wake();
         }
         moved
+    }
+
+    /// Output range of a command (OSC 133 `C` up to `D` / the next `A`): the last finished
+    /// command (`at` = `None`) or the one containing row `at`; `None` when unknown.
+    #[must_use]
+    pub fn command_output(&self, at: Option<LineId>) -> Option<LineRange> {
+        self.shared.engine.lock().command_output(at)
     }
 
     /// Clears the scrollback (ED 3 through the wrapper, so line identity stays consistent).

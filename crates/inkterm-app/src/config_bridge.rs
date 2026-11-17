@@ -297,6 +297,17 @@ pub(crate) fn effective_options(cli: &Options, r: &Resolved, inherit_command: bo
     if !given(&["--bell-audio"]) {
         o.bell_audio = c.bell.audio;
     }
+    o.bell_strength = match c.bell.strength {
+        schema::BellStrength::Soft => inkterm_audio::BellStrength::Soft,
+        schema::BellStrength::Medium => inkterm_audio::BellStrength::Medium,
+        schema::BellStrength::Strong => inkterm_audio::BellStrength::Strong,
+    };
+    o.sound_enabled = c.sound.enabled;
+    o.sound_volume = c.sound.volume.clamp(0.0, 1.0);
+    o.sound_mute_on_secure = c.sound.mute_on_secure_input;
+    o.prompt_marks = c.shell_integration.prompt_marks;
+    o.notify_after_s = c.shell_integration.notify_after_s;
+    o.images = image_config(&c.images);
     if !given(&["--cursor-blink"]) {
         o.cursor_blink = c.cursor.blink;
     }
@@ -306,6 +317,21 @@ pub(crate) fn effective_options(cli: &Options, r: &Resolved, inherit_command: bo
     }
     o.blink_half_period = Duration::from_millis(u64::from(c.cursor.blink_interval_ms.max(1)));
     o
+}
+
+/// `[images]` as the terminal core takes it (limits clamped to the documented ranges).
+fn image_config(i: &schema::Images) -> inkterm_term::ImageConfig {
+    inkterm_term::ImageConfig {
+        enabled: i.enabled,
+        limits: inkterm_term::images::ImageLimits::from_config(
+            i.max_pixels,
+            i.max_dimension,
+            i.memory_limit_mb,
+            u16::try_from(i.sixel_color_registers).unwrap_or(u16::MAX),
+            i.kitty_file_transfer,
+        ),
+        ..inkterm_term::ImageConfig::default()
+    }
 }
 
 /// The text of the banner for `diags` (the located diagnostics of a load), one line for the
@@ -524,6 +550,12 @@ impl ConfigState {
         }
     }
 
+    /// `[hotkey_window]` of the configuration in force (FR-HK-1): the switch, the key, the
+    /// height, hide-on-blur and the profile. Live reload replaces it with the file.
+    pub(crate) fn hotkey_settings(&self) -> inkterm_config::schema::HotkeyWindow {
+        self.live.config().hotkey_window.clone()
+    }
+
     /// The configuration in force.
     #[cfg(test)]
     pub(crate) fn config(&self) -> &Config {
@@ -590,6 +622,26 @@ mod tests {
         let mut all = vec!["--config", path.to_str().unwrap()];
         all.extend_from_slice(a);
         opts(&all)
+    }
+
+    #[test]
+    fn images_section_reaches_the_terminal_config() {
+        let dir = TempDir::new("images");
+        let file = dir.file(
+            "[images]\nenabled = false\nkitty_file_transfer = true\nmax_pixels = 4096\n\
+             max_dimension = 100\nmemory_limit_mb = 2\nsixel_color_registers = 64\n",
+        );
+        let (_, o) = ConfigState::load(&with_config(&[], &file)).unwrap();
+        let img = o.images;
+        assert!(!img.enabled);
+        assert!(img.limits.kitty_file_transfer);
+        assert_eq!(img.limits.max_pixels, 4096);
+        assert_eq!(img.limits.max_dimension, 100);
+        assert_eq!(img.limits.memory_limit, 2 << 20);
+        assert_eq!(img.limits.sixel_color_registers, 64);
+        // The default file gives the default limits.
+        let (_, d) = ConfigState::load(&with_config(&[], &dir.file(""))).unwrap();
+        assert_eq!(d.images, inkterm_term::ImageConfig::default());
     }
 
     #[test]
@@ -736,6 +788,25 @@ mod tests {
             let o = state.options_for(None, true).unwrap();
             assert_eq!(o.carry, expect, "{text}");
         }
+    }
+
+    #[test]
+    fn hotkey_window_is_off_by_default_and_follows_a_reload() {
+        let dir = TempDir::new("hotkey");
+        let file = dir.file("[font]\nsize = 16\n");
+        let (mut state, _) = ConfigState::load(&with_config(&[], &file)).unwrap();
+        let h = state.hotkey_settings();
+        assert!(!h.enabled, "FR-HK-1: disabled by default");
+        assert_eq!(h.key.to_string(), "ctrl+grave");
+        assert!((h.height - 0.45).abs() < f32::EPSILON && h.hide_on_blur);
+        state.apply(inkterm_config::parse(
+            "[hotkey_window]\nenabled = true\nkey = \"cmd+shift+space\"\nheight = 0.6\nhide_on_blur = false\n",
+            Some(&file),
+        ));
+        let h = state.hotkey_settings();
+        assert!(h.enabled && !h.hide_on_blur);
+        assert_eq!(h.key.to_string(), "cmd+shift+space");
+        assert!((h.height - 0.6).abs() < f32::EPSILON);
     }
 
     #[test]

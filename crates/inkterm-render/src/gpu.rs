@@ -9,13 +9,16 @@ use crate::atlas::GlyphKey;
 use crate::atlas::{ATLAS_SIZE, Atlas};
 use crate::boxdraw;
 use crate::content::{Content, FLAG_PLAIN, FLAG_SOLID, GlyphCache, INSTANCE_WORDS, PrepareStats};
+#[cfg(feature = "single-pane")]
 use crate::grid::{CursorStyle, GridCell, GridCursor, GridRow, flags};
+use crate::images::{ImageCache, PaneQuads, live_keys};
 use crate::model::color::{Rgb, hex};
 use crate::model::geometry::{CORNER_RADIUS_PT, Geometry};
 use crate::model::ink::InkStateMap;
 use crate::model::lamp::{LampField, LampPose, LightState};
 use crate::model::look::{EffectiveLook, InkStyle};
 use crate::model::palette::ColorMode;
+#[cfg(feature = "single-pane")]
 use crate::scene::{CursorShape, Screen, attr};
 use crate::text::{CellMetrics, FontFamily, TextError, TextSystem};
 use crate::window::{Chrome, ChromeItem, MAX_PANES, PaneFrame, PaneId, SceneParams};
@@ -23,9 +26,13 @@ use crate::window::{Chrome, ChromeItem, MAX_PANES, PaneFrame, PaneId, SceneParam
 const PASS_A_WGSL: &str = include_str!("../../../shaders/pass_a.wgsl");
 const PASS_B_WGSL: &str = include_str!("../../../shaders/pass_b.wgsl");
 const CHROME_WGSL: &str = include_str!("../../../shaders/chrome.wgsl");
+const IMAGE_WGSL: &str = include_str!("../../../shaders/image.wgsl");
 
 /// Format of the offscreen pass A layers.
 const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Image layers: 8-bit sRGB (hardware encodes the linear premultiplied output and decodes it
+/// again in pass B), a quarter of the memory of the wash and ink targets.
+const IMG_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Amber of the type-guide dots (SPEC 3.8).
 const AMBER: u32 = 0xF2_A3_3A;
 /// Parameter rows of the pass B uniforms before the pane table.
@@ -245,6 +252,9 @@ struct Targets {
     h: u32,
     wash: wgpu::TextureView,
     ink: wgpu::TextureView,
+    /// Image layers below (`z < 0`) and above (`z >= 0`) the text; each present only while
+    /// some drawn pane holds placements of that kind (4 bytes per window pixel).
+    img: [Option<wgpu::TextureView>; 2],
 }
 
 struct Timestamps {
@@ -453,8 +463,8 @@ struct InkAtlas {
 /// The renderer for one window: shared pipelines, glyph atlases and the window-sized pass A
 /// targets, plus one [`Content`] per pane.
 ///
-/// The single-pane API ([`Renderer::row_mut`], [`Renderer::set_layout`],
-/// [`Renderer::render`], ...) addresses the primary pane ([`PaneId::PRIMARY`]); a window with
+/// The single-pane API (`Renderer::row_mut`, `Renderer::set_layout`,
+/// `Renderer::render`, ...) addresses the primary pane ([`PaneId::PRIMARY`]); a window with
 /// splits adds panes with [`Renderer::add_pane`] and draws them with
 /// [`Renderer::render_scene`].
 pub struct Renderer {
@@ -485,6 +495,9 @@ pub struct Renderer {
     targets: Option<Targets>,
     ink: Option<InkAtlas>,
     bind_post: Option<wgpu::BindGroup>,
+    images: ImageCache,
+    /// Bound as the image layer while there is none.
+    img_dummy: wgpu::TextureView,
     chrome_buf: wgpu::Buffer,
     chrome_cap: usize,
     chrome_words: Vec<f32>,
@@ -674,6 +687,8 @@ impl Renderer {
                 tex_entry(1),
                 tex_entry(2),
                 tex_entry(3),
+                tex_entry(4),
+                tex_entry(5),
             ],
         });
 
@@ -846,6 +861,23 @@ impl Renderer {
         });
 
         let primary = Pane::new(&device, PaneId::PRIMARY);
+        let images = ImageCache::new(&device, IMG_FORMAT, &globals_a, IMAGE_WGSL);
+        let img_dummy = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("image_layer_none"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: LAYER_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         Self {
             device,
             queue,
@@ -874,6 +906,8 @@ impl Renderer {
             targets: None,
             ink: None,
             bind_post: None,
+            images,
+            img_dummy,
             chrome_buf,
             chrome_cap,
             chrome_words: Vec::new(),
@@ -1036,12 +1070,14 @@ impl Renderer {
         self.panes.iter().map(|p| p.id).collect()
     }
 
+    #[cfg(feature = "single-pane")]
     fn primary_mut(&mut self) -> &mut Content {
         self.add_pane(PaneId::PRIMARY)
     }
 
     /// Sets the window geometry of the primary pane (rows are added or dropped; everything
     /// is rebuilt on change).
+    #[cfg(feature = "single-pane")]
     pub fn set_layout(&mut self, geo: &Geometry) {
         self.primary_mut().set_layout(geo);
     }
@@ -1072,28 +1108,33 @@ impl Renderer {
     }
 
     /// A row of the primary pane to overwrite; marks it damaged so only it is rebuilt.
+    #[cfg(feature = "single-pane")]
     pub fn row_mut(&mut self, row: usize) -> Option<&mut GridRow> {
         self.primary_mut().row_mut(row)
     }
 
     /// The row of the primary pane as last set.
     #[must_use]
+    #[cfg(feature = "single-pane")]
     pub fn row(&self, row: usize) -> Option<&GridRow> {
         self.pane(PaneId::PRIMARY)?.row(row)
     }
 
     /// Sets the cursor of the primary pane (`None` = hidden).
+    #[cfg(feature = "single-pane")]
     pub fn set_cursor(&mut self, cursor: Option<GridCursor>) {
         self.primary_mut().set_cursor(cursor);
     }
 
     /// Sets search-match and link marks of the primary pane (SPEC 3.9, FR-LNK-1).
+    #[cfg(feature = "single-pane")]
     pub fn set_marks(&mut self, marks: &[crate::content::Mark]) {
         self.primary_mut().set_marks(marks);
     }
 
     /// Sets the selected spans `(row, first column, last column)` of the primary pane
     /// (SPEC 3.9 highlighter).
+    #[cfg(feature = "single-pane")]
     pub fn set_selection(&mut self, spans: &[(u32, u32, u32)]) {
         self.primary_mut().set_selection(spans);
     }
@@ -1104,6 +1145,24 @@ impl Renderer {
         self.panes
             .iter()
             .any(|p| p.a_dirty || p.upload || p.content.needs_prepare_with(&self.glyphs))
+    }
+
+    /// Caps the bytes of image textures kept (default [`crate::images::CACHE_CAP_BYTES`]);
+    /// unreferenced ones go least recently used first.
+    pub fn set_image_cache_cap(&mut self, bytes: usize) {
+        self.images.set_cap(bytes);
+    }
+
+    /// Image textures uploaded so far.
+    #[must_use]
+    pub fn image_uploads(&self) -> u64 {
+        self.images.uploads
+    }
+
+    /// `(textures, bytes)` of the image cache.
+    #[must_use]
+    pub fn image_cache_stats(&self) -> (usize, usize) {
+        (self.images.len(), self.images.bytes())
     }
 
     /// Statistics of the last content rebuild (summed over the panes).
@@ -1121,6 +1180,7 @@ impl Renderer {
 
     /// Rebuilds the pass A instance lists of the primary pane from a full screen (M0
     /// prototype path): every row is replaced and rebuilt.
+    #[cfg(feature = "single-pane")]
     pub fn set_content(
         &mut self,
         screen: &Screen,
@@ -1180,7 +1240,7 @@ impl Renderer {
 
     /// Rebuilds damaged rows and cursors of every pane, uploads instances and new glyphs.
     /// Returns `true` when pass A must be re-rendered for some pane. Called by
-    /// [`Renderer::render`]; call it earlier to separate CPU build time from encoding.
+    /// `Renderer::render`; call it earlier to separate CPU build time from encoding.
     pub fn prepare(&mut self) -> bool {
         self.prepare_panes(None, &Chrome::new())
     }
@@ -1408,6 +1468,7 @@ impl Renderer {
     }
 
     /// Uploads the ink-state map of the primary pane (one byte per cell).
+    #[cfg(feature = "single-pane")]
     pub fn upload_ink_map(&mut self, map: &InkStateMap) {
         self.upload_pane_ink_map(PaneId::PRIMARY, map);
     }
@@ -1509,35 +1570,65 @@ impl Renderer {
         offsets
     }
 
+    fn layer_view(
+        &self,
+        label: &str,
+        w: u32,
+        h: u32,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::TextureView {
+        self.device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
     fn ensure_targets(&mut self, w: u32, h: u32) {
         if self.targets.as_ref().is_some_and(|t| t.w == w && t.h == h) {
             return;
         }
-        let make = |label| {
-            self.device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width: w,
-                        height: h,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: LAYER_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-                .create_view(&wgpu::TextureViewDescriptor::default())
-        };
         self.targets = Some(Targets {
             w,
             h,
-            wash: make("pass_a_wash"),
-            ink: make("pass_a_ink"),
+            wash: self.layer_view("pass_a_wash", w, h, LAYER_FORMAT),
+            ink: self.layer_view("pass_a_ink", w, h, LAYER_FORMAT),
+            img: [None, None],
         });
+        self.bind_post = None;
+        self.mark_all_a();
+    }
+
+    /// Creates each image layer while some drawn pane holds placements for it and drops it
+    /// when none does (pass B then reads a 1 x 1 stand-in and skips the layer).
+    fn ensure_image_layers(&mut self, want: [bool; 2]) {
+        let Some(t) = &self.targets else { return };
+        if (0..2).all(|i| want[i] == t.img[i].is_some()) {
+            return;
+        }
+        let (w, h) = (t.w, t.h);
+        let mut views: [Option<wgpu::TextureView>; 2] = [None, None];
+        for (i, v) in views.iter_mut().enumerate() {
+            if want[i] {
+                let label = ["pass_a_image_below", "pass_a_image_above"][i];
+                *v = Some(self.layer_view(label, w, h, IMG_FORMAT));
+            }
+        }
+        if let Some(t) = &mut self.targets {
+            t.img = views;
+        }
         self.bind_post = None;
         self.mark_all_a();
     }
@@ -1606,11 +1697,14 @@ impl Renderer {
             geo.window_h as f32,
             geo.scale,
             f.time,
-            // hdr: pane count, darker paper edge on desk-facing sides (px), 1 / atlas size.
+            // hdr: pane count, darker paper edge on desk-facing sides (px), 1 / atlas size, image layers (bit mask).
             panes.len().min(MAX_PANES) as f32,
             if any_desk { 1.0 } else { 0.0 },
             1.0 / ATLAS_SIZE as f32,
-            0.0,
+            // hdr.w: image layers present, bit 0 below the text, bit 1 above it.
+            self.targets.as_ref().map_or(0.0, |t| {
+                f32::from(u8::from(t.img[0].is_some()) + 2 * u8::from(t.img[1].is_some()))
+            }),
             eff.theme.paper[0],
             eff.theme.paper[1],
             eff.theme.paper[2],
@@ -1750,6 +1844,7 @@ impl Renderer {
     /// Renders one frame of the primary pane into `view` (size `geo.window_w` x
     /// `geo.window_h`). Pass A runs only when content changed; a lamp-only change re-runs
     /// pass B alone. Shorthand for [`Renderer::render_scene`] with one pane and no chrome.
+    #[cfg(feature = "single-pane")]
     pub fn render(&mut self, view: &wgpu::TextureView, f: &FrameParams) -> FrameTiming {
         let pane = PaneFrame {
             id: PaneId::PRIMARY,
@@ -1801,6 +1896,38 @@ impl Renderer {
         self.prepare_panes(Some(&ids), chrome);
         self.ensure_targets(win_w, win_h);
         let ink_off = self.sync_ink(panes);
+        let mut want = [false; 2];
+        for p in self.panes.iter().filter(|p| ids.contains(&p.id)) {
+            for im in p.content.images() {
+                want[usize::from(im.z >= 0)] = true;
+            }
+        }
+        self.ensure_image_layers(want);
+        // Unreferenced textures stay in the LRU; the first frame's uploads happen here,
+        // within the per-frame budget.
+        let live = live_keys(self.panes.iter().map(|p| (p.id, p.content.images())));
+        self.images.begin_frame();
+        self.images.retain_live(&live);
+        let mut quads: Vec<PaneQuads> = Vec::new();
+        if want.iter().any(|&w| w) {
+            for p in &self.panes {
+                if !p.a_dirty || !ids.contains(&p.id) {
+                    continue;
+                }
+                let Some(geo) = p.content.geometry() else {
+                    continue;
+                };
+                quads.push(self.images.add_pane(
+                    &self.device,
+                    &self.queue,
+                    p.id,
+                    geo,
+                    p.content.images(),
+                    want,
+                ));
+            }
+            self.images.flush(&self.device, &self.queue);
+        }
         let n_chrome = self.chrome_words.len() / CHROME_WORDS;
         if n_chrome > self.chrome_cap {
             self.chrome_cap = n_chrome.next_power_of_two();
@@ -1839,6 +1966,18 @@ impl Renderer {
                     wgpu::BindGroupEntry {
                         binding: 3,
                         resource: wgpu::BindingResource::TextureView(&ink.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(
+                            targets.img[0].as_ref().unwrap_or(&self.img_dummy),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(
+                            targets.img[1].as_ref().unwrap_or(&self.img_dummy),
+                        ),
                     },
                 ],
             }));
@@ -1924,12 +2063,52 @@ impl Renderer {
                     pass.draw(0..4, shift(over));
                 }
             }
+            for (layer, view_i) in targets.img.iter().enumerate() {
+                let Some(view_i) = view_i else { continue };
+                let q = quads.iter().find(|q| q.pane == pane.id);
+                let range = q.map(|q| [&q.below, &q.above][layer].clone());
+                // Image layer: the sheet cleared, then the pane's placements in z order.
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("pass_a_image"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: view_i,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_scissor_rect(x, y, w, h);
+                let Some(range) = range.filter(|r| !r.is_empty()) else {
+                    continue;
+                };
+                pass.set_bind_group(0, &self.images.bind_globals, &[]);
+                pass.set_vertex_buffer(0, self.images.instances().slice(..));
+                pass.set_pipeline(self.images.clear_pipeline());
+                pass.draw(0..4, range.start..range.start + 1);
+                pass.set_pipeline(self.images.pipeline());
+                for k in range.start + 1..range.end {
+                    if let Some(b) = self.images.bind_of(k as usize) {
+                        pass.set_bind_group(1, b, &[]);
+                        pass.draw(0..4, k..k + 1);
+                    }
+                }
+            }
         }
         if !dirty.is_empty() {
             timing.cpu_pass_a_us = t0.elapsed().as_secs_f64() * 1e6;
         }
         for &pi in &dirty {
-            self.panes[pi].a_dirty = false;
+            // Images over the upload budget wait for the next frame.
+            self.panes[pi].a_dirty = quads
+                .iter()
+                .any(|q| q.pane == self.panes[pi].id && q.incomplete);
         }
         let t1 = Instant::now();
         let mut uniforms = self.post_uniforms(scene, panes, &ink_off);

@@ -67,6 +67,12 @@ impl Win {
             .detect_links(&self.pane.link_policy)
             .into_iter()
             .find(|l| search::contains(l.start, l.end, p.row, p.col));
+        // The command under the pointer, from the prompt marks (FR-SH-2): its output items
+        // are in the menu only when the pane knows where that output is.
+        let line = usize::try_from(p.row)
+            .ok()
+            .and_then(|r| self.pane.snap.lines.get(r))
+            .map(|l| l.id);
         let info = ContextInfo {
             selection: self.pane.snap.selection.is_some(),
             link: hit
@@ -75,13 +81,14 @@ impl Win {
             path: hit
                 .as_ref()
                 .is_some_and(|l| matches!(l.target, LinkTarget::File(_))),
-            // Needs the shell-integration prompt marks (P9): the item stays out until then.
-            command_output: false,
+            command_output: line
+                .is_some_and(|id| self.pane.term.command_output(Some(id)).is_some()),
         };
         let data = ContextData {
             window: self.window.id(),
             link: hit.as_ref().map(|l| l.target.clone()),
             uri: hit.map(|l| l.uri),
+            line,
         };
         let shortcuts = Shortcuts::new(&self.opts_layout.keybindings);
         let scale = f64::from(self.geo.scale.max(1.0));
@@ -112,9 +119,8 @@ impl Win {
                     tracing::warn!("clipboard: {e}");
                 }
             }
-            (ContextAction::SelectCommandOutput, _) => {
-                self.show_notice(" select command output needs shell integration (P9) ");
-            }
+            (ContextAction::SelectCommandOutput, _) => self.select_output_at(data.line),
+            (ContextAction::CopyCommandOutput, _) => self.copy_output_at(data.line),
             (_, None) => tracing::debug!("context item without a link under the pointer"),
         }
     }

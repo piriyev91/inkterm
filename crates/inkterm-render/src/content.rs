@@ -8,11 +8,13 @@
 use crate::atlas::{Atlas, AtlasEntry, GlyphKey};
 use crate::boxdraw;
 use crate::grid::{CursorStyle, GridCell, GridCursor, GridRow, flags};
+use crate::images::RenderImage;
 use crate::model::color::{Rgb, hex};
 use crate::model::geometry::Geometry;
 use crate::model::look::{EffectiveLook, INK_BLACK, InkStyle};
 use crate::model::palette::{ColorMode, map_cell, map_fg};
 use crate::text::{CellMetrics, Shaped, TextSystem};
+use crate::window::GutterMark;
 
 /// Geometry-critical: no offset or rotation, density at 30% strength.
 pub const FLAG_EXEMPT: u32 = 1;
@@ -52,6 +54,13 @@ pub enum MarkKind {
     /// The Cmd-hovered link (underline).
     Link,
 }
+
+/// Width of a prompt gutter mark in points (FR-SH-2).
+const GUTTER_MARK_PT: f32 = 3.0;
+/// Height of a prompt gutter mark as a fraction of the row.
+const GUTTER_MARK_HEIGHT: f32 = 0.6;
+/// Red ink of a failed command's gutter mark: the ink palette's ANSI red.
+const RED_INK: u32 = 0x008A_2216;
 
 /// Selection highlighter colour (SPEC 3.9).
 const SELECTION: u32 = 0x00E8_B45A;
@@ -251,6 +260,10 @@ pub struct Content {
     marks: Vec<Mark>,
     /// Inline IME composition (SPEC 4.4 FR-IN-2), drawn over the cells with the overlay.
     preedit: Option<Preedit>,
+    /// Image placements of the viewport (FR-IMG-4), drawn by the renderer's image layer.
+    images: Vec<RenderImage>,
+    /// Prompt rows with a gutter mark (FR-SH-2), drawn as ink with the overlay.
+    prompt_marks: Vec<GutterMark>,
     /// `colors.selection` override (linear), `None` = the SPEC 3.9 highlighter.
     selection_colour: Option<Rgb>,
     /// `colors.cursor` override (linear), `None` = ink.
@@ -289,6 +302,8 @@ impl Content {
             selection: Vec::new(),
             marks: Vec::new(),
             preedit: None,
+            images: Vec::new(),
+            prompt_marks: Vec::new(),
             selection_colour: None,
             cursor_colour: None,
             cursor_dirty: true,
@@ -384,6 +399,31 @@ impl Content {
         if self.marks != marks {
             self.marks.clear();
             self.marks.extend_from_slice(marks);
+            self.cursor_dirty = true;
+        }
+    }
+
+    /// Sets the image placements of the viewport (replaces the previous list). The pane is
+    /// redrawn when the list changed; pixel data is compared by handle, not by content.
+    pub fn set_images(&mut self, images: &[RenderImage]) {
+        if self.images != images {
+            self.images.clear();
+            self.images.extend_from_slice(images);
+            self.cursor_dirty = true;
+        }
+    }
+
+    /// The image placements of the viewport.
+    #[must_use]
+    pub fn images(&self) -> &[RenderImage] {
+        &self.images
+    }
+
+    /// Sets the prompt rows that get a gutter mark (replaces the previous list).
+    pub fn set_prompt_marks(&mut self, marks: &[GutterMark]) {
+        if self.prompt_marks != marks {
+            self.prompt_marks.clear();
+            self.prompt_marks.extend_from_slice(marks);
             self.cursor_dirty = true;
         }
     }
@@ -813,6 +853,10 @@ impl Content {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one overlay list: selection, marks, gutter, preedit, cursor"
+    )]
     fn build_cursor(&mut self, geo: &Geometry, eff: &EffectiveLook, g: &mut GlyphCache) {
         let mut cur = std::mem::take(&mut self.cursor_out);
         cur.wash.clear();
@@ -895,6 +939,13 @@ impl Content {
                 }
             }
         }
+        let mut out = Out {
+            wash: &mut cur.wash,
+            ink: &mut cur.ink,
+            knock: &mut cur.knock,
+            over: &mut cur.over,
+        };
+        self.gutter_marks(geo, ink, &mut out);
         if let Some(p) = self.preedit.clone() {
             let mut out = Out {
                 wash: &mut cur.wash,
@@ -917,6 +968,32 @@ impl Content {
             self.cursor_instances(c, geo, eff, g, &mut out);
         }
         self.cursor_out = cur;
+    }
+
+    /// Gutter marks (FR-SH-2): a 3 pt wide ink bar, 60% of the row tall, centred in the left
+    /// padding; red ink for a failed command. Its column clamps to 0 in pass B, so it is lit
+    /// and glows like the row's first cell.
+    fn gutter_marks(&self, geo: &Geometry, ink: Rgb, out: &mut Out<'_>) {
+        let w = (GUTTER_MARK_PT * geo.scale).round().max(1.0);
+        let h = (geo.cell_h * GUTTER_MARK_HEIGHT).round();
+        let x = (geo.sheet.x0 + (geo.grid_x - geo.sheet.x0 - w) * 0.5).round();
+        let red = hex(RED_INK);
+        for m in &self.prompt_marks {
+            if m.row >= geo.rows {
+                continue;
+            }
+            let y = (geo.grid_y + m.row as f32 * geo.cell_h + (geo.cell_h - h) * 0.5).round();
+            let c = if m.failed { red } else { ink };
+            out.push(
+                Layer::Ink,
+                [x, y, w, h],
+                [0.0; 4],
+                [c[0], c[1], c[2], 1.0],
+                1,
+                FLAG_SOLID | FLAG_PLAIN,
+                [x + w * 0.5, y + h * 0.5],
+            );
+        }
     }
 
     /// The IME composition: a highlighter wash, the ink under it knocked out, the characters

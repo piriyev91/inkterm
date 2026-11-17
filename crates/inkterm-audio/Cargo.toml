@@ -8,3 +8,12 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# Playback only: no microphone capture, no symphonia decoders (sounds are embedded PCM).
+rodio = { workspace = true, default-features = false, features = ["playback"] }
+tracing = { workspace = true }
+
+[[bin]]
+name = "gen-sounds"
+path = "src/bin/gen_sounds.rs"

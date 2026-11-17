@@ -12,6 +12,8 @@
 mod convert;
 mod engine;
 mod handler;
+mod image_engine;
+pub mod images;
 mod lines;
 mod links;
 mod listener;

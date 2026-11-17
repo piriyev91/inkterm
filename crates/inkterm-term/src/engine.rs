@@ -29,13 +29,15 @@ use crate::snapshot::Snapshot;
 use crate::types::{
     COLOR_SLOTS, Cell, ClipboardKind, CursorState, Damage, DetectedLink, Direction, HyperlinkInfo,
     InputModes, LineId, LineInfo, LinePoint, LineRange, LinkPolicy, LinkSource, MAX_SCROLLBACK,
-    MouseEncoding, MouseMode, Palette, PromptMarkKind, Rgb, SEARCH_COUNT_MAX, Screen, Scroll,
-    SearchMatch, SearchQuery, SearchStatus, SelectionKind, SelectionRange, Side, TermEvent,
-    TermSize, TerminalConfig, ViewportPoint,
+    MouseEncoding, MouseMode, Palette, PromptMarkKind, PromptRowMark, Rgb, SEARCH_COUNT_MAX,
+    Screen, Scroll, SearchMatch, SearchQuery, SearchStatus, SelectionKind, SelectionRange, Side,
+    TermEvent, TermSize, TerminalConfig, ViewportPoint,
 };
 
 /// Synchronized output hold timeout (SPEC 5.3).
 pub(crate) const SYNC_TIMEOUT: Duration = Duration::from_millis(150);
+/// Poll interval for finished image decodes.
+const IMAGE_POLL: Duration = Duration::from_millis(4);
 
 /// Processor timeout that is never pending: `vte` never buffers synchronized updates
 /// (audit impact 2; the pre-parser consumes mode 2026 anyway).
@@ -170,6 +172,8 @@ pub(crate) struct Engine {
     version: u64,
     urls: Option<UrlDetector>,
     cwd: Option<(Option<String>, String)>,
+    /// Outputs produced outside `advance` (late image decodes), delivered by `take_outputs`.
+    ready: Vec<Output>,
 }
 
 fn core_config(config: &TerminalConfig, lines: usize) -> Config {
@@ -185,6 +189,17 @@ fn core_config(config: &TerminalConfig, lines: usize) -> Config {
         semantic_escape_chars: crate::types::WORD_SEPARATORS.to_owned(),
         ..Config::default()
     }
+}
+
+fn apply_image_config(pre: &mut PreParser, st: &mut CoreState, config: &TerminalConfig) {
+    let img = config.images;
+    pre.set_image_streams(
+        img.enabled && img.kitty,
+        img.enabled && img.iterm2,
+        img.enabled && img.sixel,
+        img.limits.max_payload_bytes(),
+    );
+    st.img.set_config(img);
 }
 
 fn core_size(size: TermSize) -> CoreSize {
@@ -205,10 +220,12 @@ impl Engine {
         let size = size.sanitized();
         let lines = usize::from(size.rows);
         let listener = Listener::default();
-        let st = CoreState::new(lines, config.scrollback.min(MAX_SCROLLBACK), &listener);
+        let mut st = CoreState::new(lines, config.scrollback.min(MAX_SCROLLBACK), &listener);
+        st.marks_enabled = config.prompt_marks;
         let term = Term::new(core_config(&config, lines), &core_size(size), listener);
         let mut pre = PreParser::new();
         pre.set_osc52_max(config.osc52_max_bytes);
+        apply_image_config(&mut pre, &mut st, &config);
         Self {
             term,
             processor: Processor::new(),
@@ -226,6 +243,7 @@ impl Engine {
             version: 0,
             urls: None,
             cwd: None,
+            ready: Vec::new(),
         }
     }
 
@@ -255,12 +273,49 @@ impl Engine {
             };
             pre.feed(bytes, &mut sink);
         }
+        if self.st.img.waiting() {
+            self.st.img_pump();
+        }
         self.check_consistency();
+        let mut late = std::mem::take(&mut self.ready);
+        late.append(out);
+        *out = late;
         self.drain(out);
+    }
+
+    pub(crate) fn image_bytes(&self) -> usize {
+        self.st.img.used_bytes()
+    }
+
+    pub(crate) fn images_waiting(&self) -> bool {
+        self.st.img.waiting()
+    }
+
+    /// Outputs of image decodes that finished between reads.
+    pub(crate) fn take_outputs(&mut self) -> Vec<Output> {
+        std::mem::take(&mut self.ready)
+    }
+
+    /// Deadline for the next wakeup of the PTY thread: the synchronized-output timeout, or a
+    /// short poll interval while image decodes are in flight.
+    pub(crate) fn wake_deadline(&self) -> Option<Instant> {
+        let poll = self.st.img.waiting().then(|| Instant::now() + IMAGE_POLL);
+        match (self.sync_deadline(), poll) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Ends an expired synchronized-output hold. Returns `true` if a hold ended.
     pub(crate) fn tick(&mut self, now: Instant) -> bool {
+        if self.st.img.waiting() {
+            self.version = self.version.wrapping_add(1);
+            self.st.tracker.begin_batch();
+            self.st.img_pump();
+            let mut out = Vec::new();
+            self.drain(&mut out);
+            self.ready.append(&mut out);
+        }
         if self.st.modes.sync
             && self
                 .sync_since
@@ -305,6 +360,9 @@ impl Engine {
             );
             // Conservative recovery: fresh ids, anchors dropped.
             self.st.tracker.renumber(total);
+            self.st
+                .img
+                .drop_screen(&mut self.st.tracker, Screen::Primary);
             self.st.marks.retain(|m| m.screen != Screen::Primary);
         }
     }
@@ -411,7 +469,13 @@ impl Engine {
     pub(crate) fn set_config(&mut self, config: TerminalConfig) {
         let limit = config.scrollback.min(MAX_SCROLLBACK);
         self.st.history_limit = limit;
+        self.st.marks_enabled = config.prompt_marks;
+        if !config.prompt_marks {
+            self.st.marks.clear();
+            self.st.saved_marks.clear();
+        }
         self.pre.set_osc52_max(config.osc52_max_bytes);
+        apply_image_config(&mut self.pre, &mut self.st, &config);
         if !config.osc52_read {
             self.clipboard_loads.clear();
         }
@@ -473,6 +537,9 @@ impl Engine {
                 self.st.alt_resized = true;
             }
             self.st.tracker.alt_resize(new_lines);
+            self.st
+                .img
+                .drop_screen(&mut self.st.tracker, Screen::Alternate);
         } else {
             // Rows first, then columns, as two core resizes: the row step keeps every id
             // (exact), the column step reflows with anchors converted for that step alone.
@@ -487,6 +554,7 @@ impl Engine {
             }
         }
         self.st.region = (0, new_lines);
+        self.st.img.drop_dead_anchors(&mut self.st.tracker);
         self.check_consistency();
     }
 
@@ -587,9 +655,108 @@ impl Engine {
         };
         let new_offset = hist.saturating_sub(target);
         let delta = i64::try_from(new_offset).unwrap_or(0) - i64::try_from(offset).unwrap_or(0);
+        if delta == 0 {
+            // The next prompt is already as far up as the live view allows.
+            return false;
+        }
         self.term
             .scroll_display(CoreScroll::Delta(i32::try_from(delta).unwrap_or(0)));
         true
+    }
+
+    /// Output range of a command (FR-SH-1): from its `C` mark to the row before the next
+    /// `D` / `A` mark (or that mark's own column when it is mid-row). `at` picks the command
+    /// whose prompt, input or output contains that row; `None` picks the last finished one.
+    /// A command still running reaches up to the cursor. `None` for no marks, the alternate
+    /// screen, a row outside any command, or a command without output.
+    pub(crate) fn command_output(&self, at: Option<LineId>) -> Option<LineRange> {
+        if self.alt() || at.is_some_and(|l| l.screen != Screen::Primary) {
+            return None;
+        }
+        let at = match at {
+            Some(id) => Some(self.st.tracker.index_of(id.value)?),
+            None => None,
+        };
+        let grid = self.term.grid();
+        let cols = grid.columns();
+        let cursor = (
+            grid.history_size() + line_index(grid.cursor.point.line.0),
+            grid.cursor.point.column.0,
+        );
+        let marks: Vec<(PromptMarkKind, usize, usize)> = self
+            .st
+            .marks
+            .iter()
+            .filter(|m| m.screen == Screen::Primary)
+            .filter_map(|m| {
+                self.st
+                    .tracker
+                    .index_of(m.id)
+                    .map(|index| (m.kind, index, m.col))
+            })
+            .collect();
+        let mut chosen = None;
+        for (k, &(kind, c_row, c_col)) in marks.iter().enumerate() {
+            if kind != PromptMarkKind::OutputStart {
+                continue;
+            }
+            let first = marks[..k]
+                .iter()
+                .rev()
+                .find(|m| m.0 == PromptMarkKind::PromptStart)
+                .map_or(c_row, |m| m.1);
+            let end = marks[k + 1..]
+                .iter()
+                .find(|m| {
+                    matches!(
+                        m.0,
+                        PromptMarkKind::CommandEnd(_) | PromptMarkKind::PromptStart
+                    )
+                })
+                .map(|&(_, row, col)| (row, col));
+            let candidate = (c_row, c_col, end.unwrap_or(cursor), end.is_some(), first);
+            // The closing mark's row starts the next prompt when it sits at column 0, so
+            // that row belongs to the next command.
+            let (e_row, e_col) = candidate.2;
+            let last_row = if e_col == 0 && e_row > c_row {
+                e_row - 1
+            } else {
+                e_row
+            };
+            match at {
+                Some(row) if (candidate.4..=last_row).contains(&row) => {
+                    chosen = Some(candidate);
+                    break;
+                }
+                None if candidate.3 => chosen = Some(candidate),
+                _ => {}
+            }
+        }
+        let (c_row, c_col, (e_row, e_col), _, _) = chosen?;
+        // The row of the closing mark belongs to the output only up to its column.
+        let (end_row, end_col) = if e_col == 0 && e_row > c_row {
+            (e_row - 1, cols.saturating_sub(1))
+        } else if e_col > 0 {
+            (e_row, e_col - 1)
+        } else {
+            return None;
+        };
+        if (end_row, end_col) < (c_row, c_col) {
+            return None;
+        }
+        let point = |row: usize, col: usize| {
+            self.st.tracker.get(row).map(|meta| LinePoint {
+                line: LineId {
+                    screen: Screen::Primary,
+                    value: meta.id,
+                },
+                col,
+            })
+        };
+        Some(LineRange {
+            start: point(c_row, c_col)?,
+            end: point(end_row, end_col)?,
+        })
     }
 
     pub(crate) fn start_selection(&mut self, kind: SelectionKind, at: ViewportPoint, side: Side) {
@@ -1096,6 +1263,23 @@ impl Engine {
         self.snapshot_search(s);
         self.snapshot_marks(s);
         s.images.clear();
+        {
+            let screen = if self.term.mode().contains(TermMode::ALT_SCREEN) {
+                Screen::Alternate
+            } else {
+                Screen::Primary
+            };
+            let (lo, hi) = s
+                .lines
+                .iter()
+                .filter(|l| l.id.screen == screen)
+                .fold((u64::MAX, 0), |(lo, hi), l| {
+                    (lo.min(l.id.value), hi.max(l.id.value))
+                });
+            if lo <= hi {
+                s.images = self.st.img.views(screen, lo, hi);
+            }
+        }
 
         let colors = self.term.colors();
         s.color_overrides.clear();
@@ -1122,6 +1306,7 @@ impl Engine {
 
     fn snapshot_marks(&self, s: &mut Snapshot) {
         s.prompt_marks.clear();
+        s.prompt_rows.clear();
         if !self.st.marks.is_empty() {
             let alt = self.alt();
             let screen = if alt {
@@ -1142,7 +1327,48 @@ impl Engine {
                     .filter(|m| m.screen == screen && visible.contains(&m.id))
                     .map(|m| m.public()),
             );
+            self.snapshot_prompt_rows(s, screen);
         }
+    }
+
+    /// Fills `Snapshot::prompt_rows`: per marked viewport row the kind and whether its
+    /// command failed. A command is the marks from one `A` to the next; the exit status is
+    /// on its `D`, found by a pass from the newest mark back.
+    fn snapshot_prompt_rows(&self, s: &mut Snapshot, screen: Screen) {
+        let rows: std::collections::HashMap<u64, usize> = s
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.id.screen == screen)
+            .map(|(row, l)| (l.id.value, row))
+            .collect();
+        let mut failed_ahead = false;
+        let mut found: Vec<PromptRowMark> = Vec::new();
+        for m in self.st.marks.iter().rev().filter(|m| m.screen == screen) {
+            if let PromptMarkKind::CommandEnd(status) = m.kind {
+                failed_ahead = status.is_some_and(|code| code != 0);
+            }
+            if let Some(&row) = rows.get(&m.id) {
+                found.push(PromptRowMark {
+                    row,
+                    kind: m.kind,
+                    failed: failed_ahead,
+                });
+            }
+            if m.kind == PromptMarkKind::PromptStart {
+                failed_ahead = false;
+            }
+        }
+        // `found` is newest first; a row keeps its highest-priority kind (A, C, B, D).
+        let rank = |k: PromptMarkKind| match k {
+            PromptMarkKind::PromptStart => 0,
+            PromptMarkKind::OutputStart => 1,
+            PromptMarkKind::CommandStart => 2,
+            PromptMarkKind::CommandEnd(_) => 3,
+        };
+        found.sort_by_key(|r| (r.row, rank(r.kind)));
+        found.dedup_by_key(|r| r.row);
+        s.prompt_rows = found;
     }
 
     fn damage(&mut self, s: &Snapshot) -> Damage {
@@ -1317,14 +1543,14 @@ fn convert_cell(
 }
 
 /// Applies the pre-parser output: forwards to `vte`, handles consumed sequences.
-struct Apply<'a> {
-    processor: &'a mut Processor<NeverSync>,
-    term: &'a mut Term<Listener>,
-    st: &'a mut CoreState,
-    size: TermSize,
-    sync_since: &'a mut Option<Instant>,
-    cwd: &'a mut Option<(Option<String>, String)>,
-    now: Instant,
+pub(crate) struct Apply<'a> {
+    pub(crate) processor: &'a mut Processor<NeverSync>,
+    pub(crate) term: &'a mut Term<Listener>,
+    pub(crate) st: &'a mut CoreState,
+    pub(crate) size: TermSize,
+    pub(crate) sync_since: &'a mut Option<Instant>,
+    pub(crate) cwd: &'a mut Option<(Option<String>, String)>,
+    pub(crate) now: Instant,
 }
 
 impl Sink for Apply<'_> {
@@ -1371,14 +1597,14 @@ impl Sink for Apply<'_> {
                 }
             }
             PreEvent::Osc7(url) => {
-                if let Some((host, path)) = crate::reports::parse_file_url(&url) {
+                if let Some((host, path)) = crate::reports::parse_cwd_url(&url) {
                     *self.cwd = Some((host.clone(), path.clone()));
                     self.st.emit(TermEvent::Cwd { host, path });
                 }
             }
             PreEvent::CurrentDir(value) => {
                 if let Ok(path) = String::from_utf8(value)
-                    && !path.is_empty()
+                    && path.starts_with('/')
                     && !path.chars().any(char::is_control)
                 {
                     *self.cwd = Some((None, path.clone()));
@@ -1395,6 +1621,10 @@ impl Sink for Apply<'_> {
                 self.st.reply(reply.into_bytes());
             }
             PreEvent::ImageDiscarded(protocol) => self.st.emit(TermEvent::ImageDiscarded(protocol)),
+            PreEvent::Kitty(payload) => self.kitty_apc(&payload),
+            PreEvent::KittyOverflow => self.kitty_overflow(),
+            PreEvent::Iterm(ev) => self.iterm_event(ev),
+            PreEvent::Sixel(ev) => self.sixel_event(ev),
             PreEvent::Decrqcra(params) => {
                 #[cfg(feature = "esctest-harness")]
                 {
@@ -1458,6 +1688,24 @@ impl Apply<'_> {
             }
             _ => return,
         };
+        match kind {
+            PromptMarkKind::PromptStart => self.st.cmd_start = None,
+            PromptMarkKind::CommandStart => {
+                self.st.cmd_start.get_or_insert(self.now);
+            }
+            PromptMarkKind::OutputStart => self.st.cmd_start = Some(self.now),
+            PromptMarkKind::CommandEnd(status) => {
+                if let Some(start) = self.st.cmd_start.take() {
+                    self.st.emit(TermEvent::CommandFinished {
+                        status,
+                        duration: self.now.saturating_duration_since(start),
+                    });
+                }
+            }
+        }
+        if !self.st.marks_enabled {
+            return;
+        }
         let grid = self.term.grid();
         let line = line_index(grid.cursor.point.line.0);
         let col = grid.cursor.point.column.0;
@@ -1477,6 +1725,18 @@ impl Apply<'_> {
             id,
             col,
         };
+        // A prompt that is redrawn in place (fish repaints it on every keystroke: A, B, A, B)
+        // repeats marks on its row; one entry each is enough.
+        if self
+            .st
+            .marks
+            .iter()
+            .rev()
+            .take_while(|m| m.screen == mark.screen && m.id == mark.id)
+            .any(|m| *m == mark)
+        {
+            return;
+        }
         self.st.add_mark(mark);
         self.st.emit(TermEvent::PromptMark(mark.public()));
     }

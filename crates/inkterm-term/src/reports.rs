@@ -94,7 +94,8 @@ fn percent_decode(s: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Parses an OSC 7 `file://host/path` URL into (host, path). Rejects other schemes, invalid
-/// UTF-8, NUL and control characters.
+/// UTF-8, NUL and control characters. The host is returned unchecked (`links.rs` applies its
+/// own policy); the working directory uses [`parse_cwd_url`].
 pub(crate) fn parse_file_url(url: &[u8]) -> Option<(Option<String>, String)> {
     let rest = url.strip_prefix(b"file://")?;
     let slash = rest.iter().position(|&b| b == b'/')?;
@@ -106,6 +107,41 @@ pub(crate) fn parse_file_url(url: &[u8]) -> Option<(Option<String>, String)> {
     }
     let host = (!host.is_empty()).then(|| host.to_owned());
     Some((host, path))
+}
+
+/// An OSC 7 URL for the pane's working directory: like [`parse_file_url`], but only a host
+/// that names this machine is accepted (FR-SH-3).
+pub(crate) fn parse_cwd_url(url: &[u8]) -> Option<(Option<String>, String)> {
+    let (host, path) = parse_file_url(url)?;
+    host_is_local(host.as_deref().unwrap_or("")).then_some((host, path))
+}
+
+/// The host of an OSC 7 URL names this machine: empty, `localhost`, or the local hostname
+/// (case-insensitive; a dot-less name also matches the first label of a dotted local name,
+/// as `$HOST` and the `.local` name differ on macOS).
+fn host_is_local(host: &str) -> bool {
+    if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    local_hostname().is_some_and(|local| host_matches(host, local))
+}
+
+fn host_matches(host: &str, local: &str) -> bool {
+    host.eq_ignore_ascii_case(local)
+        || (!host.contains('.')
+            && local
+                .split('.')
+                .next()
+                .is_some_and(|label| host.eq_ignore_ascii_case(label)))
+}
+
+fn local_hostname() -> Option<&'static str> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let name = rustix::system::uname().nodename().to_str().ok()?.to_owned();
+        (!name.is_empty()).then_some(name)
+    })
+    .as_deref()
 }
 
 /// DECRQCRA (rectangle checksum) for the T-ESC harness only: discloses screen content, so it
@@ -175,6 +211,7 @@ mod tests {
             parse_file_url(b"file://mac.local/Users/a%20b"),
             Some((Some("mac.local".to_owned()), "/Users/a b".to_owned()))
         );
+        assert_eq!(parse_cwd_url(b"file://mac.example.com/Users/a"), None);
         assert_eq!(
             parse_file_url(b"file:///tmp"),
             Some((None, "/tmp".to_owned()))

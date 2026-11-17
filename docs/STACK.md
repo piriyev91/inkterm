@@ -52,13 +52,18 @@ Licences are the SPDX strings published on crates.io for that exact version.
 | objc2 | 0.6.5 | MIT | 1.71 | |
 | objc2-app-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 1.71 | |
 | objc2-foundation | 0.3.2 | MIT | 1.71 | |
+| objc2-user-notifications | 0.3.2 | Zlib OR Apache-2.0 OR MIT | 1.71 | Command-finished notification (FR-SH-2, D94); bundled app only |
 | arboard | 3.7.0 | MIT OR Apache-2.0 | 1.71 | |
 | rodio | 0.23.0 | MIT OR Apache-2.0 | 1.87 | Pulls cpal 0.18.2 |
+| cpal | 0.18.2 | Apache-2.0 | 1.85 | M5, transitive via rodio (CoreAudio output) |
+| dasp_sample | 0.11.0 | MIT OR Apache-2.0 | - | M5, transitive via cpal |
 | global-hotkey | 0.10.0 | Apache-2.0 OR MIT | 1.77 | Released 2026-11-09 |
 | serde | 1.0.229 | MIT OR Apache-2.0 | 1.56 | |
 | toml | 1.2.1+spec-1.1.0 | MIT OR Apache-2.0 | 1.76 | Major version is 1.x now (spec says "latest") |
 | notify | 8.2.2 | **CC0-1.0** | 1.88 | 9.0.0-rc.9 exists, not stable. Licence not in the spec allow-list, see deviations |
 | image | 0.25.10 | MIT OR Apache-2.0 | 1.88 | `default-features = false`, features `png`, `jpeg`, `gif`, `webp`, `bmp` |
+| gif | 0.14.2 | MIT OR Apache-2.0 | 1.62 | M5, transitive via `image` feature `gif`; pulls `weezl` 0.1.12 (MIT OR Apache-2.0) and `color_quant` 1.1.0 (MIT) |
+| flate2 | 1.1.11 | MIT OR Apache-2.0 | 1.67 | M5, direct in `inkterm-term`: kitty `o=z` inflate with a hard output cap (zlib-bomb guard, `images/kitty.rs` `inflate`); `default-features = false`, feature `rust_backend` (miniz_oxide, no C zlib) |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | 1.77 | |
 | anyhow | 1.0.104 | MIT OR Apache-2.0 | 1.68 | binary crate only |
 | tracing | 0.1.44 | MIT | 1.65 | |
@@ -1462,3 +1467,48 @@ below are history; tilt and the live shortcuts carried over.
 - One glyph cache per window, shared by all panes (`GlyphCache` in `src/content.rs`); its
   `epoch` increments when the cache is cleared (size, scale or font change), and a pane whose instances were built under an
   older epoch rebuilds them.
+
+## Hotkey window (M5, FR-HK-1..3, 2026-11-17)
+
+- Crate: `global-hotkey` =0.10.0, `Apache-2.0 OR MIT`. For ordinary keys its macOS backend is Carbon
+  `InstallEventHandler` + `RegisterEventHotKey` (`kEventHotKeyExclusive`): no Accessibility permission.
+  `CGEventTapCreate` is used only for media keys, which `hotkey.rs` refuses (D6). Registered by physical key:
+  `ctrl+grave` -> 0x32 (ANSI grave) and 0x0A (`kVK_ISO_Section`, the key left of `1` on ISO keyboards; the
+  owner's Mac is ISO, spike run 2 confirmed it fires). `enabled = false` registers nothing (no manager).
+- Spike result (class swap works): winit 0.30.13's `WinitWindow` has no ivars, so
+  `object_setClass(window, InktermHotkeyPanel)` (an `NSPanel` subclass: `canBecomeKeyWindow = YES`,
+  `canBecomeMainWindow = NO`, `constrainFrameRect:toScreen:` unchanged) followed by `styleMask |=
+  NonactivatingPanel`, collection behaviour `canJoinAllSpaces | fullScreenAuxiliary | stationary` (0x111),
+  level 25 (status), `hidesOnDeactivate = NO` gives a normal winit window (input, IME, wgpu surface,
+  renderer, config) that is a non-activating panel. Gotcha: winit registers a KVO observer on the window, so
+  AppKit has already swapped the window to `NSKVONotifying_WinitWindow`; the original class must be put
+  back before the window is released (`Win::drop` -> `restore_class`), or removing the observer throws and
+  aborts ("panic in a function that cannot unwind"). The direct `NSPanel` + `CAMetalLayer` spike
+  (run 1 and 2) stays as the documented fallback; it was not needed.
+- Slide: the window frame stays fixed at its shown place (no Resized events, nothing leaks onto a screen
+  above); a `CADisplayLink` of the target screen (`NSScreen displayLinkWithTarget:selector:`, macOS 14, added to
+  the main run loop with the real `kCFRunLoopCommonModes` constant: CoreFoundation compares that marker by
+  address, an equal NSString never ticks) translates the content layer inside it each refresh
+  (`CATransaction` with actions disabled, `setAffineTransform` translation); the window clips. 200 ms
+  ease-out (cubic) on show, mirrored ease-in on hide; Reduce Motion: 150 ms alpha cross-fade (D86). During
+  the motion the window is transparent, shadowless and mouse-transparent (`end_motion` restores opaque,
+  shadow, `invalidateShadow`). One fresh frame is rendered before the sheet starts; nothing renders during
+  the slide (the display link has the main thread), rendering resumes when it ends. Spike run 2 spent ~350 ms
+  between the hotkey and the panel because `setFrame:display:animate:` blocks the main thread for the whole
+  animation (twice per toggle); the display link does not block.
+- Class swap guard: `class_getInstanceSize` of the window's class and of `InktermHotkeyPanel` must be equal
+  or the panel is refused. The KVO appearance observer of winit is lost by the swap, so the system theme is
+  read again on every show (`follow_system`).
+- Layer: the wgpu `CAMetalLayer` is a sublayer of the view's backing layer; that sublayer is the one
+  translated (the backing layer is AppKit's), and `end_motion` clears its transform. The display link asks
+  for 80..120 Hz with 120 preferred (`setPreferredFrameRateRange:`, guarded by `respondsToSelector:`).
+- Focus proof (headless, `INKTERM_HOTKEY_SELFTEST`, TextEdit made frontmost with `open -a TextEdit`):
+  after a show the panel is key (`isKeyWindow`), winit delivers `Focused(true)` (`focused_events=1/..`), a
+  synthetic key event posted to the application reaches the pane (`key_events=1`), `NSApp.isActive()` is
+  true in AppKit's sense while `NSWorkspace.frontmostApplication` stays `com.apple.TextEdit` (the
+  non-activating panel does not become the frontmost application); after the hide the frontmost
+  application is still TextEdit. The native-NSPanel fallback (SPEC FR-HK-3) was not needed.
+- Timing log (`INKTERM_LOG=info`, `~/Library/Logs/Inkterm/inkterm.log`): one `slide ...` line per slide:
+  frames, refresh interval, longest interval, failures (an interval over 1.5 refresh intervals), time from
+  the hotkey press to the first frame.
+- Wide sheets: the bottom cone widens on windows wider than 2:1 (D87, `lamp.rs`).

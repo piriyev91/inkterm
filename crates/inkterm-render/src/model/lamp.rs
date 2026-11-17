@@ -219,6 +219,32 @@ struct ColumnTerms {
 /// Gaussian terms with `q^2` beyond this are taken as 0 (`exp(-16)` is about 1e-7).
 const GAUSS_CUTOFF: f32 = 16.0;
 
+/// Share of the sheet width the bottom cone aims to reach at the top edge from a lamp at the
+/// far side of a wide sheet (see [`wide_sheet_half_angle`]).
+pub const WIDE_REACH_FRAC: f32 = 0.7;
+/// Aspect ratio (width / height) up to which windows keep the configured cone.
+pub const WIDE_FROM_ASPECT: f32 = 2.0;
+/// Largest half angle the wide-sheet widening gives (degrees).
+pub const WIDE_MAX_HALF_ANGLE: f32 = 85.0;
+
+/// Half angle of the bottom cone for a window of `w` x `h` px: the configured angle, plus the
+/// extra angle a wide, short sheet needs (the hotkey window is 3.5:1) for the cone to keep
+/// reaching [`WIDE_REACH_FRAC`] of the width at the top edge from a lamp near a side. The
+/// extra is `atan(0.7 a) - atan(0.7 a0)` for aspect `a` beyond `a0` =
+/// [`WIDE_FROM_ASPECT`]; windows up to 2:1 (ordinary ones are about 1.5:1) are unchanged
+/// whatever the configured angle, and the angle never shrinks.
+#[must_use]
+pub fn wide_sheet_half_angle(configured_deg: f32, w: f32, h: f32) -> f32 {
+    if w <= 0.0 || h <= 0.0 || w / h <= WIDE_FROM_ASPECT {
+        return configured_deg;
+    }
+    let reach = |a: f32| (WIDE_REACH_FRAC * a).atan().to_degrees();
+    let extra = reach(w / h) - reach(WIDE_FROM_ASPECT);
+    (configured_deg + extra)
+        .min(WIDE_MAX_HALF_ANGLE)
+        .max(configured_deg)
+}
+
 /// GLSL-style smoothstep.
 #[must_use]
 pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -242,6 +268,11 @@ impl LampField {
         let rx = l.rx_pt() * geo.scale;
         let bottom = l.model == LampModel::Bottom;
         let (half_angle, edge, band) = l.cone();
+        let half_angle = if bottom {
+            wide_sheet_half_angle(half_angle, geo.window_w as f32, geo.window_h as f32)
+        } else {
+            half_angle
+        };
         let tilt = l.tilt_deg().to_radians();
         let (lo, hi) = (half_angle - edge, half_angle + edge);
         Self {
@@ -690,6 +721,30 @@ pub fn flicker_noise(t: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wide_sheets_widen_the_cone_and_ordinary_windows_keep_it() {
+        // Ordinary windows (about 1.5:1, up to 2:1) keep the configured angle.
+        for (w, h) in [
+            (850.0, 560.0),
+            (1700.0, 1100.0),
+            (2000.0, 1000.0),
+            (1000.0, 1000.0),
+        ] {
+            assert!(
+                (wide_sheet_half_angle(56.0, w, h) - 56.0).abs() < 1e-3,
+                "{w}x{h}"
+            );
+        }
+        // The hotkey sheet (3.5:1) widens the cone; it never narrows and is capped.
+        let wide = wide_sheet_half_angle(56.0, 3456.0, 972.0);
+        assert!(wide > 66.0 && wide < 75.0, "{wide}");
+        // A narrow configured cone stays narrower than a wide one; ordinary windows keep it.
+        assert!((wide_sheet_half_angle(40.0, 900.0, 570.0) - 40.0).abs() < 1e-3);
+        assert!(wide_sheet_half_angle(40.0, 3456.0, 972.0) < wide);
+        assert!((wide_sheet_half_angle(56.0, 10_000.0, 100.0) - WIDE_MAX_HALF_ANGLE).abs() < 1e-3);
+        assert!((wide_sheet_half_angle(56.0, 0.0, 100.0) - 56.0).abs() < 1e-3);
+    }
+
     use super::*;
     use crate::model::look::Look;
 

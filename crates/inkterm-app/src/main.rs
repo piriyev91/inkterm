@@ -12,6 +12,10 @@ mod close;
 mod config_bridge;
 mod convert;
 mod export;
+mod hotkey;
+mod hotkey_panel;
+#[cfg(test)]
+mod image_e2e;
 mod instance;
 #[allow(
     dead_code,
@@ -24,6 +28,7 @@ mod logging;
 mod macos;
 mod menu;
 mod menu_glue;
+mod notify;
 mod pane;
 mod paste;
 mod print;
@@ -33,6 +38,7 @@ mod secure_input;
 mod select;
 mod session_glue;
 mod shortcuts;
+mod sound;
 mod win;
 
 use std::process::ExitCode;
@@ -142,6 +148,8 @@ fn main() -> ExitCode {
         app.set_menu(menu);
     }
     app.set_config(config);
+    // The global hotkey is registered before the event loop runs (see `App::register_hotkey`).
+    app.register_hotkey();
     app.set_intake(intake);
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("inkterm: event loop: {e}");

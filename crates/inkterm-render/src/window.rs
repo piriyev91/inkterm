@@ -18,8 +18,19 @@ pub const MAX_PANES: usize = 16;
 pub struct PaneId(pub u32);
 
 impl PaneId {
-    /// The pane of the single-pane API ([`crate::gpu::Renderer::row_mut`] and friends).
+    /// The pane of the single-pane API (`Renderer::row_mut` and friends).
     pub const PRIMARY: PaneId = PaneId(0);
+}
+
+/// A prompt row of a pane (FR-SH-2): a 3 pt ink mark in the sheet's left padding, red ink
+/// when the command failed. Set per pane with
+/// [`crate::content::Content::set_prompt_marks`]; it is lit like the row's ink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GutterMark {
+    /// Viewport row.
+    pub row: u32,
+    /// The prompt's command finished with a non-zero exit status.
+    pub failed: bool,
 }
 
 /// One visible pane of a frame.

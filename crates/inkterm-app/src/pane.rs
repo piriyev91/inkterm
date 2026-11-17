@@ -56,6 +56,8 @@ pub(crate) struct Pane {
     pub(crate) drawn_cursor: Option<GridCursor>,
     pub(crate) term: Terminal,
     pub(crate) snap: Snapshot,
+    /// The render images of the last snapshot, reused between frames (`convert::images_into`).
+    pub(crate) images: Vec<inkterm_render::images::RenderImage>,
     /// FR-PTY-4 hold message, shown until a key press.
     pub(crate) hold: Option<String>,
     pub(crate) mouse: Mouse,
@@ -99,6 +101,7 @@ impl Pane {
         Self {
             term,
             snap: Snapshot::default(),
+            images: Vec::new(),
             snapshot_due: true,
             search: None,
             mouse: Mouse::default(),

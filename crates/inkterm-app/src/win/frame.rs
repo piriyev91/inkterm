@@ -10,8 +10,8 @@ use inkterm_render::model::geometry::Geometry;
 use inkterm_render::model::look::LampModel;
 use inkterm_render::model::palette::TermColor;
 use inkterm_render::skin::{FLICKER_FPS, FLICKER_MIN_STEP};
-use inkterm_render::window::{PaneFrame, SceneParams};
-use inkterm_term::ViewportPoint;
+use inkterm_render::window::{GutterMark, PaneFrame, SceneParams};
+use inkterm_term::{PromptMarkKind, PromptRowMark, ViewportPoint};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,20 @@ fn strike_window(cells: &[GridCell], col: usize) -> [Option<GridCell>; 2 * STRIK
             .checked_sub(STRIKE_REACH)
             .and_then(|c| cells.get(c).copied())
     })
+}
+
+/// The gutter marks of a snapshot's prompt rows: one per prompt start row (`A`), red when
+/// its command failed (FR-SH-2).
+fn gutter_marks(rows: &[PromptRowMark]) -> Vec<GutterMark> {
+    rows.iter()
+        .filter(|m| m.kind == PromptMarkKind::PromptStart)
+        .filter_map(|m| {
+            Some(GutterMark {
+                row: u32::try_from(m.row).ok()?,
+                failed: m.failed,
+            })
+        })
+        .collect()
 }
 
 /// Interval of flicker-only frames (30 fps cap, SPEC 3.3).
@@ -131,8 +145,12 @@ impl Win {
                 .map(|r| content!(self).row(r).map_or(r as u64, |row| row.line_id))
                 .collect();
             self.skin.sync_lines(&ids);
-            self.renderer
-                .set_selection(&convert::selection_spans(&self.pane.snap));
+            // The loaded pane's content, not the renderer's primary-pane shortcut: panes carry
+            // their layout ids since M4, so the shortcut would address an unused pane.
+            let spans = convert::selection_spans(&self.pane.snap);
+            content!(self).set_selection(&spans);
+            self.refresh_gutter_marks();
+            self.refresh_images();
             self.pane.links = None;
             self.refresh_marks();
             cursor_changed = true;
@@ -193,8 +211,8 @@ impl Win {
             });
         self.pane.drawn_cursor = c;
         // Only the overlay changes: the renderer rebuilds the cursor instances, no row.
-        self.renderer
-            .set_cursor(c.filter(|_| self.pane.blink.visible()));
+        let shown = c.filter(|_| self.pane.blink.visible());
+        content!(self).set_cursor(shown);
         // Composition and IME candidate window follow the cursor (WIN-14).
         self.sync_ime();
     }
@@ -210,6 +228,21 @@ impl Win {
             self.pane.notice = None;
             self.force_frame = true;
         }
+    }
+
+    /// The prompt rows of the snapshot as gutter marks (FR-SH-2): the renderer keeps the list
+    /// it already has when nothing changed.
+    fn refresh_gutter_marks(&mut self) {
+        let marks = gutter_marks(&self.pane.snap.prompt_rows);
+        content!(self).set_prompt_marks(&marks);
+    }
+
+    /// The image placements of the snapshot, on the viewport grid (FR-IMG-4). Runs with every
+    /// snapshot, so a resize or scale change (new cell size) repositions them at once.
+    fn refresh_images(&mut self) {
+        let cell = (self.geo.cell_w as u32, self.geo.cell_h as u32);
+        convert::images_into(&self.pane.snap, cell, &mut self.pane.images);
+        content!(self).set_images(&self.pane.images);
     }
 
     /// Search highlights and the hovered link as renderer marks (SPEC 3.9, FR-LNK-1).
@@ -671,5 +704,38 @@ impl Win {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         img.save(path).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mark(row: usize, kind: PromptMarkKind, failed: bool) -> PromptRowMark {
+        PromptRowMark { row, kind, failed }
+    }
+
+    #[test]
+    fn only_prompt_start_rows_get_a_gutter_mark() {
+        let rows = [
+            mark(2, PromptMarkKind::PromptStart, false),
+            mark(3, PromptMarkKind::OutputStart, false),
+            mark(9, PromptMarkKind::PromptStart, true),
+            mark(12, PromptMarkKind::CommandEnd(Some(1)), true),
+        ];
+        assert_eq!(
+            gutter_marks(&rows),
+            vec![
+                GutterMark {
+                    row: 2,
+                    failed: false
+                },
+                GutterMark {
+                    row: 9,
+                    failed: true
+                }
+            ]
+        );
+        assert!(gutter_marks(&[]).is_empty());
     }
 }

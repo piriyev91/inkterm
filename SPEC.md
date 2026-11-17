@@ -61,6 +61,33 @@ Changelog:
   the lamp term of unfocused sheets only (3.3, D77, pending); new deviations D78 (IME gaps of
   winit 0.30), D79 (16 panes per window), D80 (quit Apple Event), D81 (print font); section 10
   gains the M4 multi-pane suites; Q18 (d) updated.
+- 1.1 update (2026-11-17, M5 docs sync): accepted M5 deviations folded into the normative text:
+  D84 (kitty `t=s` and delete `d=f` answer `ENOTSUP`, FR-IMG-1), D85 (sixel colour registers
+  2..1024, FR-IMG-3, 7), D86 (hotkey slide 200 ms, Reduce Motion cross-fade, FR-HK-1, 3.11),
+  D87 (bottom cone widened on sheets wider than 2:1, owner decision (a), 3.3.2), D88 (image
+  layers and kitty `z`, FR-IMG-4, 5.6), D89 (hotkey panel activates Inkterm, coordinator
+  decision (a), FR-HK-3), D90 (cursor after an image, FR-IMG-1..3), D91 (DA1 with sixel,
+  FR-VT-5, 5.4), D92 (placement erase rules, FR-IMG-4, 5.4), D93 (asynchronous decode with a
+  bounded queue, 5.4, SEC-5, SEC-6), D94 (command-finished notification policy, FR-SH-2,
+  FR-SH-4); builder rule 13 (13).
+- 1.1 update (2026-11-17, M5 closeout): M6 gains "M6 release readiness" (owner decisions:
+  `MIT OR Apache-2.0`, ad-hoc signed DMG without notarization, Homebrew cask in an own tap, no
+  auto-update or in-app network, release scope list).
+- 1.1 update (2026-11-17, M5 closeout): D95 (fonts and sounds compiled into the binary, the
+  bundle ships only the shell-integration scripts as files, 5.8); D96 (image memory excluded
+  from the memory budgets, bounded by `images.memory_limit_mb` and the 256 MiB texture cache, 9).
+- 1.1 update (2026-11-17, M5 WP9): D97 (an explicit image span in cells is re-measured with
+  the current cell size; natural-size images keep their pixel size, FR-IMG-4); D98 (known
+  limitation: the row of an image above the viewport can be slightly off after IL / DL inside
+  history, FR-IMG-4); section 7 `[images]` notes that `enabled` covers all three protocols and
+  that the limits are config-file only.
+- 1.1 update (2026-11-17, M5 WP9/WP10): D97 amended (iTerm2 `preserveAspectRatio=1` images
+  are aspect-fitted inside their cell span, top-left; `=0` and kitty `c` / `r` fill it, 4.8);
+  D99 (`cargo deny` ignores RUSTSEC-2026-0192, `ttf-parser` unmaintained via cosmic-text, until
+  an upgrade allows; re-checked in the M6 audit, M6 release readiness).
+- 1.1 update (2026-11-17, M5 WP9 review): D98 amended (an anchor not in the viewport with a
+  distance inside `0..rows` is not drawn that frame; a negative distance stays the negative
+  row; anchors in the viewport are exact, 4.8).
 - 1.0 (2026-11-16): first version.
 
 Inkterm is a native macOS terminal emulator with the functional scope of Terminal.app / iTerm2
@@ -517,6 +544,13 @@ the on-axis light at the window's top edge is about 0.39 of that at the bottom c
 100x30 window (owner request 2026-11-17, carry the light higher); constant
 `BOTTOM_HEIGHT_FRAC` in `crates/inkterm-render/src/model/look.rs`. Reading mode stays `2.5 * h`.
 
+**Wide sheets (M5, D87, owner decision (a)).** On a sheet whose aspect `a = width / height`
+exceeds 2 (the hotkey sheet is 3.5:1), the cone half angle used in the formula MUST be
+`min(b_half_angle + atan(0.7 * a) - atan(1.4), 85)` degrees, so the lit part still reaches the
+top edge across a large share of the width; sheets up to 2:1 use `b_half_angle` unchanged. The
+fixture keeps following the cursor column (it is never centred for this). Reference:
+`wide_sheet_half_angle` in `crates/inkterm-render/src/model/lamp.rs`.
+
 Reading mode: `f = E` with the height `2.5 * h` (no cone). Reference implementation:
 `crates/inkterm-render/src/model/lamp.rs` (`bottom_f`) and `shaders/pass_b.wgsl`
 (`lamp_f_bottom`); model and shader must stay identical (model-vs-render tolerance 2%).
@@ -934,7 +968,8 @@ Palette entries, default fg/bg, cursor and selection colours are overridable per
 ### 3.11 Animation and accessibility
 
 - macOS "Reduce motion": flicker off, lamp follow becomes a 100 ms crossfade (a carried lamp:
-  see 3.3 Carry), strike animation and visual-bell pulse off, cursor steady (no blink, 3.8).
+  see 3.3 Carry), strike animation and visual-bell pulse off, cursor steady (no blink, 3.8),
+  hotkey window slide replaced by a cross-fade of about 150 ms (FR-HK-1).
 - macOS "Increase contrast": ink style forced to Clean, vignette 0, and `ambient` raised until
   `light >= 0.40` everywhere, which gives dark ink at least 4.5:1 on the whole sheet (emissive
   ink then never triggers).
@@ -1053,7 +1088,8 @@ Each requirement is testable; the test plan (section 10) references these IDs.
 - **FR-VT-4** Modes: bracketed paste (2004), focus reporting (1004), application cursor/keypad,
   synchronized output (2026), mouse modes 9, 1000, 1002, 1003 with encodings default, UTF-8
   (1005), SGR (1006), SGR-pixel (1016).
-- **FR-VT-5** Reports answered: DA1, DA2, DSR 5/6, DECRQM, XTVERSION (`Inkterm <version>`),
+- **FR-VT-5** Reports answered: DA1 (`CSI ? 62 ; 4 ; 22 c` while `images.enabled` and sixel
+  are on, otherwise the core's `CSI ? 6 c`; D91), DA2, DSR 5/6, DECRQM, XTVERSION (`Inkterm <version>`),
   XTGETTCAP for the common keys (SHOULD), window size reports CSI 14/16/18 t, colour queries
   OSC 4/10/11/12 (reply with the **effective exact-mode colour**, not the tone-mapped one).
   Title reporting (CSI 21 t) and DECRQSS echo of arbitrary strings are **not** answered
@@ -1154,14 +1190,23 @@ Each requirement is testable; the test plan (section 10) references these IDs.
   builder must check; if absent it is handled in our pre-parser (5.4).
 - **FR-SH-2** With marks present: jump to previous / next prompt (Cmd+Up / Cmd+Down, section 6;
   with no marks in the pane these keys fall back to scrolling one line); select last command output;
-  copy last command output; a 3 pt ink mark in the left padding per prompt, red ink when the
-  command failed; "command finished" notification (user notification centre) when a command
-  ran longer than `shell_integration.notify_after_s` (default 30) and the pane is not focused.
+  copy last command output (a context-menu item; no default chord and no bindable action);
+  a 3 pt wide ink bar, 60% of the row tall, centred in the left padding per prompt, ANSI red
+  ink when the command failed; a "command finished" signal when a command ran longer than
+  `shell_integration.notify_after_s` (default 30) and the pane is not focused. The signal
+  (D94) MUST be a system notification (`UNUserNotificationCenter`, permission asked once on
+  first use) only when the app is bundled (bundle identifier set), not active, and permitted;
+  in every other case (unbundled run, permission denied or pending, app in front with the pane
+  unfocused) it is a Dock bounce while the app is in the background plus an in-app banner when
+  the pane is in the shown tab. The text is the exit status and duration only (plain text,
+  SEC-8).
 - **FR-SH-3** OSC 7 (and OSC 1337 CurrentDir) set the pane cwd used by FR-PTY-6 and titles. Only
   `file://` URLs whose host is empty, `localhost` or the local hostname are accepted.
 - **FR-SH-4** Integration scripts for zsh, bash and fish ship in the bundle
-  (`Contents/Resources/shell-integration/`); `inkterm shell-integration <shell>` prints the line
-  to add to the rc file. Nothing is injected automatically.
+  (`Contents/Resources/shell-integration/`); `inkterm shell-integration <zsh|bash|fish>` prints
+  one single-quoted `source` line to add to the rc file (bundle path, else the repository
+  `assets/shell-integration/` of a development build) and exits 2 for an unknown shell (D94).
+  Nothing is injected automatically.
 
 ### 4.8 Image protocols
 
@@ -1171,19 +1216,60 @@ images are an own layer (5.4).
 - **FR-IMG-1** Kitty graphics: transmit `a=t`, transmit+display `a=T`, put `a=p`, delete `a=d`
   (all, by id, by position, at cursor), query `a=q` with correct replies; formats `f=24`,
   `f=32`, `f=100` (PNG); medium `t=d` (direct, chunked `m=1`), zlib `o=z`; placement keys
-  `x,y,w,h,c,r,X,Y,z,C`; ids `i`, `I`, `p`. Media `t=f`, `t=t`, `t=s` are implemented but
-  **disabled by default** (`images.kitty_file_transfer = false`, section 8). Animation and
-  Unicode placeholders are not implemented and are answered with `ENOTSUP`-style errors.
+  `x,y,w,h,c,r,X,Y,z,C`; ids `i`, `I`, `p`. Media `t=f`, `t=t` are implemented but
+  **disabled by default** (`images.kitty_file_transfer = false`, section 8). Medium `t=s`
+  (shared memory) MUST be answered `ENOTSUP` even with `images.kitty_file_transfer = true`
+  (reading it needs `unsafe` `shm_open`/`mmap`, which `inkterm-term` forbids; D84). Animation,
+  the delete key `d=f` (animation frames) and Unicode placeholders are not implemented and are
+  answered `ENOTSUP`. Kitty `z`: `z < 0` is drawn below the text, `z >= 0` above it; kitty
+  `z < -1073741824` (below cell backgrounds) is not distinguished from `z < 0`, so a cell
+  background wash tints the image there (D88).
 - **FR-IMG-2** iTerm2 inline images: OSC 1337 `File=` with `inline=1`, `width`, `height`
   (cells, px, %, auto), `preserveAspectRatio`; multipart `MultipartFile` / `FilePart` /
   `FileEnd`. `inline=0` (download) is ignored.
-- **FR-IMG-3** Sixel: DCS q with colour registers (256, configurable to 1024), raster
-  attributes, repeat, both aspect modes; sixel scrolling mode (DECSDM) honoured; cursor
-  placement after the image per xterm behaviour.
+- **FR-IMG-3** Sixel: DCS q with colour registers (256 default, configurable 2..1024, D85),
+  raster attributes, repeat, both aspect modes; sixel scrolling mode (DECSDM, mode 80, DECRQM
+  answered) honoured. Pixels never painted with `P2 = 0` stay transparent.
+- **Cursor after an image (FR-IMG-1..3, D90).** Kitty (`C=0`) and iTerm2 (without
+  `doNotMoveCursor`) feed `rows - 1` line feeds and put the cursor on the column after the
+  image, clamped to the last column; sixel with DECSDM reset ends on the line below the image
+  with the column unchanged (xterm); with DECSDM set the image is drawn at the screen origin,
+  clipped to the screen, and the cursor does not move.
 - **FR-IMG-4** Images are anchored to grid cells, scroll with the text into scrollback, are
-  clipped by the sheet, erased by the same operations that erase their cells, and are lit by the
-  lamp (multiplied by `lit(p)`), without ink perturbation. Formats decoded: PNG, JPEG, GIF
-  (first frame), WebP, BMP.
+  clipped by the sheet, and are lit by the lamp (multiplied by `lit(p)`), without ink
+  perturbation. `z < 0` images replace the paper albedo before the wash multiply and the lamp
+  (washes such as selection show on them); `z >= 0` images are composited over the ink as
+  `paper * (1 - a) + image * lit(p) * tint` (D88). Formats decoded: PNG, JPEG, GIF (first
+  frame), WebP, BMP. **Erase rules (D92):** a placement is removed when any cell it covers is
+  erased or overwritten (ED, EL, ECH, DCH, ICH, written characters including wraps and insert
+  mode, IL, DL, DECALN, DECCOLM, RIS), so text next to an image keeps it; operations that move
+  content without moving row ids (scroll regions not at the top, SD, RI at the top margin)
+  remove the placements in the moved rows; ED 2 removes the visible placements instead of
+  scrolling them into history; ED 3, history eviction, a width change and an evicted anchor
+  row drop the affected placements; the alternate screen starts and ends without placements.
+  An image that itself scrolls the alternate screen or a region not at the top re-anchors its
+  own placement at the shifted row (dropped if it scrolled off the top). iTerm2 and sixel
+  images are freed with their last placement; kitty images stay until deleted. Unknown span
+  means drop.
+- **Explicit spans follow the cell size (D97).** An image placed with an explicit span in cells
+  (kitty `c` / `r`; iTerm2 `width` / `height` given in cells or `%`) keeps that span when the
+  cell pixel size changes (scale factor, font size, live reload): its destination is
+  re-measured within `span_cols * cell_w` by `span_rows * cell_h` with the current cell size,
+  as in kitty and iTerm2. With iTerm2 `preserveAspectRatio=1` (the default) the image is
+  aspect-fitted inside that box: as large as fits, never stretched, anchored top-left as in
+  iTerm2; with `preserveAspectRatio=0`, and for kitty `c` / `r`, it fills the box exactly. A
+  placement at natural size keeps its pixel destination (image pixels map to device pixels).
+  `ImagePlacement` carries the optional explicit span in cells and a preserve-aspect flag; the
+  app's `convert::images_into` computes the destination from the live cell size when a span is
+  present.
+- **Anchors outside the viewport (D98).** A placement whose anchor line is in the viewport is
+  drawn at its exact row. For an anchor line not in the viewport the row is derived from the
+  line-id distance to the first viewport row, which assumes contiguous primary-screen line ids
+  (the same assumption as `Placement::overlaps_ids`): a negative distance is used as the
+  negative row (the image scrolled above; after IL / DL inside history it can be slightly
+  off); a distance that would land inside `0..rows` (possible for a line inserted by IL that
+  later scrolled into history) means the placement is not drawn in that frame, since it would
+  appear at a wrong visible position.
 
 ### 4.9 Hotkey window
 
@@ -1191,22 +1277,30 @@ images are an own layer (5.4).
   because the default key `ctrl+grave` is also the terminal toggle of popular editors). When
   enabled, a system-wide hotkey (`hotkey_window.key`) toggles a
   dedicated borderless window that slides down from the top of the screen under the mouse
-  (animation 150 ms, instant under reduced motion), `height = 45%`, full width, floating above
-  other windows, present on all Spaces, own profile (`hotkey_window.profile`).
+  (200 ms ease-out on show, mirrored ease-in on hide, driven by a display link at the display
+  refresh; under Reduce Motion a cross-fade of about 150 ms instead; D86), `height = 45%`,
+  full width, floating above other windows, present on all Spaces, own profile
+  (`hotkey_window.profile`). The window is created ahead while `hotkey_window.enabled` is on
+  and pre-renders its first frame while ordered out. The hotkey is registered by physical key:
+  `ctrl+grave` registers both the ANSI grave key (0x32) and the ISO key left of `1` (0x0A).
 - **FR-HK-2** It keeps its session between shows, hides on the hotkey, and optionally on focus
   loss (`hide_on_blur = true`). The hotkey works when Inkterm is in the background but running.
-  Registration MUST NOT require the Accessibility permission (Carbon `RegisterEventHotKey` via
-  a crate - unverified, builder must check). A registration failure is shown as a banner.
+  Registration MUST NOT require the Accessibility permission: `global-hotkey` registers through
+  Carbon `RegisterEventHotKey`, which needs no permission (verified, `docs/STACK.md` D6). A
+  registration failure is shown as a banner.
 - **FR-HK-3** The hotkey window MUST appear over another application's fullscreen Space
-  without switching Spaces. Plan (AppKit through `objc2`, since winit does not offer this -
-  unverified): the hotkey window is an `NSPanel`-style window with the non-activating panel
-  style mask, collection behaviour `canJoinAllSpaces | fullScreenAuxiliary | stationary`,
-  a floating/status window level, `hidesOnDeactivate = false`, and it becomes key without
-  activating the app in the usual way; the app's activation policy stays `regular`. If winit
-  cannot host its view in such a panel, the hotkey window is created directly with AppKit and
-  shares the renderer through a `CAMetalLayer`-backed view. A 2-day spike at the start of M5
-  proves this; the fallback (window shown on the current desktop Space only, with a Space
-  switch when a fullscreen app is frontmost) needs owner approval via `docs/DEVIATIONS.md`.
+  without switching Spaces. AppKit through `objc2` (winit does not offer this): the hotkey
+  window is an `NSPanel`-style window with the non-activating panel style mask, collection
+  behaviour `canJoinAllSpaces | fullScreenAuxiliary | stationary`, a floating/status window
+  level, `hidesOnDeactivate = false`; the style mask, collection behaviour and level are what
+  let it appear over a fullscreen Space without a Space switch. While it is shown the panel
+  MUST take key focus, and when it does Inkterm becomes the active application
+  (`NSApp.isActive`; the menu bar shows Inkterm's menus), as the hotkey window of iTerm2 and the
+  quick terminal of Ghostty (D89, coordinator decision (a)); the app's activation policy stays
+  `regular`. The M5 spike confirmed that winit's `NSWindow` can be turned into such a panel by
+  a class swap to a non-activating `NSPanel` subclass, keeping winit's input, IME and surface
+  (`docs/STACK.md` "Hotkey window"); the fallback of a window created directly with AppKit and
+  a `CAMetalLayer`-backed view was not needed.
 
 ### 4.10 Sounds
 
@@ -1416,9 +1510,20 @@ Bytes read from the PTY pass through a small streaming state machine **before** 
 - Image placement reserves cells by moving the core's cursor exactly as the protocol specifies
   (feeding the equivalent cursor movement / line feeds to the core), and registers the
   placement in an `ImageStore` keyed by absolute line id + column (5.3). The store drops
-  placements whose lines leave scrollback or whose cells are overwritten or erased, detected
-  through the per-row generation counters and damaged column spans of 5.3; when the span is
-  unknown the placement is dropped (never draw a stale image).
+  placements whose lines leave scrollback or whose cells are overwritten or erased (rules in
+  FR-IMG-4). No per-row damaged-span store is kept: the handler wrapper reports the cell spans
+  or whole rows each operation erases, overwrites or moves to the image state at the moment of
+  the operation (D92); when the span is unknown the placement is dropped (never draw a stale
+  image).
+- **DA1** is answered by the handler wrapper (`identify_terminal`), not by a consume entry
+  (FR-VT-5, D91).
+- **Asynchronous decode (D93).** Pixels decode on the 2-thread pool (5.5) while the cell span
+  and cursor movement are fixed at the command's stream position from the image header (image
+  header, kitty `s`/`v`, sixel size after its own decode). The queue MUST hold at most 64
+  commands and keep its decoded bytes within `images.memory_limit_mb`; a command over either
+  bound is dropped (kitty answers `EBUSY`). Commands apply in stream order (a put after a
+  transmit, a delete after a display see each other); the PTY thread polls every 4 ms while
+  decodes are in flight and writes the kitty reply when the decode ends.
 - Hard limits (section 8) are enforced here; an over-limit sequence is discarded in O(1) memory.
 
 **M0 capability audit (written to `docs/STACK.md`).** For the pinned `alacritty_terminal`, by
@@ -1450,7 +1555,10 @@ Per frame, per window:
 1. **Collect:** for each visible pane take a snapshot if damaged; rebuild that pane's instance
    buffers only for damaged lines.
 2. **Pass A - content (offscreen, linear, premultiplied):** target A holds two layers:
-   (A1) washes: cell backgrounds, selection, search highlights, images; (A2) ink: glyph
+   (A1) washes: cell backgrounds, selection, search highlights; images are drawn in their own
+   window-sized `Rgba8UnormSrgb` layers (`z < 0` below the washes and ink, `z >= 0` over the
+   ink; FR-IMG-4, D88), present only while a drawn pane holds placements for them, with
+   unreferenced textures in an LRU capped at 256 MiB; (A2) ink: glyph
    instances from the atlas with per-instance seed, colour, style, plus procedural box/block
    glyphs, underlines, cursor. Ink perturbation (3.5) is applied in the glyph shader; bleed is a
    small separable blur baked per glyph-style into the atlas at rasterisation time (preferred,
@@ -1484,8 +1592,10 @@ reports (DA, DSR, kitty query, graphics replies) -> PTY write queue
 
 `just bundle` produces `target/release/Inkterm.app` with `Info.plist` (bundle id, version,
 `NSHighResolutionCapable`, minimum system version, `LSApplicationCategoryType` developer
-tools), an original app icon (`.icns` generated from an SVG drawn by the builder), bundled
-fonts, sounds and shell-integration scripts. Universal binary (arm64 + x86_64) via `lipo`.
+tools), an original app icon (`.icns` generated from an SVG drawn by the builder), and the
+shell-integration scripts copied to `Contents/Resources/shell-integration/` (FR-SH-4); fonts
+and sounds are compiled into the binary, so the bundle ships no font or WAV files (D95).
+Universal binary (arm64 + x86_64) via `lipo`.
 Ad-hoc code signature only (`codesign -s -`), needed for Apple Silicon to run it.
 
 ---
@@ -1672,7 +1782,9 @@ kitty_file_transfer = false
 max_pixels = 67108864            # per image (64 MP), 1..268435456
 max_dimension = 16384            # 1..65535
 memory_limit_mb = 320            # per pane, LRU eviction, 0..4096
-sixel_color_registers = 256      # 2..4096
+sixel_color_registers = 256      # 2..1024 (FR-IMG-3, D85)
+# `enabled` switches kitty, iTerm2 and sixel together (no per-protocol keys). The limits and
+# `kitty_file_transfer` are set in the config file only; there is no CLI flag for them.
 
 [hotkey_window]
 enabled = false                  # off by default: the default key collides with other apps' shortcuts
@@ -1718,12 +1830,16 @@ Terminal output is untrusted input. Each item is a MUST with a test.
   shows the full target beforehand; `file://` only for the local host and is revealed in
   Finder rather than executed; no link is ever opened without a click.
 - **SEC-5 Images.** Limits of `[images]` enforced before allocation (header inspection, then
-  decoder limits); decode off the main thread with a 2 s timeout; decoders restricted to the
-  listed formats; sixel bounded by the same pixel limits. Kitty `t=f/t/s` disabled by default;
+  decoder limits); decode off the main thread with a 2 s timeout through a bounded queue
+  (64 commands, decoded bytes within `images.memory_limit_mb`, 5.4, D93); decoders restricted
+  to the listed formats; sixel bounded by the same pixel limits. Kitty `t=s` is always
+  refused (`ENOTSUP`, FR-IMG-1); kitty `t=f/t` disabled by default;
   when enabled: regular files only, no symlinks outside `$TMPDIR` for `t=t`, never device
   files, size limit applied, and deletion of `t=t` files only inside `$TMPDIR`.
 - **SEC-6 Sequence limits.** OSC payload max 1 MiB (images: streamed to the decoder with the
-  image limits), DCS/APC max per the image limits, title max 4096 bytes, hyperlink URI max
+  image limits), DCS/APC max per the image limits (a kitty APC is buffered up to the base64
+  length of the payload limit plus 4 KiB; iTerm2 and sixel data stream to the decoders without
+  further buffering, D93), title max 4096 bytes, hyperlink URI max
   2083 bytes and id max 250 bytes, parameters capped per the VT core. Over-limit input is
   dropped without unbounded buffering. No input can cause a panic: PTY threads run under
   `catch_unwind` and a parser fault closes only that pane with a visible message.
@@ -1770,6 +1886,10 @@ one window, 200x60 grid unless stated. Measured by `just bench` and recorded in
 | Cold start: process launch to first frame containing the first output of `tests/tools/echo-loop` used as the profile command (the user's shell and rc files are excluded) | <= 400 ms |
 | Resize (live drag) | reflow + redraw within one frame for 10 000 lines; no blank frames |
 | Sound latency | <= 20 ms |
+
+The two memory rows are measured without images: image memory is excluded from them and bounded
+separately by `images.memory_limit_mb` (default 320 MB per pane, LRU) and the renderer's
+256 MiB texture cache for unreferenced images (D88, D96).
 
 ---
 
@@ -1949,6 +2069,27 @@ performed and recorded, `docs/PERF.md` updated, and an owner review before the n
      `cargo audit` clean.
   Every finding is fixed before publication. Nothing is pushed or published anywhere without
   the owner's explicit approval.
+- **M6 release readiness (owner decisions, 2026-11-17):**
+  - **Licence:** dual `MIT OR Apache-2.0`; `LICENSE-MIT` and `LICENSE-APACHE` at the repository
+    root, `license = "MIT OR Apache-2.0"` in the workspace manifest.
+  - **Signing and distribution:** no notarization and no Developer ID; the release is an
+    ad-hoc signed (`codesign -s -`) `Inkterm.app` in a DMG. `README.md` documents the
+    Gatekeeper steps for an unnotarized app (System Settings > Privacy & Security > Open
+    Anyway, or `xattr -d com.apple.quarantine` on the installed app).
+  - **Homebrew:** a cask in the project's own tap (not `homebrew/cask`, which may refuse an
+    unsigned app).
+  - **No auto-update and no in-app network access:** updates come through the tap or a new
+    DMG; the app makes no network request of its own.
+  - **Scope:** dual licence files; `cargo deny` (licences, bans, sources, advisories) and
+    `cargo audit` clean; `README.md` with screenshots and install steps; `CONTRIBUTING.md`;
+    `SECURITY.md` (how to report a vulnerability); `CHANGELOG.md`; semantic versioning;
+    GitHub Actions CI (`cargo fmt --check`, `clippy -D warnings`, tests on macOS,
+    `cargo deny`); a release workflow that builds the universal (arm64 + x86_64) binary,
+    stripped, with LTO, and produces the DMG; the tap's cask; the pre-publication security
+    audit above, including a git history rewrite to a public author identity; the audit
+    re-checks every `cargo deny` advisory ignore (D99: RUSTSEC-2026-0192, `ttf-parser`
+    unmaintained) and removes it once an upgrade allows.
+  Nothing of this is published or pushed without the owner's explicit approval.
 - **Acceptance:** the "bug-free" definition of section 10 is met; all budgets of section 9 met
   and recorded; `just bundle` on a clean checkout produces a working `Inkterm.app`; the
   security audit has no open findings.
@@ -2005,6 +2146,9 @@ performed and recorded, `docs/PERF.md` updated, and an owner review before the n
 12. Default behaviour MUST match mainstream macOS terminals (Terminal.app, iTerm2, Ghostty,
     WezTerm, Alacritty) unless this spec says otherwise; when in doubt, check their
     source/defaults and record the decision in `docs/STACK.md`.
+13. **Builder rule (spec first):** implementation agents implement this SPEC only; a gap or
+    ambiguity is reported, not decided in code. The decision is written into this SPEC (with
+    its `docs/DEVIATIONS.md` D-number) before any code for it is written.
 
 ---
 

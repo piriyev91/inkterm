@@ -2,6 +2,7 @@
 //! free of `inkterm-term` types.
 
 use inkterm_render::grid::{CursorStyle, GridCell, GridCursor, GridRow, flags};
+use inkterm_render::images::RenderImage;
 use inkterm_render::model::blink::BlinkInputs;
 use inkterm_render::model::palette::TermColor;
 
@@ -9,6 +10,7 @@ use crate::cli::CursorSkin;
 use inkterm_term::{
     Cell, CellFlags, Color, CursorShape, Damage, LineId, NamedColor, Screen, Snapshot,
 };
+use std::sync::Arc;
 
 /// How the configuration recolours cells (`font.bold_is_bright`, `colors.palette`,
 /// `colors.foreground`).
@@ -291,6 +293,98 @@ pub fn hold_position(
 
 /// Title byte cap (SEC-6 / SEC-8 display text).
 pub const TITLE_MAX_BYTES: usize = 1024;
+
+/// Viewport row of the placement anchored at `line`: the index of the viewport row with that
+/// id, else (anchor above or below the rows shown) the id distance to the first viewport row,
+/// which is negative for an image partly scrolled above the top. `None` when the snapshot has
+/// no row of the placement's screen, or when the distance lands inside the viewport although the
+/// anchor is not one of its rows (an IL-inserted line that scrolled into history, D98): the
+/// placement is not drawn that frame.
+fn image_row(snap: &Snapshot, line: LineId) -> Option<i64> {
+    let first = snap.lines.first()?.id;
+    if first.screen != line.screen {
+        return None;
+    }
+    if let Some(i) = snap.lines.iter().position(|l| l.id == line) {
+        return i64::try_from(i).ok();
+    }
+    let d = i64::try_from(line.value).ok()? - i64::try_from(first.value).ok()?;
+    let rows = i64::try_from(snap.rows).unwrap_or(i64::MAX);
+    (!(0..rows).contains(&d)).then_some(d)
+}
+
+/// The largest size with the aspect of a `w` x `h` source that fits in the `bw` x `bh` box
+/// (never stretched beyond the box, at least 1 x 1), anchored top-left by the caller.
+fn fit(w: u32, h: u32, bw: u32, bh: u32) -> (u32, u32) {
+    let (w, h) = (w.max(1), h.max(1));
+    let scale = (f64::from(bw) / f64::from(w)).min(f64::from(bh) / f64::from(h));
+    let size = |v: u32, limit: u32| ((f64::from(v) * scale).round() as u32).clamp(1, limit.max(1));
+    (size(w, bw), size(h, bh))
+}
+
+/// The snapshot's image placements as render images on the viewport grid (FR-IMG-4, SEC-5
+/// limits were applied by the terminal): the anchor row is relative to the viewport and
+/// negative while the image is partly scrolled above the top; placements that touch no
+/// viewport row or column are left out, the sheet clips the rest. Offsets are device pixels as
+/// the terminal measured them. The destination of a placement with an explicit span in cells
+/// is the box `span_cols * cell.0` by `span_rows * cell.1` with the live cell size `cell` (D97): filled
+/// exactly, or with `preserve_aspect` the image aspect-fitted inside it, top-left;
+/// a natural-size placement keeps its pixel destination. The pixel data is shared, not copied.
+pub fn images_into(snap: &Snapshot, cell: (u32, u32), out: &mut Vec<RenderImage>) {
+    out.clear();
+    for p in &snap.images {
+        let Some(row) = image_row(snap, p.line) else {
+            continue;
+        };
+        let rows = i64::from(p.rows.max(1));
+        let cols = i64::from(p.cols.max(1));
+        let Ok(col) = i32::try_from(p.col) else {
+            continue;
+        };
+        let viewport_rows = i64::try_from(snap.rows).unwrap_or(i64::MAX);
+        let visible = row + rows > 0
+            && row < viewport_rows
+            && i64::from(col) + cols > 0
+            && (col as usize) < snap.cols;
+        let (Ok(row), Ok(ox), Ok(oy)) = (
+            i32::try_from(row),
+            i32::try_from(p.offset_x),
+            i32::try_from(p.offset_y),
+        ) else {
+            continue;
+        };
+        if !visible {
+            continue;
+        }
+        let (dest_w, dest_h) = match p.span {
+            Some((c, r)) => {
+                let bw = u32::from(c).saturating_mul(cell.0.max(1));
+                let bh = u32::from(r).saturating_mul(cell.1.max(1));
+                if p.preserve_aspect {
+                    fit(p.crop.w, p.crop.h, bw, bh)
+                } else {
+                    (bw, bh)
+                }
+            }
+            None => (p.dest_w, p.dest_h),
+        };
+        out.push(RenderImage {
+            image_id: p.image_id,
+            generation: p.generation,
+            pixels: Arc::clone(&p.pixels),
+            width: p.width,
+            height: p.height,
+            row,
+            col,
+            offset_x: ox,
+            offset_y: oy,
+            dest_w,
+            dest_h,
+            crop: [p.crop.x, p.crop.y, p.crop.w, p.crop.h],
+            z: p.z,
+        });
+    }
+}
 
 /// Removes control and bidi override characters and caps the length of a window title
 /// (SEC-8; `inkterm_term::sanitize_text`).
@@ -664,5 +758,205 @@ mod tests {
         assert_eq!(sanitize_title("a\x07b\u{9b}c\nd"), "abcd");
         assert_eq!(sanitize_title(&"x".repeat(5000)).len(), TITLE_MAX_BYTES);
         assert_eq!(sanitize_title("a\u{202E}b"), "ab", "bidi override removed");
+    }
+    mod images {
+        use super::*;
+        use inkterm_term::{ImageCrop, ImagePlacement, LineInfo};
+
+        const CELL: (u32, u32) = (8, 16);
+
+        /// A 4 x 10 snapshot whose rows carry the ids `first..first + 4`.
+        fn snap(screen: Screen, first: u64) -> Snapshot {
+            Snapshot {
+                rows: 4,
+                cols: 10,
+                lines: (0..4)
+                    .map(|i| LineInfo {
+                        id: LineId {
+                            screen,
+                            value: first + i,
+                        },
+                        generation: 0,
+                    })
+                    .collect(),
+                ..Snapshot::default()
+            }
+        }
+
+        fn placement(line: u64, col: usize, rows: u16) -> ImagePlacement {
+            ImagePlacement {
+                image_id: 7,
+                generation: 3,
+                pixels: vec![255; 16 * 32 * 4].into(),
+                width: 16,
+                height: 32,
+                line: LineId {
+                    screen: Screen::Primary,
+                    value: line,
+                },
+                col,
+                cols: 2,
+                rows,
+                offset_x: 3,
+                offset_y: 5,
+                crop: ImageCrop {
+                    x: 0,
+                    y: 0,
+                    w: 16,
+                    h: 32,
+                },
+                dest_w: 16,
+                dest_h: 32,
+                span: None,
+                preserve_aspect: false,
+                z: -1,
+            }
+        }
+
+        fn convert(s: &Snapshot) -> Vec<RenderImage> {
+            let mut out = Vec::new();
+            images_into(s, CELL, &mut out);
+            out
+        }
+
+        #[test]
+        fn row_is_relative_to_the_viewport_and_fields_carry_over() {
+            let mut s = snap(Screen::Primary, 100);
+            let p = placement(102, 4, 2);
+            s.images = vec![p.clone()];
+            let out = convert(&s);
+            assert_eq!(out.len(), 1);
+            let im = &out[0];
+            assert_eq!((im.row, im.col), (2, 4));
+            assert_eq!((im.offset_x, im.offset_y), (3, 5));
+            assert_eq!((im.dest_w, im.dest_h), (16, 32));
+            assert_eq!(im.crop, [0, 0, 16, 32]);
+            assert_eq!((im.image_id, im.generation, im.z), (7, 3, -1));
+            assert!(Arc::ptr_eq(&im.pixels, &p.pixels), "pixels are shared");
+            assert!(im.is_valid());
+        }
+
+        #[test]
+        fn partly_scrolled_off_top_has_a_negative_row() {
+            // The anchor line 98 is two rows above the first viewport row (100).
+            let mut s = snap(Screen::Primary, 100);
+            s.images = vec![placement(98, 0, 3)];
+            let out = convert(&s);
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].row, -2, "one image row stays visible");
+        }
+
+        #[test]
+        fn anchor_outside_the_viewport_with_an_in_range_distance_is_not_drawn() {
+            // Viewport ids 100..104 with id 102 missing (an IL line that went to history):
+            // the anchor 102 is not a viewport row but its distance (2) lands inside 0..4.
+            let mut s = snap(Screen::Primary, 100);
+            s.lines[2].id.value = 150;
+            s.images = vec![placement(102, 0, 1)];
+            assert!(convert(&s).is_empty());
+            // A negative distance still gives the negative row.
+            s.images = vec![placement(99, 0, 2)];
+            assert_eq!(convert(&s)[0].row, -1);
+        }
+
+        #[test]
+        fn clipping_keeps_partial_and_drops_outside_placements() {
+            let mut s = snap(Screen::Primary, 100);
+            // Last row visible only.
+            let mut below = placement(103, 0, 2);
+            below.cols = 2;
+            // Entirely above: rows 96..98 against a viewport starting at 100.
+            let above = placement(96, 0, 4);
+            // Starts below the last row.
+            let past = placement(104, 0, 1);
+            // Starts right of the last column.
+            let right = placement(101, 10, 1);
+            // Touches the top row exactly (rows 99..=100).
+            let edge = placement(99, 0, 2);
+            s.images = vec![below, above, past, right, edge];
+            let rows: Vec<i32> = convert(&s).iter().map(|i| i.row).collect();
+            assert_eq!(rows, vec![3, -1]);
+        }
+
+        #[test]
+        fn placement_of_another_screen_is_left_out() {
+            let mut s = snap(Screen::Alternate, 0);
+            s.images = vec![placement(1, 0, 1)];
+            assert!(
+                convert(&s).is_empty(),
+                "primary placement on the alt screen"
+            );
+            let mut p = placement(1, 0, 1);
+            p.line.screen = Screen::Alternate;
+            s.images = vec![p];
+            assert_eq!(convert(&s)[0].row, 1);
+        }
+
+        #[test]
+        fn explicit_span_is_re_measured_with_the_live_cell_size() {
+            let mut s = snap(Screen::Primary, 0);
+            let mut spanned = placement(0, 0, 2);
+            spanned.span = Some((4, 2));
+            spanned.dest_w = 32;
+            spanned.dest_h = 32;
+            let natural = placement(2, 0, 2);
+            s.images = vec![spanned, natural];
+            let mut out = Vec::new();
+            images_into(&s, (8, 16), &mut out);
+            assert_eq!((out[0].dest_w, out[0].dest_h), (32, 32));
+            assert_eq!((out[1].dest_w, out[1].dest_h), (16, 32));
+            // The cell size doubles (scale factor 2): the span follows, natural stays.
+            images_into(&s, (16, 32), &mut out);
+            assert_eq!((out[0].dest_w, out[0].dest_h), (64, 64));
+            assert_eq!(
+                (out[1].dest_w, out[1].dest_h),
+                (16, 32),
+                "natural size keeps pixels"
+            );
+        }
+
+        #[test]
+        fn preserve_aspect_fits_inside_the_box_and_follows_the_cell_size() {
+            let mut s = snap(Screen::Primary, 0);
+            // 16 x 32 source (1:2) in a 4 x 2 cell box.
+            let mut p = placement(0, 0, 2);
+            p.span = Some((4, 2));
+            p.preserve_aspect = true;
+            s.images = vec![p];
+            let mut out = Vec::new();
+            images_into(&s, (8, 16), &mut out); // box 32 x 32
+            assert_eq!(
+                (out[0].dest_w, out[0].dest_h),
+                (16, 32),
+                "fitted, not stretched"
+            );
+            images_into(&s, (16, 32), &mut out); // box 64 x 64
+            assert_eq!((out[0].dest_w, out[0].dest_h), (32, 64));
+            assert!(out[0].dest_w <= 64 && out[0].dest_h <= 64);
+            // The same placement with preserve off fills the box.
+            s.images[0].preserve_aspect = false;
+            images_into(&s, (16, 32), &mut out);
+            assert_eq!((out[0].dest_w, out[0].dest_h), (64, 64));
+        }
+
+        #[test]
+        fn converting_again_replaces_the_list_and_follows_new_sizes() {
+            // After a scale-factor change the terminal reports the placement with the new
+            // device-pixel size and offsets; the next conversion carries them over.
+            let mut s = snap(Screen::Primary, 10);
+            s.images = vec![placement(11, 1, 2)];
+            let mut out = Vec::new();
+            images_into(&s, CELL, &mut out);
+            assert_eq!((out[0].dest_w, out[0].offset_x), (16, 3));
+            s.images[0].dest_w = 32;
+            s.images[0].dest_h = 64;
+            s.images[0].offset_x = 6;
+            images_into(&s, CELL, &mut out);
+            assert_eq!(out.len(), 1);
+            assert_eq!((out[0].dest_w, out[0].dest_h, out[0].offset_x), (32, 64, 6));
+            s.images.clear();
+            images_into(&s, CELL, &mut out);
+            assert!(out.is_empty());
+        }
     }
 }

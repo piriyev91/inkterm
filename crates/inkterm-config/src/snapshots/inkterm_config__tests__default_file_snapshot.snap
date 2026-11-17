@@ -267,7 +267,7 @@ max_pixels = 67108864
 max_dimension = 16384
 # Image memory per pane, MB (least recently used images are evicted). Range 0..4096.
 memory_limit_mb = 320
-# Sixel colour registers. Range 2..4096.
+# Sixel colour registers. Range 2..1024.
 sixel_color_registers = 256
 
 # Drop-down hotkey window (FR-HK).

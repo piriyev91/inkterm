@@ -46,6 +46,8 @@ pub(crate) struct ContextData {
     pub(crate) link: Option<LinkTarget>,
     /// The link as written (Copy Link).
     pub(crate) uri: Option<String>,
+    /// The line under the pointer: picks the command for the command-output items.
+    pub(crate) line: Option<inkterm_term::LineId>,
 }
 
 /// A chosen menu item (`UserEvent::Menu`).
@@ -372,6 +374,11 @@ impl MenuBar {
         menu.set_checked(Action::TogglePlain, checks.plain);
         menu.set_checked(Action::ToggleQuickBar, checks.quick_bar);
         menu.set_checked(Action::SecureKeyboardEntry, self.secure.borrow().wanted());
+    }
+
+    /// Whether Secure Keyboard Entry is applied to the system right now (sounds mute on it).
+    pub(crate) fn secure_applied(&self) -> bool {
+        self.secure.borrow().applied()
     }
 
     /// Secure Keyboard Entry: flips the state, persists it and shows it. The system switch

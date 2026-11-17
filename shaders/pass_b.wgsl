@@ -9,7 +9,7 @@
 
 struct Post {
     window: vec4<f32>,     // width px, height px, scale, time s
-    hdr: vec4<f32>,        // pane count, paper edge px (darker edge on desk-facing sides), 1 / atlas size, unused
+    hdr: vec4<f32>,        // pane count, paper edge px (darker edge on desk-facing sides), 1 / atlas size, image layers (bit 0 below the text, bit 1 above it)
     paper: vec4<f32>,      // albedo rgb (linear), texture amplitude scale
     desk: vec4<f32>,       // desk rgb (linear), vignette strength
     light_col: vec4<f32>,  // light colour rgb, lamp on (0/1)
@@ -40,6 +40,10 @@ struct Post {
 @group(0) @binding(1) var wash_tex: texture_2d<f32>;
 @group(0) @binding(2) var ink_tex: texture_2d<f32>;
 @group(0) @binding(3) var ink_state: texture_2d<f32>;
+// Image layers (premultiplied linear): below the text (z < 0) and above it (z >= 0); a 1 x 1
+// stand-in while the matching bit of hdr.w is 0.
+@group(0) @binding(4) var img_tex: texture_2d<f32>;
+@group(0) @binding(5) var img_above_tex: texture_2d<f32>;
 
 const READING_RADIUS_SCALE: f32 = 2.5;
 const BOTTOM_READING_HEIGHT_SCALE: f32 = 2.5;
@@ -388,10 +392,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 albedo = albedo * EDGE_DARKEN;
             }
         }
+        var tint = vec3<f32>(1.0);
         if (u.bottom.w > 0.5) {
-            // Dim-paper warm tint, paper only (SPEC 3.3.2).
+            // Dim-paper warm tint, paper only (SPEC 3.3.2): paper and images, not ink.
             let m = clamp(1.0 - ls, 0.0, 1.0);
-            albedo = albedo * vec3<f32>(1.0 + 0.10 * m, 1.0, 1.0 - 0.20 * m);
+            tint = vec3<f32>(1.0 + 0.10 * m, 1.0, 1.0 - 0.20 * m);
+            albedo = albedo * tint;
+        }
+        let layers = u32(u.hdr.w + 0.5);
+        if ((layers & 1u) != 0u) {
+            // Images replace the paper albedo (FR-IMG-4), so washes (selection, search) and
+            // the lamp act on them like on paper: source * lit(p) incl. the tint.
+            let im = textureLoad(img_tex, ip, 0);
+            albedo = albedo * (1.0 - im.a) + im.rgb * tint;
         }
         let wash = textureLoad(wash_tex, ip, 0);
         albedo = albedo * ((1.0 - WASH_STRENGTH * wash.a) + WASH_STRENGTH * wash.rgb);
@@ -418,6 +431,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             } else {
                 paper = paper * (1.0 - ink.a) + ink.rgb * lit;
             }
+        }
+        if ((layers & 2u) != 0u) {
+            // Kitty z >= 0: above the text, lit like paper, no ink perturbation.
+            let im = textureLoad(img_above_tex, ip, 0);
+            paper = paper * (1.0 - im.a) + im.rgb * lit * tint;
         }
         colour = mix(colour, paper, sheet_cov);
     }

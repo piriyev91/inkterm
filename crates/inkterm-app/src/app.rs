@@ -15,6 +15,8 @@ use crate::a11y;
 use crate::cli::Options;
 use crate::close::{self, Scope};
 use crate::config_bridge::{self, ConfigState};
+use crate::hotkey::{self, selftest};
+use crate::hotkey_panel;
 use crate::instance::Intake;
 use crate::layout::session::Session;
 use crate::layout::tree::PaneId;
@@ -27,6 +29,7 @@ use crate::win::{Outcome, Win};
 use inkterm_render::chrome::BannerKind;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::{Ime, StartCause, WindowEvent};
@@ -53,6 +56,11 @@ pub enum UserEvent {
     /// A quit Apple Event (Dock menu Quit, logout, `AppleScript`) found a program running: ask
     /// once for every window, then quit (`apple_events::QuitReply::Ask`).
     QuitRequested,
+    /// The global hotkey was pressed (`id`: the registered key) or the menu / shortcut action
+    /// asked for the hotkey window (`id: None`); `at` is the press time (`hotkey.rs`).
+    Hotkey { id: Option<u32>, at: Instant },
+    /// A bell found the audio device unusable: ring the system beep instead (`sound.rs`).
+    BellFallback,
 }
 
 pub(crate) use crate::instance::OpenRequest;
@@ -113,6 +121,20 @@ pub struct App {
     saver: Saver,
     /// The PTYs of every window, probed by the quit Apple Event (`close::Ptys`).
     ptys: std::sync::Arc<close::Ptys>,
+    /// One audio engine for every window, created only when a sound can be wanted (FR-SND).
+    sounds: std::rc::Rc<crate::sound::Sounds>,
+    /// The global hotkey of the hotkey window (FR-HK-2).
+    hotkeys: hotkey::Registry,
+    /// The Secure Input note of the hotkey was shown.
+    secure_noted: bool,
+    /// A refused registration of the global hotkey, shown as a banner once windows exist.
+    hotkey_error: Option<String>,
+    /// The hotkey window (a `Win` with `hotkey` set), created ahead when the hotkey is on.
+    hotkey_win: Option<WindowId>,
+    /// Automation hook of the hotkey window (debug builds, `INKTERM_HOTKEY_SELFTEST`).
+    hotkey_selftest: Option<selftest::SelfTest>,
+    /// Slide timings collected for the self-test summary.
+    slide_log: Vec<hotkey_panel::SlideStats>,
     /// Process exit code.
     pub exit_code: i32,
     /// Fatal error to report after the loop ends.
@@ -132,9 +154,17 @@ impl App {
             crate::layout::session::default_path(),
             session_enabled(&opts),
         );
+        let sounds = std::rc::Rc::new(crate::sound::Sounds::new({
+            let proxy = proxy.clone();
+            std::sync::Arc::new(move || {
+                let _ = proxy.send_event(UserEvent::BellFallback);
+            })
+        }));
+        sounds.configure(crate::sound::SoundConfig::of(&opts));
         Self {
             opts,
             proxy,
+            sounds,
             wins: HashMap::new(),
             started,
             a11y_observer: None,
@@ -146,6 +176,12 @@ impl App {
             setup_actions,
             saver,
             ptys: std::sync::Arc::default(),
+            hotkeys: hotkey::Registry::new(),
+            hotkey_error: None,
+            secure_noted: false,
+            hotkey_win: None,
+            hotkey_selftest: selftest::SelfTest::from_env(started),
+            slide_log: Vec::new(),
             exit_code: 0,
             error: None,
         }
@@ -213,6 +249,7 @@ impl App {
         let cwd = crate::instance::resolve_cwd(cwd.or(opts.cwd.as_deref()));
         let mut r = Win::new(el, opts, &self.proxy, self.started, cwd.as_deref())?;
         r.profile = profile;
+        r.sounds = std::rc::Rc::clone(&self.sounds);
         if let Some((window, panes)) = restored {
             session_glue::apply_frame(el, &r.window, window.frame, window.fullscreen);
             r.restore_layout(window, &panes)?;
@@ -325,7 +362,7 @@ impl App {
     /// Applies the reloads the watcher queued: a changed configuration moves every window to
     /// its new options; a rejected one keeps the last good configuration. The banner (located
     /// diagnostics, or "config reloaded") shows on every window's notice row.
-    fn config_reloaded(&mut self) {
+    fn config_reloaded(&mut self, el: &ActiveEventLoop) {
         let Some(state) = self.config.as_mut() else {
             return;
         };
@@ -342,6 +379,9 @@ impl App {
                 Err(e) => tracing::warn!("config: {e}; keeping the previous settings"),
             }
             self.opts.shot = shot;
+            // One engine for all windows: sound and bell settings follow the file.
+            self.sounds
+                .configure(crate::sound::SoundConfig::of(&self.opts));
             for (id, win) in &mut self.wins {
                 let inherit = win.profile.is_none();
                 let notes = match state.options_for(win.profile.as_deref(), inherit) {
@@ -387,6 +427,8 @@ impl App {
         {
             menu.refresh(&self.opts.keybindings, &self.profile_names());
         }
+        // Live reload of `hotkey_window.enabled` / `key` / `height` (FR-HK-1).
+        self.apply_hotkey(el);
     }
 
     /// Whether the application stays open with no window (as Terminal.app, iTerm2 and
@@ -399,7 +441,13 @@ impl App {
 
     /// Closes window `id`; the last one ends the application unless [`Self::keeps_running`].
     fn close_win(&mut self, el: &ActiveEventLoop, id: WindowId) {
-        if self.wins.len() > 1 || self.keeps_running() {
+        if self.hotkey_win == Some(id) {
+            // Closing the hotkey window ends its session; the next show starts a new one.
+            self.drop_hotkey_win();
+            self.apply_hotkey(el);
+            return;
+        }
+        if self.regular_wins() > 1 || self.keeps_running() {
             self.remove_win(id);
         } else {
             self.finish(el);
@@ -432,6 +480,9 @@ impl App {
     fn remove_win(&mut self, id: WindowId) {
         self.responders.remove(&id);
         self.wins.remove(&id);
+        if self.hotkey_win == Some(id) {
+            self.hotkey_win = None;
+        }
         if self.front == Some(id) {
             self.front = None;
         }
@@ -575,6 +626,275 @@ impl App {
         self.sync_menu(true);
     }
 
+    /// Windows other than the hotkey window.
+    fn regular_wins(&self) -> usize {
+        self.wins.values().filter(|w| !w.is_hotkey()).count()
+    }
+
+    /// `[hotkey_window]` of the configuration in force.
+    fn hotkey_settings(&self) -> inkterm_config::schema::HotkeyWindow {
+        self.config
+            .as_ref()
+            .map_or_else(Default::default, ConfigState::hotkey_settings)
+    }
+
+    /// Brings the hotkey registration and the hotkey window in line with `[hotkey_window]`
+    /// (start-up and every reload): registers or releases the key, creates the hidden window
+    /// ahead (pre-warm) or drops it. A refused registration shows as an error banner.
+    /// Registers the global hotkey for `[hotkey_window]` (no window needed): releases the old
+    /// key, registers the new one, keeps a refusal for [`Self::apply_hotkey`]. `main` calls it
+    /// before the event loop runs, as the spike that received hotkey events did: Carbon
+    /// handlers installed after `applicationDidFinishLaunching` were never seen to fire.
+    pub(crate) fn register_hotkey(&mut self) {
+        let settings = self.hotkey_settings();
+        let proxy = self.proxy.clone();
+        let notify: hotkey::Notify = Arc::new(move |id, at| {
+            let _ = proxy.send_event(UserEvent::Hotkey { id: Some(id), at });
+        });
+        if let Err(msg) = self.hotkeys.apply(&settings, &notify) {
+            tracing::warn!("{msg}");
+            self.hotkey_error = Some(msg);
+        }
+    }
+
+    /// Brings the hotkey registration and the hotkey window in line with `[hotkey_window]`
+    /// (start-up and every reload): registers or releases the key, creates the hidden window
+    /// ahead (pre-warm) or drops it. A refused registration shows as an error banner.
+    fn apply_hotkey(&mut self, el: &ActiveEventLoop) {
+        self.register_hotkey();
+        let settings = self.hotkey_settings();
+        if let Some(msg) = self.hotkey_error.take() {
+            for w in self.wins.values_mut() {
+                w.show_banner(&msg, config_bridge::BANNER_FOR, BannerKind::Error);
+            }
+        } else if settings.enabled
+            && !self.secure_noted
+            && self.hotkeys.is_registered()
+            && hotkey::secure_input_enabled()
+        {
+            // As iTerm2 says: Secure Input hides key events from other processes.
+            self.secure_noted = true;
+            let note = " Secure Input is on: the hotkey may not fire until it is off ";
+            tracing::info!("hotkey registered while Secure Input is on");
+            for w in self.wins.values_mut() {
+                w.show_banner(note, config_bridge::BANNER_FOR, BannerKind::Info);
+            }
+        }
+        if !settings.enabled {
+            self.drop_hotkey_win();
+            return;
+        }
+        match self.hotkey_win.and_then(|id| self.wins.get_mut(&id)) {
+            Some(w) => {
+                if let Some(p) = w.hotkey.as_mut() {
+                    p.height = settings.height;
+                    p.hide_on_blur = settings.hide_on_blur;
+                }
+            }
+            None => {
+                if let Err(e) = self.create_hotkey_win(el, &settings) {
+                    tracing::warn!("hotkey window: {e}");
+                }
+            }
+        }
+    }
+
+    /// Creates the hotkey window hidden: a normal window with the profile of
+    /// `hotkey_window.profile`, turned into a non-activating panel, pre-rendering its first
+    /// frame (FR-HK-1, FR-HK-3).
+    fn create_hotkey_win(
+        &mut self,
+        el: &ActiveEventLoop,
+        settings: &inkterm_config::schema::HotkeyWindow,
+    ) -> Result<(), String> {
+        let mut opts = match self
+            .config
+            .as_ref()
+            .map(|c| c.options_for(Some(&settings.profile), false))
+        {
+            Some(Ok(o)) => o,
+            Some(Err(e)) => {
+                tracing::warn!("hotkey window: {e}; using the default profile");
+                self.opts.clone()
+            }
+            None => self.opts.clone(),
+        };
+        opts.command = None;
+        opts.shot = None;
+        let spec = hotkey_panel::panel_spec(settings.height).ok_or("no screen")?;
+        let cwd = crate::instance::resolve_cwd(opts.cwd.as_deref());
+        let mut r = Win::new_with(
+            el,
+            &opts,
+            &self.proxy,
+            self.started,
+            cwd.as_deref(),
+            Some(spec),
+        )?;
+        r.profile = Some(settings.profile.clone());
+        r.sounds = std::rc::Rc::clone(&self.sounds);
+        r.install_panel(settings.height, settings.hide_on_blur)?;
+        r.sync_palette();
+        let id = r.window.id();
+        if self.menu.is_some()
+            && let Some(installed) = responder::install(&r.window, self.proxy.clone())
+        {
+            self.responders.insert(id, installed);
+        }
+        self.wins.insert(id, r);
+        self.hotkey_win = Some(id);
+        Ok(())
+    }
+
+    /// Drops the hotkey window and its session (the key was switched off, or its shell ended).
+    fn drop_hotkey_win(&mut self) {
+        if let Some(id) = self.hotkey_win.take() {
+            hotkey_panel::stop_slide();
+            self.responders.remove(&id);
+            self.wins.remove(&id);
+        }
+    }
+
+    /// The hotkey (or the menu action): show the hotkey window, or hide it when it is shown.
+    fn hotkey_event(&mut self, el: &ActiveEventLoop, id: Option<u32>, at: Instant) {
+        tracing::info!(id = ?id, "hotkey event received by the app");
+        if let Some(id) = id {
+            if !self.hotkeys.owns(id) {
+                tracing::warn!(id, registered = ?self.hotkeys.ids(), "hotkey event is not one of ours");
+                return;
+            }
+            tracing::debug!(id, key = ?self.hotkeys.key_of(id), "hotkey fired");
+        }
+        let settings = self.hotkey_settings();
+        if !settings.enabled {
+            // The menu item with the switch off: say why nothing happens.
+            if let Some(w) = self.focused_win().and_then(|i| self.wins.get_mut(&i)) {
+                w.show_notice(" hotkey window is off (hotkey_window.enabled) ");
+            }
+            return;
+        }
+        if self.hotkey_win.and_then(|i| self.wins.get(&i)).is_none()
+            && let Err(e) = self.create_hotkey_win(el, &settings)
+        {
+            tracing::warn!("hotkey window: {e}");
+            return;
+        }
+        let Some(w) = self.hotkey_win.and_then(|i| self.wins.get_mut(&i)) else {
+            return;
+        };
+        if w.hotkey_visible() && !w.hotkey_is_key() {
+            // Shown but without the keyboard (another window took it): bring the keys back.
+            w.hotkey_make_key();
+        } else if w.hotkey_visible() {
+            w.hotkey_hide(Some(at));
+        } else {
+            w.hotkey_show(Some(at));
+        }
+    }
+
+    /// Hide-slide completions, collected timings, the end of the pre-warm.
+    fn hotkey_housekeeping(&mut self) {
+        let hidden = hotkey_panel::take_hidden();
+        let shown = hotkey_panel::take_shown();
+        let now = Instant::now();
+        if let Some(w) = self.hotkey_win.and_then(|i| self.wins.get_mut(&i)) {
+            if hidden {
+                w.hotkey_hidden();
+            }
+            if shown && w.hotkey_visible() {
+                w.hotkey_shown();
+            }
+            w.hotkey_tick(now);
+        }
+        self.slide_log.extend(hotkey_panel::take_slide_stats());
+    }
+
+    /// Runs the due steps of the hotkey automation hook.
+    fn hotkey_selftest_tick(&mut self, el: &ActiveEventLoop) {
+        use selftest::Cmd;
+        let now = Instant::now();
+        while let Some(cmd) = self.hotkey_selftest.as_mut().and_then(|s| s.due(now)) {
+            let Some(id) = self.hotkey_win else {
+                tracing::warn!("hotkey self-test: no hotkey window (hotkey_window.enabled?)");
+                self.finish(el);
+                return;
+            };
+            match cmd {
+                Cmd::FrontApp => {
+                    let _ = std::process::Command::new("/usr/bin/open")
+                        .args(["-a", "TextEdit"])
+                        .spawn();
+                    eprintln!("hotkey self-test: opened TextEdit");
+                }
+                Cmd::CgPress(code) => {
+                    selftest::post_cg_key(code);
+                    eprintln!("hotkey self-test: posted a real Ctrl+{code:#x} key press");
+                }
+                Cmd::CarbonPress => {
+                    let status = self.hotkeys.first_id().map(selftest::post_carbon_hotkey);
+                    eprintln!(
+                        "hotkey self-test: Carbon hot key event dispatched, status {status:?}, registered {:?}",
+                        self.hotkeys.ids()
+                    );
+                }
+                Cmd::Key => {
+                    if let Some(w) = self.wins.get(&id) {
+                        w.hotkey_post_key();
+                        eprintln!("hotkey self-test: posted a key event");
+                    }
+                }
+                Cmd::Status => {
+                    if let Some(w) = self.wins.get(&id) {
+                        eprintln!("hotkey self-test: status {}", w.hotkey_status());
+                    }
+                }
+                Cmd::Show => {
+                    if let Some(w) = self.wins.get_mut(&id) {
+                        w.hotkey_show(Some(Instant::now()));
+                    }
+                }
+                Cmd::Hide => {
+                    if let Some(w) = self.wins.get_mut(&id) {
+                        w.hotkey_hide(Some(Instant::now()));
+                    }
+                }
+                Cmd::Type(bytes) => {
+                    if let Some(w) = self.wins.get_mut(&id) {
+                        let _ = w.pane.term.write_input(&bytes);
+                    }
+                }
+                Cmd::Shot(path) => {
+                    if let Some(w) = self.wins.get_mut(&id) {
+                        match w.shot(&path, None) {
+                            Ok(()) => eprintln!("hotkey self-test: wrote {}", path.display()),
+                            Err(e) => eprintln!("hotkey self-test: shot failed: {e}"),
+                        }
+                    }
+                }
+                Cmd::Exit => {
+                    self.hotkey_housekeeping();
+                    for s in &self.slide_log {
+                        eprintln!("hotkey self-test: {}", s.line());
+                    }
+                    eprintln!(
+                        "hotkey self-test: {}",
+                        hotkey_panel::summary(&self.slide_log)
+                    );
+                    if let Some(dir) = std::env::var_os(selftest::ENV) {
+                        let (height, offsets) =
+                            hotkey_panel::first_show_offsets().unwrap_or_default();
+                        match selftest::compose(std::path::Path::new(&dir), height, &offsets) {
+                            Ok(()) => eprintln!("hotkey self-test: composed 8 slide frames"),
+                            Err(e) => eprintln!("hotkey self-test: compose failed: {e}"),
+                        }
+                    }
+                    self.finish(el);
+                    return;
+                }
+            }
+        }
+    }
+
     fn fail(&mut self, el: &ActiveEventLoop, msg: String) {
         tracing::error!("{msg}");
         self.error = Some(msg);
@@ -588,7 +908,15 @@ impl App {
         let paced = self.wins.values().filter_map(|r| r.paced_redraw).min();
         let skin = self.wins.values().filter_map(Win::skin_deadline).min();
         let session = self.saver.deadline();
-        [shot, exit, paced, skin, session]
+        let prewarm = self
+            .hotkey_win
+            .and_then(|i| self.wins.get(&i))
+            .and_then(Win::hotkey_deadline);
+        let selftest = self
+            .hotkey_selftest
+            .as_ref()
+            .and_then(selftest::SelfTest::deadline);
+        [shot, exit, paced, skin, session, prewarm, selftest]
             .into_iter()
             .flatten()
             .min()
@@ -596,6 +924,8 @@ impl App {
 
     fn handle_deadlines(&mut self, el: &ActiveEventLoop) {
         self.session_tick();
+        self.hotkey_housekeeping();
+        self.hotkey_selftest_tick(el);
         let now = Instant::now();
         for r in self.wins.values_mut() {
             if r.paced_redraw.is_some_and(|t| now >= t) {
@@ -658,7 +988,13 @@ impl App {
                     return;
                 }
                 Outcome::WindowClosed(status) => {
-                    if self.wins.len() > 1 || self.keeps_running() {
+                    if self.hotkey_win == Some(id) {
+                        // The hotkey window's shell ended: a new session on the next show.
+                        self.drop_hotkey_win();
+                        self.apply_hotkey(el);
+                        continue;
+                    }
+                    if self.regular_wins() > 1 || self.keeps_running() {
                         // Only this window closes.
                         self.remove_win(id);
                         continue;
@@ -732,6 +1068,8 @@ impl ApplicationHandler<UserEvent> for App {
                 self.fail(el, e);
             }
         }
+        // The hotkey and its pre-warmed window come after the first window (FR-HK-1).
+        self.apply_hotkey(el);
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
@@ -741,11 +1079,12 @@ impl ApplicationHandler<UserEvent> for App {
                 self.session_tick();
             }
             UserEvent::QuitRequested => self.quit_all(el),
+            UserEvent::Hotkey { id, at } => self.hotkey_event(el, id, at),
             UserEvent::Open(r) => {
                 self.open(el, &r);
                 self.session_tick();
             }
-            UserEvent::ConfigReloaded => self.config_reloaded(),
+            UserEvent::ConfigReloaded => self.config_reloaded(el),
             UserEvent::Menu(pick) => {
                 self.menu_pick(el, &pick);
                 self.reap_closed(el);
@@ -762,6 +1101,7 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
+            UserEvent::BellFallback => crate::macos::beep(),
             UserEvent::Accessibility => {
                 for r in self.wins.values_mut() {
                     r.accessibility_changed();
@@ -801,11 +1141,19 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Focused(f) => {
                 r.focus(f);
-                if f {
+                if r.is_hotkey() {
+                    r.hotkey_note_focus(f);
+                    // hide_on_blur (FR-HK-2); the hotkey window never is the "front" window.
+                    if !f {
+                        r.hotkey_blur();
+                    }
+                } else if f {
                     self.front = Some(id);
                     self.sync_menu(false);
                 }
             }
+            // The hotkey window renders nothing while its sheet slides (hotkey_panel.rs).
+            WindowEvent::Occluded(_) if r.is_hotkey() && hotkey_panel::sliding() => {}
             WindowEvent::Occluded(o) => {
                 if o {
                     r.end_carry();
@@ -824,6 +1172,12 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::ThemeChanged(t) => r.system_theme(t),
             WindowEvent::KeyboardInput { event, .. } => {
+                if r.is_hotkey() {
+                    r.hotkey_note_key();
+                }
+                if let Some(menu) = &self.menu {
+                    self.sounds.set_secure(menu.secure_applied());
+                }
                 if r.key(&event) {
                     self.quit_all(el);
                 }
@@ -848,6 +1202,7 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.hotkey_housekeeping();
         self.refresh_ptys();
         match self.next_deadline() {
             Some(t) => el.set_control_flow(ControlFlow::WaitUntil(t)),
@@ -875,7 +1230,13 @@ fn session_enabled(opts: &Options) -> bool {
 
 /// The session of the open windows.
 fn snapshot(wins: &mut HashMap<WindowId, Win>) -> Session {
-    session_glue::capture(wins.values_mut().map(Win::session_state).collect())
+    // The hotkey window is not part of the session (its shell restarts with the app).
+    session_glue::capture(
+        wins.values_mut()
+            .filter(|w| !w.is_hotkey())
+            .map(Win::session_state)
+            .collect(),
+    )
 }
 
 #[cfg(test)]

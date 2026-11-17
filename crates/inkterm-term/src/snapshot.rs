@@ -2,7 +2,7 @@
 
 use crate::types::{
     Cell, CursorState, Damage, HyperlinkInfo, ImagePlacement, InputModes, LineInfo, PromptMark,
-    Rgb, SearchMatch, SelectionRange,
+    PromptRowMark, Rgb, SearchMatch, SelectionRange,
 };
 
 /// Everything the renderer needs for one frame, copied under the pane lock.
@@ -40,6 +40,9 @@ pub struct Snapshot {
     pub history_size: usize,
     /// Prompt marks on viewport rows.
     pub prompt_marks: Vec<PromptMark>,
+    /// One entry per viewport row that carries a prompt mark, top to bottom, with the exit
+    /// status flag the gutter mark needs.
+    pub prompt_rows: Vec<PromptRowMark>,
     /// Image placements on viewport rows (from M5).
     pub images: Vec<ImagePlacement>,
     /// Colours set by OSC 4/10/11/12, indexed by colour slot (`None` = palette default).

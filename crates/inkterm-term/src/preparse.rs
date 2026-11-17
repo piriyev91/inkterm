@@ -51,6 +51,43 @@ const CAN: u8 = 0x18;
 const SUB: u8 = 0x1A;
 const REPLACEMENT: &[u8] = "\u{FFFD}".as_bytes();
 
+/// Which OSC 1337 file sub-command a stream belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ItermKind {
+    File,
+    MultipartFile,
+    FilePart,
+    FileEnd,
+}
+
+/// Streamed OSC 1337 file data, in stream order: `Begin`, any number of `Data`, `End`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ItermEv {
+    Begin(ItermKind),
+    /// Payload bytes after the `=` of the sub-command.
+    Data(Vec<u8>),
+    End,
+}
+
+/// Streamed sixel data: `Begin` (DCS parameters), `Data`, then `End` or `Abort` (CAN / SUB).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SixelEv {
+    Begin { p1: u32, p2: u32 },
+    Data(Vec<u8>),
+    End,
+    Abort,
+}
+
+/// Which image streams the pre-parser hands on instead of discarding (SEC-6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct ImageStreams {
+    pub(crate) kitty: bool,
+    pub(crate) iterm: bool,
+    pub(crate) sixel: bool,
+    /// Longest kitty APC payload buffered (bytes, base64 included).
+    pub(crate) max_apc: usize,
+}
+
 /// A consumed sequence, applied by the engine at its exact stream position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PreEvent {
@@ -76,8 +113,16 @@ pub(crate) enum PreEvent {
     Osc133(Vec<u8>),
     /// OSC 1337 `CurrentDir=` value.
     CurrentDir(Vec<u8>),
-    /// Image data recognised and discarded (M1).
+    /// Image data recognised and discarded (images off).
     ImageDiscarded(ImageProtocol),
+    /// One complete kitty graphics APC payload (everything after the `G`).
+    Kitty(Vec<u8>),
+    /// A kitty APC over the size limit was dropped.
+    KittyOverflow,
+    /// Streamed OSC 1337 file data.
+    Iterm(ItermEv),
+    /// Streamed sixel data.
+    Sixel(SixelEv),
     /// DECRQCRA parameters (`esctest-harness` only).
     #[cfg_attr(not(feature = "esctest-harness"), allow(dead_code))]
     Decrqcra(Vec<u16>),
@@ -103,6 +148,8 @@ enum OscKind {
     /// OSC 1337, key not known yet.
     Iterm,
     CurrentDir,
+    /// Streaming OSC 1337 file data (the sub-command was announced by `ItermEv::Begin`).
+    ItermFile,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +170,10 @@ enum State {
     Osc(OscKind),
     DcsHeader,
     Dcs(DcsKind),
+    /// Sixel data streaming to the engine.
+    DcsSixel,
+    /// Kitty APC payload collecting in `payload`.
+    Apc,
     /// First byte of an APC string decides kitty graphics.
     ApcStart,
     /// Dropped string; `on_end` is emitted at a regular termination; `bel` ends it (OSC).
@@ -153,6 +204,7 @@ pub(crate) struct PreParser {
     after_string: Option<bool>,
     /// OSC 52 payload limit (from `clipboard.osc52_max_bytes`, never above `OSC_MAX`).
     osc52_cap: usize,
+    streams: ImageStreams,
 }
 
 impl Default for PreParser {
@@ -173,6 +225,34 @@ impl PreParser {
             esc_intermediates: false,
             after_string: None,
             osc52_cap: OSC_MAX + OSC52_SELECTOR_ROOM,
+            streams: ImageStreams::default(),
+        }
+    }
+
+    /// Chooses which image protocols are streamed to the engine; the others are discarded in
+    /// O(1) memory. `max_payload` is the decoded payload limit of the image limits.
+    pub(crate) fn set_image_streams(
+        &mut self,
+        kitty: bool,
+        iterm: bool,
+        sixel: bool,
+        max_payload: usize,
+    ) {
+        self.streams = ImageStreams {
+            kitty,
+            iterm,
+            sixel,
+            max_apc: max_payload
+                .div_ceil(3)
+                .saturating_mul(4)
+                .saturating_add(4096),
+        };
+        if !kitty && self.state == State::Apc {
+            self.payload.clear();
+            self.state = State::Discard {
+                on_end: None,
+                bel: false,
+            };
         }
     }
 
@@ -197,6 +277,24 @@ impl PreParser {
                 input = &input[n..];
                 continue;
             }
+            match self.state {
+                State::Apc => {
+                    let n = self.apc_collect(input, sink);
+                    input = &input[n..];
+                    continue;
+                }
+                State::DcsSixel => {
+                    let n = self.sixel_stream(input, sink);
+                    input = &input[n..];
+                    continue;
+                }
+                State::Osc(OscKind::ItermFile) => {
+                    let n = self.iterm_stream(input, sink);
+                    input = &input[n..];
+                    continue;
+                }
+                _ => {}
+            }
             if let State::Discard { .. } = self.state {
                 let n = self.discard(input, sink);
                 input = &input[n..];
@@ -211,7 +309,11 @@ impl PreParser {
                 State::DcsHeader => self.dcs_header(byte, sink),
                 State::Dcs(kind) => self.dcs(kind, byte, sink),
                 State::ApcStart => self.apc_start(byte, sink),
-                State::Ground | State::CsiPassthrough | State::Discard { .. } => {}
+                State::Ground
+                | State::CsiPassthrough
+                | State::Discard { .. }
+                | State::DcsSixel
+                | State::Apc => {}
             }
         }
         // Release memory of a large forwarded OSC once it is done.
@@ -515,6 +617,7 @@ impl PreParser {
                     };
                 }
             }
+            OscKind::ItermFile => {}
             OscKind::Iterm => {
                 if ignored {
                     return;
@@ -525,6 +628,17 @@ impl PreParser {
                     if key == b"CurrentDir" {
                         self.payload.clear();
                         self.state = State::Osc(OscKind::CurrentDir);
+                    } else if self.streams.iterm
+                        && matches!(key, b"File" | b"MultipartFile" | b"FilePart")
+                    {
+                        let kind = match key {
+                            b"File" => ItermKind::File,
+                            b"MultipartFile" => ItermKind::MultipartFile,
+                            _ => ItermKind::FilePart,
+                        };
+                        self.payload.clear();
+                        sink.event(PreEvent::Iterm(ItermEv::Begin(kind)));
+                        self.state = State::Osc(OscKind::ItermFile);
                     } else if matches!(key, b"File" | b"MultipartFile" | b"FilePart" | b"FileEnd") {
                         self.payload.clear();
                         sink.event(PreEvent::ImageDiscarded(ImageProtocol::Iterm2));
@@ -616,7 +730,14 @@ impl PreParser {
             OscKind::CurrentDir => {
                 sink.event(PreEvent::CurrentDir(std::mem::take(&mut self.payload)));
             }
-            OscKind::Iterm => self.payload.clear(),
+            OscKind::Iterm => {
+                if self.streams.iterm && self.payload == b"FileEnd" {
+                    sink.event(PreEvent::Iterm(ItermEv::Begin(ItermKind::FileEnd)));
+                    sink.event(PreEvent::Iterm(ItermEv::End));
+                }
+                self.payload.clear();
+            }
+            OscKind::ItermFile => sink.event(PreEvent::Iterm(ItermEv::End)),
         }
         true
     }
@@ -644,7 +765,7 @@ impl PreParser {
             }
             0x40..=0x7E => {
                 let header = std::mem::take(&mut self.payload);
-                self.state = classify_dcs(&header, byte, sink);
+                self.state = classify_dcs(&header, byte, self.streams.sixel, sink);
             }
             // C0, DEL and high bytes are ignored by `vte` in the DCS header.
             _ => {}
@@ -703,6 +824,10 @@ impl PreParser {
                 self.state = State::Ground;
             }
             ESC => self.start_escape_after(Some(true)),
+            b'G' if self.streams.kitty => {
+                self.payload.clear();
+                self.state = State::Apc;
+            }
             b'G' => {
                 sink.event(PreEvent::ImageDiscarded(ImageProtocol::Kitty));
                 self.state = State::Discard {
@@ -716,6 +841,83 @@ impl PreParser {
                     bel: false,
                 }
             }
+        }
+    }
+
+    /// Collects a kitty APC payload up to the limit; over it the string is dropped.
+    fn apc_collect<S: Sink>(&mut self, input: &[u8], sink: &mut S) -> usize {
+        let end = input.iter().position(|&b| b == ESC || b == CAN || b == SUB);
+        let len = end.unwrap_or(input.len());
+        if self.payload.len() + len > self.streams.max_apc {
+            self.payload = Vec::new();
+            self.state = State::Discard {
+                on_end: Some(PreEvent::KittyOverflow),
+                bel: false,
+            };
+            return 0;
+        }
+        self.payload.extend_from_slice(&input[..len]);
+        let Some(i) = end else { return len };
+        match input[i] {
+            ESC => {
+                sink.event(PreEvent::Kitty(std::mem::take(&mut self.payload)));
+                self.start_escape_after(Some(true));
+            }
+            byte => {
+                self.payload = Vec::new();
+                sink.forward(&[byte]);
+                self.state = State::Ground;
+            }
+        }
+        i + 1
+    }
+
+    /// Streams sixel data to the engine.
+    fn sixel_stream<S: Sink>(&mut self, input: &[u8], sink: &mut S) -> usize {
+        let end = input.iter().position(|&b| b == ESC || b == CAN || b == SUB);
+        let len = end.unwrap_or(input.len());
+        if len > 0 {
+            sink.event(PreEvent::Sixel(SixelEv::Data(input[..len].to_vec())));
+        }
+        let Some(i) = end else { return len };
+        match input[i] {
+            ESC => {
+                sink.event(PreEvent::Sixel(SixelEv::End));
+                self.start_escape_after(Some(true));
+            }
+            byte => {
+                sink.event(PreEvent::Sixel(SixelEv::Abort));
+                sink.forward(&[byte]);
+                self.state = State::Ground;
+            }
+        }
+        i + 1
+    }
+
+    /// Streams OSC 1337 file data; the terminator goes through the regular OSC path.
+    fn iterm_stream<S: Sink>(&mut self, input: &[u8], sink: &mut S) -> usize {
+        let end = input
+            .iter()
+            .position(|&b| b == ESC || b == BEL || b == CAN || b == SUB);
+        let len = end.unwrap_or(input.len());
+        if len > 0 {
+            // Bytes below 0x20 are ignored inside an OSC.
+            let data: Vec<u8> = input[..len]
+                .iter()
+                .copied()
+                .filter(|&b| b >= 0x20)
+                .collect();
+            if !data.is_empty() {
+                sink.event(PreEvent::Iterm(ItermEv::Data(data)));
+            }
+            return len;
+        }
+        match end {
+            Some(_) => {
+                self.osc(OscKind::ItermFile, input[0], sink);
+                1
+            }
+            None => 0,
         }
     }
 
@@ -747,7 +949,7 @@ impl PreParser {
 }
 
 /// Classifies a DCS by its header and final byte.
-fn classify_dcs<S: Sink>(header: &[u8], final_byte: u8, sink: &mut S) -> State {
+fn classify_dcs<S: Sink>(header: &[u8], final_byte: u8, sixel: bool, sink: &mut S) -> State {
     let private = header
         .first()
         .copied()
@@ -765,6 +967,17 @@ fn classify_dcs<S: Sink>(header: &[u8], final_byte: u8, sink: &mut S) -> State {
     match (private, intermediates, final_byte) {
         (None, b"$", b'q') if params.is_empty() => State::Dcs(DcsKind::Decrqss),
         (None, b"+", b'q') if params.is_empty() => State::Dcs(DcsKind::XtGetTcap),
+        (None, b"", b'q') if sixel => {
+            let mut nums = params.split(|&b| b == b';').map(|n| {
+                std::str::from_utf8(n)
+                    .ok()
+                    .and_then(|n| n.parse::<u32>().ok())
+            });
+            let p1 = nums.next().flatten().unwrap_or(0);
+            let p2 = nums.next().flatten().unwrap_or(0);
+            sink.event(PreEvent::Sixel(SixelEv::Begin { p1, p2 }));
+            State::DcsSixel
+        }
         (None, b"", b'q') => {
             sink.event(PreEvent::ImageDiscarded(ImageProtocol::Sixel));
             State::Discard {

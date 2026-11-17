@@ -12,13 +12,20 @@ cosmic-text.workspace = true
 swash.workspace = true
 thiserror.workspace = true
 
+[features]
+# Single-pane shortcuts that address `PaneId::PRIMARY` (prototype, tests). Never enable it
+# in inkterm-app: its panes carry layout ids, so a shortcut would address an undrawn pane.
+single-pane = []
+
 [dev-dependencies]
+inkterm-render = { path = ".", features = ["single-pane"] }
 winit.workspace = true
 image = { workspace = true, features = ["png", "webp"] }
 
 [[example]]
 name = "proto"
 path = "examples/proto/main.rs"
+required-features = ["single-pane"]
 
 [lints]
 workspace = true

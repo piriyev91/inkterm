@@ -15,6 +15,7 @@ use inkterm_render::model::look::{BottomGates, LampModel, Look, ThemeKind};
 use inkterm_render::model::palette::ColorMode;
 use inkterm_render::scene::Screen;
 use inkterm_render::text::FontFamily;
+use inkterm_render::window::PaneId;
 
 fn f16_to_f32(h: u16) -> f32 {
     let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
@@ -269,4 +270,120 @@ fn lamp_origin_row_matches_model() {
         );
         x += 7.0;
     }
+}
+
+/// FR-IMG-4: an image pixel is the source colour times the lamp light, like paper:
+/// `image(p) = source * lit(p)`, so image / paper at one pixel is `source / albedo` wherever
+/// the lamp reaches. Rendered once without and once with an opaque image over most of the
+/// sheet, for the fan and the bottom model, soft and hard cones.
+#[allow(clippy::too_many_lines, reason = "one table of scenes and its checks")]
+#[test]
+fn image_pixels_are_source_times_lit() {
+    use inkterm_render::images::RenderImage;
+    let Ok(gpu) = Gpu::new(Gpu::instance(), None) else {
+        eprintln!("skipped: no Metal adapter");
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba16Float;
+    let scale = 2.0;
+    let mut r = Renderer::new(&gpu, format, &courier(), 15.0, scale).expect("renderer");
+    let m = r.cell_metrics();
+    let (w, h) = Geometry::window_for_grid(100, 30, scale, m.cell_w, m.cell_h);
+    let geo = Geometry::fit(w, h, scale, m.cell_w, m.cell_h);
+    let srgb = [200u8, 120, 60];
+    let lin = srgb.map(|v| {
+        let c = f32::from(v) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    let pixels: Vec<u8> = (0..16)
+        .flat_map(|_| [srgb[0], srgb[1], srgb[2], 255])
+        .collect();
+    let image = RenderImage {
+        image_id: 7,
+        generation: 1,
+        pixels: pixels.into(),
+        width: 4,
+        height: 4,
+        row: 2,
+        col: 5,
+        offset_x: 0,
+        offset_y: 0,
+        dest_w: 90 * m.cell_w,
+        dest_h: 26 * m.cell_h,
+        crop: [0, 0, 4, 4],
+        z: 0,
+    };
+    let mut worst: f32 = 0.0;
+    for (model, soft, cursor) in [
+        (LampModel::Fan, false, (50.0, 15.0)),
+        (LampModel::Fan, true, (30.0, 8.0)),
+        (LampModel::Bottom, true, (50.0, 15.0)),
+    ] {
+        let mut look = Look {
+            texture: 0.0,
+            ..Look::default()
+        };
+        look.lamp.soft = soft;
+        look.lamp.model = model;
+        let eff = look.effective();
+        let mut screen = Screen::new(geo.cols, geo.rows);
+        screen.cursor.visible = false;
+        r.set_content(&screen, &geo, &eff, ColorMode::Ink);
+        let light = LightState::single(LampPose::for_cursor(&geo, &eff, cursor.0, cursor.1));
+        let frame = FrameParams {
+            geo,
+            eff,
+            light,
+            flicker: 1.0,
+            dim: 1.0,
+            time: 0.0,
+            dither: false,
+            guide_dots: None,
+            strikes: inkterm_render::gpu::Strikes::default(),
+        };
+        let shoot = |r: &mut Renderer| {
+            let off = Offscreen::new(r.device(), geo.window_w, geo.window_h, format);
+            r.force_pass_a();
+            r.render(&off.view, &frame);
+            off.read(r.device(), r.queue()).expect("readback")
+        };
+        r.pane_mut(PaneId::PRIMARY).expect("pane").set_images(&[]);
+        let paper = shoot(&mut r);
+        r.pane_mut(PaneId::PRIMARY)
+            .expect("pane")
+            .set_images(std::slice::from_ref(&image));
+        let with = shoot(&mut r);
+        let albedo = eff.theme.paper;
+        let mut checked = 0;
+        for row in (4..geo.rows - 4).step_by(3) {
+            for col in (7..geo.cols - 7).step_by(5) {
+                let c = geo.cell_centre(col, row);
+                let i = ((c[1].floor() as u32 * geo.window_w + c[0].floor() as u32) * 8) as usize;
+                let ch = |b: &[u8], k: usize| {
+                    f16_to_f32(u16::from_ne_bytes([b[i + 2 * k], b[i + 2 * k + 1]]))
+                };
+                for k in 0..3 {
+                    let (p, im) = (ch(&paper, k), ch(&with, k));
+                    // Skip pixels the lamp barely reaches: both are near zero there.
+                    if p < 0.02 {
+                        continue;
+                    }
+                    let expect = p / albedo[k] * lin[k];
+                    let err = (im - expect).abs() / expect;
+                    worst = worst.max(err);
+                    assert!(
+                        err <= 0.02,
+                        "{model:?} soft={soft} cell ({col},{row}) ch {k}: image {im}, expected {expect} (paper {p})"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 100, "{model:?}: only {checked} samples");
+    }
+    println!("worst relative image error: {:.4}%", worst * 100.0);
 }

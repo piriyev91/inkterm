@@ -19,7 +19,13 @@ setup:
     @echo "setup: esctest2 at {{esctest2_rev}} in tools/esctest2"
 
 # Full offline gate: format, clippy (pedantic, -D warnings), tests, T-ESC, licences/bans/sources.
-check: fmt-check clippy test esc deny
+check: fmt-check clippy test esc deny single-pane-guard
+
+# inkterm-app must not see the renderer's single-pane shortcuts (they address PaneId::PRIMARY,
+# not the app's layout-id panes): it has to build without them and never enable the feature.
+single-pane-guard:
+    cargo check -p inkterm-app --all-targets --locked --offline
+    @if cargo tree --locked --offline -p inkterm-app -e features -i inkterm-render | grep -q single-pane; then echo "inkterm-app enables single-pane"; exit 1; fi
 
 fmt-check:
     cargo fmt --all -- --check
@@ -62,9 +68,10 @@ audit:
 run *ARGS:
     cargo run --release --locked -p inkterm-app -- {{ARGS}}
 
-# arm64 only for now (universal arm64 + x86_64 via lipo is M6). Fonts are compiled into the
-# binary; sounds (M5) and shell-integration scripts are added when they exist.
-# Build target/release/Inkterm.app (SPEC 5.8): release binary, Info.plist, icon, ad-hoc signature.
+# arm64 only for now (universal arm64 + x86_64 via lipo is M6). Fonts and sounds are compiled
+# into the binary (`include_bytes!`); the shell-integration scripts go to
+# Contents/Resources/shell-integration/, where `inkterm shell-integration <shell>` looks (FR-SH-4).
+# Build target/release/Inkterm.app (SPEC 5.8): release binary, Info.plist, icon, shell-integration scripts, ad-hoc signature.
 bundle:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -78,6 +85,10 @@ bundle:
     printf 'APPL????' > "$app/Contents/PkgInfo"
     cp target/release/inkterm "$app/Contents/MacOS/inkterm"
     cp assets/macos/Inkterm.icns "$app/Contents/Resources/Inkterm.icns"
+    mkdir -p "$app/Contents/Resources/shell-integration"
+    for sh in zsh bash fish; do
+        install -m 0644 "assets/shell-integration/inkterm.$sh" "$app/Contents/Resources/shell-integration/inkterm.$sh"
+    done
     codesign --force --sign - --timestamp=none "$app"
     codesign --verify --strict "$app"
     echo "bundle: $app $version ($(lipo -archs "$app/Contents/MacOS/inkterm"))"

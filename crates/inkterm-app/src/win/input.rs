@@ -367,6 +367,14 @@ impl Win {
         if let Some(bytes) = encode_key(&ev, &keys::key_modes(&modes), self.option_as_meta) {
             if pressed && !modifier_only {
                 self.typed();
+                // User key presses only (never program output); a key a shortcut, the menu or
+                // the input method consumed returned above. Key repeat plays too, the engine
+                // limits it.
+                if let Some(kind) =
+                    crate::sound::kind_for_key(&event.logical_key, mods.super_key(), mods.ctrl())
+                {
+                    self.sounds.key(kind);
+                }
             }
             if self.pane.snap.display_offset > 0 {
                 self.pane.term.scroll(Scroll::Bottom);

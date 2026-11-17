@@ -70,6 +70,10 @@ impl Backend for Carbon {
         if status != 0 {
             tracing::warn!(status, "EnableSecureEventInput failed");
         }
+        tracing::info!(
+            secure_event_input = crate::hotkey::secure_input_enabled(),
+            "secure keyboard entry enabled"
+        );
     }
 
     fn disable(&mut self) {
@@ -78,6 +82,10 @@ impl Backend for Carbon {
         if status != 0 {
             tracing::warn!(status, "DisableSecureEventInput failed");
         }
+        tracing::info!(
+            secure_event_input = crate::hotkey::secure_input_enabled(),
+            "secure keyboard entry disabled"
+        );
     }
 }
 
@@ -135,8 +143,7 @@ impl<B: Backend> SecureInput<B> {
         self.wanted
     }
 
-    /// Whether our enable is outstanding now.
-    #[cfg(test)]
+    /// Whether our enable is outstanding now (the sounds mute on it).
     #[must_use]
     pub fn applied(&self) -> bool {
         self.applied

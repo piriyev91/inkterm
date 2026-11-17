@@ -216,3 +216,35 @@ at 164x44 at 2x) full damage 1.67 / 3.32 ms med / p95 (40 frames), lamp-only 0.5
 (248 frames); idle (flicker and blink off) 0 frames, 0.00% CPU in 30 s.
 
 P2 multi-pane (release, `t_multipane::four_pane_frame_time`, 4 panes of 100x30 cells in a 3724x2404 px window, frame CPU with the GPU awaited outside the timing): full damage 0.8-0.9 ms, one pane damaged 0.10-0.12 ms, no damage (lamp only) 0.05-0.06 ms. GPU (timestamp queries, one frame): pass A 0.8-1.2 ms; pass B 4.3 ms in the one frame where Apple's out-of-order pass B samples were usable (others return none), over the 4 ms GPU budget at this 4x window size.
+
+## M5 - extras (2026-11-17)
+
+New budget rows touched by M5: sound latency (<= 20 ms, SPEC 9) and the memory rows (images).
+Images are drawn in pass A layers that exist only while a drawn pane holds placements (D88), so
+the M2 / M4 frame figures without images still apply; the M2 / M4 frame and idle figures were not
+re-measured in M5.
+
+| Item | How it is measured | Result |
+|---|---|---|
+| Sound latency (enqueue -> first output callback) | `cargo test -p inkterm-audio -- --ignored latency` on a real output device; the worst of several samples must be <= 20 ms | Not recorded yet: run on the reference machine at the M5 demo and enter the worst sample here |
+| Sound engine idle cost | the output device opens lazily at the first sound (or when `sound.enabled` turns on) and closes after 30 s without a sound (`IDLE_CLOSE`, `crates/inkterm-audio/src/lib.rs`), so sounds off means no audio stream | Covered by `tests/engine.rs` (fake output); no CPU figure recorded |
+| Hotkey slide | `INKTERM_LOG=info`, one `slide ...` line per slide in `~/Library/Logs/Inkterm/inkterm.log` (frames, target / achieved Hz, longest interval, failures, first frame after the hotkey); 200 ms ease-out, Reduce Motion 150 ms fade (D86) | Owner run per `docs/m5/hotkey.md`; paste the lines here after the demo |
+| Shell integration | - | Not measured |
+
+### Image memory and the 150 MB RSS budget (D96)
+
+The SPEC 9 rows "Memory, one pane, 10 000 lines scrollback <= 150 MB RSS" and "per additional
+pane <= 40 MB" are measured **without images** (D96, SPEC 9). Image memory is bounded
+separately and is excluded from those two rows:
+
+- decoded image bytes per pane: `images.memory_limit_mb` (default 320, range 0..4096, LRU
+  eviction; the decode queue's bytes count against the same limit, D93);
+- GPU textures of images no drawn pane references: LRU capped at 256 MiB (D88), plus one
+  window-sized `Rgba8UnormSrgb` layer (4 bytes per window pixel) per image layer in use.
+
+A pane at the default limit can therefore hold about 320 MB of decoded images on top of the
+150 MB budget. Enforcement is tested (`t_img.rs`:
+`memory_limit_evicts_the_least_recently_used_image`, `zero_memory_limit_refuses_images`;
+`t_images.rs`: `uploads_are_budgeted_keyed_and_evicted`); the end-to-end memory-cap check of
+the app is recorded by WP9 in `docs/m5/images.md`. The RSS rows themselves are verified with
+the rest of the budgets in M6.

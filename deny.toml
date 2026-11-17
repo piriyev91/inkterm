@@ -41,3 +41,9 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 
 [advisories]
 # Checked by `just audit` only (needs the network).
+ignore = [
+    # ttf-parser 0.25.1 is unmaintained (not a vulnerability). It is pulled in via fontdb 0.23.0
+    # and cosmic-text 0.19.0; there is no fix without a cosmic-text upgrade. Re-checked in the
+    # M6 security audit (docs/DEVIATIONS.md D99).
+    "RUSTSEC-2026-0192",
+]

@@ -6,6 +6,7 @@
 //!   rasterisation into our own atlases.
 //! - [`grid`]: the render-side cell model the application fills from its terminal snapshot.
 //! - [`content`]: pass A instance lists, rebuilt per damaged row.
+//! - [`images`]: inline image placements, texture cache and quad layout (FR-IMG-4).
 //! - [`gpu`]: the wgpu (Metal) renderer with pass A and pass B.
 //! - [`skin`]: lamp follow, crossfades, reading mode, focus dim, strikes, ink-state map.
 //! - [`window`]: the window scene (N pane sheets, one lamp), chrome layer, pane ids.
@@ -18,6 +19,7 @@ pub mod content;
 pub mod fxhash;
 pub mod gpu;
 pub mod grid;
+pub mod images;
 pub mod model;
 pub mod scene;
 pub mod skin;

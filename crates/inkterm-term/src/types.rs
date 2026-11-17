@@ -3,6 +3,7 @@
 //! Nothing in here refers to `alacritty_terminal`; conversions live in `convert.rs`.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Grid size in cells plus the cell size in device pixels (for pixel reports and the PTY).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -408,11 +409,72 @@ pub struct PromptMark {
     pub col: usize,
 }
 
-/// Image placement (SPEC 4.8; populated from M5, always empty in M1).
+/// A prompt mark on a viewport row, for the gutter mark of the renderer (FR-SH-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptRowMark {
+    /// Viewport row.
+    pub row: usize,
+    /// The row's mark kind (when several marks share a row: `A`, then `C`, `B`, `D`).
+    pub kind: PromptMarkKind,
+    /// The command this mark belongs to finished with a non-zero exit status.
+    pub failed: bool,
+}
+
+/// Source rectangle of an image, in image pixels (never empty, always inside the image).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageCrop {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// One image placement as seen by the renderer (SPEC 4.8, FR-IMG-4). This is the render
+/// contract of the image layer (frozen in M5, WP3):
+///
+/// - `image_id` + `generation` identify the pixel data: the renderer keys its texture cache
+///   by the pair. The id is unique per pane and never reused while the image is stored;
+///   `generation` increases when the pixels behind an id are replaced.
+/// - `pixels` is the whole image, RGBA8, **premultiplied** alpha, row-major, exactly
+///   `width * height * 4` bytes. The handle is shared with the store; cloning is cheap.
+/// - The placement is anchored to the cell `(line, col)`; it scrolls with that line. The
+///   anchor line may be above the viewport (partly visible images) or in scrollback.
+/// - `cols` x `rows` is the cell span the image is stretched to (always at least 1x1).
+///   `offset_x` / `offset_y` shift the image inside its first cell in pixels (kitty `X`,
+///   `Y`).
+/// - `crop` is the source rectangle in image pixels that fills the destination.
+/// - `dest_w` x `dest_h` is the destination size in device pixels the crop is stretched to,
+///   anchored at the first cell plus the offsets: the natural size of the crop for kitty
+///   without `c`/`r`, sixel and iTerm2 `auto`; the span in cell pixels when `c`/`r` or
+///   explicit iTerm2 cells were given. The image may be smaller than `cols` x `rows` cells
+///   (the span covers the cells it touches), so the renderer sizes the quad from `dest_*`.
+/// - `z` orders placements; negative values draw below the text, others above it.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ImagePlacement {
+    pub image_id: u32,
+    pub generation: u32,
+    pub pixels: Arc<[u8]>,
+    pub width: u32,
+    pub height: u32,
     pub line: LineId,
     pub col: usize,
+    pub cols: u16,
+    pub rows: u16,
+    pub offset_x: u32,
+    pub offset_y: u32,
+    pub crop: ImageCrop,
+    pub dest_w: u32,
+    pub dest_h: u32,
+    /// Explicit span in cells `(cols, rows)` when the placement was sized in cells (kitty
+    /// `c`/`r`, iTerm2 `width`/`height` in cells or `%`, D97): the app re-measures the
+    /// destination as `cols * cell_w` by `rows * cell_h` with the live cell size. `None` for
+    /// natural-size placements, whose `dest_*` are image pixels.
+    pub span: Option<(u16, u16)>,
+    /// With a span: aspect-fit the image inside the span box, as large as fits, never
+    /// stretched, anchored top-left (iTerm2 `preserveAspectRatio=1`); otherwise it fills the
+    /// box (kitty `c`/`r`, `preserveAspectRatio=0`). Ignored without a span.
+    pub preserve_aspect: bool,
+    pub z: i32,
 }
 
 /// Image protocol whose data was recognised and discarded (M1: images arrive in M5).
@@ -447,6 +509,12 @@ pub enum TermEvent {
         path: String,
     },
     PromptMark(PromptMark),
+    /// A command finished (OSC 133 `D`): the exit status if the shell gave one, and the time
+    /// since its output started (`C`, else `B`). Not sent for a `D` without a start.
+    CommandFinished {
+        status: Option<i32>,
+        duration: std::time::Duration,
+    },
     CursorBlinkingChange,
     MouseCursorDirty,
     ImageDiscarded(ImageProtocol),
@@ -539,6 +607,42 @@ pub struct TerminalConfig {
     /// SEC-6 OSC payload limit (1 MiB of base64) applies on top, so larger values act as
     /// 786 432 (docs/DEVIATIONS.md D60).
     pub osc52_max_bytes: usize,
+    /// Record and emit OSC 133 prompt marks (`shell_integration.prompt_marks`, on by
+    /// default). Off: no marks are stored or reported (jump, command output and the gutter
+    /// marks find nothing); [`TermEvent::CommandFinished`] is still sent.
+    pub prompt_marks: bool,
+    /// Inline image protocols (`[images]`, FR-IMG, SEC-5/SEC-6).
+    pub images: ImageConfig,
+}
+
+/// `[images]` as the terminal needs it. With `enabled = false` image sequences are discarded
+/// in O(1) memory (as in M1), nothing is answered and DA1 does not advertise sixel.
+// Independent switches, one per protocol.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageConfig {
+    /// `images.enabled`: the master switch.
+    pub enabled: bool,
+    /// Kitty graphics (APC `G`); needs `enabled`.
+    pub kitty: bool,
+    /// iTerm2 inline images (OSC 1337); needs `enabled`.
+    pub iterm2: bool,
+    /// Sixel (DCS `q`); needs `enabled`.
+    pub sixel: bool,
+    /// Limits (pixels, dimension, memory per pane, sixel registers, kitty file transfer).
+    pub limits: crate::images::ImageLimits,
+}
+
+impl Default for ImageConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            kitty: true,
+            iterm2: true,
+            sixel: true,
+            limits: crate::images::ImageLimits::default(),
+        }
+    }
 }
 
 /// Default `clipboard.osc52_max_bytes`: 786 432 bytes, the most that fits in the SEC-6
@@ -553,6 +657,8 @@ impl Default for TerminalConfig {
             osc52_read: false,
             osc52_write: true,
             osc52_max_bytes: OSC52_MAX_BYTES_DEFAULT,
+            prompt_marks: true,
+            images: ImageConfig::default(),
         }
     }
 }

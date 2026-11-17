@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use image::{Rgba, RgbaImage};
 use inkterm_render::gpu::{Gpu, Offscreen, Renderer, Strikes};
 use inkterm_render::grid::{CursorStyle, GridCell, GridCursor, GridRow};
+use inkterm_render::images::RenderImage;
 use inkterm_render::model::geometry::{Geometry, LayoutOpts, Rect};
 use inkterm_render::model::ink::{InkLuma, InkStateMap, STATE_EMISSIVE};
 use inkterm_render::model::lamp::{LampField, LampPose, LightState};
@@ -998,4 +999,52 @@ fn banner() {
     tip(&mut chrome, &m, &area, " https://example.com/a/b ");
     let img = w.render(&chrome);
     golden("banner", &img);
+}
+
+/// An image of the left pane that overhangs its right edge is clipped by the sheet: the
+/// divider (desk) and the right pane stay pixel-identical to the frame without the image,
+/// while the image is visible (lit) inside the left pane.
+#[test]
+fn image_is_clipped_by_the_split() {
+    let Some(gpu) = gpu() else { return };
+    let mut w = Window::new(&gpu, Split::Two, Look::default(), 1, &[(20, 8), (31, 8)]);
+    let without = w.render(&Chrome::new());
+    let geo = w.geos[0];
+    // Opaque magenta block, 20 x 8 cells, starting 12 columns before the pane's right edge.
+    let (iw, ih) = (4u32, 4u32);
+    let pixels: Vec<u8> = (0..iw * ih).flat_map(|_| [230, 20, 200, 255]).collect();
+    let image = RenderImage {
+        image_id: 1,
+        generation: 1,
+        pixels: pixels.into(),
+        width: iw,
+        height: ih,
+        row: 2,
+        col: geo.cols.cast_signed() - 12,
+        offset_x: 0,
+        offset_y: 0,
+        dest_w: 20 * CELL.0,
+        dest_h: 8 * CELL.1,
+        crop: [0, 0, iw, ih],
+        z: 0,
+    };
+    w.r.pane_mut(PaneId(0)).expect("pane").set_images(&[image]);
+    let with = w.render(&Chrome::new());
+    let sheet = w.geos[0].sheet;
+    let mut inside = 0u32;
+    for y in 0..with.height() {
+        for x in 0..with.width() {
+            let (a, b) = (with.get_pixel(x, y), without.get_pixel(x, y));
+            if (x as f32) < sheet.x1 - 1.0 && (x as f32) >= sheet.x0 {
+                inside += u32::from(a != b);
+            } else if (x as f32) >= sheet.x1 + 1.0 {
+                assert_eq!(a, b, "pixel ({x},{y}) outside the sheet changed");
+            }
+        }
+    }
+    assert!(
+        inside > 10_000,
+        "image not drawn inside the sheet: {inside}"
+    );
+    golden("image_split_clipped", &with);
 }

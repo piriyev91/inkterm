@@ -11,6 +11,8 @@ name = "inkterm"
 path = "src/main.rs"
 
 [dependencies]
+# Hotkey window (FR-HK-2): Carbon RegisterEventHotKey, no Accessibility permission.
+global-hotkey.workspace = true
 inkterm-term.workspace = true
 inkterm-input.workspace = true
 inkterm-config.workspace = true
@@ -24,8 +26,10 @@ image = { workspace = true, features = ["png"] }
 # secure input; `unsafe` only in
 # src/a11y.rs, src/macos.rs and the M4 glue (apple_events, ipc, menu, secure_input).
 objc2.workspace = true
-objc2-app-kit = { workspace = true, features = ["NSWorkspace", "NSAccessibility", "NSGraphics", "NSAlert", "NSApplication", "NSResponder", "NSRunningApplication", "NSButton", "NSControl", "NSView", "NSPasteboard", "NSPasteboardItem", "NSSavePanel", "NSPanel", "NSWindow", "NSPrintOperation", "NSPrintInfo", "NSTextView", "NSText", "NSFont", "NSColor", "NSMenu", "NSMenuItem", "NSEvent", "NSTextInputContext", "block2"] }
-objc2-foundation = { workspace = true, features = ["NSNotification", "NSOperation", "NSString", "block2", "NSUserDefaults", "NSDictionary", "NSValue", "NSArray", "NSAppleEventDescriptor", "NSAppleEventManager", "NSURL", "NSGeometry"] }
+objc2-app-kit = { workspace = true, features = ["NSWorkspace", "NSAccessibility", "NSGraphics", "NSAlert", "NSApplication", "NSResponder", "NSRunningApplication", "NSButton", "NSControl", "NSView", "NSPasteboard", "NSPasteboardItem", "NSSavePanel", "NSPanel", "NSWindow", "NSScreen", "NSPrintOperation", "NSPrintInfo", "NSTextView", "NSText", "NSFont", "NSColor", "NSMenu", "NSMenuItem", "NSEvent", "NSTextInputContext", "block2"] }
+objc2-foundation = { workspace = true, features = ["NSNotification", "NSOperation", "NSString", "block2", "NSUserDefaults", "NSDictionary", "NSValue", "NSArray", "NSAppleEventDescriptor", "NSAppleEventManager", "NSURL", "NSGeometry", "NSBundle"] }
+# Command-finished notification (FR-SH-2, D94): UNUserNotificationCenter, bundled app only.
+objc2-user-notifications = { workspace = true, features = ["UNUserNotificationCenter", "UNNotificationRequest", "UNNotificationContent", "UNNotificationTrigger", "UNNotificationSound", "block2", "bitflags"] }
 # Clipboard: Cmd+C / Cmd+V (FR-IN-4).
 arboard.workspace = true
 block2.workspace = true

@@ -99,14 +99,18 @@ impl Win {
                 }
             }
             Action::ToggleQuickBar => self.toggle_quick_bar(),
-            // The hotkey window: P6.
-            Action::ToggleHotkeyWindow => self.not_available(action, "hotkey window (P6)"),
-            // Shell-integration selection, escaped paste, Secure Keyboard Entry and the help
-            // window: the menu and shell-integration work (P9).
-            Action::PasteEscaped
-            | Action::SelectLastOutput
-            | Action::SecureKeyboardEntry
-            | Action::Help => self.not_available(action, "menus and shell integration (P9)"),
+            // The hotkey window: the application owns it (`UserEvent::Hotkey`).
+            Action::ToggleHotkeyWindow => {
+                let _ = self.proxy.send_event(crate::app::UserEvent::Hotkey {
+                    id: None,
+                    at: std::time::Instant::now(),
+                });
+            }
+            Action::SelectLastOutput => self.select_output_at(None),
+            // Escaped paste, Secure Keyboard Entry and the help window: the menu work (P9).
+            Action::PasteEscaped | Action::SecureKeyboardEntry | Action::Help => {
+                self.not_available(action, "menus (P9)");
+            }
         }
     }
 

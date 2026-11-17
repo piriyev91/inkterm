@@ -24,11 +24,13 @@ use std::path::PathBuf;
 use image::{Rgba, RgbaImage};
 use inkterm_render::gpu::{Gpu, Offscreen, Renderer};
 use inkterm_render::grid::{CursorStyle, GridCell, GridCursor, GridRow, flags};
+use inkterm_render::images::RenderImage;
 use inkterm_render::model::geometry::{Geometry, LayoutOpts};
 use inkterm_render::model::look::{BottomGates, InkStyle, LampModel, Look, Preset, ThemeKind};
 use inkterm_render::model::palette::{ColorMode, TermColor};
 use inkterm_render::skin::{LampTarget, Skin};
 use inkterm_render::text::{TextSystem, bundled_family};
+use inkterm_render::window::{GutterMark, PaneId};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const COLS: u32 = 48;
@@ -212,6 +214,8 @@ struct Scene {
     margin: f32,
     /// Carried lamp at this pointer position (fraction of the window), SPEC 3.3 Carry.
     carry: Option<(f32, f32)>,
+    /// Per-pane content beyond the rows (images, gutter marks), set after the rows.
+    extra: Option<fn(&mut Renderer, &Geometry)>,
 }
 
 impl Scene {
@@ -227,8 +231,232 @@ impl Scene {
             reading: false,
             margin: 0.0,
             carry: None,
+            extra: None,
         }
     }
+}
+
+/// A premultiplied RGBA8 test image: a diagonal colour ramp with a half-transparent rim and a
+/// fully transparent corner square (alpha, straight-to-premultiplied conversion included).
+fn ramp(w: u32, h: u32) -> Vec<u8> {
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let rim = x < 3 || y < 3 || x + 3 >= w || y + 3 >= h;
+            let corner = x < w / 6 && y < h / 6;
+            let a: u32 = if corner {
+                0
+            } else if rim {
+                128
+            } else {
+                255
+            };
+            let c = [
+                x * 255 / (w - 1),
+                y * 255 / (h - 1),
+                255 - (x + y) * 255 / (w + h - 2),
+            ];
+            for v in c {
+                px.push(((v * a + 127) / 255) as u8);
+            }
+            px.push(a as u8);
+        }
+    }
+    px
+}
+
+/// Horizontal colour bands as a sixel image would decode: opaque, hard edges.
+fn bands(w: u32, h: u32) -> Vec<u8> {
+    const PALETTE: [[u8; 3]; 6] = [
+        [220, 40, 40],
+        [240, 160, 30],
+        [230, 220, 60],
+        [60, 170, 70],
+        [50, 100, 220],
+        [140, 60, 180],
+    ];
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        let c = PALETTE[(y * 6 / h) as usize];
+        for _ in 0..w {
+            px.extend_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+    }
+    px
+}
+
+#[allow(clippy::too_many_arguments, reason = "one placement = these fields")]
+fn placed(
+    id: u32,
+    pixels: Vec<u8>,
+    (w, h): (u32, u32),
+    (row, col): (i32, i32),
+    (dest_w, dest_h): (u32, u32),
+    crop: [u32; 4],
+    z: i32,
+) -> RenderImage {
+    RenderImage {
+        image_id: id,
+        generation: 1,
+        pixels: pixels.into(),
+        width: w,
+        height: h,
+        row,
+        col,
+        offset_x: 0,
+        offset_y: 0,
+        dest_w,
+        dest_h,
+        crop,
+        z,
+    }
+}
+
+fn set_images(r: &mut Renderer, images: &[RenderImage]) {
+    r.pane_mut(PaneId::PRIMARY)
+        .expect("primary pane")
+        .set_images(images);
+}
+
+/// Kitty-style: stretched to a cell span (8 x 4 cells), cropped to the lower right 3/4,
+/// below the text (z < 0), with half-transparent edges.
+fn img_kitty(r: &mut Renderer, g: &Geometry) {
+    let (cw, ch) = (g.cell_w as u32, g.cell_h as u32);
+    set_images(
+        r,
+        &[placed(
+            1,
+            ramp(64, 48),
+            (64, 48),
+            (1, 24),
+            (8 * cw, 4 * ch),
+            [16, 12, 48, 36],
+            -1,
+        )],
+    );
+}
+
+/// Sixel-style: natural size anchored mid-grid, opaque bands, sharp edges.
+fn img_sixel(r: &mut Renderer, g: &Geometry) {
+    let _ = g;
+    set_images(
+        r,
+        &[placed(
+            2,
+            bands(120, 60),
+            (120, 60),
+            (5, 20),
+            (120, 60),
+            [0, 0, 120, 60],
+            0,
+        )],
+    );
+}
+
+/// Anchor above the viewport (row -2): only the lower part shows.
+fn img_scrolled(r: &mut Renderer, g: &Geometry) {
+    let (cw, ch) = (g.cell_w as u32, g.cell_h as u32);
+    set_images(
+        r,
+        &[placed(
+            3,
+            ramp(64, 48),
+            (64, 48),
+            (-2, 6),
+            (6 * cw, 6 * ch),
+            [0, 0, 64, 48],
+            0,
+        )],
+    );
+}
+
+/// Hangs over the right and bottom edge of the sheet: clipped by it.
+fn img_clipped(r: &mut Renderer, g: &Geometry) {
+    let (cw, ch) = (g.cell_w as u32, g.cell_h as u32);
+    set_images(
+        r,
+        &[placed(
+            4,
+            ramp(64, 48),
+            (64, 48),
+            (g.rows.cast_signed() - 4, g.cols.cast_signed() - 6),
+            (12 * cw, 8 * ch),
+            [0, 0, 64, 48],
+            0,
+        )],
+    );
+}
+
+/// Kitty `z >= 0`: drawn above the text. A half-transparent ramp over rows 1..3 of the shell
+/// text (the text shows through the transparent rim and corner), next to a `z < 0` copy
+/// below the text for comparison.
+fn img_z_above(r: &mut Renderer, g: &Geometry) {
+    let (cw, ch) = (g.cell_w as u32, g.cell_h as u32);
+    set_images(
+        r,
+        &[
+            placed(
+                5,
+                ramp(64, 48),
+                (64, 48),
+                (1, 2),
+                (8 * cw, 3 * ch),
+                [0, 0, 64, 48],
+                0,
+            ),
+            placed(
+                6,
+                ramp(64, 48),
+                (64, 48),
+                (1, 26),
+                (8 * cw, 3 * ch),
+                [0, 0, 64, 48],
+                -1,
+            ),
+        ],
+    );
+}
+
+/// A selection over an image: the highlighter wash must show on the image cells.
+fn img_selected(r: &mut Renderer, g: &Geometry) {
+    let (cw, ch) = (g.cell_w as u32, g.cell_h as u32);
+    set_images(
+        r,
+        &[placed(
+            7,
+            bands(120, 60),
+            (120, 60),
+            (5, 4),
+            (12 * cw, 4 * ch),
+            [0, 0, 120, 60],
+            -1,
+        )],
+    );
+    r.pane_mut(PaneId::PRIMARY)
+        .expect("primary pane")
+        .set_selection(&[(6, 6, 20), (7, 6, 20)]);
+}
+
+/// Three prompts: plain, plain, failed.
+fn prompt_marks(r: &mut Renderer, g: &Geometry) {
+    let _ = g;
+    let marks = [
+        GutterMark {
+            row: 0,
+            failed: false,
+        },
+        GutterMark {
+            row: 4,
+            failed: false,
+        },
+        GutterMark {
+            row: 8,
+            failed: true,
+        },
+    ];
+    r.pane_mut(PaneId::PRIMARY)
+        .expect("primary pane")
+        .set_prompt_marks(&marks);
 }
 
 fn fan() -> Look {
@@ -354,6 +582,35 @@ fn scenes() -> Vec<Scene> {
             carry: Some((0.62, 0.30)),
             ..Scene::new("carried_fan", shell)
         },
+        // Images (FR-IMG-4) and prompt gutter marks (FR-SH-2).
+        Scene {
+            extra: Some(img_kitty),
+            ..Scene::new("image_kitty", shell)
+        },
+        Scene {
+            extra: Some(img_sixel),
+            ..Scene::new("image_sixel", shell)
+        },
+        Scene {
+            extra: Some(img_scrolled),
+            ..Scene::new("image_scrolled", shell)
+        },
+        Scene {
+            extra: Some(img_clipped),
+            ..Scene::new("image_clipped", shell)
+        },
+        Scene {
+            extra: Some(img_z_above),
+            ..Scene::new("image_z_above", shell)
+        },
+        Scene {
+            extra: Some(img_selected),
+            ..Scene::new("image_selection", shell)
+        },
+        Scene {
+            extra: Some(prompt_marks),
+            ..Scene::new("prompt_marks", shell)
+        },
         cursor("cursor_block", CursorStyle::Block),
         cursor("cursor_underline", CursorStyle::Underline),
         cursor("cursor_bar", CursorStyle::Bar),
@@ -427,6 +684,16 @@ impl Golden {
             focused: sc.focused,
         });
         r.set_cursor(cursor);
+        // Renderers are shared between scenes of one scale: start from no images or marks.
+        {
+            let pane = r.pane_mut(PaneId::PRIMARY).expect("primary pane");
+            pane.set_images(&[]);
+            pane.set_prompt_marks(&[]);
+            pane.set_selection(&[]);
+        }
+        if let Some(extra) = sc.extra {
+            extra(r, &geo);
+        }
         let mut skin = Skin::new();
         skin.set_focused(sc.focused);
         skin.set_layout(&geo, &eff);

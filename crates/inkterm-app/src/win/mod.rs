@@ -113,6 +113,8 @@ impl Drop for Win {
     fn drop(&mut self) {
         // The window is gone: its pressed-key set must not outlive it.
         ime::forget_window(self.window.id());
+        // The hotkey panel gets its original class back before winit releases the window.
+        self.restore_class();
     }
 }
 
@@ -254,6 +256,8 @@ pub(crate) struct Win {
     pub(crate) copy_on_select: bool,
     pub(crate) bell_audio: bool,
     pub(crate) last_beep: Option<Instant>,
+    /// The application's sound front end (replaced by the shared one after creation).
+    pub(crate) sounds: std::rc::Rc<crate::sound::Sounds>,
     /// Font size of the options (Cmd+0 returns to it).
     pub(crate) base_font_size: f32,
     /// The options in force (command line over the configuration file, see
@@ -269,6 +273,16 @@ pub(crate) struct Win {
     pub(crate) paste_confirm: crate::paste::Confirm,
     /// Profile of this window when it was opened with one (`None` = the application's).
     pub(crate) profile: Option<String>,
+    /// `Some` for the hotkey window (FR-HK): its panel state (`hotkey_panel.rs`).
+    pub(crate) hotkey: Option<crate::hotkey_panel::Panel>,
+}
+
+/// Size of a window that is not sized by a grid: the hotkey window (full width of a screen,
+/// `hotkey_window.height` of its height), in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PanelSpec {
+    pub(crate) width_pt: f64,
+    pub(crate) height_pt: f64,
 }
 
 /// Environment entries of a pane's child: the profile's, with the automation hook variable
@@ -292,13 +306,15 @@ pub(crate) fn option_as_alt(m: inkterm_input::OptionAsMeta) -> OptionAsAlt {
     }
 }
 
-/// The terminal core's settings from the options (`scrollback`, `clipboard`).
+/// The terminal core's settings from the options (`scrollback`, `clipboard`, `shell_integration`, `images`).
 fn terminal_config(o: &Options) -> TerminalConfig {
     TerminalConfig {
         scrollback: o.scrollback,
         osc52_read: o.osc52_read,
         osc52_write: o.osc52_write,
         osc52_max_bytes: o.osc52_max_bytes,
+        prompt_marks: o.prompt_marks,
+        images: o.images,
         ..TerminalConfig::default()
     }
 }
@@ -345,16 +361,29 @@ fn theme_for(t: Option<Theme>) -> ThemeKind {
 }
 
 impl Win {
-    #[allow(
-        clippy::too_many_lines,
-        reason = "linear start-up: fonts, window, GPU, renderer, child"
-    )]
     pub(crate) fn new(
         el: &ActiveEventLoop,
         opts: &Options,
         proxy: &EventLoopProxy<UserEvent>,
         started: Instant,
         cwd: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
+        Self::new_with(el, opts, proxy, started, cwd, None)
+    }
+
+    /// As [`Win::new`]; `panel` makes a borderless, initially hidden window of that size (the
+    /// hotkey window, turned into a panel by `install_panel` afterwards).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "linear start-up: fonts, window, GPU, renderer, child"
+    )]
+    pub(crate) fn new_with(
+        el: &ActiveEventLoop,
+        opts: &Options,
+        proxy: &EventLoopProxy<UserEvent>,
+        started: Instant,
+        cwd: Option<&std::path::Path>,
+        panel: Option<PanelSpec>,
     ) -> Result<Self, String> {
         let t0 = Instant::now();
         let assumed_scale = el
@@ -402,6 +431,14 @@ impl Win {
             .with_option_as_alt(option_as_alt(opts.option_as_meta));
         if !opts.follow_system {
             attrs = attrs.with_theme(Some(Theme::Light));
+        }
+        if let Some(p) = panel {
+            // The hotkey window: no title bar, ordered out until the first show.
+            attrs = attrs
+                .with_decorations(false)
+                .with_resizable(false)
+                .with_visible(false)
+                .with_inner_size(LogicalSize::new(p.width_pt, p.height_pt));
         }
         let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
         window.set_ime_allowed(true);
@@ -625,6 +662,7 @@ impl Win {
             copy_on_select: opts.copy_on_select,
             bell_audio: opts.bell_audio,
             last_beep: None,
+            sounds: std::rc::Rc::new(crate::sound::Sounds::with_factory(Box::new(|| None))),
             base_font_size: font_size,
             opts_layout: opts.clone(),
             bindings: Bindings::new(&opts.keybindings),
@@ -632,6 +670,7 @@ impl Win {
             color_policy: opts.color_policy,
             paste_confirm: opts.paste_confirm,
             profile: None,
+            hotkey: None,
         })
     }
 
@@ -712,12 +751,16 @@ impl Win {
         self.window.request_redraw();
     }
 
-    /// BEL: system beep (BEL-1, rate-limited) and a Dock bounce when inactive (BEL-3).
+    /// BEL: the synthesised bell at `bell.strength` whatever `sound.enabled` says (BEL-1,
+    /// rate-limited; the system beep when no audio engine could be made) and a Dock bounce
+    /// when inactive (BEL-3).
     pub(crate) fn bell(&mut self) {
         let now = Instant::now();
         if self.bell_audio && self.last_beep.is_none_or(|t| now >= t + BEEP_EVERY) {
             self.last_beep = Some(now);
-            macos::beep();
+            if !self.sounds.bell() {
+                macos::beep();
+            }
         }
         if !self.focused {
             self.window

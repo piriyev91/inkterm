@@ -217,6 +217,18 @@ impl Shared {
         grid_changed || had_event
     }
 
+    /// Ends an expired synchronized-output hold and applies finished image decodes. Returns
+    /// whether a snapshot wakeup should be posted.
+    pub(crate) fn tick(&self, now: Instant) -> bool {
+        let (ticked, mut outputs) = {
+            let mut engine = self.engine.lock();
+            let ticked = engine.tick(now);
+            (ticked, engine.take_outputs())
+        };
+        let had_event = self.route(&mut outputs);
+        ticked || had_event
+    }
+
     fn post_event(&self, event: TermEvent) {
         self.events.lock().push_back(event);
         self.wake();
@@ -272,7 +284,7 @@ pub(crate) fn run_pty(shared: &Arc<Shared>, mut pty: Pty, poller: &Arc<Poller>) 
 
     while !done && !shared.shutdown.load(Ordering::Acquire) {
         events.clear();
-        let deadline = shared.engine.lock().sync_deadline();
+        let deadline = shared.engine.lock().wake_deadline();
         let timeout = deadline.map(|d| d.saturating_duration_since(Instant::now()));
         if let Err(err) = poller.wait(&mut events, timeout)
             && err.kind() != ErrorKind::Interrupted
@@ -317,7 +329,7 @@ pub(crate) fn run_pty(shared: &Arc<Shared>, mut pty: Pty, poller: &Arc<Poller>) 
         }
 
         // Synchronized output timeout.
-        if shared.engine.lock().tick(Instant::now()) {
+        if shared.tick(Instant::now()) {
             wake = true;
         }
         if wake {

@@ -23,6 +23,8 @@ pub(crate) struct ModeStore {
     pub(crate) sgr_pixels: bool,
     /// Mode 5 (DECSCNM, reverse video).
     pub(crate) reverse_video: bool,
+    /// Mode 80 (DECSDM): sixel display mode, set = scrolling disabled.
+    pub(crate) sixel_display: bool,
     /// Mode 9 (X10 mouse).
     pub(crate) x10_mouse: bool,
     /// `modifyOtherKeys` level 0..=2.

@@ -1319,7 +1319,7 @@ pub static FIELDS: &[Field] = &[
         "Width or height per image, px."),
     field!("images"."memory_limit_mb" => images.memory_limit_mb: int(0, 4096),
         "Image memory per pane, MB (least recently used images are evicted)."),
-    field!("images"."sixel_color_registers" => images.sixel_color_registers: int(2, 4096),
+    field!("images"."sixel_color_registers" => images.sixel_color_registers: int(2, 1024),
         "Sixel colour registers."),
     field!("hotkey_window"."enabled" => hotkey_window.enabled: Kind::Bool,
         "Register the global hotkey (off by default: it collides with other apps' shortcuts)."),

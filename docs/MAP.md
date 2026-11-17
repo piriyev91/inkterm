@@ -4,62 +4,75 @@ Purpose: look things up here first, then `Read` only the needed range (offset/li
 Keep current: any agent that adds, renames or removes a file or a key type updates its line here.
 Line counts are approximate (snapshot 2026-11-17); regenerate with `wc -l`, never trust them for ranges.
 
+## Development process
+
+1. Spec first: implementation agents implement `SPEC.md` only and report gaps; Opus decides each gap and writes it into SPEC with a D-number (`docs/DEVIATIONS.md`) before any code (SPEC 13, rule 13).
+2. Definition of done per WP: SPEC acceptance met; unit and integration tests plus at least one test through the real OS path (real Carbon, NSWindow, PTY), never a self-test that bypasses it; `clippy -D warnings`, `fmt` and `cargo deny` pass; Opus reviews the diff against SPEC; visible changes get a render compared with the mock.
+3. Owner test steps: start from a clean state (quit any running Inkterm; the app is single-instance), give one copy-paste command, state the expected result and how to read the log, and dry-run the steps first.
+4. A runnable demo build is always kept; every owner-found regression gets a test.
+5. Check crate APIs with Context7, not from memory.
+
 Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `tests/`, `docs/`, `assets/`, `fuzz/`, `tools/esctest2` (git-ignored GPL test tool).
 
 ## Crates
 
 ### inkterm-app (binary `inkterm`: windows, tabs, panes, menus, IPC, glue)
 
-- crates/inkterm-app/src/main.rs (144) - entry; logging, CLI, single-instance, event loop start; `main`
-- crates/inkterm-app/src/app.rs (869) - application object and winit handler; `App`, `UserEvent`, `add_win`, config/menu hookup
-- crates/inkterm-app/src/cli.rs (781) - command line (FR-CFG-5) plus look/measurement flags; `Options`, `Parsed`, `Tuning`, `CursorSkin`, `OnExit`
-- crates/inkterm-app/src/config_bridge.rs (864) - config file -> app/render options; `apply_look`, `apply_lamp`, `lamp_overrides`, `tuning`, `expand_tilde`
+- crates/inkterm-app/src/main.rs (162) - entry; logging, CLI, single-instance, event loop start; `main`
+- crates/inkterm-app/src/app.rs (1267) - application object and winit handler; `App`, `UserEvent`, `add_win`, config/menu hookup
+- crates/inkterm-app/src/cli.rs (944) - command line (FR-CFG-5) plus look/measurement flags; `Options` (incl. `Options.images`, set from the config file only), `Parsed`, `Tuning`, `CursorSkin`, `OnExit`
+- crates/inkterm-app/src/config_bridge.rs (957) - config file -> app/render options; `apply_look`, `apply_lamp`, `lamp_overrides`, `tuning`, `expand_tilde`, `image_config` (`[images]` -> `ImageConfig`)
+- crates/inkterm-app/src/hotkey.rs (761) - global hotkey of the hotkey window (FR-HK-2); `hotkeys_for` (chord -> physical keys, ISO 0x0A + ANSI 0x32, media refused), `plan`, `Registry`, `selftest` hook
+- crates/inkterm-app/src/hotkey_panel.rs (1233) - hotkey window panel (FR-HK-1/3): winit NSWindow -> non-activating NSPanel class swap, display-link slide, geometry/easing (pure), `impl Win` hotkey show/hide/blur
 - crates/inkterm-app/src/instance.rs (554) - single instance and open-request intake (FR-CFG-6/7, SEC-7); `OpenRequest`, `Origin`, `SpawnParams`
 - crates/inkterm-app/src/ipc.rs (799) - Unix-socket single instance protocol; `NewWindow`, `Wire`, `Reply`, `parse_request`, `validate`
-- crates/inkterm-app/src/apple_events.rs (531) - Launch Services open-document / reopen handlers; `Request`, `Target`, `State`, `deliver`
-- crates/inkterm-app/src/menu.rs (1539) - menu bar and context menu as plain data, accelerators; `ContextAction`, `item_enabled`, `accelerator`, `display_chord`
-- crates/inkterm-app/src/menu_glue.rs (562) - native `muda` menu install and dispatch; `MenuPick`, `Dispatch`, `Checks`, `ContextData`, `refresh`
+- crates/inkterm-app/src/apple_events.rs (608) - Launch Services open-document / reopen handlers; `Request`, `Target`, `State`, `deliver`
+- crates/inkterm-app/src/notify.rs (391) - command-finished notification (FR-SH-2, D94): pure `decide` policy (threshold, attended, bundled, permission), UNUserNotificationCenter post with first-use permission, Dock bounce + banner fallback; `impl Win::command_finished`
+- crates/inkterm-app/src/menu.rs (1546) - menu bar and context menu as plain data, accelerators; `ContextAction`, `item_enabled`, `accelerator`, `display_chord`
+- crates/inkterm-app/src/menu_glue.rs (568) - native `muda` menu install and dispatch; `MenuPick`, `Dispatch`, `Checks`, `ContextData`, `refresh`
 - crates/inkterm-app/src/responder.rs (593) - AppKit responder for `copy:` / `paste:` / `selectAll:`; `EditResponder`, `Edit`, `EditEnabled`, `Installed`
 - crates/inkterm-app/src/shortcuts.rs (813) - configured bindings looked up by chord; `Shortcut`, `Fixed`, `Route`, `chord_of`, `repeats`
 - crates/inkterm-app/src/keys.rs (608) - winit key/mouse events -> `inkterm-input` types (FR-IN-1/2/5); `press`, `release`, `modifiers_after`
-- crates/inkterm-app/src/act/mod.rs (136) - action dispatch, one exhaustive match over `keys::Action`; `run_shortcut`, `run_fixed`
-- crates/inkterm-app/src/act/app.rs (121) - app actions: open settings, menu actions, context menu; `menu_action`, `run_key_action`, `show_context_menu`
-- crates/inkterm-app/src/act/edit.rs (249) - copy/paste/select all, clipboard, search overlay actions; `menu_edit`, `open_search`, `copy_selection`
+- crates/inkterm-app/src/act/mod.rs (139) - action dispatch, one exhaustive match over `keys::Action`; `run_shortcut`, `run_fixed`
+- crates/inkterm-app/src/act/app.rs (127) - app actions: open settings, menu actions, context menu; `menu_action`, `run_key_action`, `show_context_menu`
+- crates/inkterm-app/src/act/edit.rs (245) - copy/paste/select all, clipboard, search overlay actions; `menu_edit`, `open_search`, `copy_selection`
 - crates/inkterm-app/src/act/scroll.rs (34) - scroll lines/pages/top/bottom, prompt jumps, clear scrollback; `scroll_view`, `jump_prompt`
-- crates/inkterm-app/src/act/shell.rs (76) - clear buffer, export text, print; `clear_buffer`, `export_text`, `print_buffer`
-- crates/inkterm-app/src/act/view.rs (150) - zoom, fullscreen, theme, lamp/cursor look switches; `toggle_lamp`, `cycle_lamp_model`, `zoom_step`
+- crates/inkterm-app/src/act/shell.rs (296) - clear buffer, export text, print; select / copy command output (FR-SH-2, ends located by line id); `clear_buffer`, `export_text`, `print_buffer`, `select_output_at`, `copy_output_at`
+- crates/inkterm-app/src/act/view.rs (157) - zoom, fullscreen, theme, lamp/cursor look switches; `toggle_lamp`, `cycle_lamp_model`, `zoom_step`
 - crates/inkterm-app/src/act/workspace.rs (72) - tab, split, focus, resize, zoom, close actions; `act_workspace`
-- crates/inkterm-app/src/layout/mod.rs (45) - layout module root; `min_pane_size`
+- crates/inkterm-app/src/layout/mod.rs (64) - layout module root; `min_pane_size`
 - crates/inkterm-app/src/layout/geom.rs (175) - axes, directions, device-pixel rects; `Axis`, `Direction`, `PxRect`
-- crates/inkterm-app/src/layout/model.rs (430) - headless window model: tabs, per-pane geometry and PTY sizes, hit test, tab bar cells, cwd inheritance, T-LAYOUT glue tests; `Model`, `Metrics`, `Relayout`, `TabHit`, `inherit_cwd`
+- crates/inkterm-app/src/layout/model.rs (638) - headless window model: tabs, per-pane geometry and PTY sizes, hit test, tab bar cells, cwd inheritance, T-LAYOUT glue tests; `Model`, `Metrics`, `Relayout`, `TabHit`, `inherit_cwd`
 - crates/inkterm-app/src/layout/tree.rs (562) - n-ary split tree with ratios (FR-SPL-1); `PaneId`, `Node`, `Split`, `Divider`, `DividerId`
 - crates/inkterm-app/src/layout/tab.rs (514) - one tab: tree, focus, zoom, layout to rects; `TabId`, `Viewport`, `PaneRect`
-- crates/inkterm-app/src/layout/window.rs (383) - windows, tabs, workspace data model; `WindowId`, `Window`, `TabBarMode`, `Frame`
-- crates/inkterm-app/src/layout/session.rs (411) - session restore (FR-WIN-2); `Session`, `WindowState`, `TabState`, `NodeState`, `PaneState`, `Restored`
-- crates/inkterm-app/src/layout/tests.rs (954) - layout unit tests
-- crates/inkterm-app/src/win/mod.rs (747) - one window: surface, renderer, geometry, chrome state, panes; `Win`, `MapWorker`, `Bench`, `show_banner`, `replaces_notice`
-- crates/inkterm-app/src/win/panes.rs (734) - parked pane slots, `with_pane` (loads a pane into the working fields), focus, new tab / split / close / select tab, relayout; `Slot`, `rid`
-- crates/inkterm-app/src/win/events.rs (130) - terminal events of every pane (title, bell, child exit); `Outcome`
+- crates/inkterm-app/src/layout/window.rs (394) - windows, tabs, workspace data model; `WindowId`, `Window`, `TabBarMode`, `Frame`
+- crates/inkterm-app/src/layout/session.rs (552) - session restore (FR-WIN-2); `Session`, `WindowState`, `TabState`, `NodeState`, `PaneState`, `Restored`
+- crates/inkterm-app/src/layout/tests.rs (956) - layout unit tests
+- crates/inkterm-app/src/win/mod.rs (850) - one window: surface, renderer, geometry, chrome state, panes; `Win`, `MapWorker`, `Bench`, `show_banner`, `replaces_notice`
+- crates/inkterm-app/src/win/panes.rs (742) - parked pane slots, `with_pane` (loads a pane into the working fields), focus, new tab / split / close / select tab, relayout; `Slot`, `rid`
+- crates/inkterm-app/src/win/events.rs (131) - terminal events of every pane (title, bell, child exit, command finished); `Outcome`
 - crates/inkterm-app/src/win/tabbar.rs - collects the chrome layer: tab bar spec, then quick bar, search pill, banner; `chrome`, `chrome_metrics`, `px_rect` (P9)
 - crates/inkterm-app/src/win/quickbar.rs - quick bar (SPEC 3.9) window state, icon state, click actions; `Overlays`, `quick_press`, `quick_hover`, `next_style` (P9)
 - crates/inkterm-app/src/win/banner.rs - banner / link tip from `pane.notice` and the per-pane search pill glue (press, hover); `banner_kind`, `link_tip`, `pill_press` (P9)
-- crates/inkterm-app/src/win/frame.rs (594) - frame production: snapshot -> rows, skin step, present; `update_content`, `refresh_marks`, `skin_deadline`
-- crates/inkterm-app/src/win/input.rs (686) - keyboard, mouse, wheel, pointer icon, lamp carry follow; `update_link_hover`, `carry_follow`, `end_carry`
-- crates/inkterm-app/src/win/config.rs (190) - live config application to a running window; `apply_options`, `apply_look_options`
-- crates/inkterm-app/src/win/ime.rs (45) - input method preedit/commit; `ime_preedit_sel`, `ime_enabled`, `ime_commit`
-- crates/inkterm-app/src/pane.rs (114) - per-pane state: terminal, snapshot, selection, search, mouse, links; `Pane`, `Mouse`
-- crates/inkterm-app/src/convert.rs (668) - terminal snapshot -> render cell model (SPEC 5.6 Collect); `ColorPolicy`, `convert_cell`, `row_into`
+- crates/inkterm-app/src/win/frame.rs (741) - frame production: snapshot -> rows, skin step, present; `update_content`, `refresh_marks`, `refresh_images`, `skin_deadline`
+- crates/inkterm-app/src/win/input.rs (907) - keyboard, mouse, wheel, pointer icon, lamp carry follow; `update_link_hover`, `carry_follow`, `end_carry`
+- crates/inkterm-app/src/win/config.rs (193) - live config application to a running window; `apply_options`, `apply_look_options`
+- crates/inkterm-app/src/win/ime.rs (551) - input method preedit/commit; `ime_preedit_sel`, `ime_enabled`, `ime_commit`
+- crates/inkterm-app/src/pane.rs (128) - per-pane state: terminal, snapshot, selection, search, mouse, links, reusable `images` Vec of `RenderImage` (filled by `convert::images_into`); `Pane`, `Mouse`
+- crates/inkterm-app/src/convert.rs (962) - terminal snapshot -> render cell model (SPEC 5.6 Collect); `ColorPolicy`, `convert_cell`, `row_into`; `images_into(snap, cell, out)` (snapshot placements -> `RenderImage`, WP9; explicit spans re-measured with the live cell size, D97)
+- crates/inkterm-app/src/image_e2e.rs (396) - WP9 end-to-end image tests through a real PTY: kitty, sixel, scrolled image, disabled images, memory limit
 - crates/inkterm-app/src/carry.rs (501) - lamp carry gesture/routing state machine (3.3.1); `CarryState`, `PressRoute`, `KeyRoute`, `Gesture`
 - crates/inkterm-app/src/select.rs (99) - selection gestures, click counting, autoscroll; `Clicks`, `press`, `kind_for`
-- crates/inkterm-app/src/search.rs (213) - search overlay state, match -> viewport marks; `SearchUi` (`count_text`, `pill`), `push_marks`, `push_viewport`
+- crates/inkterm-app/src/search.rs (235) - search overlay state, match -> viewport marks; `SearchUi` (`count_text`, `pill`), `push_marks`, `push_viewport`
 - crates/inkterm-app/src/paste.rs (314) - paste and drag-and-drop plan/confirmation (FR-IN-4/6, SEC-3); `Plan`, `Reason`, `Confirm`
-- crates/inkterm-app/src/export.rs (285) - Export Text (FR-MENU-4); `render_text`, `buffer_rows`, `write_atomic`
+- crates/inkterm-app/src/export.rs (290) - Export Text (FR-MENU-4); `render_text`, `buffer_rows`, `write_atomic`
 - crates/inkterm-app/src/print.rs (63) - Print through the macOS print panel; `print_text`, `PrintOutcome`
-- crates/inkterm-app/src/close.rs (237) - close confirmations (FR-PTY-5): programs running per scope behind `ProcTable`, one dialog text, `general.confirm_close_running`; `Scope`, `running`, `aggregate`, `decide`, `confirm`, `texts`
+- crates/inkterm-app/src/close.rs (319) - close confirmations (FR-PTY-5): programs running per scope behind `ProcTable`, one dialog text, `general.confirm_close_running`; `Scope`, `running`, `aggregate`, `decide`, `confirm`, `texts`
 - crates/inkterm-app/src/session_glue.rs (514) - session save/restore glue (FR-WIN-2): debounced writer, snapshot of the windows, restored pane folder, frame clamping; `Saver`, `capture`, `load_restored`, `restore_cwd`, `clamp_frame`, `apply_frame`
-- crates/inkterm-app/src/macos.rs (170) - small AppKit calls: beep, press-and-hold, confirm dialogs, open link, process name and cwd; `beep`, `confirm_paste`, `open_link`
+- crates/inkterm-app/src/macos.rs (184) - small AppKit calls: beep, press-and-hold, confirm dialogs, open link, process name and cwd; `beep`, `confirm_paste`, `open_link`
 - crates/inkterm-app/src/a11y.rs (65) - Reduce motion / Increase contrast observer; `DisplayOptions`, `Observer`
-- crates/inkterm-app/src/secure_input.rs (395) - Secure Keyboard Entry (FR-IN-7, SEC-9); `Backend`, `Carbon`, `system_enabled`
+- crates/inkterm-app/src/sound.rs (488) - sound wiring (FR-SND): `Sounds` (one lazily created engine per app, `configure` on start/reload, `set_secure` mute, `key`, `bell`), `Player` trait (fake in tests), `SoundConfig`, `kind_for_key` (user key -> `SoundKind`: Cmd/Ctrl/nav/F-keys silent); fed by `win/input.rs` (user key presses) and `Win::bell`
+- crates/inkterm-app/src/secure_input.rs (402) - Secure Keyboard Entry (FR-IN-7, SEC-9); `Backend`, `Carbon`, `system_enabled`
 - crates/inkterm-app/src/logging.rs (237) - file logging for `tracing`, `~/Library/Logs/Inkterm/`; `open_log`, `FileSubscriber`, `parse_level`
 - crates/inkterm-app/proptest-regressions/ - saved proptest seeds (untracked, generated)
 
@@ -87,36 +100,45 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 
 ### inkterm-term (terminal core wrapper over alacritty_terminal)
 
-- crates/inkterm-term/src/lib.rs (39) - crate root
-- crates/inkterm-term/src/terminal.rs (478) - public `Terminal` (spawn, headless, feed, snapshot, buffer_rows); `Terminal`, `Backend`
-- crates/inkterm-term/src/engine.rs (1560) - per-pane engine: pre-parser -> vte -> handler -> Term; search, hyperlinks, clipboard; `Output`, `SearchError`
-- crates/inkterm-term/src/preparse.rs (1177) - protocol layer above the VT core (SPEC 5.4); `PreParser`, `PreEvent`, `OscKind`, `DcsKind`
-- crates/inkterm-term/src/handler.rs (981) - delegating handler around `Term`; `CoreState`, `StoredMark`, `HiddenPrimary`
-- crates/inkterm-term/src/pane.rs (485) - PTY I/O thread, write queue; `WriteQueue`, `QueueFull`
+- crates/inkterm-term/src/lib.rs (41) - crate root
+- crates/inkterm-term/src/images/mod.rs (110) - image layer root (pure, WP3); `resolve_crop`, `resolve_span`
+- crates/inkterm-term/src/images/limits.rs (110) - `[images]` limits and error type; `ImageLimits`, `ImageError`
+- crates/inkterm-term/src/images/kitty.rs (787) - kitty graphics parser, chunks, zlib cap, SEC-5 file media, replies; `Assembler`, `Command`, `Control`, `Reply`, `DeleteTarget`
+- crates/inkterm-term/src/images/iterm.rs (304) - OSC 1337 File/MultipartFile streaming parser; `Assembler`, `FileStream`, `FileArgs`, `Dim`
+- crates/inkterm-term/src/images/sixel.rs (395) - own sixel decoder (registers, HLS/RGB, raster attrs, aspect); `SixelDecoder`
+- crates/inkterm-term/src/images/decode.rs (388) - PNG/JPEG/GIF/WebP/BMP decode under header limits, base64 stream, 2-thread pool with 2 s timeout; `decode_encoded`, `DecodePool`
+- crates/inkterm-term/src/images/store.rs (448) - per-pane images + placements (line id + column), LRU, delete ops; `ImageStore`, `Placement`, `DeleteSpec`
+- crates/inkterm-term/src/image_engine.rs (1075) - images in the engine (WP7): `ImageState` (store, parsers, decode pool, ordered command queue, erase/evict hooks, snapshot views) and `impl Apply` glue for kitty APC, sixel and OSC 1337 events (cursor rules, replies)
+- crates/inkterm-term/src/terminal.rs (521) - public `Terminal` (spawn, headless, feed, snapshot, buffer_rows); `Terminal`, `Backend`
+- crates/inkterm-term/src/engine.rs (1820) - per-pane engine: pre-parser -> vte -> handler -> Term; search, hyperlinks, clipboard; OSC 133 marks (`prompt_mark`, `command_output`, `snapshot_prompt_rows`), `CommandFinished` timing; `Output`, `SearchError`
+- crates/inkterm-term/src/preparse.rs (1390) - protocol layer above the VT core (SPEC 5.4); `PreParser`, `PreEvent`, `OscKind`, `DcsKind`
+- crates/inkterm-term/src/handler.rs (1182) - delegating handler around `Term`; `CoreState`, `StoredMark`, `HiddenPrimary`
+- crates/inkterm-term/src/pane.rs (497) - PTY I/O thread, write queue; `WriteQueue`, `QueueFull`
 - crates/inkterm-term/src/sys.rs (255) - login shell and child environment (FR-PTY-1/2, SEC-11); `login_shell`, `command`, `environment`
-- crates/inkterm-term/src/snapshot.rs (101) - renderable pane copy; `Snapshot`, `row_text`
-- crates/inkterm-term/src/types.rs (686) - public plain data types; `TermSize`, `Rgb`, `NamedColor`, `Color`, `CellFlags`, `Output`
+- crates/inkterm-term/src/snapshot.rs (104) - renderable pane copy; `Snapshot`, `row_text`
+- crates/inkterm-term/src/types.rs (792) - public plain data types; `TermSize`, `Rgb`, `NamedColor`, `Color`, `CellFlags`, `Output`
 - crates/inkterm-term/src/convert.rs (106) - core types -> crate plain types
 - crates/inkterm-term/src/lines.rs (188) - line identity and generation counters; `LineTracker`, `RowMeta`
 - crates/inkterm-term/src/logical.rs (202) - anchor conversion across reflow; `LogicalPos`, `SavedAnchors`
-- crates/inkterm-term/src/modes.rs (139) - mode state the core lacks (kitty stack etc.); `ModeStore`
+- crates/inkterm-term/src/modes.rs (141) - mode state the core lacks (kitty stack etc.); `ModeStore`
 - crates/inkterm-term/src/links.rs (238) - link policy (SEC-4), URL detection, text sanitising (SEC-8); `check_link`, `url_pattern`, `sanitize_text`
-- crates/inkterm-term/src/reports.rs (185) - fixed-data replies (XTGETTCAP, DECRQCRA), OSC payload parsers
+- crates/inkterm-term/src/reports.rs (222) - fixed-data replies (XTGETTCAP, DECRQCRA), OSC payload parsers; `parse_file_url`, `parse_cwd_url` (OSC 7 local-host rule, FR-SH-3)
 - crates/inkterm-term/src/listener.rs (47) - core event listener and ordered output queue; `Listener`
 - crates/inkterm-term/src/bin/esctest_harness.rs (258) - T-ESC harness binary (feature `esctest-harness`, never enabled by the app)
-- crates/inkterm-term/src/tests/{mod,engine,line_identity,preparse_props,pty,ref_upstream}.rs (35/540/369/187/311/145) - internal tests (T-PRE, T-SEED, SEC, PTY, T-REF upstream)
+- crates/inkterm-term/src/tests/{mod,engine,line_identity,preparse_props,pty,ref_upstream}.rs (35/551/369/283/311/145) - internal tests (T-PRE, T-SEED, SEC, PTY, T-REF upstream)
 - crates/inkterm-term/benches/snapshot.rs (63) - snapshot copy bench (T-BENCH)
 
 ### inkterm-render (wgpu/Metal renderer, lamp and ink model) - in flux (P2)
 
 File list below is a snapshot; another agent is doing multi-pane work here (window.rs, content.rs, gpu.rs, skin.rs) and it may not compile.
 
-- crates/inkterm-render/src/lib.rs (24) - crate root
-- crates/inkterm-render/src/gpu.rs (2142) - wgpu renderer: pass A (washes + ink instances), pass B (post-process), chrome; `Gpu`, `RenderError`, `Strikes`, `Renderer::render_scene` (`FrameTiming.panes_dropped`)
-- crates/inkterm-render/src/chrome.rs (~800) - chrome elements as `Chrome` items plus pure layout and hit testing: `tab_bar`/`TabBarSpec`, `search_pill`/`pill_layout`/`PillButton`/`SearchPill`, `quick_bar`/`quick_layout`/`QuickButton`/`QuickState`, `banner`, `tip`, `Metrics`, colour constants
-- crates/inkterm-render/src/window.rs (137) - window-level scene: N pane sheets under one lamp plus chrome; `PaneFrame` (with per-pane `dim`), `SceneParams`, `Chrome`, `ChromeItem`
-- crates/inkterm-render/src/content.rs (1428) - pass A content on the CPU, per-row instance lists; `RowInstances`, `Mark`, `MarkKind`, `Layer`, `Preedit`
-- crates/inkterm-render/src/skin.rs (1229) - time-dependent skin per pane: lamp follow, crossfade, strikes; `Skin`, `PaneFocus` (window lamp, focus crossfade, `dim`), `LampTarget`, `MapJob`
+- crates/inkterm-render/src/lib.rs (27) - crate root
+- crates/inkterm-render/src/gpu.rs (2321) - wgpu renderer: pass A (washes + ink instances), pass B (post-process), chrome; `Gpu`, `RenderError`, `Strikes`, `Renderer::render_scene` (`FrameTiming.panes_dropped`)
+- crates/inkterm-render/src/images.rs (695) - inline images: `RenderImage` (viewport-positioned placement), texture cache keyed by (pane, id, generation) with per-frame upload budget and eviction, `quad` layout, image pipeline
+- crates/inkterm-render/src/chrome.rs (801) - chrome elements as `Chrome` items plus pure layout and hit testing: `tab_bar`/`TabBarSpec`, `search_pill`/`pill_layout`/`PillButton`/`SearchPill`, `quick_bar`/`quick_layout`/`QuickButton`/`QuickState`, `banner`, `tip`, `Metrics`, colour constants
+- crates/inkterm-render/src/window.rs (149) - window-level scene: N pane sheets under one lamp plus chrome; `PaneFrame` (with per-pane `dim`), `SceneParams`, `Chrome`, `ChromeItem`, `GutterMark` (prompt gutter mark)
+- crates/inkterm-render/src/content.rs (1546) - pass A content on the CPU, per-row instance lists; `RowInstances`, `Mark`, `MarkKind`, `Layer`, `Preedit`; per-pane `Content::set_images` / `set_prompt_marks` (gutter bar as ink instance)
+- crates/inkterm-render/src/skin.rs (1244) - time-dependent skin per pane: lamp follow, crossfade, strikes; `Skin`, `PaneFocus` (window lamp, focus crossfade, `dim`), `LampTarget`, `MapJob`
 - crates/inkterm-render/src/text.rs (1037) - font loading, cosmic-text shaping with fallback, rasterisation; `FontFamily`, `GlyphBitmap`, `PlacedGlyph`, `FontWeight`
 - crates/inkterm-render/src/atlas.rs (404) - glyph atlas shelf allocation; `Atlas`, `GlyphKey`, `AtlasEntry`
 - crates/inkterm-render/src/boxdraw.rs (814) - procedural box/block glyphs (SPEC 3.5); `is_procedural`, `Canvas`
@@ -124,7 +146,7 @@ File list below is a snapshot; another agent is doing multi-pane work here (wind
 - crates/inkterm-render/src/scene.rs (132) - screen description used by tests/prototype; `Screen`, `Cell`, `Cursor`, `CursorShape`
 - crates/inkterm-render/src/fxhash.rs (67) - Fx hasher; `FxHasher`
 - crates/inkterm-render/src/model/mod.rs (13) - CPU look model root
-- crates/inkterm-render/src/model/lamp.rs (855) - lamp light field on the CPU (mirrors `shaders/pass_b.wgsl`); `LampPose`, `LightState`
+- crates/inkterm-render/src/model/lamp.rs (922) - lamp light field on the CPU (mirrors `shaders/pass_b.wgsl`); `LampPose`, `LightState`
 - crates/inkterm-render/src/model/look.rs (1023) - look settings and effective values; `Theme`, `LampModel`, `BottomGates`, `ThemeKind`
 - crates/inkterm-render/src/model/geometry.rs (323) - window/sheet/grid geometry in device pixels (3.2); `Geometry`, `LayoutOpts`, `Rect`
 - crates/inkterm-render/src/model/ink.rs (415) - ink state with hysteresis, contrast; `InkLuma`, `Thresholds`
@@ -137,28 +159,40 @@ File list below is a snapshot; another agent is doing multi-pane work here (wind
 
 ### inkterm-audio
 
-- crates/inkterm-audio/src/lib.rs (7) - placeholder for sound bank and mixer (SPEC 4.10, M5)
+- crates/inkterm-audio/src/lib.rs (311) - `Audio` front end (non-blocking `play`, lazy open on a worker thread, 30 s idle close, `preopen`, volume, mute, bell strength), worker loop; `Audio`, `SoundKind`, `BellStrength`
+- crates/inkterm-audio/src/bank.rs (360) - embedded WAV bank, xorshift `Rng`, no-repeat `Chooser` with +-4% pitch and +-2 dB gain, 12/s `RateLimiter`; `Bank`, `Chooser`, `Variation`, `family`
+- crates/inkterm-audio/src/mixer.rs (201) - `VoiceMixer` (8 voices, oldest stolen, latency probe) and the `Output` / `Backend` traits tests fake; `Voice`, `MAX_VOICES`
+- crates/inkterm-audio/src/device.rs (142) - rodio output (`playback` feature only, 256-frame buffer, falls back to 512 then default); `DeviceOutput`, `DeviceBackend`
+- crates/inkterm-audio/src/synth.rs (414) - deterministic sound generators and the committed-files check; `Family`, `render`, `all_files`, `mismatches`
+- crates/inkterm-audio/src/wav.rs (179) - own mono 16-bit PCM WAV reader/writer; `encode`, `decode`, `Wav`
+- crates/inkterm-audio/src/bin/gen_sounds.rs (53) - `gen-sounds` writes `assets/sounds/*.wav`, `--check` compares decoded samples within 1 LSB
+- crates/inkterm-audio/tests/engine.rs (323) - engine against a fake output (lazy open, idle close, non-blocking, 12/s, mute, volume, strength) and the `#[ignore]` real-device latency test
+- assets/sounds/*.wav (32 files, 1.4 MB) - generated sound bank, provenance in `assets/ASSETS.md`
 
 ## Shaders, build, assets
 
 - shaders/pass_a.wgsl (137) - pass A: washes (A1) and ink glyphs (A2) into offscreen linear target
-- shaders/pass_b.wgsl (446) - pass B: paper, washes, lamp (`lamp_f_bottom`, `lamp_f`), tone, dither; mirrors `model/lamp.rs`
-- shaders/chrome.wgsl (64) - chrome layer: rounded rects and text of tab bar / search pill (`vs_chrome`, `fs_chrome`)
+- shaders/pass_b.wgsl (475) - pass B: paper, washes, lamp (`lamp_f_bottom`, `lamp_f`), tone, dither; mirrors `model/lamp.rs`
+- shaders/image.wgsl (56) - image layer of pass A: textured quads (sRGB premultiplied decode) into the window-sized image target, lit in pass B
+- shaders/chrome.wgsl (66) - chrome layer: rounded rects and text of tab bar / search pill (`vs_chrome`, `fs_chrome`)
 - justfile - recipes: `check` (fmt-check clippy test esc deny), `fmt-check`, `clippy`, `test`, `esc`, `vttest`, `esc-lists`, `deny`, `audit`, `setup`
-  - run/bundle: `run`, `bundle` (target/release/Inkterm.app), `icon`
+  - run/bundle: `run`, `bundle` (target/release/Inkterm.app; copies `assets/shell-integration/` to `Contents/Resources/shell-integration/`), `icon`
   - shots/bench: `shots`, `shots-m1`, `shots-m2`, `shots-m2-proposals`, `proto`, `bench-cat`, `bench-proto`
 - assets/macos/Info.plist, Inkterm.icns, icon.svg - app bundle metadata and icon (`just bundle`, `just icon`)
-- assets/ASSETS.md - licences and sources of bundled fonts; assets/fonts/ - bundled font files
+- assets/ASSETS.md - licences, sources and SHA-256 of every asset (fonts, icon, sounds); assets/fonts/ - bundled font files (compiled into the binary)
+- assets/shell-integration/inkterm.{zsh,bash,fish} - shell integration scripts (OSC 133 A/B/C/D, OSC 7), active only when `TERM_PROGRAM=Inkterm`, once per shell; bundled at `Contents/Resources/shell-integration/` (FR-SH-4, `cli.rs` `scripts_dir`)
 - clippy.toml, rustfmt.toml, deny.toml, Cargo.toml (workspace lints), Cargo.lock
+- tests/tools/m5/images.sh (137) - image acceptance helper: `test` (headless), `scene`, `png`, `shot`
 - tests/tools/: throughput.sh; m1/ (boxdraw, colors, shell, vttest-s2-sgr); m2/ (fonts, guide, perf, reading, shell, vim); bottom/ (compare.sh, delta_e.py, mock9.sh, sample.py) - screenshot/measure helpers
 - fuzz/README.md - fuzzing notes (no targets yet)
 
 ## Tests
 
-- crates/inkterm-render/tests/t_gold.rs (595) - T-GOLD: scenes rendered headless through Metal vs `tests/golden/*.png` (27); update with `INKTERM_UPDATE_GOLDEN=1`
+- crates/inkterm-render/tests/t_gold.rs (862) - T-GOLD: scenes rendered headless through Metal vs `tests/golden/*.png` (27 + `image_{kitty,sixel,scrolled,clipped,selection,z_above}`, `prompt_marks`); update with `INKTERM_UPDATE_GOLDEN=1`
 - crates/inkterm-render/tests/t_contrast.rs (1018) - T-CONTRAST: G1/G2 gates per cell from the model, all looks, cursor sweeps
-- crates/inkterm-render/tests/model_vs_render.rs (272) - rendered paper luminance vs CPU model at cell centres
-- crates/inkterm-render/tests/t_multipane.rs - multi-pane scene: split goldens, 2x2 contrast, focus crossfade and dim, chrome, 4-pane frame time; chrome goldens `tabbar_paper`, `search_pill`, `banner` (P9)
+- crates/inkterm-render/tests/model_vs_render.rs (389) - rendered paper luminance vs CPU model at cell centres; image pixel = source * lit(p)
+- crates/inkterm-render/tests/t_images.rs (100) - image cache: upload budget, generation keys, eviction (GPU)
+- crates/inkterm-render/tests/t_multipane.rs - multi-pane scene (incl. `image_is_clipped_by_the_split`, golden `image_split_clipped`): split goldens, 2x2 contrast, focus crossfade and dim, chrome, 4-pane frame time; chrome goldens `tabbar_paper`, `search_pill`, `banner` (P9)
 - crates/inkterm-render/tests/t_render_config.rs - config render APIs: paper/cursor/selection colour, spacing, ligatures, preedit
 - crates/inkterm-render/tests/t_lamp_shape.rs (256) - bottom lamp cone shape (3.3.2), CPU model only
 - crates/inkterm-config/tests/t_cfg.rs (211) - T-CFG: profiles, last-good config, live reload
@@ -171,20 +205,25 @@ File list below is a snapshot; another agent is doing multi-pane work here (wind
 - crates/inkterm-term/tests/m3_protocols.rs (536) - OSC 52, OSC 8, URL detection through the public API
 - crates/inkterm-term/tests/buffer_rows.rs (38) - `Terminal::buffer_rows` under one lock
 - crates/inkterm-term/tests/feature_guard.rs (27) - `esctest-harness` feature never enabled by other crates
+- crates/inkterm-term/tests/t_img.rs (835) - T-IMG engine wiring: kitty/iTerm2/sixel placement and cursor rules, replies, delete, erase, scroll, alt screen, reflow, memory eviction, disabled path, proptest placements never outlive their cells
+- crates/inkterm-term/tests/t_img_core.rs (1549) - image core: kitty/iTerm2/sixel parsers, limits, zlib bomb, LRU, file-transfer refusal, proptest
+- crates/inkterm-term/tests/t_sh.rs (668) - shell integration: OSC 133/7 streams -> marks, jump, `command_output`, `CommandFinished`, cwd host rule, `prompt_marks=false`, reflow; PTY runs of the zsh/bash/fish scripts (skipped when the shell is missing)
 - crates/inkterm-term/tests/vttest.rs (122) - vttest sections 1, 2, 8 driven automatically (skips without vttest)
-- tests/golden/*.png (27) - golden images: default, default_2x, style_*, daylight, plain*, ref_preset, increase_contrast, colors_*, boxdraw, wide_emoji,
-  reading_mode, cursor_*, fan_*, bottom_*, carried*
+- tests/golden/*.png (41) - golden images: default, default_2x, style_*, daylight, plain*, ref_preset, increase_contrast, colors_*, boxdraw, wide_emoji,
+  reading_mode, cursor_*, fan_*, bottom_*, carried*, split_*, tabbar_paper, search_pill, banner, image_*, prompt_marks
 - tests/esctest/known-good.txt, known-fail.txt - T-ESC lists (`just esc`, `just esc-lists`); tests/README.md - test data overview
 
 ## Docs
 
-- SPEC.md (2016) - the specification; section index below
-- docs/STACK.md (1450) - crate/API verification, versions, licences, measured lamp/contrast facts, mock match
-- docs/TESTING.md (311) - suites per SPEC 10, how to run, what each covers (T-GOLD, T-LAMP, ...)
-- docs/DEVIATIONS.md (115) - numbered deviations from the SPEC (D1..), status pending/approved
+- SPEC.md (2178) - the specification; section index below
+- docs/STACK.md (1514) - crate/API verification, versions, licences, measured lamp/contrast facts, mock match
+- docs/TESTING.md (375) - suites per SPEC 10, how to run, what each covers (T-GOLD, T-LAMP, ..., M5: hotkey, sounds, T-IMG, T-SH, manual checks)
+- docs/DEVIATIONS.md (148) - numbered deviations from the SPEC (D1..D99), status pending/approved
 - docs/PARITY.md (212) - baseline behaviour parity audit vs other terminals (SEL-, KEY-, BEL- ids)
-- docs/PERF.md (216) - performance measurements per milestone against SPEC 9
+- docs/PERF.md (250) - performance measurements per milestone against SPEC 9 (M5: sound latency, image memory outside the RSS budget)
 - docs/m0, m1, m2, m4, reference/ - screenshots and comparison images (docs/reference is partly git-ignored)
+- docs/m5/images.md (63) - owner's image checklist (`icat`, `imgcat`, `img2sixel`, scroll / clip / resize, live config)
+- docs/m5/hotkey.md - manual checklist of the hotkey window (fullscreen Space, focus, slide timing)
 
 ## SPEC index
 

@@ -367,6 +367,8 @@ pub enum ContextAction {
     RevealInFinder,
     /// Select the output of the command under the pointer.
     SelectCommandOutput,
+    /// Copy the output of the command under the pointer.
+    CopyCommandOutput,
 }
 
 impl ContextAction {
@@ -376,6 +378,7 @@ impl ContextAction {
         Self::CopyLink,
         Self::RevealInFinder,
         Self::SelectCommandOutput,
+        Self::CopyCommandOutput,
     ];
 
     /// Name (the part of the menu id after `context:`).
@@ -386,6 +389,7 @@ impl ContextAction {
             Self::CopyLink => "copy_link",
             Self::RevealInFinder => "reveal_in_finder",
             Self::SelectCommandOutput => "select_command_output",
+            Self::CopyCommandOutput => "copy_command_output",
         }
     }
 
@@ -397,6 +401,7 @@ impl ContextAction {
             Self::CopyLink => "Copy Link",
             Self::RevealInFinder => "Reveal in Finder",
             Self::SelectCommandOutput => "Select Command Output",
+            Self::CopyCommandOutput => "Copy Command Output",
         }
     }
 }
@@ -691,7 +696,7 @@ pub struct ContextInfo {
     pub link: bool,
     /// The click is on a detected local path.
     pub path: bool,
-    /// The pane has shell-integration marks around the click.
+    /// The click is on a command (prompt, input or output) with a known output range.
     pub command_output: bool,
 }
 
@@ -721,7 +726,10 @@ pub fn context_entries(info: ContextInfo) -> Vec<Entry> {
         v.push(Entry::Context(ContextAction::RevealInFinder));
     }
     if info.command_output {
-        v.push(Entry::Context(ContextAction::SelectCommandOutput));
+        v.extend([
+            Entry::Context(ContextAction::SelectCommandOutput),
+            Entry::Context(ContextAction::CopyCommandOutput),
+        ]);
     }
     v.extend([
         Entry::Separator,
@@ -1406,10 +1414,11 @@ mod tests {
             "copy_link",
             "reveal_in_finder",
             "select_command_output",
+            "copy_command_output",
         ] {
             assert!(full.contains(&want), "{want}");
         }
-        assert_eq!(full.len(), plain.len() + 4);
+        assert_eq!(full.len(), plain.len() + 5);
     }
 
     #[test]

@@ -32,10 +32,11 @@ fn xtversion_cell_size_and_native_size_reports() {
 #[test]
 fn replies_keep_stream_order() {
     let t = headless(24, 80);
-    // DSR 6 (core), XTVERSION (ours), DA1 (core), DECRQM 2026 (ours).
+    // DSR 6 (core), XTVERSION (ours), DA1 (ours: sixel and colour while images are on),
+    // DECRQM 2026 (ours).
     let out = replies(&t, b"\x1b[6n\x1b[>q\x1b[c\x1b[?2026$p");
     let expected = format!(
-        "\x1b[1;1R\x1bP>|Inkterm {}\x1b\\\x1b[?6c\x1b[?2026;2$y",
+        "\x1b[1;1R\x1bP>|Inkterm {}\x1b\\\x1b[?62;4;22c\x1b[?2026;2$y",
         crate::VERSION
     );
     assert_eq!(String::from_utf8_lossy(&out), expected);
@@ -193,11 +194,11 @@ fn modes_47_and_1047_switch_screens() {
 fn osc7_and_osc133_become_events_and_marks() {
     let t = headless(5, 20);
     t.feed(
-        b"\x1b]7;file://host/tmp/a%20b\x07\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;D;3\x1b\\",
+        b"\x1b]7;file://localhost/tmp/a%20b\x07\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;D;3\x1b\\",
     );
     let events = t.take_events();
     assert!(events.contains(&TermEvent::Cwd {
-        host: Some("host".into()),
+        host: Some("localhost".into()),
         path: "/tmp/a b".into()
     }));
     let marks: Vec<PromptMarkKind> = events
@@ -220,7 +221,7 @@ fn osc7_and_osc133_become_events_and_marks() {
     assert_eq!(s.prompt_marks[0].line, s.lines[0].id);
     assert_eq!(s.prompt_marks[1].col, 2);
     assert_eq!(s.prompt_marks[2].line, s.lines[1].id);
-    assert_eq!(t.cwd(), Some((Some("host".into()), "/tmp/a b".into())));
+    assert_eq!(t.cwd(), Some((Some("localhost".into()), "/tmp/a b".into())));
 }
 
 #[test]
@@ -241,7 +242,17 @@ fn prompt_marks_follow_scrolling_and_are_dropped_with_evicted_lines() {
 
 #[test]
 fn images_are_recognised_and_discarded() {
-    let t = headless(5, 20);
+    // With `images.enabled = false` the M1 behaviour stays: discarded in O(1) memory.
+    let t = crate::Terminal::headless(
+        crate::TermSize::new(5, 20),
+        crate::TerminalConfig {
+            images: crate::ImageConfig {
+                enabled: false,
+                ..crate::ImageConfig::default()
+            },
+            ..crate::TerminalConfig::default()
+        },
+    );
     t.feed(b"\x1b_Gf=24,s=1,v=1;AAAA\x1b\\\x1bPq#0~\x1b\\\x1b]1337;File=inline=1:AAAA\x07ok");
     let events = t.take_events();
     for p in [

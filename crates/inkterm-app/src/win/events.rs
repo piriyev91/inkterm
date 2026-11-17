@@ -109,6 +109,10 @@ impl Win {
                     }
                 }
                 TermEvent::ClipboardLoadRequest(_) => self.clipboard_load_request(),
+                // OSC 133 D: a long command that ended out of sight notifies (FR-SH-2).
+                TermEvent::CommandFinished { status, duration } => {
+                    self.command_finished(status, duration, in_active_tab);
+                }
                 TermEvent::Cwd { .. }
                 | TermEvent::PromptMark(_)
                 | TermEvent::CursorBlinkingChange

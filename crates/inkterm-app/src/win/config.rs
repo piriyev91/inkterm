@@ -76,20 +76,13 @@ impl Win {
         }
 
         // Terminal core.
-        if (
-            old.scrollback,
-            old.osc52_read,
-            old.osc52_write,
-            old.osc52_max_bytes,
-        ) != (
-            new.scrollback,
-            new.osc52_read,
-            new.osc52_write,
-            new.osc52_max_bytes,
-        ) {
-            for p in self.all_panes() {
+        if terminal_config(&old) != terminal_config(new) {
+            for p in self.all_panes_mut() {
                 p.term.set_config(terminal_config(new));
+                // Marks switched off or on: the gutter marks follow at once.
+                p.snapshot_due = true;
             }
+            self.force_frame = true;
             // The core's colour answers are set separately from its configuration.
             self.sync_palette();
         }

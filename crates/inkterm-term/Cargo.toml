@@ -16,7 +16,10 @@ alacritty_terminal.workspace = true
 parking_lot.workspace = true
 polling.workspace = true
 libc.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["fs", "system"] }
+image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+# Kitty `o=z` (pure-Rust backend, already in the graph through png).
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
 insta.workspace = true

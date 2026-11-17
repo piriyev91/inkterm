@@ -1,0 +1,1400 @@
+//! The typed schema of SPEC 7: one struct per table, defaults equal to the implemented
+//! defaults (`inkterm-render::model::look`, `inkterm-app::cli`, `inkterm-term::types`), and the
+//! field table that drives parsing, validation, profiles and the default file.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use crate::keys::{Binding, Chord};
+use crate::profile::Profile;
+
+/// An sRGB colour `0xRRGGBB`, written `"#RRGGBB"` in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Color(pub u32);
+
+impl Color {
+    /// Parses `#RRGGBB` (case-insensitive).
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        let hex = s.strip_prefix('#')?;
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        u32::from_str_radix(hex, 16).ok().map(Self)
+    }
+}
+
+impl fmt::Display for Color {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{:06X}", self.0 & 0x00FF_FFFF)
+    }
+}
+
+/// A value in schema terms (after type checking).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Val {
+    /// Optional key not set.
+    None,
+    /// Boolean.
+    Bool(bool),
+    /// Integer.
+    Int(i64),
+    /// Float.
+    Float(f32),
+    /// String, enum name, colour or chord in canonical text form.
+    Str(String),
+    /// Array of strings (or colours in text form).
+    List(Vec<String>),
+}
+
+/// Value type and range of a key.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// `true` / `false`.
+    Bool,
+    /// Integer, clamped to `min..=max`.
+    Int {
+        /// Lowest value.
+        min: i64,
+        /// Highest value.
+        max: i64,
+    },
+    /// Number (integer or float), clamped to `min..=max`.
+    Float {
+        /// Lowest value.
+        min: f32,
+        /// Highest value.
+        max: f32,
+    },
+    /// Any string.
+    Str,
+    /// One of the names.
+    Enum(&'static [&'static str]),
+    /// `"#RRGGBB"`.
+    Color,
+    /// Array of exactly 16 colours.
+    Palette,
+    /// Array of strings.
+    StrList,
+    /// A key chord (`"ctrl+grave"`).
+    Chord,
+}
+
+/// Conversion between a Rust field and [`Val`]. `from_val` only sees values already checked
+/// against the field's [`Kind`]; `None` means a schema bug and leaves the field unchanged.
+pub trait ConfVal: Sized {
+    /// Field to value.
+    fn to_val(&self) -> Val;
+    /// Value to field.
+    fn from_val(v: Val) -> Option<Self>;
+}
+
+impl ConfVal for bool {
+    fn to_val(&self) -> Val {
+        Val::Bool(*self)
+    }
+    fn from_val(v: Val) -> Option<Self> {
+        match v {
+            Val::Bool(b) => Some(b),
+            _ => None,
+        }
+    }
+}
+
+macro_rules! int_val {
+    ($($t:ty),+) => {$(
+        impl ConfVal for $t {
+            fn to_val(&self) -> Val {
+                Val::Int(i64::try_from(*self).unwrap_or(i64::MAX))
+            }
+            fn from_val(v: Val) -> Option<Self> {
+                match v {
+                    Val::Int(i) => <$t>::try_from(i).ok(),
+                    _ => None,
+                }
+            }
+        }
+    )+};
+}
+int_val!(u16, u32, u64, usize);
+
+impl ConfVal for f32 {
+    fn to_val(&self) -> Val {
+        Val::Float(*self)
+    }
+    fn from_val(v: Val) -> Option<Self> {
+        match v {
+            Val::Float(f) => Some(f),
+            _ => None,
+        }
+    }
+}
+
+impl ConfVal for String {
+    fn to_val(&self) -> Val {
+        Val::Str(self.clone())
+    }
+    fn from_val(v: Val) -> Option<Self> {
+        match v {
+            Val::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+impl ConfVal for Vec<String> {
+    fn to_val(&self) -> Val {
+        Val::List(self.clone())
+    }
+    fn from_val(v: Val) -> Option<Self> {
+        match v {
+            Val::List(l) => Some(l),
+            _ => None,
+        }
+    }
+}
+
+impl ConfVal for Color {
+    fn to_val(&self) -> Val {
+        Val::Str(self.to_string())
+    }
+    fn from_val(v: Val) -> Option<Self> {
+        match v {
+            Val::Str(s) => Self::parse(&s),
+            _ => None,
+        }
+    }
+}
+
+impl ConfVal for [Color; 16] {
+    fn to_val(&self) -> Val {
+        Val::List(self.iter().map(ToString::to_string).collect())
+    }
+    fn from_val(v: Val) -> Option<Self> {
+        match v {
+            Val::List(l) => {
+                let colours: Option<Vec<Color>> = l.iter().map(|s| Color::parse(s)).collect();
+                colours?.try_into().ok()
+            }
+            _ => None,
+        }
+    }
+}
+
+impl ConfVal for Chord {
+    fn to_val(&self) -> Val {
+        Val::Str(self.to_string())
+    }
+    fn from_val(v: Val) -> Option<Self> {
+        match v {
+            Val::Str(s) => Self::parse(&s).ok(),
+            _ => None,
+        }
+    }
+}
+
+impl<T: ConfVal> ConfVal for Option<T> {
+    fn to_val(&self) -> Val {
+        self.as_ref().map_or(Val::None, ConfVal::to_val)
+    }
+    fn from_val(v: Val) -> Option<Self> {
+        match v {
+            Val::None => Some(None),
+            v => T::from_val(v).map(Some),
+        }
+    }
+}
+
+macro_rules! config_enum {
+    ($(#[$m:meta])* $name:ident default $def:ident { $($(#[$vm:meta])* $var:ident = $s:literal),+ $(,)? }) => {
+        $(#[$m])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum $name {
+            $($(#[$vm])* $var),+
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::$def
+            }
+        }
+
+        impl $name {
+            /// Config names, in schema order.
+            pub const NAMES: &'static [&'static str] = &[$($s),+];
+
+            /// Parses a config name.
+            #[must_use]
+            pub fn parse(s: &str) -> Option<Self> {
+                match s {
+                    $($s => Some(Self::$var),)+
+                    _ => None,
+                }
+            }
+
+            /// Config name.
+            #[must_use]
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$var => $s),+
+                }
+            }
+        }
+
+        impl ConfVal for $name {
+            fn to_val(&self) -> Val {
+                Val::Str(self.name().to_owned())
+            }
+            fn from_val(v: Val) -> Option<Self> {
+                match v {
+                    Val::Str(s) => Self::parse(&s),
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+config_enum! {
+    /// `general.on_exit` (FR-PTY-4).
+    OnExit default Auto {
+        /// Always close.
+        Close = "close",
+        /// Always hold until a key press.
+        Hold = "hold",
+        /// Close on status 0, otherwise hold.
+        Auto = "auto",
+    }
+}
+
+config_enum! {
+    /// `window.tab_bar`.
+    TabBar default Auto {
+        /// Shown with two or more tabs.
+        Auto = "auto",
+        /// Always shown.
+        Always = "always",
+        /// Never shown.
+        Never = "never",
+    }
+}
+
+config_enum! {
+    /// `window.new_tab_cwd`.
+    NewTabCwd default Inherit {
+        /// The focused pane's working directory.
+        Inherit = "inherit",
+        /// The home directory.
+        Home = "home",
+    }
+}
+
+config_enum! {
+    /// `appearance.theme` (SPEC 3.10).
+    Theme default Lamp {
+        /// Dark scene lit by the lamp.
+        Lamp = "lamp",
+        /// Light scene, lamp off by default.
+        Daylight = "daylight",
+    }
+}
+
+config_enum! {
+    /// `lamp.model` (SPEC 3.3).
+    LampModel default Bottom {
+        /// Fixture in the bottom padding under the cursor column (SPEC 3.3.2).
+        Bottom = "bottom",
+        /// Cursor-anchored soft fan.
+        Fan = "fan",
+    }
+}
+
+config_enum! {
+    /// `lamp.carry_modifier` (SPEC 3.3 Carry).
+    CarryModifier default Option {
+        /// Option + click on the lit area.
+        Option = "option",
+        /// Gesture disabled.
+        None = "none",
+    }
+}
+
+config_enum! {
+    /// `lamp.bottom.gates` (SPEC 3.3.2, 3.11).
+    BottomGates default Mock {
+        /// No floor: corners as dark as the design mock (owner decision Q17).
+        Mock = "mock",
+        /// Floor from G1 4.5:1 / G2 3.0:1.
+        Midway = "midway",
+        /// Floor from G1 7:1 / G2 4.5:1.
+        Strict = "strict",
+    }
+}
+
+config_enum! {
+    /// `ink.style` (SPEC 3.5).
+    InkStyle default Fresh {
+        /// Crisp (default since the mock match).
+        Fresh = "fresh",
+        /// Moderate perturbation.
+        Seasoned = "seasoned",
+        /// Reduced legibility, opt-in.
+        Worn = "worn",
+        /// No perturbation.
+        Clean = "clean",
+    }
+}
+
+config_enum! {
+    /// `colors.mode` (SPEC 3.6).
+    ColorMode default Ink {
+        /// Ink palette and tone mapping.
+        Ink = "ink",
+        /// Colours as the application sends them.
+        Exact = "exact",
+    }
+}
+
+config_enum! {
+    /// `font.weight` (SPEC 3.7).
+    FontWeight default Medium {
+        /// 400.
+        Regular = "regular",
+        /// 500 (synthesised on Courier Prime).
+        Medium = "medium",
+        /// 600.
+        Semibold = "semibold",
+        /// 700.
+        Bold = "bold",
+    }
+}
+
+config_enum! {
+    /// `cursor.skin` (SPEC 3.8).
+    CursorSkin default Guide {
+        /// Serifed I-beam (type guide).
+        Guide = "guide",
+        /// Plain block.
+        Classic = "classic",
+    }
+}
+
+config_enum! {
+    /// `input.option_as_meta` (FR-IN-2).
+    OptionAsMeta default Left {
+        /// Both Option keys compose characters.
+        None = "none",
+        /// Left Option is Meta.
+        Left = "left",
+        /// Right Option is Meta.
+        Right = "right",
+        /// Both are Meta.
+        Both = "both",
+    }
+}
+
+config_enum! {
+    /// `bell.strength`.
+    BellStrength default Medium {
+        /// Soft.
+        Soft = "soft",
+        /// Medium.
+        Medium = "medium",
+        /// Strong.
+        Strong = "strong",
+    }
+}
+
+/// `[general]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct General {
+    /// Profile used when none is requested.
+    pub default_profile: String,
+    /// Ask before closing a pane with a running foreground program.
+    pub confirm_close_running: bool,
+    /// What happens when the child exits.
+    pub on_exit: OnExit,
+}
+
+impl Default for General {
+    fn default() -> Self {
+        Self {
+            default_profile: "default".into(),
+            confirm_close_running: true,
+            on_exit: OnExit::Auto,
+        }
+    }
+}
+
+/// `[window]`.
+#[allow(clippy::struct_excessive_bools, reason = "independent config switches")]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Window {
+    /// Initial columns.
+    pub columns: u16,
+    /// Initial rows.
+    pub rows: u16,
+    /// Sheet inner padding, pt.
+    pub padding: f32,
+    /// Desk frame around the sheets, pt.
+    pub desk_margin: f32,
+    /// Tab bar visibility.
+    pub tab_bar: TabBar,
+    /// Quick bar shown.
+    pub quick_bar: bool,
+    /// Restore the session at launch.
+    pub restore: bool,
+    /// Working directory of a new tab.
+    pub new_tab_cwd: NewTabCwd,
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        Self {
+            columns: 100,
+            rows: 30,
+            padding: 14.0,
+            desk_margin: 0.0,
+            tab_bar: TabBar::Auto,
+            quick_bar: false,
+            restore: true,
+            new_tab_cwd: NewTabCwd::Inherit,
+        }
+    }
+}
+
+/// `[appearance]`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Appearance {
+    /// Theme.
+    pub theme: Theme,
+    /// macOS Light selects daylight, Dark selects lamp.
+    pub follow_system: bool,
+    /// Plain mode.
+    pub plain: bool,
+    /// Vignette strength; `None` = theme default.
+    pub vignette: Option<f32>,
+}
+
+/// `[lamp.bottom]` (SPEC 3.3.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LampBottom {
+    /// Half opening of the upward cone, degrees.
+    pub half_angle: f32,
+    /// Angular half-width of its penumbra, degrees.
+    pub edge: f32,
+    /// Contrast gates (the light floor follows).
+    pub gates: BottomGates,
+    /// Explicit light floor overriding the derived one.
+    pub floor: Option<f32>,
+    /// Lamp colour of the bottom model.
+    pub colour: Color,
+    /// Tilt of the beam axis from vertical, degrees (positive = to the right).
+    pub tilt: f32,
+}
+
+impl Default for LampBottom {
+    fn default() -> Self {
+        Self {
+            half_angle: 56.0,
+            edge: 8.0,
+            gates: BottomGates::Mock,
+            floor: None,
+            colour: Color(0xF9_E3_DD),
+            tilt: 0.0,
+        }
+    }
+}
+
+/// `[lamp]` (SPEC 3.3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lamp {
+    /// Lamp switch; `None` = theme default (lamp on, daylight off).
+    pub enabled: Option<bool>,
+    /// Light field model.
+    pub model: LampModel,
+    /// Light pool size.
+    pub coverage: f32,
+    /// Peak intensity.
+    pub brightness: f32,
+    /// Lamp colour `#FFE9D6` (0) to `#FFB98A` (1), fan model.
+    pub warmth: f32,
+    /// Light floor.
+    pub ambient: f32,
+    /// Lamp distance below the cursor, cell heights (fan).
+    pub drop: f32,
+    /// Fan half angle, degrees.
+    pub half_angle: f32,
+    /// Fan edge softness, degrees.
+    pub edge: f32,
+    /// Glow radius, cell heights.
+    pub core_radius: f32,
+    /// Cursor-row band half-height, cell heights (fan).
+    pub band_height: f32,
+    /// Light outside the fan.
+    pub spill: f32,
+    /// Reach below the lamp relative to above.
+    pub below_ratio: f32,
+    /// Long soft tail weight.
+    pub tail: f32,
+    /// Flicker amplitude.
+    pub flicker: f32,
+    /// Follow time constant, ms.
+    pub follow_ms: f32,
+    /// Extra multiplier for unfocused panes.
+    pub unfocused_dim: f32,
+    /// Wide round light without a meaningful cursor.
+    pub reading_mode: bool,
+    /// Pick the lamp up with the mouse.
+    pub carry: bool,
+    /// Carry modifier.
+    pub carry_modifier: CarryModifier,
+    /// `[lamp.bottom]`.
+    pub bottom: LampBottom,
+}
+
+impl Default for Lamp {
+    fn default() -> Self {
+        Self {
+            enabled: None,
+            model: LampModel::Bottom,
+            coverage: 0.50,
+            brightness: 1.00,
+            warmth: 0.55,
+            ambient: 0.16,
+            drop: 3.5,
+            half_angle: 56.0,
+            edge: 18.0,
+            core_radius: 4.0,
+            band_height: 2.0,
+            spill: 0.06,
+            below_ratio: 0.12,
+            tail: 0.35,
+            flicker: 0.015,
+            follow_ms: 60.0,
+            unfocused_dim: 0.85,
+            reading_mode: true,
+            carry: true,
+            carry_modifier: CarryModifier::Option,
+            bottom: LampBottom::default(),
+        }
+    }
+}
+
+/// `[paper]` (SPEC 3.4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Paper {
+    /// Paper colour; `None` = theme default.
+    pub color: Option<Color>,
+    /// Texture strength.
+    pub texture: f32,
+}
+
+impl Default for Paper {
+    fn default() -> Self {
+        Self {
+            color: None,
+            texture: 1.0,
+        }
+    }
+}
+
+/// `[ink]` (SPEC 3.5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ink {
+    /// Ink style.
+    pub style: InkStyle,
+    /// Ink alpha multiplier.
+    pub darkness: f32,
+    /// Emissive ink in shadow (fan model only).
+    pub glow_in_shadow: bool,
+    /// Hysteresis of the dark / emissive switch.
+    pub glow_hysteresis: f32,
+    /// Strike animation on typing.
+    pub strike_animation: bool,
+}
+
+impl Default for Ink {
+    fn default() -> Self {
+        Self {
+            style: InkStyle::Fresh,
+            darkness: 1.2,
+            glow_in_shadow: true,
+            glow_hysteresis: 1.10,
+            strike_animation: true,
+        }
+    }
+}
+
+/// `[colors]` (SPEC 3.6).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Colors {
+    /// Colour mapping.
+    pub mode: ColorMode,
+    /// Default foreground.
+    pub foreground: Option<Color>,
+    /// Default background.
+    pub background: Option<Color>,
+    /// Cursor colour.
+    pub cursor: Option<Color>,
+    /// Selection colour.
+    pub selection: Option<Color>,
+    /// The 16 ANSI colours.
+    pub palette: Option<[Color; 16]>,
+}
+
+/// `[font]` (SPEC 3.7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Font {
+    /// Family (first in the fallback chain).
+    pub family: String,
+    /// Size, pt.
+    pub size: f32,
+    /// Line height multiplier.
+    pub line_height: f32,
+    /// Extra letter spacing, pt.
+    pub letter_spacing: f32,
+    /// Ligatures.
+    pub ligatures: bool,
+    /// Weight of normal text.
+    pub weight: FontWeight,
+    /// Synthetic emboldening, device px.
+    pub embolden: f32,
+    /// Bold text uses the bright colours.
+    pub bold_is_bright: bool,
+}
+
+impl Default for Font {
+    fn default() -> Self {
+        Self {
+            family: "Courier Prime".into(),
+            size: 15.0,
+            line_height: 1.25,
+            letter_spacing: 0.0,
+            ligatures: false,
+            weight: FontWeight::Medium,
+            embolden: 0.0,
+            bold_is_bright: false,
+        }
+    }
+}
+
+/// `[cursor]` (SPEC 3.8).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cursor {
+    /// Cursor skin for the default shape.
+    pub skin: CursorSkin,
+    /// Blink unless the application chooses.
+    pub blink: bool,
+    /// Blink half period, ms.
+    pub blink_interval_ms: u32,
+    /// Stop blinking after this many seconds without input; 0 = never.
+    pub blink_timeout_s: u32,
+}
+
+impl Default for Cursor {
+    fn default() -> Self {
+        Self {
+            skin: CursorSkin::Guide,
+            blink: true,
+            // docs/DEVIATIONS.md D57: 600 ms half period (1.2 s period, as Ghostty).
+            blink_interval_ms: 600,
+            blink_timeout_s: 0,
+        }
+    }
+}
+
+/// `[scrollback]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scrollback {
+    /// Lines kept.
+    pub lines: u32,
+}
+
+impl Default for Scrollback {
+    fn default() -> Self {
+        Self { lines: 10_000 }
+    }
+}
+
+/// `[scroll]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scroll {
+    /// Lines per wheel step.
+    pub multiplier: u32,
+    /// Wheel sends arrow keys on the alternate screen.
+    pub alt_screen_arrows: bool,
+}
+
+impl Default for Scroll {
+    fn default() -> Self {
+        Self {
+            multiplier: 3,
+            alt_screen_arrows: true,
+        }
+    }
+}
+
+/// `[input]`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Input {
+    /// Option keys acting as Meta.
+    pub option_as_meta: OptionAsMeta,
+}
+
+/// Default `selection.word_separators` (FR-SEL-1; equal to `inkterm_term::WORD_SEPARATORS`).
+pub const WORD_SEPARATORS: &str = " \t\"'`()[]{}<>|,;:";
+
+/// `[selection]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Selection {
+    /// Copy a mouse selection to the clipboard.
+    pub copy_on_select: bool,
+    /// Characters ending a double-click word.
+    pub word_separators: String,
+}
+
+impl Default for Selection {
+    fn default() -> Self {
+        Self {
+            copy_on_select: true,
+            word_separators: WORD_SEPARATORS.into(),
+        }
+    }
+}
+
+/// `[paste]` (SEC-3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Paste {
+    /// Confirm an unbracketed multi-line paste.
+    pub confirm_multiline: bool,
+    /// Confirm a paste with control characters.
+    pub confirm_control_chars: bool,
+}
+
+impl Default for Paste {
+    fn default() -> Self {
+        Self {
+            confirm_multiline: true,
+            confirm_control_chars: true,
+        }
+    }
+}
+
+/// Default and ceiling of `clipboard.osc52_max_bytes` (docs/DEVIATIONS.md D60; equal to
+/// `inkterm_term::OSC52_MAX_BYTES_DEFAULT`).
+pub const OSC52_MAX_BYTES: u64 = 786_432;
+
+/// `[clipboard]` (SEC-2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Clipboard {
+    /// Allow OSC 52 writes.
+    pub osc52_write: bool,
+    /// Allow OSC 52 reads (asks each time).
+    pub osc52_read: bool,
+    /// Largest OSC 52 write, decoded bytes.
+    pub osc52_max_bytes: u64,
+}
+
+impl Default for Clipboard {
+    fn default() -> Self {
+        Self {
+            osc52_write: true,
+            osc52_read: false,
+            osc52_max_bytes: OSC52_MAX_BYTES,
+        }
+    }
+}
+
+/// `[links]` (FR-LNK-1, SEC-4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Links {
+    /// Schemes that may be opened.
+    pub schemes: Vec<String>,
+    /// Detect URLs in plain text.
+    pub detect_urls: bool,
+}
+
+impl Default for Links {
+    fn default() -> Self {
+        Self {
+            schemes: ["http", "https", "mailto", "file"]
+                .map(String::from)
+                .to_vec(),
+            detect_urls: true,
+        }
+    }
+}
+
+/// `[bell]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bell {
+    /// Audible bell.
+    pub audio: bool,
+    /// Visual bell.
+    pub visual: bool,
+    /// Bell strength.
+    pub strength: BellStrength,
+}
+
+impl Default for Bell {
+    fn default() -> Self {
+        Self {
+            audio: true,
+            visual: true,
+            strength: BellStrength::Medium,
+        }
+    }
+}
+
+/// `[sound]` (FR-SND).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sound {
+    /// Typewriter sounds.
+    pub enabled: bool,
+    /// Volume.
+    pub volume: f32,
+    /// Silent while Secure Keyboard Entry is on.
+    pub mute_on_secure_input: bool,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            volume: 0.5,
+            mute_on_secure_input: true,
+        }
+    }
+}
+
+/// `[shell_integration]` (FR-SH).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShellIntegration {
+    /// Notify when a command ran longer than this, s.
+    pub notify_after_s: u32,
+    /// Record OSC 133 prompt marks.
+    pub prompt_marks: bool,
+}
+
+impl Default for ShellIntegration {
+    fn default() -> Self {
+        Self {
+            notify_after_s: 30,
+            prompt_marks: true,
+        }
+    }
+}
+
+/// `[images]` (FR-IMG, SEC-5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Images {
+    /// Image protocols on.
+    pub enabled: bool,
+    /// Kitty file transmission (`t=f/t/s`).
+    pub kitty_file_transfer: bool,
+    /// Pixels per image.
+    pub max_pixels: u64,
+    /// Width or height per image.
+    pub max_dimension: u32,
+    /// Image memory per pane, MB.
+    pub memory_limit_mb: u32,
+    /// Sixel colour registers.
+    pub sixel_color_registers: u32,
+}
+
+impl Default for Images {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            kitty_file_transfer: false,
+            max_pixels: 67_108_864,
+            max_dimension: 16_384,
+            memory_limit_mb: 320,
+            sixel_color_registers: 256,
+        }
+    }
+}
+
+/// `[hotkey_window]` (FR-HK).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HotkeyWindow {
+    /// Global hotkey registered.
+    pub enabled: bool,
+    /// The global chord.
+    pub key: Chord,
+    /// Height as a fraction of the screen.
+    pub height: f32,
+    /// Hide when it loses focus.
+    pub hide_on_blur: bool,
+    /// Profile of its panes.
+    pub profile: String,
+}
+
+impl Default for HotkeyWindow {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            key: Chord {
+                mods: crate::keys::Mods {
+                    ctrl: true,
+                    ..crate::keys::Mods::default()
+                },
+                key: crate::keys::ChordKey::Char('`'),
+            },
+            height: 0.45,
+            hide_on_blur: true,
+            profile: "default".into(),
+        }
+    }
+}
+
+/// The whole configuration file (SPEC 7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    /// `[general]`.
+    pub general: General,
+    /// `[window]`.
+    pub window: Window,
+    /// `[appearance]`.
+    pub appearance: Appearance,
+    /// `[lamp]` and `[lamp.bottom]`.
+    pub lamp: Lamp,
+    /// `[paper]`.
+    pub paper: Paper,
+    /// `[ink]`.
+    pub ink: Ink,
+    /// `[colors]`.
+    pub colors: Colors,
+    /// `[font]`.
+    pub font: Font,
+    /// `[cursor]`.
+    pub cursor: Cursor,
+    /// `[scrollback]`.
+    pub scrollback: Scrollback,
+    /// `[scroll]`.
+    pub scroll: Scroll,
+    /// `[input]`.
+    pub input: Input,
+    /// `[selection]`.
+    pub selection: Selection,
+    /// `[paste]`.
+    pub paste: Paste,
+    /// `[clipboard]`.
+    pub clipboard: Clipboard,
+    /// `[links]`.
+    pub links: Links,
+    /// `[bell]`.
+    pub bell: Bell,
+    /// `[sound]`.
+    pub sound: Sound,
+    /// `[shell_integration]`.
+    pub shell_integration: ShellIntegration,
+    /// `[images]`.
+    pub images: Images,
+    /// `[hotkey_window]`.
+    pub hotkey_window: HotkeyWindow,
+    /// `[keybindings]`: the user's entries only; see [`Config::keybindings`].
+    pub keybindings: BTreeMap<Chord, Binding>,
+    /// `[profiles.NAME]`; `default` always exists.
+    pub profiles: BTreeMap<String, Profile>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let mut profiles = BTreeMap::new();
+        profiles.insert("default".to_owned(), Profile::default());
+        Self {
+            general: General::default(),
+            window: Window::default(),
+            appearance: Appearance::default(),
+            lamp: Lamp::default(),
+            paper: Paper::default(),
+            ink: Ink::default(),
+            colors: Colors::default(),
+            font: Font::default(),
+            cursor: Cursor::default(),
+            scrollback: Scrollback::default(),
+            scroll: Scroll::default(),
+            input: Input::default(),
+            selection: Selection::default(),
+            paste: Paste::default(),
+            clipboard: Clipboard::default(),
+            links: Links::default(),
+            bell: Bell::default(),
+            sound: Sound::default(),
+            shell_integration: ShellIntegration::default(),
+            images: Images::default(),
+            hotkey_window: HotkeyWindow::default(),
+            keybindings: BTreeMap::new(),
+            profiles,
+        }
+    }
+}
+
+impl Config {
+    /// Default bindings of SPEC 6 merged with `[keybindings]`.
+    #[must_use]
+    pub fn keybindings(&self) -> BTreeMap<Chord, crate::keys::Action> {
+        crate::keys::effective_bindings(&self.keybindings)
+    }
+}
+
+/// One key of the schema.
+pub struct Field {
+    /// Table (`"lamp.bottom"` for the nested table).
+    pub section: &'static str,
+    /// Key.
+    pub key: &'static str,
+    /// Type and range.
+    pub kind: Kind,
+    /// Comment of the default file.
+    pub doc: &'static str,
+    /// Example value written (commented out) for an optional key without a default.
+    pub example: Option<&'static str>,
+    /// Reads the field.
+    pub get: fn(&Config) -> Val,
+    /// Writes the field (value already checked against `kind`).
+    pub set: fn(&mut Config, Val),
+}
+
+impl fmt::Debug for Field {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Field({}.{})", self.section, self.key)
+    }
+}
+
+impl Field {
+    /// `section.key`.
+    #[must_use]
+    pub fn path(&self) -> String {
+        format!("{}.{}", self.section, self.key)
+    }
+}
+
+/// Tables of the schema with their comment in the default file, in file order.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("general", "General behaviour."),
+    ("window", "New windows and the sheet layout (SPEC 3.2)."),
+    ("appearance", "Theme and plain mode (SPEC 3.10, 3.11)."),
+    (
+        "lamp",
+        "The desk lamp (SPEC 3.3). Lengths in cell heights unless noted.",
+    ),
+    (
+        "lamp.bottom",
+        "Bottom lamp model (SPEC 3.3.2): fixture in the bottom padding under the cursor column.",
+    ),
+    ("paper", "The paper sheet (SPEC 3.4)."),
+    ("ink", "Ink rendering (SPEC 3.5)."),
+    (
+        "colors",
+        "Colour mapping (SPEC 3.6). Optional: foreground, background, cursor, selection\n\
+         (\"#RRGGBB\") and palette (16 colours, ANSI 0..15).",
+    ),
+    ("font", "Typography (SPEC 3.7)."),
+    ("cursor", "Cursor (SPEC 3.8)."),
+    ("scrollback", "Scrollback buffer (FR-VT-3)."),
+    ("scroll", "Mouse wheel."),
+    ("input", "Keyboard (FR-IN-2)."),
+    ("selection", "Mouse selection (FR-SEL-1)."),
+    ("paste", "Paste protection (SEC-3)."),
+    ("clipboard", "OSC 52 clipboard access (SEC-2)."),
+    ("links", "Hyperlinks and URL detection (FR-LNK-1, SEC-4)."),
+    ("bell", "Terminal bell."),
+    ("sound", "Typewriter sounds (FR-SND)."),
+    ("shell_integration", "Shell integration (FR-SH)."),
+    ("images", "Inline images (FR-IMG, SEC-5)."),
+    ("hotkey_window", "Drop-down hotkey window (FR-HK)."),
+];
+
+/// Tables a profile may override (FR-CFG-2).
+pub const PROFILE_SECTIONS: &[&str] = &[
+    "appearance",
+    "lamp",
+    "lamp.bottom",
+    "paper",
+    "ink",
+    "colors",
+    "font",
+    "cursor",
+    "scrollback",
+];
+
+macro_rules! field {
+    ($sec:literal . $key:literal => $($path:ident).+ : $kind:expr, $doc:literal) => {
+        field!(@ $sec, $key, $kind, $doc, None, $($path).+)
+    };
+    ($sec:literal . $key:literal => $($path:ident).+ : $kind:expr, $doc:literal, example $ex:literal) => {
+        field!(@ $sec, $key, $kind, $doc, Some($ex), $($path).+)
+    };
+    (@ $sec:expr, $key:expr, $kind:expr, $doc:expr, $ex:expr, $($path:ident).+) => {
+        Field {
+            section: $sec,
+            key: $key,
+            kind: $kind,
+            doc: $doc,
+            example: $ex,
+            get: |c| ConfVal::to_val(&c.$($path).+),
+            set: |c, v| {
+                if let Some(x) = ConfVal::from_val(v) {
+                    c.$($path).+ = x;
+                }
+            },
+        }
+    };
+}
+
+const fn int(min: i64, max: i64) -> Kind {
+    Kind::Int { min, max }
+}
+
+const fn num(min: f32, max: f32) -> Kind {
+    Kind::Float { min, max }
+}
+
+/// Every key of SPEC 7 except `[keybindings]` and `[profiles]`, in file order.
+pub static FIELDS: &[Field] = &[
+    field!("general"."default_profile" => general.default_profile: Kind::Str,
+        "Profile for new windows and tabs when none is chosen."),
+    field!("general"."confirm_close_running" => general.confirm_close_running: Kind::Bool,
+        "Ask before closing a pane whose foreground program is not the shell."),
+    field!("general"."on_exit" => general.on_exit: Kind::Enum(OnExit::NAMES),
+        "When the program exits: close, hold until a key, or auto (close on status 0)."),
+    field!("window"."columns" => window.columns: int(2, 1000), "Initial columns."),
+    field!("window"."rows" => window.rows: int(1, 500), "Initial rows."),
+    field!("window"."padding" => window.padding: num(0.0, 100.0),
+        "Sheet inner padding, pt; the bottom is raised to the lamp fixture's minimum (3.3.3)."),
+    field!("window"."desk_margin" => window.desk_margin: num(0.0, 40.0),
+        "Desk frame around the sheets, pt; 0 = paper edge to edge."),
+    field!("window"."tab_bar" => window.tab_bar: Kind::Enum(TabBar::NAMES), "Tab bar visibility."),
+    field!("window"."quick_bar" => window.quick_bar: Kind::Bool, "Show the quick bar."),
+    field!("window"."restore" => window.restore: Kind::Bool,
+        "Restore windows, tabs, splits and working directories at launch."),
+    field!("window"."new_tab_cwd" => window.new_tab_cwd: Kind::Enum(NewTabCwd::NAMES),
+        "Working directory of a new tab: the focused pane's or home."),
+    field!("appearance"."theme" => appearance.theme: Kind::Enum(Theme::NAMES), "Theme."),
+    field!("appearance"."follow_system" => appearance.follow_system: Kind::Bool,
+        "Follow macOS: Light selects daylight, Dark selects lamp."),
+    field!("appearance"."plain" => appearance.plain: Kind::Bool,
+        "Plain mode: no legibility-reducing effect."),
+    field!("appearance"."vignette" => appearance.vignette: num(0.0, 1.0),
+        "Vignette strength; theme default when absent (lamp 0.55, daylight 0.15).",
+        example "0.55"),
+    field!("lamp"."enabled" => lamp.enabled: Kind::Bool,
+        "Lamp switch; theme default when absent (lamp theme on, daylight off).",
+        example "true"),
+    field!("lamp"."model" => lamp.model: Kind::Enum(LampModel::NAMES),
+        "Light field: fixture under the cursor column (bottom) or cursor-anchored fan."),
+    field!("lamp"."coverage" => lamp.coverage: num(0.0, 1.0),
+        "Pool size: 0..1 maps to a radius of 260..900 pt."),
+    field!("lamp"."brightness" => lamp.brightness: num(0.3, 1.6), "Peak intensity."),
+    field!("lamp"."warmth" => lamp.warmth: num(0.0, 1.0),
+        "Lamp colour #FFE9D6 (0) to #FFB98A (1); fan model (bottom uses lamp.bottom.colour)."),
+    field!("lamp"."ambient" => lamp.ambient: num(0.05, 0.6), "Light floor of the room."),
+    field!("lamp"."drop" => lamp.drop: num(0.0, 6.0),
+        "Lamp distance below the cursor cell; fan model only."),
+    field!("lamp"."half_angle" => lamp.half_angle: num(40.0, 90.0),
+        "Fan half opening, degrees from vertical; fan model."),
+    field!("lamp"."edge" => lamp.edge: num(2.0, 30.0), "Fan edge softness, degrees; fan model."),
+    field!("lamp"."core_radius" => lamp.core_radius: num(0.0, 8.0),
+        "Radius of the round glow around the lamp."),
+    field!("lamp"."band_height" => lamp.band_height: num(0.0, 3.0),
+        "Half-height of the cursor-row band; fan model."),
+    field!("lamp"."spill" => lamp.spill: num(0.0, 0.3), "Fraction of light outside the fan."),
+    field!("lamp"."below_ratio" => lamp.below_ratio: num(0.05, 0.15),
+        "Reach below the lamp relative to above."),
+    field!("lamp"."tail" => lamp.tail: num(0.0, 1.0), "Weight of the long soft tail."),
+    field!("lamp"."flicker" => lamp.flicker: num(0.0, 0.05), "Flicker amplitude."),
+    field!("lamp"."follow_ms" => lamp.follow_ms: num(0.0, 400.0),
+        "Time constant of the follow spring, ms."),
+    field!("lamp"."unfocused_dim" => lamp.unfocused_dim: num(0.5, 1.0),
+        "Light multiplier of unfocused panes."),
+    field!("lamp"."reading_mode" => lamp.reading_mode: Kind::Bool,
+        "Wide round light when there is no meaningful cursor."),
+    field!("lamp"."carry" => lamp.carry: Kind::Bool, "Pick the lamp up with the mouse."),
+    field!("lamp"."carry_modifier" => lamp.carry_modifier: Kind::Enum(CarryModifier::NAMES),
+        "Modifier of the carry click; none disables the gesture."),
+    field!("lamp.bottom"."half_angle" => lamp.bottom.half_angle: num(20.0, 90.0),
+        "Half opening of the upward cone from the fixture, degrees."),
+    field!("lamp.bottom"."edge" => lamp.bottom.edge: num(2.0, 30.0),
+        "Angular half-width of its penumbra, degrees (the linear width grows with the distance)."),
+    field!("lamp.bottom"."gates" => lamp.bottom.gates: Kind::Enum(BottomGates::NAMES),
+        "Contrast gates, the light floor follows: mock (no floor, as dark as the design mock),\n\
+         midway (4.5:1 / 3.0:1) or strict (7:1 / 4.5:1)."),
+    field!("lamp.bottom"."floor" => lamp.bottom.floor: num(0.0, 1.0),
+        "Advanced: explicit light floor overriding the one derived from gates (0 = none).",
+        example "0.0"),
+    field!("lamp.bottom"."colour" => lamp.bottom.colour: Kind::Color,
+        "Lamp colour of the bottom model (used instead of warmth)."),
+    field!("lamp.bottom"."tilt" => lamp.bottom.tilt: num(-30.0, 30.0),
+        "Tilt of the beam axis from vertical, degrees (positive = to the right)."),
+    field!("paper"."color" => paper.color: Kind::Color,
+        "Paper colour; theme default when absent (lamp #EADBD0, daylight #EFE6D6).",
+        example "\"#EADBD0\""),
+    field!("paper"."texture" => paper.texture: num(0.0, 2.0), "Paper texture strength."),
+    field!("ink"."style" => ink.style: Kind::Enum(InkStyle::NAMES), "Ink style."),
+    field!("ink"."darkness" => ink.darkness: num(0.6, 1.2),
+        "Ink alpha multiplier (capped at full density)."),
+    field!("ink"."glow_in_shadow" => ink.glow_in_shadow: Kind::Bool,
+        "Glowing ink in shadow; fan model only (the bottom model always uses dark ink)."),
+    field!("ink"."glow_hysteresis" => ink.glow_hysteresis: num(1.0, 1.25),
+        "Hysteresis of the dark / glowing ink switch."),
+    field!("ink"."strike_animation" => ink.strike_animation: Kind::Bool,
+        "Typewriter strike animation."),
+    field!("colors"."mode" => colors.mode: Kind::Enum(ColorMode::NAMES),
+        "ink: ink palette and tone mapping; exact: colours as sent."),
+    field!("colors"."foreground" => colors.foreground: Kind::Color, "Default foreground.",
+        example "\"#1A1210\""),
+    field!("colors"."background" => colors.background: Kind::Color, "Default background.",
+        example "\"#EADBD0\""),
+    field!("colors"."cursor" => colors.cursor: Kind::Color, "Cursor colour.",
+        example "\"#1A1210\""),
+    field!("colors"."selection" => colors.selection: Kind::Color, "Selection highlighter.",
+        example "\"#E8B45A\""),
+    field!("colors"."palette" => colors.palette: Kind::Palette, "ANSI colours 0..15.",
+        example "[\"#000000\", ...16 colours]"),
+    field!("font"."family" => font.family: Kind::Str,
+        "Family; fallback: Courier Prime, Menlo, system."),
+    field!("font"."size" => font.size: num(4.0, 96.0), "Size, pt."),
+    field!("font"."line_height" => font.line_height: num(0.8, 3.0), "Line height, times the size."),
+    field!("font"."letter_spacing" => font.letter_spacing: num(-2.0, 10.0),
+        "Extra letter spacing, pt."),
+    field!("font"."ligatures" => font.ligatures: Kind::Bool, "Programming ligatures."),
+    field!("font"."weight" => font.weight: Kind::Enum(FontWeight::NAMES),
+        "Weight of normal text; a missing face is synthesised (bold text uses 700)."),
+    field!("font"."embolden" => font.embolden: num(0.0, 1.0),
+        "Extra synthetic emboldening, device px."),
+    field!("font"."bold_is_bright" => font.bold_is_bright: Kind::Bool,
+        "Bold text uses the bright colours."),
+    field!("cursor"."skin" => cursor.skin: Kind::Enum(CursorSkin::NAMES),
+        "Default cursor: guide (serifed I-beam) or classic (block)."),
+    field!("cursor"."blink" => cursor.blink: Kind::Bool,
+        "Blink; DECSCUSR / mode 12 from the application override it."),
+    field!("cursor"."blink_interval_ms" => cursor.blink_interval_ms: int(100, 5000),
+        "Blink half period, ms (visible this long, then hidden this long)."),
+    field!("cursor"."blink_timeout_s" => cursor.blink_timeout_s: int(0, 86_400),
+        "Stop blinking after this many seconds without input; 0 = never."),
+    field!("scrollback"."lines" => scrollback.lines: int(0, 1_000_000), "Lines kept per pane."),
+    field!("scroll"."multiplier" => scroll.multiplier: int(1, 100), "Lines per wheel step."),
+    field!("scroll"."alt_screen_arrows" => scroll.alt_screen_arrows: Kind::Bool,
+        "On the alternate screen without mouse reporting, the wheel sends arrow keys."),
+    field!("input"."option_as_meta" => input.option_as_meta: Kind::Enum(OptionAsMeta::NAMES),
+        "Option keys that act as Meta (the others compose characters)."),
+    field!("selection"."copy_on_select" => selection.copy_on_select: Kind::Bool,
+        "Copy a mouse selection to the clipboard."),
+    field!("selection"."word_separators" => selection.word_separators: Kind::Str,
+        "Characters that end a word for double-click selection."),
+    field!("paste"."confirm_multiline" => paste.confirm_multiline: Kind::Bool,
+        "Confirm an unbracketed paste with line breaks."),
+    field!("paste"."confirm_control_chars" => paste.confirm_control_chars: Kind::Bool,
+        "Confirm a paste containing control characters."),
+    field!("clipboard"."osc52_write" => clipboard.osc52_write: Kind::Bool,
+        "Programs may write the clipboard (OSC 52)."),
+    field!("clipboard"."osc52_read" => clipboard.osc52_read: Kind::Bool,
+        "Programs may ask to read the clipboard (asks every time)."),
+    field!("clipboard"."osc52_max_bytes" => clipboard.osc52_max_bytes: int(0, 786_432),
+        "Largest OSC 52 write, decoded bytes (at most what fits in the 1 MiB sequence limit)."),
+    field!("links"."schemes" => links.schemes: Kind::StrList, "URL schemes that may be opened."),
+    field!("links"."detect_urls" => links.detect_urls: Kind::Bool,
+        "Detect URLs in plain text (Cmd+click opens)."),
+    field!("bell"."audio" => bell.audio: Kind::Bool, "Audible bell."),
+    field!("bell"."visual" => bell.visual: Kind::Bool, "Visual bell."),
+    field!("bell"."strength" => bell.strength: Kind::Enum(BellStrength::NAMES), "Bell strength."),
+    field!("sound"."enabled" => sound.enabled: Kind::Bool, "Typewriter sounds."),
+    field!("sound"."volume" => sound.volume: num(0.0, 1.0), "Volume."),
+    field!("sound"."mute_on_secure_input" => sound.mute_on_secure_input: Kind::Bool,
+        "Silent while Secure Keyboard Entry is on."),
+    field!("shell_integration"."notify_after_s" => shell_integration.notify_after_s:
+        int(0, 86_400),
+        "Notify when a command in an unfocused pane ran longer than this, s; 0 = never."),
+    field!("shell_integration"."prompt_marks" => shell_integration.prompt_marks: Kind::Bool,
+        "Record OSC 133 prompt marks (jump to prompt, select output)."),
+    field!("images"."enabled" => images.enabled: Kind::Bool, "Kitty, iTerm2 and sixel images."),
+    field!("images"."kitty_file_transfer" => images.kitty_file_transfer: Kind::Bool,
+        "Kitty graphics from files (t=f/t/s)."),
+    field!("images"."max_pixels" => images.max_pixels: int(1, 268_435_456),
+        "Pixels per image."),
+    field!("images"."max_dimension" => images.max_dimension: int(1, 65_535),
+        "Width or height per image, px."),
+    field!("images"."memory_limit_mb" => images.memory_limit_mb: int(0, 4096),
+        "Image memory per pane, MB (least recently used images are evicted)."),
+    field!("images"."sixel_color_registers" => images.sixel_color_registers: int(2, 4096),
+        "Sixel colour registers."),
+    field!("hotkey_window"."enabled" => hotkey_window.enabled: Kind::Bool,
+        "Register the global hotkey (off by default: it collides with other apps' shortcuts)."),
+    field!("hotkey_window"."key" => hotkey_window.key: Kind::Chord, "The global chord."),
+    field!("hotkey_window"."height" => hotkey_window.height: num(0.1, 1.0),
+        "Height as a fraction of the screen."),
+    field!("hotkey_window"."hide_on_blur" => hotkey_window.hide_on_blur: Kind::Bool,
+        "Hide when it loses focus."),
+    field!("hotkey_window"."profile" => hotkey_window.profile: Kind::Str,
+        "Profile of its panes."),
+];
+
+/// The field `section.key`.
+#[must_use]
+pub fn field(section: &str, key: &str) -> Option<&'static Field> {
+    FIELDS.iter().find(|f| f.section == section && f.key == key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fields_are_unique_and_sections_known() {
+        let mut seen = std::collections::BTreeSet::new();
+        for f in FIELDS {
+            assert!(seen.insert(f.path()), "duplicate {}", f.path());
+            assert!(
+                SECTIONS.iter().any(|(s, _)| *s == f.section),
+                "{}",
+                f.path()
+            );
+        }
+    }
+
+    #[test]
+    fn every_field_round_trips_its_default() {
+        let d = Config::default();
+        for f in FIELDS {
+            let mut c = Config::default();
+            (f.set)(&mut c, (f.get)(&d));
+            assert_eq!(c, d, "{}", f.path());
+            // Optional keys without a default carry an example; others do not need one.
+            assert_eq!(
+                (f.get)(&d) == Val::None,
+                f.example.is_some(),
+                "{}",
+                f.path()
+            );
+        }
+    }
+
+    #[test]
+    fn defaults_lie_in_their_ranges() {
+        let d = Config::default();
+        for f in FIELDS {
+            match ((f.get)(&d), f.kind) {
+                (Val::Int(v), Kind::Int { min, max }) => {
+                    assert!((min..=max).contains(&v), "{}", f.path());
+                }
+                (Val::Float(v), Kind::Float { min, max }) => {
+                    assert!((min..=max).contains(&v), "{}", f.path());
+                }
+                (Val::Str(s), Kind::Enum(names)) => assert!(names.contains(&s.as_str())),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn colour_parse() {
+        assert_eq!(Color::parse("#eadbd0"), Some(Color(0xEA_DB_D0)));
+        assert_eq!(Color(0xEA_DB_D0).to_string(), "#EADBD0");
+        for bad in ["EADBD0", "#EADBD", "#EADBD0F", "#GGGGGG", "#+ADBD0"] {
+            assert_eq!(Color::parse(bad), None, "{bad}");
+        }
+    }
+}

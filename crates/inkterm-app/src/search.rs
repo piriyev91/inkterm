@@ -1,6 +1,7 @@
 //! Search overlay state (FR-SEA-1, SPEC 3.9) and the conversion of line-anchored matches and
 //! links to viewport marks. Free of window state so it is tested headless.
 
+use inkterm_render::chrome::SearchPill;
 use inkterm_render::content::{Mark, MarkKind};
 use inkterm_term::{LineRange, SearchQuery, SearchStatus, Snapshot, ViewportPoint};
 
@@ -30,28 +31,36 @@ impl SearchUi {
         })
     }
 
-    /// The overlay text: query, counter and switches.
+    /// The match counter of the pill: "3/17" (a `+` when the engine stopped counting), "17"
+    /// before a match is focused, "none", "bad regex"; empty without a query.
     #[must_use]
-    pub fn bar(&self, status: SearchStatus) -> String {
-        let count = if self.query.is_empty() {
-            String::new()
-        } else if self.invalid {
-            "  invalid regex".to_owned()
-        } else if status.total == 0 {
-            "  no matches".to_owned()
-        } else {
-            let plus = if status.capped { "+" } else { "" };
-            match status.focused {
-                Some(i) => format!("  {}/{}{plus}", i + 1, status.total),
-                None => format!("  {}{plus} matches", status.total),
-            }
-        };
-        format!(
-            " Find: {}_{count}  [{}] [{}] ",
-            self.query,
-            if self.regex { ".*" } else { "ab" },
-            if self.case_sensitive { "Aa" } else { "aa" }
-        )
+    pub fn count_text(&self, status: SearchStatus) -> String {
+        if self.query.is_empty() {
+            return String::new();
+        }
+        if self.invalid {
+            return "bad regex".to_owned();
+        }
+        if status.total == 0 {
+            return "none".to_owned();
+        }
+        let plus = if status.capped { "+" } else { "" };
+        match status.focused {
+            Some(i) => format!("{}/{}{plus}", i + 1, status.total),
+            None => format!("{}{plus}", status.total),
+        }
+    }
+
+    /// What the search pill shows (SPEC 3.9): query, counter and the switch states.
+    #[must_use]
+    pub fn pill(&self, status: SearchStatus) -> SearchPill {
+        SearchPill {
+            query: self.query.clone(),
+            count: self.count_text(status),
+            regex: self.regex,
+            case_sensitive: self.case_sensitive,
+            problem: !self.query.is_empty() && (self.invalid || status.total == 0),
+        }
     }
 }
 
@@ -159,9 +168,7 @@ mod tests {
         let focused = t.search_next_range(Direction::Backward).unwrap();
         let snap = t.snapshot();
         assert_eq!(range_rows(&snap, &focused), Some((2, 4, 2, 6)));
-        assert!(
-            ui.bar(t.search_status()).contains("2/2") || ui.bar(t.search_status()).contains("/2")
-        );
+        assert_eq!(ui.count_text(t.search_status()), "2/2");
         // New output scrolls the screen: the range stays on its line.
         t.feed(b"\r\nmore\r\nlines");
         let snap = t.snapshot();
@@ -173,16 +180,19 @@ mod tests {
     }
 
     #[test]
-    fn bar_text_and_link_ranges() {
+    fn pill_state_and_link_ranges() {
         let ui = SearchUi {
             query: "x(".to_owned(),
             regex: true,
             invalid: true,
             ..SearchUi::default()
         };
-        assert!(ui.bar(SearchStatus::default()).contains("invalid regex"));
+        let p = ui.pill(SearchStatus::default());
+        assert_eq!(p.count, "bad regex");
+        assert!(p.regex && !p.case_sensitive && p.problem);
         let ok = SearchUi {
             query: "a".to_owned(),
+            case_sensitive: true,
             ..SearchUi::default()
         };
         let st = SearchStatus {
@@ -190,7 +200,19 @@ mod tests {
             capped: true,
             focused: Some(4),
         };
-        assert!(ok.bar(st).contains("5/10000+"));
+        let p = ok.pill(st);
+        assert_eq!(p.count, "5/10000+");
+        assert!(p.case_sensitive && !p.regex && !p.problem);
+        let some = SearchStatus {
+            total: 3,
+            ..SearchStatus::default()
+        };
+        assert_eq!(ok.count_text(some), "3");
+        let none = ok.pill(SearchStatus::default());
+        assert_eq!((none.count.as_str(), none.problem), ("none", true));
+        // No query: no counter and nothing wrong.
+        let empty = SearchUi::default().pill(SearchStatus::default());
+        assert_eq!((empty.count.as_str(), empty.problem), ("", false));
         assert!(SearchUi::default().query().is_none());
         // A link wrapped over two rows, one of them above the viewport.
         let mut m = Vec::new();

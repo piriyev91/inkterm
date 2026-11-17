@@ -147,15 +147,14 @@ impl BottomGates {
     }
 }
 
-/// `[lamp.bottom]` (SPEC 3.3.2): the fan of the bottom model, from the design mock.
+/// `[lamp.bottom]` (SPEC 3.3.2): the cone of the bottom model, from the design mock.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BottomParams {
-    /// Half opening of the upward fan from the fixture, degrees, 40..90.
+    /// Half opening of the upward cone from the fixture, degrees, 20..90.
     pub half_angle: f32,
-    /// Softness of its side edge, degrees, 2..30.
+    /// Angular half-width of its penumbra, degrees, 2..30 (the linear width grows with the
+    /// distance from the fixture).
     pub edge: f32,
-    /// Half-height of the cursor-row band, cell heights, 0..3.
-    pub band_height: f32,
     /// Contrast gates; the light floor is derived from them.
     pub gates: BottomGates,
     /// Explicit light floor in `L` units overriding the derived one (`--lamp-floor F`).
@@ -163,6 +162,8 @@ pub struct BottomParams {
     /// Lamp colour of the bottom model (sRGB hex), matched to the design mock's lit paper
     /// (docs/STACK.md "Mock match"); replaces the `warmth` interpolation for this model.
     pub colour: u32,
+    /// Tilt of the fan's axis from vertical, degrees, -30..30 (positive = to the right).
+    pub tilt: f32,
 }
 
 /// Bottom-model lamp colour: paper `#EADBD0` under it at the pool gives the mock's `#F1CDBE`.
@@ -171,17 +172,37 @@ pub const BOTTOM_LAMP_COLOUR: u32 = 0xF9_E3_DD;
 impl Default for BottomParams {
     fn default() -> Self {
         Self {
-            half_angle: 76.0,
-            edge: 12.0,
-            band_height: 0.9,
+            half_angle: BOTTOM_DEFAULT_HALF_ANGLE,
+            edge: BOTTOM_DEFAULT_EDGE,
             // Owner decision Q17: corners as dark as the design mock (no floor); the gate
             // floors stay available (`--lamp-gates midway|strict`).
             gates: BottomGates::Mock,
             floor: None,
             colour: BOTTOM_LAMP_COLOUR,
+            tilt: 0.0,
         }
     }
 }
+
+/// Default `lamp.bottom.half_angle`, degrees (owner decision 2026-11-17).
+pub const BOTTOM_DEFAULT_HALF_ANGLE: f32 = 56.0;
+/// Default `lamp.bottom.edge`, degrees.
+pub const BOTTOM_DEFAULT_EDGE: f32 = 8.0;
+/// Source height of the bottom model over the fixture, as a fraction of `rx` (SPEC 3.3.2):
+/// `h = 1.15 * rx` (580 pt -> 667 pt at the default coverage). Chosen from a measured
+/// criterion (owner request "carry the light higher", 2026-11-17): on the beam axis at the
+/// top edge of a default 100x30 window the light `E` is 0.39 of its value at the bottom
+/// cursor row (it was 0.08 with `0.5`), so the cone visibly reaches the top while the
+/// falloff stays visible.
+pub const BOTTOM_HEIGHT_FRAC: f32 = 1.15;
+/// Reading mode lifts the lamp overhead: its height is multiplied by this.
+pub const BOTTOM_READING_HEIGHT_SCALE: f32 = 2.5;
+/// Range of `lamp.bottom.half_angle`, degrees.
+pub const BOTTOM_HALF_ANGLE_RANGE: (f32, f32) = (20.0, 90.0);
+/// Range of `lamp.bottom.tilt`, degrees.
+pub const BOTTOM_TILT_RANGE: (f32, f32) = (-30.0, 30.0);
+/// Step of the live half-angle and tilt shortcuts, degrees.
+pub const BOTTOM_ANGLE_STEP: f32 = 2.0;
 
 /// Vignette radius factor of the bottom model: SPEC 3.3.2 has `0.85 * r`; 0.77 matches the
 /// design mock's corner tones with the full window (title strip included) as the sheet
@@ -297,9 +318,15 @@ impl LampParams {
         self.flicker = self.flicker.clamp(0.0, 0.05);
         self.follow_ms = self.follow_ms.clamp(0.0, 400.0);
         self.unfocused_dim = self.unfocused_dim.clamp(0.5, 1.0);
-        self.bottom.half_angle = self.bottom.half_angle.clamp(40.0, 90.0);
+        self.bottom.half_angle = self
+            .bottom
+            .half_angle
+            .clamp(BOTTOM_HALF_ANGLE_RANGE.0, BOTTOM_HALF_ANGLE_RANGE.1);
         self.bottom.edge = self.bottom.edge.clamp(2.0, 30.0);
-        self.bottom.band_height = self.bottom.band_height.clamp(0.0, 3.0);
+        self.bottom.tilt = self
+            .bottom
+            .tilt
+            .clamp(BOTTOM_TILT_RANGE.0, BOTTOM_TILT_RANGE.1);
         if let Some(v) = &mut self.bottom.floor {
             *v = if v.is_finite() {
                 v.clamp(0.0, 1.0)
@@ -309,21 +336,27 @@ impl LampParams {
         }
     }
 
-    /// `(half_angle, edge, band_height)` of the active model.
+    /// `(half_angle, edge, band_height)` of the active model (the bottom model has no band).
     #[must_use]
     pub fn cone(&self) -> (f32, f32, f32) {
         match self.model {
-            LampModel::Bottom => (
-                self.bottom.half_angle,
-                self.bottom.edge,
-                self.bottom.band_height,
-            ),
+            LampModel::Bottom => (self.bottom.half_angle, self.bottom.edge, 0.0),
             LampModel::Fan => (self.half_angle, self.edge, self.band_height),
         }
     }
 
-    /// Names accepted by [`set`](Self::set) (config keys of `[lamp]`, SPEC 7).
-    pub const NAMES: [&'static str; 15] = [
+    /// Tilt of the beam axis in degrees: exists only in the bottom model, the fan has none.
+    #[must_use]
+    pub fn tilt_deg(&self) -> f32 {
+        match self.model {
+            LampModel::Bottom => self.bottom.tilt,
+            LampModel::Fan => 0.0,
+        }
+    }
+
+    /// Names accepted by [`set`](Self::set) (config keys of `[lamp]` and `[lamp.bottom]`,
+    /// SPEC 7).
+    pub const NAMES: [&'static str; 18] = [
         "coverage",
         "brightness",
         "warmth",
@@ -339,6 +372,9 @@ impl LampParams {
         "flicker",
         "follow_ms",
         "unfocused_dim",
+        "bottom.half_angle",
+        "bottom.edge",
+        "bottom.tilt",
     ];
 
     /// Sets one numeric parameter by its config name; the value is clamped to its range.
@@ -365,6 +401,9 @@ impl LampParams {
             "flicker" => &mut self.flicker,
             "follow_ms" => &mut self.follow_ms,
             "unfocused_dim" => &mut self.unfocused_dim,
+            "bottom.half_angle" => &mut self.bottom.half_angle,
+            "bottom.edge" => &mut self.bottom.edge,
+            "bottom.tilt" => &mut self.bottom.tilt,
             _ => {
                 return Err(format!(
                     "unknown lamp parameter {name:?} (one of: {})",
@@ -588,6 +627,9 @@ pub struct Look {
     pub glow_hysteresis: f32,
     /// `paper.texture`.
     pub texture: f32,
+    /// `paper.color` / `colors.background` (sRGB `0xRRGGBB`): replaces the theme's paper
+    /// albedo (the sheet and the default cell background); `None` = the theme's.
+    pub paper_colour: Option<u32>,
     /// Flicker switch of the prototype (amplitude itself is `lamp.flicker`).
     pub flicker_on: bool,
     /// Vignette of the lamp theme when `vignette` is not overridden (theme property; the
@@ -778,6 +820,7 @@ impl Default for Look {
             glow_in_shadow: true,
             glow_hysteresis: 1.10,
             texture: 1.0,
+            paper_colour: None,
             flicker_on: true,
             lamp_theme_vignette: ThemeKind::Lamp.theme().vignette,
             reduce_motion: false,
@@ -859,7 +902,10 @@ impl Look {
     /// Resolves overrides.
     #[must_use]
     pub fn effective(&self) -> EffectiveLook {
-        let theme = self.theme.theme();
+        let mut theme = self.theme.theme();
+        if let Some(c) = self.paper_colour {
+            theme.paper = hex(c & 0x00FF_FFFF);
+        }
         let mut lamp = self.lamp;
         lamp.clamp();
         let enabled = self.lamp_enabled.unwrap_or(theme.lamp_enabled_default);

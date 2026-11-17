@@ -22,7 +22,7 @@ winit = "=0.30.13"
 wgpu = { version = "=30.0.2", default-features = false, features = ["metal", "wgsl", "std", "parking_lot"] }
 cosmic-text = { version = "=0.19.0", default-features = false, features = ["std", "swash"] }
 swash = "=0.2.10"
-muda = "=0.21.2"
+muda = { version = "=0.21.2", default-features = false }
 objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std"] }

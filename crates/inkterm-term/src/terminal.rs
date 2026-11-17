@@ -424,6 +424,17 @@ impl Terminal {
         self.shared.alive.load(Ordering::Acquire)
     }
 
+    /// Raw descriptor of the PTY master (PTY panes), for a `tcgetpgrp` probe from outside
+    /// the pane's owner; valid only while this terminal lives.
+    #[must_use]
+    pub fn pty_fd(&self) -> Option<std::os::fd::RawFd> {
+        use std::os::fd::AsRawFd as _;
+        match &self.backend {
+            Backend::Pty { master, .. } => Some(master.as_raw_fd()),
+            _ => None,
+        }
+    }
+
     /// Process id of the child (PTY panes).
     #[must_use]
     pub fn child_pid(&self) -> Option<u32> {
@@ -450,6 +461,13 @@ impl Terminal {
             }
             _ => None,
         }
+    }
+
+    /// The whole buffer (scrollback then screen) as (text, soft-wraps) rows, read under one
+    /// lock; the viewport is not moved (Export Text, Print).
+    #[must_use]
+    pub fn buffer_rows(&self) -> Vec<(String, bool)> {
+        self.shared.engine.lock().buffer_rows()
     }
 
     /// Runs `f` on the engine (crate tests).

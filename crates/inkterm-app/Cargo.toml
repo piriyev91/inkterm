@@ -20,14 +20,21 @@ winit.workspace = true
 wgpu.workspace = true
 tracing.workspace = true
 image = { workspace = true, features = ["png"] }
-# AppKit: accessibility options (SPEC 3.11), beep, alert, defaults; `unsafe` only in
-# src/a11y.rs and src/macos.rs.
+# AppKit: accessibility options (SPEC 3.11), beep, alert, defaults, Apple Events, services,
+# secure input; `unsafe` only in
+# src/a11y.rs, src/macos.rs and the M4 glue (apple_events, ipc, menu, secure_input).
 objc2.workspace = true
-objc2-app-kit = { workspace = true, features = ["NSWorkspace", "NSAccessibility", "NSGraphics", "NSAlert", "NSApplication", "NSResponder", "NSRunningApplication", "NSButton", "NSControl", "NSView"] }
-objc2-foundation = { workspace = true, features = ["NSNotification", "NSOperation", "NSString", "block2", "NSUserDefaults", "NSDictionary", "NSValue", "NSArray"] }
+objc2-app-kit = { workspace = true, features = ["NSWorkspace", "NSAccessibility", "NSGraphics", "NSAlert", "NSApplication", "NSResponder", "NSRunningApplication", "NSButton", "NSControl", "NSView", "NSPasteboard", "NSPasteboardItem", "NSSavePanel", "NSPanel", "NSWindow", "NSPrintOperation", "NSPrintInfo", "NSTextView", "NSText", "NSFont", "NSColor", "NSMenu", "NSMenuItem", "NSEvent", "NSTextInputContext", "block2"] }
+objc2-foundation = { workspace = true, features = ["NSNotification", "NSOperation", "NSString", "block2", "NSUserDefaults", "NSDictionary", "NSValue", "NSArray", "NSAppleEventDescriptor", "NSAppleEventManager", "NSURL", "NSGeometry"] }
 # Clipboard: Cmd+C / Cmd+V (FR-IN-4).
 arboard.workspace = true
 block2.workspace = true
+# Native menu bar and context menu (FR-MENU-1/3); `unsafe` only in src/menu.rs.
+muda.workspace = true
+# Single-instance IPC (FR-CFG-6): length-prefixed JSON over a Unix socket, `getpeereid`.
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+libc.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

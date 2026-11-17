@@ -40,6 +40,9 @@ fn courier() -> FontFamily {
     }
 }
 
+/// Cursor of the scene that also turns the bottom cone (half angle 44, tilt -16).
+const TILTED_CURSOR: (f32, f32) = (30.0, 10.0);
+
 #[allow(clippy::too_many_lines, reason = "one table of scenes and its checks")]
 #[test]
 fn rendered_paper_matches_model() {
@@ -138,6 +141,15 @@ fn rendered_paper_matches_model() {
             LampModel::Bottom,
             gates,
         ),
+        // Narrow tilted cone; see `TILTED_CURSOR` below.
+        (
+            ThemeKind::Lamp,
+            false,
+            TILTED_CURSOR,
+            true,
+            LampModel::Bottom,
+            BottomGates::Mock,
+        ),
     ] {
         let mut look = Look {
             theme,
@@ -148,6 +160,10 @@ fn rendered_paper_matches_model() {
         look.lamp.soft = soft;
         look.lamp.model = model;
         look.lamp.bottom.gates = floor;
+        if cursor == TILTED_CURSOR {
+            look.lamp.bottom.half_angle = 44.0;
+            look.lamp.bottom.tilt = -16.0;
+        }
         let eff = look.effective();
         let mut screen = Screen::new(geo.cols, geo.rows);
         screen.cursor.visible = false;

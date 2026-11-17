@@ -214,3 +214,5 @@ lamp-only frames as the fan.
 Q17 default (no floor, dark ink only), quick re-check: `perf.sh` (window capped by the display
 at 164x44 at 2x) full damage 1.67 / 3.32 ms med / p95 (40 frames), lamp-only 0.50 / 0.75 ms
 (248 frames); idle (flicker and blink off) 0 frames, 0.00% CPU in 30 s.
+
+P2 multi-pane (release, `t_multipane::four_pane_frame_time`, 4 panes of 100x30 cells in a 3724x2404 px window, frame CPU with the GPU awaited outside the timing): full damage 0.8-0.9 ms, one pane damaged 0.10-0.12 ms, no damage (lamp only) 0.05-0.06 ms. GPU (timestamp queries, one frame): pass A 0.8-1.2 ms; pass B 4.3 ms in the one frame where Apple's out-of-order pass B samples were usable (others return none), over the 4 ms GPU budget at this 4x window size.

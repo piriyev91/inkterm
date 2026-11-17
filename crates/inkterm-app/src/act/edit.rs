@@ -1,0 +1,245 @@
+//! Edit actions: copy / paste / select all, the clipboard and the search overlay.
+
+use crate::convert;
+use crate::macos;
+use crate::paste;
+use crate::search::SearchUi;
+use crate::win::Win;
+use inkterm_term::{Direction, Scroll, ViewportPoint};
+use winit::event::KeyEvent;
+use winit::keyboard::{Key as WKey, NamedKey as WNamed};
+
+impl Win {
+    /// The Edit menu's `copy:` / `paste:` / `selectAll:` reached this window's responder
+    /// (`crate::responder`): the same action the key dispatcher would run for the chord.
+    pub(crate) fn menu_edit(&mut self, edit: crate::responder::Edit) {
+        self.menu_action(edit.action());
+    }
+
+    /// Cmd+F: opens the search overlay (reading-mode light while open, SPEC 3.3).
+    pub(crate) fn open_search(&mut self) {
+        self.end_carry();
+        if self.pane.search.is_none() {
+            self.pane.search = Some(SearchUi {
+                saved_offset: self.pane.snap.display_offset,
+                ..SearchUi::default()
+            });
+        }
+        self.search_changed();
+    }
+
+    /// Esc: closes the overlay and restores the viewport it opened on.
+    pub(crate) fn close_search(&mut self) {
+        let Some(ui) = self.pane.search.take() else {
+            return;
+        };
+        self.overlays.pill_hover = None;
+        let _ = self.pane.term.set_search_query(None);
+        self.pane.term.scroll(Scroll::Bottom);
+        if ui.saved_offset > 0 {
+            self.pane.term.scroll(Scroll::Lines(
+                i32::try_from(ui.saved_offset).unwrap_or(i32::MAX),
+            ));
+        }
+        self.search_changed();
+    }
+
+    /// The query or its switches changed: re-run it and focus the nearest match above.
+    pub(crate) fn search_edit(&mut self) {
+        let Some(ui) = &mut self.pane.search else {
+            return;
+        };
+        let q = ui.query();
+        ui.invalid = self.pane.term.set_search_query(q.as_ref()).is_err();
+        if q.is_some() && !ui.invalid {
+            let _ = self.pane.term.search_next_range(Direction::Backward);
+        }
+        self.search_changed();
+    }
+
+    /// Enter / Cmd+G (older, `Backward`) and Shift+Enter / Cmd+Shift+G (newer), wrapping.
+    pub(crate) fn search_step(&mut self, older: bool) {
+        if self.pane.search.is_some() {
+            let dir = if older {
+                Direction::Backward
+            } else {
+                Direction::Forward
+            };
+            let _ = self.pane.term.search_next_range(dir);
+            self.search_changed();
+        }
+    }
+
+    pub(crate) fn search_changed(&mut self) {
+        self.pane.snapshot_due = true;
+        self.force_frame = true;
+        self.window.request_redraw();
+    }
+
+    /// Keys while the search overlay is open: they edit the query and never reach the PTY.
+    /// Returns `true` when the key was handled.
+    pub(crate) fn search_key(&mut self, event: &KeyEvent, mods: inkterm_input::Modifiers) -> bool {
+        if self.pane.search.is_none() || mods.super_key() || mods.ctrl() {
+            return false;
+        }
+        match &event.logical_key {
+            WKey::Named(WNamed::Escape) => self.close_search(),
+            WKey::Named(WNamed::Enter) => self.search_step(!mods.shift()),
+            WKey::Named(WNamed::Backspace) => {
+                if let Some(ui) = &mut self.pane.search {
+                    ui.query.pop();
+                }
+                self.search_edit();
+            }
+            WKey::Named(WNamed::Shift | WNamed::Alt | WNamed::Control | WNamed::Super) => {}
+            _ => {
+                if let Some(text) = event
+                    .text
+                    .as_ref()
+                    .filter(|t| !t.chars().any(char::is_control))
+                {
+                    self.search_type(text);
+                }
+            }
+        }
+        true
+    }
+
+    /// Text typed into the search field (keys or IME commit).
+    pub(crate) fn search_type(&mut self, text: &str) {
+        if let Some(ui) = &mut self.pane.search
+            && ui.query.len() + text.len() <= 4096
+        {
+            ui.query.push_str(text);
+        }
+        self.search_edit();
+    }
+
+    /// Cmd+C and copy-on-select: the selection as text (wrapped lines joined, trailing
+    /// spaces trimmed by the core).
+    pub(crate) fn copy_selection(&mut self) {
+        let Some(text) = self.pane.term.selection_text().filter(|t| !t.is_empty()) else {
+            return;
+        };
+        if let Some(cb) = self.clipboard()
+            && let Err(e) = cb.set_text(text)
+        {
+            tracing::warn!("clipboard: {e}");
+        }
+    }
+
+    /// OSC 52 read (SEC-2): asks, naming the pane's program, then answers with the clipboard
+    /// or declines. Nothing is sent without the user's yes.
+    pub(crate) fn clipboard_load_request(&mut self) {
+        let who = self
+            .pane
+            .term
+            .foreground_job()
+            .or_else(|| self.pane.term.child_pid())
+            .and_then(macos::process_name)
+            .map(|n| inkterm_term::sanitize_text(&n, 256))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "the program".to_owned());
+        let title = convert::sanitize_title(&self.window.title());
+        if macos::confirm_clipboard_read(&who, &title) {
+            let text = self
+                .clipboard()
+                .and_then(|cb| cb.get_text().ok())
+                .unwrap_or_default();
+            self.pane.term.answer_clipboard_load(&text);
+        } else {
+            self.pane.term.deny_clipboard_load();
+        }
+    }
+
+    /// Cmd+V.
+    pub(crate) fn paste_clipboard(&mut self) {
+        let text = self.clipboard().and_then(|cb| cb.get_text().ok());
+        if let Some(text) = text {
+            self.paste_text(&text);
+        }
+    }
+
+    /// Paste and drag-and-drop (SEC-3): bracketed when the application asked for it.
+    pub(crate) fn paste_text(&mut self, text: &str) {
+        if let Some(line) = paste::into_search(text, self.pane.search.is_some()) {
+            self.search_type(&line);
+            return;
+        }
+        // Paste into the PTY returns a carried lamp (SPEC 3.3 Carry "Release" b).
+        if self.pane.carry.paste() {
+            self.return_lamp();
+        }
+        let bracketed = self.pane.term.input_modes().bracketed_paste;
+        let bytes = match paste::plan_with(text, bracketed, self.paste_confirm) {
+            paste::Plan::Empty => return,
+            paste::Plan::Send(bytes) => bytes,
+            paste::Plan::Confirm {
+                preview,
+                bytes,
+                reason,
+            } => {
+                // SEC-3: show the text with control characters made visible, paste only on
+                // confirmation.
+                let message = match reason {
+                    paste::Reason::MultiLine => {
+                        "Paste several lines? The shell runs each line as a command."
+                    }
+                    paste::Reason::Controls => "Paste text that contains control characters?",
+                };
+                if !macos::confirm_paste(message, &preview) {
+                    return;
+                }
+                bytes
+            }
+        };
+        self.typed();
+        if self.pane.snap.display_offset > 0 {
+            self.pane.term.scroll(Scroll::Bottom);
+        }
+        self.write(&bytes);
+    }
+
+    /// Selects everything, history included (Cmd+A).
+    pub(crate) fn select_all(&mut self) {
+        use inkterm_term::{SelectionKind, Side};
+        let last = self.geo.cols.saturating_sub(1) as usize;
+        self.pane.term.start_selection(
+            SelectionKind::Simple,
+            ViewportPoint {
+                row: i64::MIN / 4,
+                col: 0,
+            },
+            Side::Left,
+        );
+        self.pane.term.update_selection(
+            ViewportPoint {
+                row: i64::MAX / 4,
+                col: last,
+            },
+            Side::Right,
+        );
+        self.selection_changed();
+    }
+
+    pub(crate) fn selection_changed(&mut self) {
+        self.pane.snapshot_due = true;
+        self.window.request_redraw();
+    }
+
+    /// Cmd+Option+R: regex on / off (search open).
+    pub(crate) fn toggle_search_regex(&mut self) {
+        if let Some(ui) = &mut self.pane.search {
+            ui.regex = !ui.regex;
+            self.search_edit();
+        }
+    }
+
+    /// Cmd+Option+C: case-sensitive on / off (search open).
+    pub(crate) fn toggle_search_case(&mut self) {
+        if let Some(ui) = &mut self.pane.search {
+            ui.case_sensitive = !ui.case_sensitive;
+            self.search_edit();
+        }
+    }
+}

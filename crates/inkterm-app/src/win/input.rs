@@ -1,0 +1,899 @@
+//! Keyboard, mouse and wheel input, the pointer icon and the lamp carry that follows it.
+
+use super::Win;
+use crate::carry::{CarryState, Gesture, KeyKind, PressCtx, PressRoute};
+use crate::convert;
+use crate::keys::{self};
+use crate::layout::geom::Axis;
+use crate::layout::model::{TabHit, Target};
+use crate::layout::tree::PaneId;
+use crate::macos;
+use crate::menu_glue::context_click;
+use crate::search::{self};
+use crate::select::{self};
+use crate::shortcuts::Route;
+use inkterm_config::keys::Action;
+use inkterm_input::{
+    MouseButton, MouseEvent, MouseEventKind, MousePosition, WheelAction, WheelDirection,
+    alt_screen_wheel_arrows, encode_key, encode_mouse, wheel_action,
+};
+use inkterm_render::model::ink::STATE_DARK;
+use inkterm_render::skin::{LampTarget, Transition};
+use inkterm_term::{Scroll, ViewportPoint};
+use std::time::Instant;
+use winit::dpi::PhysicalPosition;
+use winit::event::{ElementState, KeyEvent, MouseScrollDelta};
+use winit::keyboard::{Key as WKey, NamedKey as WNamed};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
+use winit::window::CursorIcon;
+
+impl Win {
+    /// Cmd-hover over links (FR-LNK-1): underline and show the target; nothing opens.
+    pub(crate) fn update_link_hover(&mut self) {
+        let mods = keys::modifiers(self.modifiers);
+        // Links work while the lamp is held too (SPEC 3.3 Carry).
+        let hover = if mods.super_key() {
+            if self.pane.links.is_none() {
+                self.pane.links = Some(self.pane.term.detect_links(&self.pane.link_policy));
+            }
+            let (p, _) = self.pointer_point();
+            self.pane.links.as_ref().and_then(|ls| {
+                ls.iter()
+                    .position(|l| search::contains(l.start, l.end, p.row, p.col))
+            })
+        } else {
+            None
+        };
+        if hover == self.pane.hover_link {
+            return;
+        }
+        self.pane.hover_link = hover;
+        self.pane.link_tip =
+            match hover.and_then(|i| self.pane.links.as_ref().and_then(|l| l.get(i))) {
+                Some(l) => {
+                    let target = match &l.target {
+                        inkterm_term::LinkTarget::Url(u) => u.clone(),
+                        inkterm_term::LinkTarget::File(p) => {
+                            format!("reveal in Finder: {}", p.display())
+                        }
+                    };
+                    Some(format!(" {} ", convert::sanitize_title(&target)))
+                }
+                None => None,
+            };
+        self.refresh_marks();
+        self.force_frame = true;
+        self.window.request_redraw();
+    }
+
+    /// Cmd-click on the hovered link: opens it (SEC-4: allowed scheme, `file://` revealed in
+    /// Finder, never executed). Returns `true` when a link was under the pointer.
+    pub(crate) fn click_link(&mut self) -> bool {
+        let Some(link) = self
+            .pane
+            .hover_link
+            .and_then(|i| self.pane.links.as_ref().and_then(|l| l.get(i)))
+        else {
+            return false;
+        };
+        macos::open_link(&link.target);
+        true
+    }
+
+    /// Shows the pointer again after typing hid it.
+    pub(crate) fn show_pointer(&mut self) {
+        if self.pane.mouse.hidden {
+            self.pane.mouse.hidden = false;
+            self.window.set_cursor_visible(true);
+        }
+    }
+
+    /// I-beam over the text, arrow while an application has the mouse and Shift is up.
+    pub(crate) fn update_pointer_icon(&mut self) {
+        if self.region_icon.is_some() {
+            // The pointer is on a divider, the tab bar or the desk.
+            return;
+        }
+        let mods = keys::modifiers(self.modifiers);
+        let app_mouse = keys::mouse_mode(&self.pane.term.input_modes()).is_some();
+        let icon = if self.pane.carry.held() {
+            // Closed hand while carried (SPEC 3.3 Carry).
+            CursorIcon::Grabbing
+        } else if self.carry_enabled()
+            && mods.alt()
+            && !mods.ctrl()
+            && !mods.super_key()
+            && (!app_mouse || mods.shift())
+            && self.pointer_on_lit()
+        {
+            // Open hand over the lit area while the carry modifier is held.
+            CursorIcon::Grab
+        } else if app_mouse && !mods.shift() {
+            CursorIcon::Default
+        } else {
+            CursorIcon::Text
+        };
+        if self.pane.mouse.icon != Some(icon) {
+            self.pane.mouse.icon = Some(icon);
+            self.window.set_cursor(icon);
+        }
+    }
+
+    /// Carry is possible: lamp on (not plain mode, not lamp off), `lamp.carry` on and the
+    /// modifier not `none` (SPEC 3.3 Carry "Disabled").
+    pub(crate) fn carry_enabled(&self) -> bool {
+        self.eff().lamp_on && self.opts_layout.carry
+    }
+
+    /// The pointer is on the lit area: a grid cell of the focused sheet whose ink state is
+    /// dark (SPEC 3.3 Carry "Lit area"; the whole sheet with the bottom model).
+    fn pointer_on_lit(&self) -> bool {
+        let x = self.pane.mouse.pos.x as f32 - self.geo.grid_x;
+        let y = self.pane.mouse.pos.y as f32 - self.geo.grid_y;
+        if x < 0.0 || y < 0.0 {
+            return false;
+        }
+        let (col, row) = ((x / self.geo.cell_w) as u32, (y / self.geo.cell_h) as u32);
+        col < self.geo.cols && row < self.geo.rows && self.skin.map().get(col, row) == STATE_DARK
+    }
+
+    /// The carried lamp's target: the pointer (px).
+    fn carry_follow(&mut self, transition: Transition) {
+        let eff = self.eff();
+        let (x, y) = (self.pane.mouse.pos.x as f32, self.pane.mouse.pos.y as f32);
+        self.skin
+            .move_target(&self.geo, &eff, LampTarget::Point { x, y }, transition);
+        self.window.request_redraw();
+    }
+
+    /// Returns the lamp to the text cursor: always eased (SPEC 3.3 Carry "Return").
+    pub(crate) fn return_lamp(&mut self) {
+        let eff = self.eff();
+        let c = self.pane.snap.cursor;
+        if let Some(row) = c.row {
+            let col = u32::try_from(c.col)
+                .unwrap_or(0)
+                .min(self.geo.cols.saturating_sub(1));
+            let row = u32::try_from(row).unwrap_or(0);
+            self.skin.move_target(
+                &self.geo,
+                &eff,
+                LampTarget::Cell { col, row },
+                Transition::Sweep,
+            );
+        }
+        self.update_pointer_icon();
+        self.window.request_redraw();
+    }
+
+    /// Ends a carry without a key ("Ends immediately"): the lamp returns, eased.
+    pub(crate) fn end_carry(&mut self) {
+        if self.pane.carry.end() {
+            self.return_lamp();
+        }
+    }
+
+    /// Viewport point and cell side under the pointer, clamped to the grid.
+    pub(crate) fn pointer_point(&self) -> (ViewportPoint, inkterm_term::Side) {
+        let x = (self.pane.mouse.pos.x as f32 - self.geo.grid_x).max(0.0);
+        let y = self.pane.mouse.pos.y as f32 - self.geo.grid_y;
+        let col = ((x / self.geo.cell_w) as usize).min(self.geo.cols.saturating_sub(1) as usize);
+        let row = ((y / self.geo.cell_h).floor() as i64).clamp(0, i64::from(self.geo.rows) - 1);
+        (ViewportPoint { row, col }, select::side(x, self.geo.cell_w))
+    }
+
+    /// One auto-scroll step while a selection drag is past the top or bottom edge.
+    pub(crate) fn autoscroll_step(&mut self) {
+        let now = Instant::now();
+        if !self.pane.mouse.selecting {
+            self.pane.mouse.autoscroll_at = None;
+            return;
+        }
+        let top = self.geo.grid_y;
+        let bottom = top + self.geo.rows as f32 * self.geo.cell_h;
+        match select::autoscroll(self.pane.mouse.pos.y as f32, top, bottom) {
+            Some(n) => {
+                self.pane.term.scroll(Scroll::Lines(n));
+                let (p, side) = self.pointer_point();
+                self.pane.term.update_selection(p, side);
+                self.pane.mouse.autoscroll_at = Some(now + select::AUTOSCROLL_EVERY);
+                self.selection_changed();
+            }
+            None => self.pane.mouse.autoscroll_at = None,
+        }
+    }
+
+    /// Typing: the cursor is shown at once and stays steady while keys arrive (SPEC 3.8).
+    pub(crate) fn typed(&mut self) {
+        if self.pane.blink.activity(Instant::now()) {
+            self.set_drawn_cursor();
+            self.window.request_redraw();
+        }
+        // Typing clears the selection (SEL-10) and hides the pointer (KEY-5).
+        if self.pane.snap.selection.is_some() {
+            self.pane.term.clear_selection();
+            self.selection_changed();
+        }
+        if !self.pane.mouse.hidden {
+            self.pane.mouse.hidden = true;
+            self.window.set_cursor_visible(false);
+        }
+    }
+
+    pub(crate) fn write(&self, bytes: &[u8]) {
+        // Nothing reaches the PTY while the search overlay has the input (keys, paste, drops,
+        // Cmd+K, mouse reports).
+        if self.pane.search.is_some() {
+            return;
+        }
+        if self.pane.term.write_input(bytes).is_err() {
+            tracing::warn!("input queue full; key dropped");
+        }
+    }
+
+    /// Key press. Returns `true` if the app should quit.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one routing order: consumed releases, carry, search, Cmd shortcuts, PTY"
+    )]
+    pub(crate) fn key(&mut self, event: &KeyEvent) -> bool {
+        let mods = keys::modifiers(self.modifiers);
+        let modifier_only = matches!(
+            event.logical_key,
+            WKey::Named(WNamed::Shift | WNamed::Control | WNamed::Alt | WNamed::Super)
+        );
+        // A release whose press never reached us (the input method consumed it) is dropped.
+        if !modifier_only
+            && !super::ime::track_key(
+                self.window.id(),
+                event.physical_key,
+                event.state == ElementState::Pressed,
+            )
+        {
+            return false;
+        }
+        // The release of a key whose press Inkterm consumed is swallowed too (kitty flag 2
+        // must never see a release without its press).
+        if event.state == ElementState::Released && self.pane.consumed.release(event.physical_key) {
+            return false;
+        }
+        if event.state == ElementState::Pressed {
+            if self.pane.hold.is_some() && !modifier_only {
+                return true;
+            }
+            // A key the input method did not take while a composition is shown commits it
+            // first (the last syllable is kept); Enter only confirms, it sends no CR (FR-IN-3).
+            if !modifier_only && self.composing() {
+                let enter = event.logical_key == WKey::Named(WNamed::Enter);
+                if self.ime_key(enter) {
+                    self.pane.consumed.press(event.physical_key);
+                    return false;
+                }
+            }
+            // Keys while the lamp is carried (SPEC 3.3.1 e): a key delivered to the PTY
+            // releases it, Esc releases it and is consumed, modifier-only keys never do; Cmd
+            // shortcuts are classified below.
+            if self.pane.carry.held() && !mods.super_key() {
+                let kind = if modifier_only {
+                    KeyKind::ModifierOnly
+                } else if event.logical_key == WKey::Named(WNamed::Escape) {
+                    KeyKind::Esc
+                } else {
+                    KeyKind::Delivered
+                };
+                let route = self.pane.carry.key(kind);
+                if route.release {
+                    self.return_lamp();
+                }
+                if route.consume {
+                    self.pane.consumed.press(event.physical_key);
+                    return false;
+                }
+            }
+            if self.search_key(event, mods) {
+                self.pane.consumed.press(event.physical_key);
+                return false;
+            }
+            if !modifier_only {
+                // Configured bindings (SPEC 6), then the fixed shortcuts. Matched on the
+                // layout-independent shortcut character (Latin letter of the key, or its US
+                // position on non-Latin layouts and with Option) or the named key.
+                let base = event.key_without_modifiers();
+                let route =
+                    self.bindings
+                        .route(&base, &event.logical_key, event.physical_key, mods);
+                tracing::debug!(
+                    ?route,
+                    logical = ?event.logical_key,
+                    physical = ?event.physical_key,
+                    "shortcut"
+                );
+                if let Some(route) = route {
+                    // The release of a consumed key is Inkterm's too.
+                    self.pane.consumed.press(event.physical_key);
+                    if route.repeats() || !event.repeat {
+                        if self
+                            .pane
+                            .carry
+                            .key(KeyKind::Shortcut {
+                                ends: route.ends_carry(),
+                            })
+                            .release
+                        {
+                            self.return_lamp();
+                        }
+                        match route {
+                            Route::Action(Action::Quit) => return true,
+                            Route::Action(action) => self.run_key_action(action),
+                            Route::Fixed(fixed) => self.run_fixed(fixed),
+                        }
+                    }
+                    return false;
+                }
+            }
+            if mods.super_key() {
+                // Every Cmd key press is Inkterm's (SPEC 6), its release too; a Cmd key
+                // without a binding may still be a line-edit key.
+                self.pane.consumed.press(event.physical_key);
+                self.cmd_named_key(&event.logical_key, mods.shift());
+                return false;
+            }
+        }
+        // Cmd keys are Inkterm's even with the kitty protocol active (SPEC 6); nothing goes to
+        // the PTY while the search field has the keyboard.
+        if mods.super_key() || self.pane.hold.is_some() || self.pane.search.is_some() {
+            return false;
+        }
+        let base = event.key_without_modifiers();
+        let Some(key) = keys::map_key(
+            &event.logical_key,
+            &base,
+            event.physical_key,
+            event.location,
+        ) else {
+            return false;
+        };
+        let modes = self.pane.term.input_modes();
+        if event.state == ElementState::Pressed
+            && self.plain_named_key(&event.logical_key, mods, &modes)
+        {
+            return false;
+        }
+        // Modifier keys (kitty "report all keys") carry the state after the event; releases
+        // and repeats are encoded too and the encoder drops them unless kitty flag 2 asks.
+        let pressed = event.state == ElementState::Pressed;
+        let mods = keys::modifiers_after(mods, &key, pressed);
+        let ev = keys::key_event(key, mods, event.state, event.repeat);
+        if let Some(bytes) = encode_key(&ev, &keys::key_modes(&modes), self.option_as_meta) {
+            if pressed && !modifier_only {
+                self.typed();
+            }
+            if self.pane.snap.display_offset > 0 {
+                self.pane.term.scroll(Scroll::Bottom);
+            }
+            self.write(&bytes);
+        }
+        false
+    }
+
+    /// Cmd + named key without a binding (KEY-3): line start / end / kill line, as Ghostty's
+    /// macOS defaults, and page scrolling. Returns `true` when handled.
+    fn cmd_named_key(&mut self, key: &WKey, shift: bool) -> bool {
+        let WKey::Named(named) = key else {
+            return false;
+        };
+        match named {
+            WNamed::PageUp => self.pane.term.scroll(Scroll::PageUp),
+            WNamed::PageDown => self.pane.term.scroll(Scroll::PageDown),
+            WNamed::ArrowLeft | WNamed::ArrowRight | WNamed::Backspace if !shift => {
+                let bytes: &[u8] = match named {
+                    WNamed::ArrowLeft => b"\x01",
+                    WNamed::ArrowRight => b"\x05",
+                    _ => b"\x15",
+                };
+                self.send_typed(bytes);
+            }
+            _ => return false,
+        }
+        self.pane.snapshot_due = true;
+        self.window.request_redraw();
+        true
+    }
+
+    /// Non-Cmd keys the app handles itself: Option+Left / Right send `ESC b` / `ESC f` in the
+    /// legacy protocol only (KEY-2, Ghostty). Shift+PageUp / Down are the `scroll_page_*`
+    /// bindings.
+    fn plain_named_key(
+        &mut self,
+        key: &WKey,
+        mods: inkterm_input::Modifiers,
+        modes: &inkterm_term::InputModes,
+    ) -> bool {
+        let WKey::Named(named) = key else {
+            return false;
+        };
+        let only_alt = mods.alt() && !mods.ctrl() && !mods.shift();
+        match named {
+            WNamed::ArrowLeft if only_alt && modes.kitty_flags == 0 => self.send_typed(b"\x1bb"),
+            WNamed::ArrowRight if only_alt && modes.kitty_flags == 0 => self.send_typed(b"\x1bf"),
+            _ => return false,
+        }
+        self.pane.snapshot_due = true;
+        self.window.request_redraw();
+        true
+    }
+
+    /// Bytes from a key binding: like a typed key (viewport to the bottom, blink pause).
+    fn send_typed(&mut self, bytes: &[u8]) {
+        self.typed();
+        if self.pane.snap.display_offset > 0 {
+            self.pane.term.scroll(Scroll::Bottom);
+        }
+        self.write(bytes);
+    }
+
+    fn cell_at(&self, pos: PhysicalPosition<f64>) -> (u32, u32, u32, u32) {
+        let x = (pos.x as f32 - self.geo.grid_x).max(0.0);
+        let y = (pos.y as f32 - self.geo.grid_y).max(0.0);
+        let col = ((x / self.geo.cell_w) as u32).min(self.geo.cols.saturating_sub(1));
+        let row = ((y / self.geo.cell_h) as u32).min(self.geo.rows.saturating_sub(1));
+        (col, row, x as u32, y as u32)
+    }
+
+    pub(crate) fn report_mouse(&self, kind: MouseEventKind) -> bool {
+        let modes = self.pane.term.input_modes();
+        let Some((mode, enc)) = keys::mouse_mode(&modes) else {
+            return false;
+        };
+        let mods = keys::modifiers(self.modifiers);
+        // Shift forces local selection (FR-IN-5); nothing is forwarded while the lamp is
+        // carried or during a carry gesture (SPEC 3.3 Carry).
+        if !self
+            .pane
+            .carry
+            .forwards_mouse(true, mods.shift(), self.pane.search.is_some())
+        {
+            return false;
+        }
+        let (col, row, x, y) = self.cell_at(self.pane.mouse.pos);
+        let ev = MouseEvent {
+            kind,
+            modifiers: mods,
+            position: MousePosition { col, row, x, y },
+        };
+        if let Some(bytes) = encode_mouse(&ev, mode, enc) {
+            self.write(&bytes);
+        }
+        true
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one routing table: application report, carry gesture, link click, selection"
+    )]
+    fn mouse_button_in(&mut self, state: ElementState, button: winit::event::MouseButton) {
+        let b = match button {
+            winit::event::MouseButton::Left => MouseButton::Left,
+            winit::event::MouseButton::Middle => MouseButton::Middle,
+            winit::event::MouseButton::Right => MouseButton::Right,
+            winit::event::MouseButton::Back => MouseButton::Back,
+            winit::event::MouseButton::Forward => MouseButton::Forward,
+            winit::event::MouseButton::Other(_) => return,
+        };
+        self.show_pointer();
+        let was_held = self.pane.mouse.held == Some(b);
+        let kind = match state {
+            ElementState::Pressed => {
+                self.pane.mouse.held = Some(b);
+                MouseEventKind::Press(b)
+            }
+            ElementState::Released => {
+                if self.pane.mouse.held == Some(b) {
+                    self.pane.mouse.held = None;
+                }
+                MouseEventKind::Release(b)
+            }
+        };
+        if b != MouseButton::Left {
+            // Right-click / Ctrl-click: the context menu unless the application owns the
+            // mouse (FR-MENU-3); works while the lamp is carried (SPEC 3.3.1 d).
+            if state == ElementState::Pressed
+                && context_click(
+                    b == MouseButton::Right,
+                    keys::modifiers(self.modifiers).ctrl(),
+                    keys::modifiers(self.modifiers).super_key(),
+                )
+                && self.context_menu_wanted()
+            {
+                self.show_context_menu();
+                return;
+            }
+            self.report_mouse(kind);
+            return;
+        }
+        let mods = keys::modifiers(self.modifiers);
+        let pos_pt = [
+            self.pane.mouse.pos.x as f32 / self.geo.scale,
+            self.pane.mouse.pos.y as f32 / self.geo.scale,
+        ];
+        match state {
+            ElementState::Pressed => {
+                // Ctrl-click is the context menu (FR-MENU-3) whenever it does not belong to
+                // the application; checked before the carry gesture (SPEC 3.3.1 d). AppKit
+                // delivers it as a left press with Ctrl held.
+                if context_click(false, mods.ctrl(), mods.super_key()) && self.context_menu_wanted()
+                {
+                    self.show_context_menu();
+                    return;
+                }
+                if mods.super_key() && self.click_link() {
+                    return;
+                }
+                let ctx = PressCtx {
+                    mouse_mode: keys::mouse_mode(&self.pane.term.input_modes()).is_some(),
+                    shift: mods.shift(),
+                    alt: mods.alt(),
+                    ctrl: mods.ctrl(),
+                    cmd: mods.super_key(),
+                    on_lit: self.pointer_on_lit(),
+                    enabled: self.carry_enabled(),
+                };
+                match self.pane.carry.press(pos_pt, ctx) {
+                    PressRoute::App => {
+                        self.report_mouse(kind);
+                        return;
+                    }
+                    PressRoute::Pending => {
+                        // Decided on mouse-up (carry) or past 4 pt (rectangular selection).
+                        self.pane.mouse.rect_start = Some(self.pointer_point());
+                        return;
+                    }
+                    PressRoute::Select => {}
+                }
+            }
+            ElementState::Released => {
+                // The release of a click the context menu took (its tracking loop ate the
+                // button-up of the menu's own click, and a stray one must not select or copy).
+                if !was_held {
+                    return;
+                }
+                let was_rect = matches!(self.pane.carry.state(), CarryState::Rect { .. });
+                let pending = matches!(self.pane.carry.state(), CarryState::Pending { .. });
+                match self.pane.carry.release() {
+                    Gesture::Grab => {
+                        // Picked up: the lamp jumps or crossfades to the pointer (40% rule).
+                        self.pane.mouse.rect_start = None;
+                        self.carry_follow(Transition::Auto);
+                        self.update_pointer_icon();
+                        return;
+                    }
+                    Gesture::None | Gesture::StartRect if pending => {
+                        // An Option+click that did not grab: nothing (no selection, no copy).
+                        self.pane.mouse.rect_start = None;
+                        return;
+                    }
+                    _ => {}
+                }
+                if !was_rect && self.report_mouse(kind) {
+                    return;
+                }
+                self.pane.mouse.rect_start = None;
+            }
+        }
+        // Local selection (FR-SEL-1): drag = characters, double click = word, triple click
+        // = logical line, Shift-click extends.
+        match state {
+            ElementState::Pressed => {
+                let (p, side) = self.pointer_point();
+                let cell = (
+                    u32::try_from(p.col).unwrap_or(0),
+                    u32::try_from(p.row).unwrap_or(0),
+                );
+                let count = self.pane.mouse.clicks.press(Instant::now(), cell);
+                if keys::modifiers(self.modifiers).shift() && self.pane.snap.selection.is_some() {
+                    self.pane.term.update_selection(p, side);
+                } else {
+                    self.pane
+                        .term
+                        .start_selection(select::kind_for(count), p, side);
+                }
+                self.pane.mouse.selecting = true;
+                self.selection_changed();
+            }
+            ElementState::Released => {
+                self.pane.mouse.selecting = false;
+                self.pane.mouse.autoscroll_at = None;
+                if self.copy_on_select {
+                    // Copy-on-select (owner decision, iTerm2 / WezTerm style).
+                    self.copy_selection();
+                }
+            }
+        }
+    }
+
+    fn mouse_moved_in(&mut self, pos: PhysicalPosition<f64>) {
+        self.pane.mouse.pos = pos;
+        self.show_pointer();
+        self.update_pointer_icon();
+        self.update_link_hover();
+        if self.pane.carry.held() {
+            // The carried lamp follows the pointer (eased; never a crossfade).
+            self.carry_follow(Transition::Follow);
+        }
+        if self.pane.mouse.held == Some(MouseButton::Left)
+            && self
+                .pane
+                .carry
+                .drag([pos.x as f32 / self.geo.scale, pos.y as f32 / self.geo.scale])
+                == Gesture::StartRect
+            && let Some((start, side)) = self.pane.mouse.rect_start.take()
+        {
+            // Option+drag past 4 pt: rectangular selection from the press point (FR-SEL-1).
+            self.pane
+                .term
+                .start_selection(inkterm_term::SelectionKind::Block, start, side);
+            self.pane.mouse.selecting = true;
+        }
+        if self.pane.mouse.selecting && self.pane.mouse.held == Some(MouseButton::Left) {
+            let (p, side) = self.pointer_point();
+            self.pane.term.update_selection(p, side);
+            let top = self.geo.grid_y;
+            let bottom = top + self.geo.rows as f32 * self.geo.cell_h;
+            if select::autoscroll(pos.y as f32, top, bottom).is_some()
+                && self.pane.mouse.autoscroll_at.is_none()
+            {
+                self.pane.mouse.autoscroll_at = Some(Instant::now() + select::AUTOSCROLL_EVERY);
+            }
+            self.selection_changed();
+            return;
+        }
+        let (col, row, ..) = self.cell_at(pos);
+        let pixel_mode = keys::mouse_mode(&self.pane.term.input_modes())
+            .is_some_and(|(_, e)| e == inkterm_input::MouseEncoding::SgrPixels);
+        if (col, row) != self.pane.mouse.cell || pixel_mode {
+            self.pane.mouse.cell = (col, row);
+            self.report_mouse(MouseEventKind::Motion(self.pane.mouse.held));
+        }
+    }
+
+    fn wheel_in(&mut self, delta: MouseScrollDelta) {
+        self.show_pointer();
+        // Positive = towards history (wheel away from the user).
+        let lines = match delta {
+            MouseScrollDelta::LineDelta(_, y) => y * 3.0,
+            MouseScrollDelta::PixelDelta(p) => p.y as f32 / self.geo.cell_h,
+        };
+        let modes = self.pane.term.input_modes();
+        let mouse = keys::mouse_mode(&modes).map(|(m, _)| m);
+        let shift = keys::modifiers(self.modifiers).shift();
+        // While the lamp is carried the wheel scrolls scrollback only (SPEC 3.3 Carry).
+        let held = self.pane.carry.held();
+        let action = wheel_action(
+            mouse.filter(|_| !shift && !held),
+            modes.alt_screen && !held,
+            true,
+        );
+        match action {
+            WheelAction::Scrollback => {
+                let n = self.pane.mouse.wheel.take(lines, 1.0);
+                if n != 0 {
+                    self.pane.term.scroll(Scroll::Lines(n));
+                }
+            }
+            WheelAction::Arrows => {
+                let n = self.pane.mouse.wheel.take(lines, 3.0);
+                if n != 0 {
+                    let dir = if n > 0 {
+                        WheelDirection::Up
+                    } else {
+                        WheelDirection::Down
+                    };
+                    self.write(&alt_screen_wheel_arrows(
+                        dir,
+                        n.unsigned_abs(),
+                        modes.app_cursor,
+                    ));
+                }
+            }
+            WheelAction::Report => {
+                let n = self.pane.mouse.wheel.take(lines, 3.0);
+                let b = if n > 0 {
+                    MouseButton::WheelUp
+                } else {
+                    MouseButton::WheelDown
+                };
+                for _ in 0..n.unsigned_abs().min(inkterm_input::MAX_WHEEL_NOTCHES) {
+                    self.report_mouse(MouseEventKind::Press(b));
+                }
+            }
+        }
+    }
+}
+
+/// Pointer routing across the panes, dividers and the tab bar of a window (hit test by rect).
+impl Win {
+    fn pt(&self, p: PhysicalPosition<f64>) -> (f64, f64) {
+        let s = f64::from(self.geo.scale.max(0.5));
+        (p.x / s, p.y / s)
+    }
+
+    /// Runs `f` on pane `id` with the pointer position set (the pane may be parked).
+    fn in_pane(&mut self, id: PaneId, f: impl FnOnce(&mut Self)) {
+        let ptr = self.ptr;
+        self.with_pane(id, |w| {
+            w.pane.mouse.pos = ptr;
+            f(w);
+        });
+    }
+
+    /// Sets the window pointer shape of a chrome region (`None`: back to the panes').
+    fn set_region_icon(&mut self, icon: Option<CursorIcon>) {
+        if self.region_icon == icon {
+            return;
+        }
+        self.region_icon = icon;
+        match icon {
+            Some(i) => self.window.set_cursor(i),
+            None => {
+                // Every pane sets its own shape again on the next move.
+                for p in self.all_panes_mut() {
+                    p.mouse.icon = None;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn mouse_moved(&mut self, pos: PhysicalPosition<f64>) {
+        self.ptr = pos;
+        let (x, y) = self.pt(pos);
+        if let Some(d) = self.drag.clone() {
+            self.change_layout(|t, vp| t.drag(&d, x, y, vp));
+            return;
+        }
+        let hover = self.model.tab_hit(pos.x, pos.y).map(|h| match h {
+            TabHit::Select(i) | TabHit::Close(i) => i,
+        });
+        if hover != self.hover_tab {
+            self.hover_tab = hover;
+            self.force_frame = true;
+            self.window.request_redraw();
+        }
+        if let Some(from) = self.tab_drag
+            && let Some(to) = self.tab_at(pos.x, pos.y)
+            && to != from
+        {
+            self.model.window.reorder(from, to);
+            self.tab_drag = Some(to);
+            self.relayout_panes();
+            return;
+        }
+        let over_overlay = self.capture.is_none() && (self.quick_hover(pos) | self.pill_hover(pos));
+        if over_overlay || self.model.in_tab_bar(pos.x, pos.y) {
+            self.set_region_icon(Some(CursorIcon::Default));
+            return;
+        }
+        if self.capture.is_none()
+            && let Some(d) = self.model.computed().and_then(|c| c.hit_divider(x, y))
+        {
+            self.set_region_icon(Some(match d.axis {
+                Axis::X => CursorIcon::ColResize,
+                Axis::Y => CursorIcon::RowResize,
+            }));
+            return;
+        }
+        let target = self.capture.or_else(|| self.model.hit(pos.x, pos.y));
+        let Some(target) = target else {
+            // Desk between sheets (outside a divider's hit area): an arrow.
+            self.set_region_icon(Some(CursorIcon::Default));
+            return;
+        };
+        self.set_region_icon(None);
+        if self.hover_pane != Some(target) {
+            self.hover_pane = Some(target);
+            if let Some(p) = self.pane_mut(target) {
+                p.mouse.icon = None;
+            }
+        }
+        self.in_pane(target, |w| w.mouse_moved_in(pos));
+    }
+
+    /// Index of the tab cell under a pixel (for tab reordering by drag).
+    fn tab_at(&self, x: f64, y: f64) -> Option<usize> {
+        self.model.tab_hit(x, y).map(|h| match h {
+            TabHit::Select(i) | TabHit::Close(i) => i,
+        })
+    }
+
+    pub(crate) fn mouse_button(&mut self, state: ElementState, button: winit::event::MouseButton) {
+        let pos = self.ptr;
+        let (x, y) = self.pt(pos);
+        if state == ElementState::Released {
+            let was_chrome = self.drag.take().is_some() | self.tab_drag.take().is_some();
+            if was_chrome || std::mem::take(&mut self.swallow_release) {
+                return;
+            }
+        } else {
+            self.swallow_release = false;
+            if self.press_chrome(button, pos, x, y) {
+                self.swallow_release = true;
+                return;
+            }
+            // A press on bare desk is dropped, like the wheel.
+            if self.capture.is_none() && self.model.target_at(pos.x, pos.y) == Target::Desk {
+                self.swallow_release = true;
+                return;
+            }
+            // Click to focus: the press goes on to the pane (selection starts there).
+            if let Some(t) = self.model.hit(pos.x, pos.y)
+                && t != self.model.focused()
+                && self.capture.is_none()
+            {
+                self.focus_pane(t);
+            }
+            if self.capture.is_none() {
+                self.capture = self.model.hit(pos.x, pos.y);
+            }
+        }
+        let target = self
+            .capture
+            .or_else(|| self.model.hit(pos.x, pos.y))
+            .unwrap_or(self.loaded);
+        self.in_pane(target, |w| w.mouse_button_in(state, button));
+        if state == ElementState::Released {
+            self.capture = None;
+        }
+    }
+
+    /// A press on the tab bar or a divider. Returns `true` when it was consumed.
+    fn press_chrome(
+        &mut self,
+        button: winit::event::MouseButton,
+        pos: PhysicalPosition<f64>,
+        x: f64,
+        y: f64,
+    ) -> bool {
+        use winit::event::MouseButton as B;
+        // The quick bar and the search pill sit over the sheets and take every button; only
+        // the left one runs an action.
+        if self.capture.is_none() && self.over_overlay(pos) {
+            if button == B::Left {
+                let _ = self.quick_press(pos) || self.pill_press(pos);
+            }
+            return true;
+        }
+        if self.model.in_tab_bar(pos.x, pos.y) {
+            match (button, self.model.tab_hit(pos.x, pos.y)) {
+                (B::Left, Some(TabHit::Select(i))) => {
+                    self.select_tab(|w| w.select(i));
+                    self.tab_drag = Some(i);
+                }
+                (B::Left, Some(TabHit::Close(i)))
+                | (B::Middle, Some(TabHit::Select(i) | TabHit::Close(i))) => {
+                    self.close_tab_at(i);
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if button == B::Left && self.capture.is_none() {
+            let vp = self.model.viewport();
+            if let Some(d) = self.model.active().begin_drag(x, y, &vp) {
+                self.drag = Some(d);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn wheel(&mut self, delta: MouseScrollDelta) {
+        let pos = self.ptr;
+        if self.capture.is_none() && self.over_overlay(pos) {
+            return;
+        }
+        let target = self.capture.or_else(|| self.model.hit(pos.x, pos.y));
+        // Over a divider or the tab bar nothing scrolls.
+        if let Some(t) = target {
+            self.in_pane(t, |w| w.wheel_in(delta));
+        }
+    }
+}

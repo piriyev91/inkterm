@@ -1,0 +1,675 @@
+//! Frame production: snapshot to rows, skin step, present or offscreen fallback, resize.
+
+use super::Win;
+use crate::convert;
+use crate::search::{self};
+use inkterm_render::gpu::{Offscreen, Strikes};
+use inkterm_render::grid::{CursorStyle, GridCell, flags};
+use inkterm_render::model::blink::BlinkInputs;
+use inkterm_render::model::geometry::Geometry;
+use inkterm_render::model::look::LampModel;
+use inkterm_render::model::palette::TermColor;
+use inkterm_render::skin::{FLICKER_FPS, FLICKER_MIN_STEP};
+use inkterm_render::window::{PaneFrame, SceneParams};
+use inkterm_term::ViewportPoint;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// Frame interval of the `--render-occluded` fallback (a 60 Hz display).
+const FALLBACK_FRAME: Duration = Duration::from_micros(16_667);
+/// A hidden cursor turns reading mode on after this long (SPEC 3.3 trigger b).
+const HIDDEN_CURSOR_READING: Duration = Duration::from_millis(500);
+/// Cells on each side of the cursor whose printing starts a strike animation (SPEC 3.5).
+const STRIKE_REACH: usize = 1;
+
+/// Cells `col - 1 ..= col + 1` of a row (`None` outside it), compared before and after a
+/// snapshot to find freshly printed cells next to the cursor.
+fn strike_window(cells: &[GridCell], col: usize) -> [Option<GridCell>; 2 * STRIKE_REACH + 1] {
+    std::array::from_fn(|k| {
+        (col + k)
+            .checked_sub(STRIKE_REACH)
+            .and_then(|c| cells.get(c).copied())
+    })
+}
+
+/// Interval of flicker-only frames (30 fps cap, SPEC 3.3).
+fn flicker_interval() -> Duration {
+    Duration::from_secs_f32(1.0 / FLICKER_FPS)
+}
+
+impl Win {
+    /// When the skin needs a frame without other input: flicker (30 fps), the end of the
+    /// hidden-cursor delay, the next blink phase (none while steady, so an idle window with
+    /// a steady cursor renders no frames).
+    pub(crate) fn skin_deadline(&self) -> Option<Instant> {
+        if (self.occluded || self.no_drawable) && !self.render_occluded {
+            return None;
+        }
+        let flicker = (self.flicker_running() && !self.was_animating)
+            .then(|| self.next_flicker.unwrap_or_else(Instant::now));
+        let mut best = flicker;
+        let mut take = |t: Option<Instant>| {
+            best = [best, t].into_iter().flatten().min();
+        };
+        for id in self.visible_panes() {
+            let Some((pane, skin)) = self.slot_view(id) else {
+                continue;
+            };
+            take(
+                pane.cursor_hidden_since
+                    .filter(|_| self.look.lamp.reading_mode && !skin.reading())
+                    .map(|t| t + HIDDEN_CURSOR_READING),
+            );
+            take(pane.blink.deadline());
+            take(pane.notice.as_ref().map(|(_, until, _)| *until));
+            take(pane.mouse.autoscroll_at);
+        }
+        best
+    }
+
+    /// Panes of the active tab that are drawn (a zoomed tab shows its focused pane only).
+    pub(crate) fn visible_panes(&self) -> Vec<crate::layout::tree::PaneId> {
+        self.model
+            .computed()
+            .map(|c| c.panes.iter().map(|p| p.pane).collect())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn flicker_running(&self) -> bool {
+        self.skin.flickering(&self.eff())
+            && (self.render_occluded || !(self.occluded || self.no_drawable))
+    }
+
+    /// Copies the snapshot and converts damaged rows; starts strike animations for cells
+    /// printed next to the cursor and moves ink states with their lines.
+    fn update_content(&mut self, now: Instant) {
+        let eff = self.eff();
+        let mut cursor_changed = false;
+        // The snapshot is copied only after a pane wakeup or input: flicker and animation
+        // frames reuse it (idle CPU, SPEC 9).
+        if self.pane.snapshot_due && self.pane.term.snapshot_into(&mut self.pane.snap) {
+            self.pane.snapshot_due = false;
+            let cols = self.geo.cols as usize;
+            let mut damage = convert::damaged_rows(&self.pane.snap.damage, self.geo.rows as usize);
+            if std::mem::take(&mut self.pane.reconvert)
+                || self.pane.snap.modes.reverse_video != self.pane.reverse_video
+            {
+                // DECSCNM (or a new colour policy) changes every row, whatever the core
+                // reports as damaged.
+                self.pane.reverse_video = self.pane.snap.modes.reverse_video;
+                damage = (0..self.geo.rows as usize).collect();
+            }
+            let cur = self.pane.snap.cursor;
+            let watch_row = cur
+                .row
+                .filter(|_| eff.strike && self.pane.snap.display_offset == 0);
+            for row in damage {
+                let before = (watch_row == Some(row))
+                    .then(|| content!(self).row(row))
+                    .flatten()
+                    .map(|r| (r.line_id, strike_window(&r.cells, cur.col)));
+                if let Some(out) = content!(self).row_mut(row) {
+                    convert::row_into(&self.pane.snap, row, cols, out, &self.color_policy);
+                }
+                if let (Some((id, old)), Some(new)) = (before, content!(self).row(row))
+                    && id == new.line_id
+                {
+                    let new_cells = strike_window(&new.cells, cur.col);
+                    for (k, (o, n)) in old.iter().zip(new_cells).enumerate() {
+                        if let Some(n) = n
+                            && *o != Some(n)
+                            && n.ch != ' '
+                            && let Some(col) = (cur.col + k).checked_sub(STRIKE_REACH)
+                        {
+                            let col = u32::try_from(col).unwrap_or(u32::MAX);
+                            self.skin.strike(&eff, col, u32::try_from(row).unwrap_or(0));
+                        }
+                    }
+                }
+            }
+            let ids: Vec<u64> = (0..self.geo.rows as usize)
+                .map(|r| content!(self).row(r).map_or(r as u64, |row| row.line_id))
+                .collect();
+            self.skin.sync_lines(&ids);
+            self.renderer
+                .set_selection(&convert::selection_spans(&self.pane.snap));
+            self.pane.links = None;
+            self.refresh_marks();
+            cursor_changed = true;
+            let pos = (cur.row, cur.col);
+            if pos != self.pane.blink_pos {
+                // Output moved the cursor (echo, a program redrawing): steady for a moment.
+                self.pane.blink_pos = pos;
+                self.pane.blink.activity(now);
+            }
+        }
+        self.update_lamp(now);
+        // Blink: the application's choice (DECSCUSR, mode 12), else `cursor.blink`.
+        let inputs = convert::blink_inputs(
+            &self.pane.snap,
+            self.pane.hold.is_some(),
+            BlinkInputs {
+                requested: None,
+                focused: self.pane_focused(),
+                shown: true,
+                drawable: self.render_occluded || !(self.occluded || self.no_drawable),
+                reduce_motion: self.look.reduce_motion,
+            },
+        );
+        if self.pane.blink.update(now, inputs) {
+            cursor_changed = true;
+        }
+        if cursor_changed {
+            self.set_drawn_cursor();
+        }
+        self.update_notice(now);
+        if let Some(msg) = &self.pane.hold {
+            let len = msg.chars().count();
+            let (row, col) = convert::hold_position(
+                self.pane.snap.cursor.row,
+                self.pane.snap.cursor.col,
+                self.geo.rows as usize,
+                self.geo.cols as usize,
+                len,
+            );
+            if let Some(out) = content!(self).row_mut(row) {
+                out.write_str(col, msg, TermColor::Default, flags::REVERSE);
+            }
+            self.pane.drawn_cursor = None;
+            content!(self).set_cursor(None);
+        }
+    }
+
+    pub(crate) fn set_drawn_cursor(&mut self) {
+        let bottom = self.look.lamp.model == LampModel::Bottom;
+        let c = convert::cursor(&self.pane.snap, self.pane_focused(), self.cursor_skin)
+            .filter(|_| self.pane.hold.is_none())
+            .map(|mut c| {
+                // The bottom model's cursor is a plain I-beam; its dots are on the fixture.
+                if bottom && c.style == CursorStyle::Guide {
+                    c.style = CursorStyle::IBeam;
+                }
+                c
+            });
+        self.pane.drawn_cursor = c;
+        // Only the overlay changes: the renderer rebuilds the cursor instances, no row.
+        self.renderer
+            .set_cursor(c.filter(|_| self.pane.blink.visible()));
+        // Composition and IME candidate window follow the cursor (WIN-14).
+        self.sync_ime();
+    }
+
+    /// Ends an expired notice; the banner is a chrome element, so only a frame is due.
+    pub(crate) fn update_notice(&mut self, now: Instant) {
+        if self
+            .pane
+            .notice
+            .as_ref()
+            .is_some_and(|(_, until, _)| now >= *until)
+        {
+            self.pane.notice = None;
+            self.force_frame = true;
+        }
+    }
+
+    /// Search highlights and the hovered link as renderer marks (SPEC 3.9, FR-LNK-1).
+    pub(crate) fn refresh_marks(&mut self) {
+        use inkterm_render::content::MarkKind;
+        let mut marks = Vec::new();
+        let cols = self.pane.snap.cols;
+        if self.pane.search.is_some() {
+            let focused = self.pane.term.search_focused();
+            for m in self.pane.term.search_viewport_matches() {
+                if Some(m) == focused {
+                    continue;
+                }
+                if let Some(r) = search::range_rows(&self.pane.snap, &m) {
+                    search::push_marks(&mut marks, r, cols, MarkKind::Match);
+                }
+            }
+            if let Some(r) = focused.and_then(|f| search::range_rows(&self.pane.snap, &f)) {
+                search::push_marks(&mut marks, r, cols, MarkKind::FocusedMatch);
+            }
+        }
+        if let (Some(i), Some(links)) = (self.pane.hover_link, &self.pane.links)
+            && let Some(l) = links.get(i)
+        {
+            search::push_viewport(
+                &mut marks,
+                l.start,
+                l.end,
+                self.pane.snap.rows,
+                cols,
+                MarkKind::Link,
+            );
+        }
+        content!(self).set_marks(&marks);
+    }
+
+    /// Lamp target and reading mode (SPEC 3.3): the lamp follows the visible cursor; it reads
+    /// when the viewport is scrolled back past the cursor or the cursor has been hidden for
+    /// more than 500 ms.
+    fn update_lamp(&mut self, now: Instant) {
+        let c = self.pane.snap.cursor;
+        if c.visible {
+            self.pane.cursor_hidden_since = None;
+        } else if self.pane.cursor_hidden_since.is_none() {
+            self.pane.cursor_hidden_since = Some(now);
+        }
+        let hidden_long = self
+            .pane
+            .cursor_hidden_since
+            .is_some_and(|t| now >= t + HIDDEN_CURSOR_READING);
+        let scrolled_away = self.pane.snap.display_offset > 0 && c.row.is_none();
+        // While carried the reading-mode triggers are suspended and the lamp stays with the
+        // pointer (SPEC 3.3 Carry).
+        let held = self.pane.carry.held();
+        let reading = !held
+            && self.look.lamp.reading_mode
+            && (scrolled_away || hidden_long || self.pane.search.is_some());
+        self.skin.set_reading(reading);
+        if !held
+            && c.visible
+            && let Some(row) = c.row
+        {
+            let eff = self.eff();
+            let col = u32::try_from(c.col)
+                .unwrap_or(0)
+                .min(self.geo.cols.saturating_sub(1));
+            let row = u32::try_from(row).unwrap_or(0);
+            self.skin.set_cursor(&self.geo, &eff, Some((col, row)));
+        }
+    }
+
+    /// Pass B inputs of this frame and the panes to draw. The lamp is the window's: the
+    /// focused pane's light (or the focus crossfade) in window coordinates.
+    fn scene_params(
+        &self,
+        visible: &[crate::layout::tree::PaneId],
+        eff: &inkterm_render::model::look::EffectiveLook,
+    ) -> (SceneParams, Vec<PaneFrame>) {
+        let focus = self.model.focused();
+        let dots = self
+            .pane
+            .drawn_cursor
+            .filter(|c| c.style == CursorStyle::Guide && c.focused)
+            .map(|c| (super::rid(focus), c.col, c.row));
+        // The loaded pane is the focused one here: flicker, dim and time come from its skin.
+        let fp = self.skin.frame(
+            &self.geo,
+            eff,
+            self.flicker_running(),
+            dots.map(|d| (d.1, d.2)),
+        );
+        let mut strikes = Strikes::default();
+        let mut panes = Vec::with_capacity(visible.len());
+        for &id in visible {
+            let Some(slot) = self.slot_geo(id) else {
+                continue;
+            };
+            let (pane_geo, skin) = slot;
+            let sf = skin.frame(&pane_geo, eff, false, None);
+            for i in 0..sf.strikes.len() {
+                let [col, row, density, _] = sf.strikes.get(i);
+                strikes.push_pane(super::rid(id), col as u32, row as u32, density);
+            }
+            panes.push(self.pane_frame(id, pane_geo));
+        }
+        let scene = SceneParams {
+            eff: *eff,
+            light: self.window_light(),
+            flicker: fp.flicker,
+            dim: fp.dim,
+            time: fp.time,
+            dither: true,
+            guide_dots: dots,
+            strikes,
+        };
+        (scene, panes)
+    }
+
+    /// One pane of the frame; unfocused ones are dimmed by `lamp.unfocused_dim`.
+    fn pane_frame(&self, id: crate::layout::tree::PaneId, geo: Geometry) -> PaneFrame {
+        PaneFrame {
+            id: super::rid(id),
+            geo,
+            dim: self.pane_dim(id),
+        }
+    }
+
+    /// Final multiplier of a pane's sheet and of its lamp term (`PaneFocus::dim`).
+    fn pane_dim(&self, id: crate::layout::tree::PaneId) -> f32 {
+        self.pane_focus
+            .dim(super::rid(id), self.look.lamp.unfocused_dim)
+    }
+
+    /// Starts ink-map jobs for the visible panes, lit by the window's light. A job is started
+    /// after a drawn frame, or on a redraw that draws nothing while no animation runs.
+    fn submit_map_jobs(
+        &mut self,
+        visible: &[crate::layout::tree::PaneId],
+        eff: &inkterm_render::model::look::EffectiveLook,
+        drew_frame: bool,
+        animating: bool,
+    ) {
+        if !drew_frame && animating {
+            return;
+        }
+        let light = self.window_light();
+        for &id in visible {
+            let job = self
+                .with_pane(id, |w| w.skin.take_map_job_with(&w.geo, eff, &light))
+                .flatten();
+            if let Some(job) = job {
+                self.map_queue.push_back(id);
+                self.map_worker.submit(job);
+            }
+        }
+    }
+
+    /// Background panes (other tabs, hidden by zoom): take their snapshot so the engine's
+    /// damage does not pile up, and mark the tab when output arrived (activity dot).
+    pub(crate) fn note_background_output(&mut self) {
+        let visible = self.visible_panes();
+        let mut dirty = false;
+        for id in self.model.all_panes() {
+            if visible.contains(&id) {
+                continue;
+            }
+            let Some(p) = self.pane_mut(id) else {
+                continue;
+            };
+            p.hidden = true;
+            if !p.snapshot_due {
+                continue;
+            }
+            p.snapshot_due = false;
+            if p.term.snapshot_into(&mut p.snap) {
+                let rows = p.snap.rows;
+                let output = !convert::damaged_rows(&p.snap.damage, rows).is_empty();
+                if output && self.model.window.note_activity(id) {
+                    dirty = true;
+                }
+            }
+        }
+        if dirty {
+            self.force_frame = true;
+        }
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one frame: content, skin step, map, present or offscreen fallback, stats"
+    )]
+    pub(crate) fn redraw(&mut self) {
+        if self.occluded && !self.render_occluded {
+            // No animation runs while occluded (SPEC 3.11); it resumes from here.
+            self.was_animating = false;
+            return;
+        }
+        let now = Instant::now();
+        let visible = self.visible_panes();
+        for &id in &visible {
+            self.with_pane(id, |w| w.update_content(now));
+        }
+        self.note_background_output();
+        let eff = self.eff();
+        // The skin advances by real frame time; the first frame after an idle period starts
+        // the motion from where it is (dt = 0) instead of jumping by the idle time.
+        let dt = if self.was_animating {
+            (now - self.last_step).as_secs_f32()
+        } else {
+            0.0
+        };
+        self.last_step = now;
+        let clock = (now - self.clock0).as_secs_f32();
+        self.pane_focus.step(dt);
+        for &id in &visible {
+            let dim = self.pane_dim(id);
+            self.with_pane(id, |w| {
+                w.skin.set_clock(clock);
+                w.skin.step(&eff, dt);
+                w.skin.set_lamp_dim(dim);
+            });
+        }
+        // Ink-state map: computed on the map thread from the light of an earlier frame and
+        // uploaded here when it arrives (one frame of latency, D56).
+        let t_map = Instant::now();
+        let mut map_changed = false;
+        while let Ok(result) = self.map_worker.results.try_recv() {
+            let Some(id) = self.map_queue.pop_front() else {
+                break;
+            };
+            let skin = if id == self.loaded {
+                Some(&mut self.skin)
+            } else {
+                self.parked.get_mut(&id).map(|s| &mut s.skin)
+            };
+            if let Some(skin) = skin
+                && skin.finish_map_job(result)
+            {
+                self.renderer
+                    .upload_pane_ink_map(super::rid(id), skin.map());
+                map_changed = true;
+            }
+        }
+        let map_us = t_map.elapsed().as_secs_f64() * 1e6;
+        let animating = self.pane_focus.animating()
+            || visible
+                .iter()
+                .any(|id| self.slot_view(*id).is_some_and(|(_, s)| s.animating()));
+        // Flicker: evaluated at most every 1/30 s; a frame is drawn only when the brightness
+        // moved by a visible step.
+        let mut flicker_due = false;
+        if !self.flicker_running() {
+            self.next_flicker = None;
+        } else if self
+            .next_flicker
+            .is_none_or(|t| now + Duration::from_millis(2) >= t)
+        {
+            self.next_flicker = Some(now + flicker_interval());
+            flicker_due =
+                (self.skin.flicker_value(&eff, true) - self.last_flicker).abs() >= FLICKER_MIN_STEP;
+        }
+        if !self.renderer.needs_frame()
+            && !self.force_frame
+            && !map_changed
+            && !self.was_animating
+            && !animating
+            && !flicker_due
+        {
+            // Nothing to draw: a dropped (stale) map result is recomputed now rather than at
+            // the next input.
+            self.submit_map_jobs(&visible, &eff, false, animating);
+            return;
+        }
+        self.was_animating = animating;
+        let (scene, panes) = self.scene_params(&visible, &eff);
+        let chrome = self.chrome();
+        self.last_flicker = scene.flicker;
+        // While occluded (`--render-occluded` only) there is no drawable: skip the attempt.
+        let current = if self.occluded {
+            wgpu::CurrentSurfaceTexture::Occluded
+        } else {
+            self.surface.get_current_texture()
+        };
+        let tex = match current {
+            wgpu::CurrentSurfaceTexture::Success(t)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(t),
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.surface.configure(&self.gpu.device, &self.config);
+                self.window.request_redraw();
+                return;
+            }
+            other => {
+                tracing::debug!(?other, "no surface texture");
+                if !self.render_occluded {
+                    // No drawable (display asleep, hidden): no animation frames until an
+                    // event (occlusion, focus, resize, output) brings the window back.
+                    self.no_drawable = true;
+                    self.was_animating = false;
+                    return;
+                }
+                None
+            }
+        };
+        self.no_drawable = false;
+        let timing = if let Some(tex) = tex {
+            let view = tex
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            let timing = self.renderer.render_scene(&view, &scene, &panes, &chrome);
+            self.window.pre_present_notify();
+            self.gpu.queue.present(tex);
+            timing
+        } else {
+            // No drawable (locked screen): render offscreen at no more than 60 Hz, as vsync
+            // would, and wait for the GPU so the frame's cost is real.
+            let now = Instant::now();
+            if let Some(last) = self.last_frame
+                && now < last + FALLBACK_FRAME
+            {
+                self.paced_redraw = Some(last + FALLBACK_FRAME);
+                return;
+            }
+            let (w, h) = (self.geo.window_w, self.geo.window_h);
+            if self
+                .fallback
+                .as_ref()
+                .is_none_or(|o| o.width != w || o.height != h)
+            {
+                self.fallback = Some(Offscreen::new(&self.gpu.device, w, h, self.config.format));
+            }
+            let Some(off) = &self.fallback else { return };
+            let timing = self
+                .renderer
+                .render_scene(&off.view, &scene, &panes, &chrome);
+            let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            timing
+        };
+        let now = Instant::now();
+        self.last_frame = Some(now);
+        self.force_frame = false;
+        self.frames += 1;
+        // At most one map job per rendered frame: its result wakes the loop (MapReady), so
+        // submitting on frames that were not drawn would spin through the map thread.
+        let eff = self.eff();
+        self.submit_map_jobs(&visible, &eff, true, animating);
+        if animating {
+            self.window.request_redraw();
+        }
+        if self.renderer.prepare_stats().atlas_overflow && !self.atlas_overflow_logged {
+            self.atlas_overflow_logged = true;
+            tracing::warn!(
+                "glyph atlas overflow: more distinct glyphs in one frame than 4 pages hold"
+            );
+        }
+        if self.frames == 1 {
+            tracing::info!(
+                ms = (now - self.started).as_millis(),
+                "first frame after process start"
+            );
+        }
+        if let Some(b) = &mut self.bench {
+            b.frame(now);
+        }
+        tracing::debug!(
+            frame = self.frames,
+            rows = self.renderer.prepare_stats().rows_rebuilt,
+            pass_a_us = timing.cpu_pass_a_us as u64,
+            pass_b_us = timing.cpu_pass_b_us as u64,
+            map_us = map_us as u64,
+            animating,
+            "frame"
+        );
+    }
+
+    /// The window size, scale, cell size or tab count changed: every visible pane gets its
+    /// rectangle from the layout and its PTY the matching size.
+    pub(crate) fn relayout(&mut self) {
+        self.relayout_panes();
+    }
+
+    pub(crate) fn resized(&mut self, width: u32, height: u32) {
+        self.config.width = width.max(1);
+        self.config.height = height.max(1);
+        self.surface.configure(&self.gpu.device, &self.config);
+        self.relayout();
+    }
+
+    pub(crate) fn scale_changed(&mut self, scale: f32) {
+        // HiDPI change: re-rasterise at the new backing scale (SPEC 5.6).
+        if let Err(e) = self.renderer.set_font_size(self.font_size, scale) {
+            tracing::error!("font size: {e}");
+        }
+        let size = self.window.inner_size();
+        self.resized(size.width, size.height);
+    }
+
+    /// Renders the current content offscreen and writes a PNG.
+    pub(crate) fn shot(
+        &mut self,
+        path: &Path,
+        select: Option<crate::cli::SelectArg>,
+    ) -> Result<(), String> {
+        if let Some(((r1, c1), (r2, c2))) = select {
+            use inkterm_term::{SelectionKind, Side};
+            self.pane.term.start_selection(
+                SelectionKind::Simple,
+                ViewportPoint { row: r1, col: c1 },
+                Side::Left,
+            );
+            self.pane
+                .term
+                .update_selection(ViewportPoint { row: r2, col: c2 }, Side::Right);
+            self.pane.snapshot_due = true;
+        }
+        let now = Instant::now();
+        let visible = self.visible_panes();
+        for &id in &visible {
+            self.with_pane(id, |w| w.update_content(now));
+        }
+        let eff = self.eff();
+        self.pane_focus.snap();
+        let light = self.window_light();
+        for &id in &visible {
+            let dim = self.pane_dim(id);
+            self.with_pane(id, |w| {
+                w.skin.set_lamp_dim(dim);
+                if w.skin.update_map_with(&w.geo, &eff, &light) {
+                    w.renderer.upload_pane_ink_map(super::rid(id), w.skin.map());
+                }
+                // Screenshots show the cursor whatever the blink phase (deterministic shots).
+                content!(w).set_cursor(w.pane.drawn_cursor);
+            });
+        }
+        let off = Offscreen::new(
+            &self.gpu.device,
+            self.geo.window_w,
+            self.geo.window_h,
+            self.config.format,
+        );
+        let (scene, panes) = self.scene_params(&visible, &eff);
+        let chrome = self.chrome();
+        self.renderer.force_pass_a();
+        self.renderer
+            .render_scene(&off.view, &scene, &panes, &chrome);
+        let mut bytes = off
+            .read(&self.gpu.device, &self.gpu.queue)
+            .map_err(|e| e.to_string())?;
+        if matches!(
+            self.config.format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        ) {
+            for px in bytes.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+            }
+        }
+        let img = image::RgbaImage::from_raw(self.geo.window_w, self.geo.window_h, bytes)
+            .ok_or("bad image size")?;
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        img.save(path).map_err(|e| e.to_string())
+    }
+}

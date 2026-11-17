@@ -955,3 +955,64 @@ fn bottom_relaxed_gates() {
     // Typing along a row and moving the cursor never flips an ink state (dark only).
     typing_row(eff0);
 }
+
+/// The relaxed gates of the default (mock) bottom model hold for every live half angle and
+/// tilt (Cmd+Option+[ / ] and , / .) over 20..90 x -30..30 for a fixture at the left, centre
+/// and right: the cone only moves light around inside the sheet, the darkest cells stay at
+/// ambient x vignette. Dark ink everywhere.
+#[test]
+fn bottom_relaxed_gates_any_angle() {
+    use inkterm_render::model::look::RELAXED_GATES;
+    let geo = geometry(2.0);
+    let mut worst = (f32::MAX, String::new());
+    for style in [InkStyle::Fresh, InkStyle::Worn] {
+        {
+            for ha in [20.0, 28.0, 36.0, 44.0, 56.0, 76.0, 90.0] {
+                for tilt in [-30.0, 0.0, 30.0] {
+                    let mut look = Look::preset(Preset::Spec);
+                    look.style = style;
+                    look.lamp.bottom.half_angle = ha;
+                    look.lamp.bottom.tilt = tilt;
+                    let eff = look.effective();
+                    let field = LampField::new(&geo, &eff);
+                    let luma = InkLuma::for_default_fg(&eff);
+                    let dmin = (eff.style.params().density_min * eff.darkness).min(1.0);
+                    let g2_floor = if style == InkStyle::Worn {
+                        RELAXED_GATES.2
+                    } else {
+                        RELAXED_GATES.1
+                    };
+                    for (c, r) in [
+                        (COLS / 2, ROWS / 2),
+                        (0, 0),
+                        (COLS - 1, ROWS - 1),
+                        (0, ROWS - 1),
+                    ] {
+                        let light = LightState::single(LampPose::for_cursor(
+                            &geo, &eff, c as f32, r as f32,
+                        ));
+                        let mut map = InkStateMap::new(geo.cols, geo.rows);
+                        map.update(&geo, &eff, &field, &light);
+                        for row in 0..ROWS {
+                            for col in 0..COLS {
+                                assert_ne!(map.get(col, row), STATE_EMISSIVE);
+                                let lv = field.light_v(&light, geo.cell_centre(col, row));
+                                let g1 = luma.contrast_at(lv, false, 1.0);
+                                let g2 = luma.contrast_at(lv, false, dmin);
+                                let at = format!(
+                                    "{style:?} ha {ha} tilt {tilt} cursor ({c},{r}) cell ({col},{row})"
+                                );
+                                assert!(g1 >= RELAXED_GATES.0, "G1 {g1} {at}");
+                                assert!(g2 >= g2_floor, "G2 {g2} {at}");
+                                if g2 < worst.0 {
+                                    worst = (g2, at);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("bottom any angle: worst G2 {:.2} at {}", worst.0, worst.1);
+}

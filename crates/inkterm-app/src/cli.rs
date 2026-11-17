@@ -1,7 +1,12 @@
-//! Command line (SPEC FR-CFG-5 subset for M1, plus measurement flags).
+//! Command line (SPEC FR-CFG-5, plus measurement and look flags). Flags given on the command
+//! line override the configuration file: [`Options::given`] records them, and
+//! [`crate::config_bridge`] fills every other field from the configuration.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
+
+use inkterm_config::keys::{Binding, Chord};
 
 use inkterm_render::model::look::{
     BottomGates, InkStyle, LampCandidate, LampModel, Preset, ThemeKind,
@@ -37,6 +42,23 @@ pub enum OnExit {
     Close,
 }
 
+/// Look parameters that only the configuration file sets (`None` = the preset's value).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Tuning {
+    /// `lamp.reading_mode`.
+    pub reading_mode: Option<bool>,
+    /// `lamp.bottom.colour` as sRGB hex.
+    pub lamp_colour: Option<u32>,
+    /// `ink.darkness`.
+    pub darkness: Option<f32>,
+    /// `ink.glow_in_shadow`.
+    pub glow_in_shadow: Option<bool>,
+    /// `ink.glow_hysteresis`.
+    pub glow_hysteresis: Option<f32>,
+    /// `paper.texture`.
+    pub paper_texture: Option<f32>,
+}
+
 /// Parsed options.
 #[allow(
     clippy::struct_excessive_bools,
@@ -44,8 +66,50 @@ pub enum OnExit {
 )]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {
-    /// `-e CMD ARGS...`: program instead of the login shell.
+    /// `-e CMD ARGS...`: program instead of the login shell (else the profile's command).
     pub command: Option<Vec<String>>,
+    /// `--config PATH`: configuration file instead of the default location.
+    pub config: Option<PathBuf>,
+    /// `--profile NAME`: profile instead of `general.default_profile`.
+    pub profile: Option<String>,
+    /// `--working-directory DIR`: start directory of the first window (else the profile's).
+    pub working_directory: Option<PathBuf>,
+    /// Flags given on the command line, as typed (`--font-size`): they win over the
+    /// configuration file.
+    pub given: BTreeSet<String>,
+    /// Working directory of new panes: `--working-directory`, else the profile's `cwd`.
+    pub cwd: Option<PathBuf>,
+    /// Profile environment (default profile's entries, then the profile's).
+    pub env: Vec<(String, String)>,
+    /// `[keybindings]`: the user's entries over the defaults of SPEC 6.
+    pub keybindings: BTreeMap<Chord, Binding>,
+    /// `scrollback.lines`.
+    pub scrollback: usize,
+    /// `clipboard.osc52_read` / `osc52_write` / `osc52_max_bytes`.
+    pub osc52_read: bool,
+    /// See `osc52_read`.
+    pub osc52_write: bool,
+    /// See `osc52_read`.
+    pub osc52_max_bytes: usize,
+    /// `cursor.blink_interval_ms`: half the blink period.
+    pub blink_half_period: Duration,
+    /// Look parameters set by the configuration file only.
+    pub tuning: Tuning,
+    /// `lamp.carry` with a `lamp.carry_modifier` other than `none` (SPEC 3.3 Carry).
+    pub carry: bool,
+    /// `input.option_as_meta` (FR-IN-2).
+    pub option_as_meta: inkterm_input::OptionAsMeta,
+    /// `font.bold_is_bright`, `colors.palette`, `colors.foreground`.
+    pub color_policy: crate::convert::ColorPolicy,
+    /// `paste.confirm_multiline` / `paste.confirm_control_chars` (SEC-3).
+    pub paste_confirm: crate::paste::Confirm,
+    /// `general.confirm_close_running` (FR-PTY-5): ask before closing a running program.
+    pub confirm_close_running: bool,
+    /// `window.restore` (FR-WIN-2): save the session and bring it back at launch.
+    pub restore: bool,
+    /// `window.new_tab_cwd = "home"`: new tabs and splits start in the home folder instead of
+    /// the focused pane's folder.
+    pub new_tab_home: bool,
     /// `--font FAMILY`: configured family (first in the fallback chain).
     pub font: Option<String>,
     /// `--font-size PT`.
@@ -136,6 +200,26 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             command: None,
+            config: None,
+            profile: None,
+            working_directory: None,
+            given: BTreeSet::new(),
+            cwd: None,
+            env: Vec::new(),
+            keybindings: BTreeMap::new(),
+            scrollback: 10_000,
+            osc52_read: false,
+            osc52_write: true,
+            osc52_max_bytes: 786_432,
+            blink_half_period: Duration::from_millis(600),
+            tuning: Tuning::default(),
+            carry: true,
+            option_as_meta: inkterm_input::OptionAsMeta::default(),
+            color_policy: crate::convert::ColorPolicy::default(),
+            paste_confirm: crate::paste::Confirm::default(),
+            confirm_close_running: true,
+            restore: true,
+            new_tab_home: false,
             font: None,
             font_size: 15.0,
             font_files: Vec::new(),
@@ -195,6 +279,16 @@ pub enum Parsed {
 pub const USAGE: &str = "usage: inkterm [options] [-e COMMAND [ARGS...]]
 
   -e, --command CMD ARGS...  run CMD instead of the login shell (rest of the line)
+      --config PATH          configuration file (default: $XDG_CONFIG_HOME/inkterm/inkterm.toml,
+                             else ~/.config/inkterm/inkterm.toml); reloaded when it changes
+      --profile NAME         profile to use instead of general.default_profile
+      --working-directory DIR  start directory of the first window
+      --print-default-config print the commented default configuration file and exit
+      --list-actions         print the bindable actions with their default chords and exit
+
+Every flag below overrides the same setting of the configuration file, also after a live
+reload; settings without a flag come from the file.
+
       --font FAMILY          font family (fallback: Courier Prime, Menlo, system)
       --font-size PT         font size in points (default 15)
       --font-file PATH       load a font file (repeatable; select it with --font FAMILY)
@@ -243,10 +337,13 @@ S soft lamp, 1 / 2 / 9 / 0 lamp cone):
       --lamp-soft | --lamp-hard  soft lamp (default): no kink between fan, glow and band
                                  and no horizon at the lamp's row; hard = SPEC 3.3 formula
                                  (Cmd+Option+Shift+S toggles)
-      --lamp-half-angle DEG      fan half angle, 40..90 (default 56)
+      --lamp-half-angle DEG      bottom model cone half angle, 20..90 (default 56; live:
+                                 Cmd+Option+[ / ]); fan model: --lamp-set half_angle=DEG
       --lamp-set NAME=VALUE      any numeric [lamp] parameter (coverage, brightness, warmth,
                                  ambient, drop, half_angle, edge, core_radius, band_height,
-                                 spill, below_ratio, tail, flicker, follow_ms); repeatable
+                                 spill, below_ratio, tail, flicker, follow_ms) or
+                                 bottom.NAME (half_angle 20..90, edge,
+                                 tilt -30..30, live: Cmd+Option+, / .); repeatable
       --no-flicker               lamp flicker off
       --vignette V               vignette strength 0..1 (default: theme, lamp 0.55)
       --emissive-y Y             luminance of the glowing ink in shadow, 0.30..0.95
@@ -369,10 +466,10 @@ fn look_flag(
         }
         "--lamp-half-angle" => {
             let deg: f32 = number(arg, it.next())?;
-            if !(40.0..=90.0).contains(&deg) {
-                return Err("--lamp-half-angle must be between 40 and 90".to_owned());
+            if !(20.0..=90.0).contains(&deg) {
+                return Err("--lamp-half-angle must be between 20 and 90".to_owned());
             }
-            o.lamp_set.push(("half_angle".to_owned(), deg));
+            o.lamp_set.push(("bottom.half_angle".to_owned(), deg));
         }
         "--lamp-set" => {
             let v = it.next().ok_or("--lamp-set needs NAME=VALUE")?;
@@ -440,8 +537,26 @@ pub fn parse_with_env(
     }
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
+        if arg.starts_with("--") {
+            o.given.insert(arg.clone());
+        }
         match arg.as_str() {
             "-h" | "--help" => return Ok(Parsed::Print(USAGE.to_owned())),
+            "--print-default-config" => {
+                return Ok(Parsed::Print(inkterm_config::default_config_toml()));
+            }
+            "--list-actions" => {
+                return Ok(Parsed::Print(
+                    inkterm_config::list_actions() + &crate::shortcuts::fixed_chords_text(),
+                ));
+            }
+            "--config" => o.config = Some(PathBuf::from(it.next().ok_or("--config needs a path")?)),
+            "--profile" => o.profile = Some(it.next().ok_or("--profile needs a name")?),
+            "--working-directory" => {
+                o.working_directory = Some(PathBuf::from(
+                    it.next().ok_or("--working-directory needs a directory")?,
+                ));
+            }
             "-V" | "--version" => {
                 return Ok(Parsed::Print(format!("inkterm {}", inkterm_term::VERSION)));
             }
@@ -646,14 +761,16 @@ mod tests {
         assert_eq!(
             o.lamp_set,
             vec![
-                ("half_angle".to_owned(), 45.0),
+                ("bottom.half_angle".to_owned(), 45.0),
                 ("drop".to_owned(), 2.5),
                 ("edge".to_owned(), 8.0)
             ]
         );
         assert!(parse(["--lamp-set".to_owned(), "nope=1".to_owned()]).is_err());
         assert!(parse(["--lamp-set".to_owned(), "drop".to_owned()]).is_err());
-        assert!(parse(["--lamp-half-angle".to_owned(), "20".to_owned()]).is_err());
+        assert!(parse(["--lamp-half-angle".to_owned(), "20".to_owned()]).is_ok());
+        assert!(parse(["--lamp-half-angle".to_owned(), "19".to_owned()]).is_err());
+        assert!(parse(["--lamp-half-angle".to_owned(), "91".to_owned()]).is_err());
     }
 
     #[test]

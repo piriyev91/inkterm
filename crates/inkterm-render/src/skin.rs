@@ -18,6 +18,7 @@ use crate::model::lamp::{
     REDUCED_MOTION_FADE_S, flicker_noise,
 };
 use crate::model::look::{EffectiveLook, LampModel};
+use crate::window::PaneId;
 
 /// Scene brightness while the window is not key (SPEC 3.3 "Focus").
 pub const BLUR_DIM: f32 = 0.70;
@@ -115,6 +116,8 @@ pub struct Skin {
     map_generation: u64,
     /// An asynchronous map job is running.
     map_in_flight: bool,
+    /// Multiplier of the lamp term in this pane's map (`lamp.unfocused_dim` while unfocused).
+    lamp_dim: f32,
 }
 
 /// An ink-state map update to run off the render thread ([`Skin::take_map_job`]).
@@ -124,6 +127,7 @@ pub struct MapJob {
     geo: Geometry,
     eff: EffectiveLook,
     light: LightState,
+    lamp_dim: f32,
     generation: u64,
 }
 
@@ -140,7 +144,7 @@ impl MapJob {
     /// Runs the update (the same code as [`Skin::update_map`]).
     #[must_use]
     pub fn run(mut self) -> MapResult {
-        let field = LampField::new(&self.geo, &self.eff);
+        let field = LampField::new(&self.geo, &self.eff).with_lamp_dim(self.lamp_dim);
         let changed = self.map.update(&self.geo, &self.eff, &field, &self.light);
         MapResult {
             map: self.map,
@@ -191,6 +195,7 @@ impl Skin {
             map_light: None,
             map_generation: 0,
             map_in_flight: false,
+            lamp_dim: 1.0,
         }
     }
 
@@ -355,6 +360,16 @@ impl Skin {
         self.map_generation += 1;
     }
 
+    /// Multiplier of the lamp term for this pane (1.0 focused, `lamp.unfocused_dim`
+    /// otherwise, [`PaneFocus::dim`]); the ink-state map follows it.
+    pub fn set_lamp_dim(&mut self, dim: f32) {
+        if (self.lamp_dim - dim).abs() > f32::EPSILON {
+            self.lamp_dim = dim;
+            self.map_dirty = true;
+            self.map_generation += 1;
+        }
+    }
+
     /// Look settings changed: the ink-state map is recomputed.
     pub fn settings_changed(&mut self) {
         self.map_dirty = true;
@@ -512,10 +527,22 @@ impl Skin {
     /// the last call (SPEC 3.5). Returns `true` when the map must be uploaded.
     pub fn update_map(&mut self, geo: &Geometry, eff: &EffectiveLook) -> bool {
         let light = self.light_state(geo, eff);
+        self.update_map_with(geo, eff, &light)
+    }
+
+    /// [`update_map`](Self::update_map) for an explicit light: the pane's cells are lit by the
+    /// window's lamp (the focused pane's light, [`PaneFocus::light`]), in window coordinates.
+    pub fn update_map_with(
+        &mut self,
+        geo: &Geometry,
+        eff: &EffectiveLook,
+        light: &LightState,
+    ) -> bool {
+        let light = *light;
         if !self.map_dirty && self.map_light == Some(light) {
             return false;
         }
-        let field = LampField::new(geo, eff);
+        let field = LampField::new(geo, eff).with_lamp_dim(self.lamp_dim);
         let changed = self.map.update(geo, eff, &field, &light);
         self.map_dirty = false;
         self.map_light = Some(light);
@@ -526,10 +553,21 @@ impl Skin {
     /// and none is running. The render thread then only uploads the result one frame later
     /// (docs/DEVIATIONS.md D56); [`update_map`](Self::update_map) is the synchronous form.
     pub fn take_map_job(&mut self, geo: &Geometry, eff: &EffectiveLook) -> Option<MapJob> {
+        let light = self.light_state(geo, eff);
+        self.take_map_job_with(geo, eff, &light)
+    }
+
+    /// [`take_map_job`](Self::take_map_job) for an explicit (window) light.
+    pub fn take_map_job_with(
+        &mut self,
+        geo: &Geometry,
+        eff: &EffectiveLook,
+        light: &LightState,
+    ) -> Option<MapJob> {
         if self.map_in_flight {
             return None;
         }
-        let light = self.light_state(geo, eff);
+        let light = *light;
         if !self.map_dirty && self.map_light == Some(light) {
             return None;
         }
@@ -539,6 +577,7 @@ impl Skin {
             geo: *geo,
             eff: *eff,
             light,
+            lamp_dim: self.lamp_dim,
             generation: self.map_generation,
         })
     }
@@ -578,7 +617,13 @@ impl Skin {
     /// A map update is due or running (keeps the caller polling for the result).
     #[must_use]
     pub fn map_pending(&self, geo: &Geometry, eff: &EffectiveLook) -> bool {
-        self.map_in_flight || self.map_dirty || self.map_light != Some(self.light_state(geo, eff))
+        self.map_pending_with(&self.light_state(geo, eff))
+    }
+
+    /// [`map_pending`](Self::map_pending) for an explicit (window) light.
+    #[must_use]
+    pub fn map_pending_with(&self, light: &LightState) -> bool {
+        self.map_in_flight || self.map_dirty || self.map_light != Some(*light)
     }
 
     /// The ink-state map.
@@ -618,6 +663,115 @@ impl Skin {
             dither: true,
             guide_dots,
             strikes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FocusFade {
+    /// The pane that lost the focus.
+    prev: Option<PaneId>,
+    from: LampPose,
+    t: f32,
+    duration: f32,
+}
+
+/// The window's lamp across panes (SPEC 3.2, FR-SPL-2): one lamp per window, owned by the
+/// focused pane. Each pane keeps its own [`Skin`] (cursor follow, strikes, ink-state map);
+/// the focused pane's light is what the window shows. On a focus change the lamp crossfades
+/// from where it was to the new pane's light (150 ms, 100 ms under reduced motion, SPEC
+/// 3.3 / 3.11): position and intensity blend, the fixture jumps at the half way point like
+/// a long-jump crossfade.
+#[derive(Debug, Clone, Default)]
+pub struct PaneFocus {
+    focused: Option<PaneId>,
+    fade: Option<FocusFade>,
+}
+
+impl PaneFocus {
+    /// No pane focused yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The pane that owns the lamp.
+    #[must_use]
+    pub fn focused(&self) -> Option<PaneId> {
+        self.focused
+    }
+
+    /// Gives the lamp to pane `id`. `shown` is the light the window shows right now (the
+    /// previous pane's [`PaneFocus::light`]); the new light fades in from it. The first
+    /// focus (nothing shown yet) and a repeat of the same pane do not fade.
+    pub fn set_focused(&mut self, id: PaneId, shown: Option<LightState>, eff: &EffectiveLook) {
+        if self.focused == Some(id) {
+            return;
+        }
+        let first = self.focused.is_none();
+        let prev = self.focused;
+        self.focused = Some(id);
+        self.fade = match shown {
+            Some(l) if !first => Some(FocusFade {
+                prev,
+                from: l.dominant(),
+                t: 0.0,
+                duration: if eff.crossfade_follow {
+                    REDUCED_MOTION_FADE_S
+                } else {
+                    CROSSFADE_S
+                },
+            }),
+            _ => None,
+        };
+    }
+
+    /// Advances the crossfade by `dt` seconds.
+    pub fn step(&mut self, dt: f32) {
+        if let Some(f) = &mut self.fade {
+            f.t += dt.clamp(0.0, 0.25);
+            if f.t >= f.duration {
+                self.fade = None;
+            }
+        }
+    }
+
+    /// A focus crossfade is running (another frame is needed).
+    #[must_use]
+    pub fn animating(&self) -> bool {
+        self.fade.is_some()
+    }
+
+    /// Ends the crossfade (still images, golden tests).
+    pub fn snap(&mut self) {
+        self.fade = None;
+    }
+
+    /// Multiplier of pane `id`'s lamp term (SPEC 3.3 `lamp.unfocused_dim`): 1.0 on the
+    /// focused pane, `unfocused` on the others; both ease over the focus crossfade.
+    #[must_use]
+    pub fn dim(&self, id: PaneId, unfocused: f32) -> f32 {
+        let k = self.fade.map_or(1.0, |f| smooth(f.t / f.duration));
+        if self.focused == Some(id) {
+            unfocused + (1.0 - unfocused) * k
+        } else if self.fade.is_some_and(|f| f.prev == Some(id)) {
+            1.0 + (unfocused - 1.0) * k
+        } else {
+            unfocused
+        }
+    }
+
+    /// The window's light: the focused pane's `light`, or while the focus crossfade runs the
+    /// blend from the previous light to it.
+    #[must_use]
+    pub fn light(&self, focused_light: LightState) -> LightState {
+        match self.fade {
+            Some(f) => LightState {
+                a: f.from,
+                b: focused_light.dominant(),
+                mix: smooth(f.t / f.duration),
+            },
+            None => focused_light,
         }
     }
 }

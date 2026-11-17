@@ -143,14 +143,39 @@ impl Geometry {
         opts: LayoutOpts,
     ) -> Self {
         let margin = (opts.desk_margin_pt.clamp(0.0, 40.0) * scale).round();
-        let pad = (PADDING_PT * scale).round();
-        let pad_b = Self::bottom_pad(scale, opts);
-        let top = (opts.top_inset_pt * scale).round();
         let sheet = Rect {
             x0: margin,
             y0: margin,
             x1: (window_w as f32 - margin).max(margin + 1.0),
             y1: (window_h as f32 - margin).max(margin + 1.0),
+        };
+        Self::for_pane(window_w, window_h, sheet, scale, cell_w, cell_h, opts)
+    }
+
+    /// Lays out one pane's sheet `sheet` (window px, from the split layout) inside a window
+    /// of `window_w` x `window_h`, with as many cells as fit. All coordinates stay in window
+    /// px, so the lamp (one per window) and every pane share one frame of reference. The
+    /// title-bar strip with no cells applies to the panes in the top row only (their top
+    /// edge at the desk margin); every pane keeps the bottom padding that holds the fixture,
+    /// so a focus change never reflows a grid. `desk_margin` and `window.padding` come from
+    /// `opts`.
+    #[must_use]
+    pub fn for_pane(
+        window_w: u32,
+        window_h: u32,
+        sheet: Rect,
+        scale: f32,
+        cell_w: u32,
+        cell_h: u32,
+        opts: LayoutOpts,
+    ) -> Self {
+        let margin = (opts.desk_margin_pt.clamp(0.0, 40.0) * scale).round();
+        let pad = (PADDING_PT * scale).round();
+        let pad_b = Self::bottom_pad(scale, opts);
+        let top = if sheet.y0 <= margin + 0.5 {
+            (opts.top_inset_pt * scale).round()
+        } else {
+            0.0
         };
         let cell_w = cell_w.max(1);
         let cell_h = cell_h.max(1);
@@ -210,6 +235,19 @@ impl Geometry {
             cols * cell_w + 2 * (margin + pad),
             rows * cell_h + 2 * margin + top + pad + pad_b,
         )
+    }
+
+    /// Which sides of the sheet face desk (a divider or the desk margin) rather than the
+    /// window edge: `[left, top, right, bottom]` (SPEC 3.2: radius, darker edge and contact
+    /// shadow exist only on those sides).
+    #[must_use]
+    pub fn faces_desk(&self) -> [bool; 4] {
+        [
+            self.sheet.x0 > 0.5,
+            self.sheet.y0 > 0.5,
+            self.sheet.x1 < self.window_w as f32 - 0.5,
+            self.sheet.y1 < self.window_h as f32 - 0.5,
+        ]
     }
 
     /// Centre `y` of the bottom padding: the resting fixture (SPEC 3.3.2 `o.y`).

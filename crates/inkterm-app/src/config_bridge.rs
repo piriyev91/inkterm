@@ -1,0 +1,886 @@
+//! Configuration bridge (SPEC 4.6, FR-CFG-1..5): the configuration file as the app's
+//! [`Options`].
+//!
+//! [`ConfigState`] loads the file (`--config`, else the default location), resolves the profile
+//! (`--profile`, else `general.default_profile`) and turns the result into [`Options`] with
+//! [`effective_options`]: every setting comes from the file unless the same flag was given on
+//! the command line (`Options::given`), so command-line flags keep winning after a live reload.
+//! The file is watched on a background thread; a reload arrives through the channel of the
+//! state and is applied by the event loop (`UserEvent::ConfigReloaded`). A rejected reload keeps
+//! the last good configuration and yields the located diagnostics as banner text.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use inkterm_config::schema;
+use inkterm_config::{
+    Config, ConfigWatcher, Diagnostic, LiveConfig, LoadResult, Loaded, Resolved, load_or_default,
+};
+use inkterm_render::model::look::{BottomGates, InkStyle, LampModel, LampParams, Look, ThemeKind};
+use inkterm_render::model::palette::ColorMode;
+use inkterm_render::text::FontWeight;
+
+use crate::cli::{CursorSkin, OnExit, Options, Tuning};
+use crate::convert::ColorPolicy;
+use crate::paste::Confirm;
+
+/// How long a config banner stays on the last row (longer than an ordinary notice).
+pub(crate) const BANNER_FOR: Duration = Duration::from_secs(12);
+
+/// Longest banner text, bytes.
+const BANNER_MAX: usize = 400;
+
+impl Tuning {
+    /// Applies the lamp parameters that only the file sets over `lamp` (a preset's lamp).
+    pub(crate) fn apply_lamp(&self, lamp: &mut LampParams) {
+        if let Some(v) = self.reading_mode {
+            lamp.reading_mode = v;
+        }
+        if let Some(c) = self.lamp_colour {
+            lamp.bottom.colour = c;
+        }
+    }
+
+    /// Sets the ink and paper parameters of `look` from the file, or from `preset` where the
+    /// file leaves them at their defaults.
+    pub(crate) fn apply_look(&self, look: &mut Look, preset: &Look) {
+        look.darkness = self.darkness.unwrap_or(preset.darkness);
+        look.glow_in_shadow = self.glow_in_shadow.unwrap_or(preset.glow_in_shadow);
+        look.glow_hysteresis = self.glow_hysteresis.unwrap_or(preset.glow_hysteresis);
+        look.texture = self.paper_texture.unwrap_or(preset.texture);
+    }
+}
+
+/// The lamp of `o` before the cone candidate and the `--lamp-set` values: the preset, then the
+/// follow time, soft / hard, model, gates, floor and the file-only lamp parameters.
+pub(crate) fn base_lamp(o: &Options) -> LampParams {
+    let mut lamp = Look::preset(o.preset).lamp;
+    if let Some(ms) = o.follow_ms {
+        lamp.follow_ms = ms;
+    }
+    if let Some(soft) = o.lamp_soft {
+        lamp.soft = soft;
+    }
+    if let Some(model) = o.lamp_model {
+        lamp.model = model;
+    }
+    if let Some(gates) = o.lamp_gates {
+        lamp.bottom.gates = gates;
+    }
+    if let Some(floor) = o.lamp_floor {
+        lamp.bottom.floor = Some(floor);
+    }
+    o.tuning.apply_lamp(&mut lamp);
+    lamp
+}
+
+fn differs(a: f32, b: f32) -> bool {
+    (a - b).abs() > f32::EPSILON
+}
+
+/// The numeric `[lamp]` / `[lamp.bottom]` values the file changed from its defaults, as
+/// `--lamp-set` entries. Defaults are left out so the cone candidates (live shortcuts, the
+/// preset) keep working until the file says otherwise.
+fn lamp_overrides(l: &schema::Lamp) -> Vec<(String, f32)> {
+    let d = schema::Lamp::default();
+    let mut out = Vec::new();
+    let mut add = |name: &str, value: f32, default: f32| {
+        if differs(value, default) {
+            out.push((name.to_owned(), value));
+        }
+    };
+    add("coverage", l.coverage, d.coverage);
+    add("brightness", l.brightness, d.brightness);
+    add("warmth", l.warmth, d.warmth);
+    add("ambient", l.ambient, d.ambient);
+    add("drop", l.drop, d.drop);
+    add("half_angle", l.half_angle, d.half_angle);
+    add("edge", l.edge, d.edge);
+    add("core_radius", l.core_radius, d.core_radius);
+    add("band_height", l.band_height, d.band_height);
+    add("spill", l.spill, d.spill);
+    add("below_ratio", l.below_ratio, d.below_ratio);
+    add("tail", l.tail, d.tail);
+    add("flicker", l.flicker, d.flicker);
+    add("unfocused_dim", l.unfocused_dim, d.unfocused_dim);
+    add(
+        "bottom.half_angle",
+        l.bottom.half_angle,
+        d.bottom.half_angle,
+    );
+    add("bottom.edge", l.bottom.edge, d.bottom.edge);
+    add("bottom.tilt", l.bottom.tilt, d.bottom.tilt);
+    out
+}
+
+fn tuning(c: &Config) -> Tuning {
+    let d = Config::default();
+    Tuning {
+        reading_mode: (c.lamp.reading_mode != d.lamp.reading_mode).then_some(c.lamp.reading_mode),
+        lamp_colour: (c.lamp.bottom.colour != d.lamp.bottom.colour)
+            .then_some(c.lamp.bottom.colour.0),
+        darkness: differs(c.ink.darkness, d.ink.darkness).then_some(c.ink.darkness),
+        glow_in_shadow: (c.ink.glow_in_shadow != d.ink.glow_in_shadow)
+            .then_some(c.ink.glow_in_shadow),
+        glow_hysteresis: differs(c.ink.glow_hysteresis, d.ink.glow_hysteresis)
+            .then_some(c.ink.glow_hysteresis),
+        paper_texture: differs(c.paper.texture, d.paper.texture).then_some(c.paper.texture),
+    }
+}
+
+fn on_exit(v: schema::OnExit) -> OnExit {
+    match v {
+        schema::OnExit::Close => OnExit::Close,
+        schema::OnExit::Hold => OnExit::Hold,
+        schema::OnExit::Auto => OnExit::Auto,
+    }
+}
+
+fn cursor_skin(v: schema::CursorSkin) -> CursorSkin {
+    match v {
+        schema::CursorSkin::Guide => CursorSkin::Guide,
+        schema::CursorSkin::Classic => CursorSkin::Classic,
+    }
+}
+
+/// `~` and `~/...` in a profile's `cwd`.
+fn expand_tilde(cwd: &str) -> PathBuf {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
+    match (cwd.strip_prefix("~/"), cwd == "~", home) {
+        (Some(rest), _, Some(h)) => Path::new(&h).join(rest),
+        (None, true, Some(h)) => PathBuf::from(h),
+        _ => PathBuf::from(cwd),
+    }
+}
+
+/// The options of a window: `cli` (the command line) with every setting it did not give taken
+/// from `r` (the resolved profile of the configuration file). `inherit_command` keeps the
+/// command line's `-e` command (the first window); a window opened later starts the profile's
+/// command (or the login shell).
+#[allow(
+    clippy::too_many_lines,
+    reason = "one assignment per setting of the file"
+)]
+pub(crate) fn effective_options(cli: &Options, r: &Resolved, inherit_command: bool) -> Options {
+    let c = &r.config;
+    let given = |flags: &[&str]| flags.iter().any(|f| cli.given.contains(*f));
+    let mut o = cli.clone();
+    o.command = if inherit_command {
+        cli.command.clone().or_else(|| r.command.clone())
+    } else {
+        r.command.clone()
+    };
+    o.cwd = cli
+        .working_directory
+        .as_ref()
+        .map(|d| std::path::absolute(d).unwrap_or_else(|_| d.clone()))
+        .or_else(|| r.cwd.as_deref().map(expand_tilde));
+    o.env = r.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    o.keybindings.clone_from(&c.keybindings);
+
+    // Font (SPEC 3.7). The default family is left to the bundled chain.
+    if !given(&["--font"]) && c.font.family != schema::Font::default().family {
+        o.font = Some(c.font.family.clone());
+    }
+    if !given(&["--font-size"]) {
+        o.font_size = c.font.size.clamp(4.0, 96.0);
+    }
+    if !given(&["--font-weight"])
+        && let Some(w) = FontWeight::parse(c.font.weight.name())
+    {
+        o.font_weight = w;
+    }
+    if !given(&["--font-embolden"]) {
+        o.font_embolden = c.font.embolden.clamp(0.0, 1.0);
+    }
+
+    // Window and process.
+    if !given(&["--cols"]) {
+        o.cols = c.window.columns.clamp(2, 1000);
+    }
+    if !given(&["--rows"]) {
+        o.rows = c.window.rows.clamp(1, 500);
+    }
+    if !given(&["--hold", "--close"]) {
+        o.on_exit = on_exit(c.general.on_exit);
+    }
+    if !given(&["--desk-margin"]) {
+        o.desk_margin = c.window.desk_margin.clamp(0.0, 40.0);
+    }
+    o.confirm_close_running = c.general.confirm_close_running;
+    o.restore = c.window.restore;
+    o.new_tab_home = c.window.new_tab_cwd == schema::NewTabCwd::Home;
+    o.scrollback = usize::try_from(c.scrollback.lines)
+        .unwrap_or(usize::MAX)
+        .min(1_000_000);
+    o.osc52_read = c.clipboard.osc52_read;
+    o.osc52_write = c.clipboard.osc52_write;
+    o.osc52_max_bytes = usize::try_from(c.clipboard.osc52_max_bytes).unwrap_or(usize::MAX);
+
+    // Look (SPEC 3.3 to 3.10).
+    if !given(&["--theme"])
+        && let Some(t) = ThemeKind::parse(c.appearance.theme.name())
+    {
+        o.theme = t;
+    }
+    // `--theme` without `--follow-system` pins the theme: the system appearance no longer
+    // picks it.
+    o.follow_system = if given(&["--theme"]) && !given(&["--follow-system"]) {
+        false
+    } else {
+        cli.follow_system || c.appearance.follow_system
+    };
+    o.plain = cli.plain || c.appearance.plain;
+    o.vignette = cli.vignette.or(c.appearance.vignette);
+    if !given(&["--ink-style"])
+        && let Some(s) = InkStyle::parse(c.ink.style.name())
+    {
+        o.ink_style = s;
+    }
+    if !given(&["--colors"])
+        && let Some(m) = ColorMode::parse(c.colors.mode.name())
+    {
+        o.colors = m;
+    }
+    if !given(&["--cursor-skin"]) {
+        o.cursor_skin = cursor_skin(c.cursor.skin);
+    }
+    if !given(&["--lamp"]) {
+        o.lamp = c.lamp.enabled;
+    }
+    // Option is the only modifier SPEC 7 allows besides `none` (no command-line flag exists).
+    o.carry = c.lamp.carry && c.lamp.carry_modifier != schema::CarryModifier::None;
+    // The file's defaults leave the preset's model and gates alone.
+    if !given(&["--lamp-model"]) {
+        o.lamp_model = (c.lamp.model != schema::LampModel::default())
+            .then(|| LampModel::parse(c.lamp.model.name()))
+            .flatten();
+    }
+    if !given(&["--lamp-gates"]) {
+        o.lamp_gates = (c.lamp.bottom.gates != schema::BottomGates::default())
+            .then(|| BottomGates::parse(c.lamp.bottom.gates.name()))
+            .flatten();
+    }
+    if !given(&["--lamp-floor"]) {
+        o.lamp_floor = c.lamp.bottom.floor;
+    }
+    if !given(&["--lamp-follow-ms"]) {
+        o.follow_ms = differs(c.lamp.follow_ms, schema::Lamp::default().follow_ms)
+            .then_some(c.lamp.follow_ms.clamp(0.0, 400.0));
+    }
+    // The file's lamp values first, so `--lamp-set` and `--lamp-half-angle` override them.
+    o.lamp_set = lamp_overrides(&c.lamp);
+    o.lamp_set.extend(cli.lamp_set.iter().cloned());
+    o.tuning = tuning(c);
+    o.option_as_meta = match c.input.option_as_meta {
+        schema::OptionAsMeta::None => inkterm_input::OptionAsMeta::None,
+        schema::OptionAsMeta::Left => inkterm_input::OptionAsMeta::Left,
+        schema::OptionAsMeta::Right => inkterm_input::OptionAsMeta::Right,
+        schema::OptionAsMeta::Both => inkterm_input::OptionAsMeta::Both,
+    };
+    o.color_policy = ColorPolicy {
+        bold_is_bright: c.font.bold_is_bright,
+        palette: c.colors.palette.map(|p| p.map(|colour| colour.0)),
+        foreground: c.colors.foreground.map(|colour| colour.0),
+    };
+    o.paste_confirm = Confirm {
+        multiline: c.paste.confirm_multiline,
+        control_chars: c.paste.confirm_control_chars,
+    };
+
+    // Behaviour.
+    if !given(&["--copy-on-select"]) {
+        o.copy_on_select = c.selection.copy_on_select;
+    }
+    if !given(&["--bell-audio"]) {
+        o.bell_audio = c.bell.audio;
+    }
+    if !given(&["--cursor-blink"]) {
+        o.cursor_blink = c.cursor.blink;
+    }
+    if !given(&["--cursor-blink-timeout"]) {
+        o.cursor_blink_timeout = (c.cursor.blink_timeout_s > 0)
+            .then(|| Duration::from_secs(u64::from(c.cursor.blink_timeout_s)));
+    }
+    o.blink_half_period = Duration::from_millis(u64::from(c.cursor.blink_interval_ms.max(1)));
+    o
+}
+
+/// The text of the banner for `diags` (the located diagnostics of a load), one line for the
+/// notice row: the first error (else the first warning) and how many more there are.
+fn banner_text(diags: &[Diagnostic], notes: &[String]) -> String {
+    let mut text = match diags.iter().find(|d| d.is_error()).or(diags.first()) {
+        None => "config reloaded".to_owned(),
+        Some(first) => match diags.len() - 1 {
+            0 => first.to_string(),
+            n => format!("{first} (+{n} more)"),
+        },
+    };
+    for note in notes {
+        text.push_str("; ");
+        text.push_str(note);
+    }
+    format!(" {} ", inkterm_term::sanitize_text(&text, BANNER_MAX))
+}
+
+/// `banner` (a [`banner_text`]) with more notes of one window appended.
+pub(crate) fn with_notes(banner: &str, notes: &[String]) -> String {
+    if notes.is_empty() {
+        return banner.to_owned();
+    }
+    let notes = inkterm_term::sanitize_text(&notes.join("; "), BANNER_MAX);
+    format!(" {}; {notes} ", banner.trim())
+}
+
+/// The names of the defined profiles, shared with the IPC thread so it can refuse a request
+/// for an unknown one.
+pub(crate) type ProfileNames = Arc<Mutex<Vec<String>>>;
+
+/// The refusal for a request naming a profile that is not defined (`None` when it is fine).
+pub(crate) fn check_profile(names: &ProfileNames, profile: Option<&str>) -> Result<(), String> {
+    let Some(p) = profile else {
+        return Ok(());
+    };
+    // A poisoned lock lets no profile through.
+    let Ok(names) = names.lock() else {
+        tracing::error!("config: profile list unavailable (poisoned lock)");
+        return Err(format!("no profile named {p:?} (profile list unavailable)"));
+    };
+    if names.iter().any(|n| n == p) {
+        Ok(())
+    } else {
+        Err(format!(
+            "no profile named {p:?}; defined: {}",
+            names.join(", ")
+        ))
+    }
+}
+
+/// What a reload changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reloaded {
+    /// The configuration in force differs from before (apply it to the windows).
+    pub(crate) changed: bool,
+    /// One line for the notice row: the located diagnostics, or "config reloaded".
+    pub(crate) banner: String,
+    /// The reload was rejected (the banner shows errors; the last good configuration stays).
+    pub(crate) rejected: bool,
+    /// The banner carries a located error (not only warnings).
+    pub(crate) error: bool,
+}
+
+/// The loaded configuration, the command line, and the watcher of the file.
+pub(crate) struct ConfigState {
+    cli: Options,
+    live: LiveConfig,
+    path: Option<PathBuf>,
+    rx: Option<Receiver<LoadResult>>,
+    watcher: Option<ConfigWatcher>,
+    names: ProfileNames,
+}
+
+impl ConfigState {
+    /// Loads the configuration for the command line `cli` and returns it with the options of
+    /// the first window. A missing default file is the defaults; an invalid file starts with the
+    /// defaults and shows its errors in the banner ([`ConfigState::banner`]).
+    ///
+    /// # Errors
+    /// `--config` names a file that does not exist, or `--profile` names no profile.
+    pub(crate) fn load(cli: &Options) -> Result<(Self, Options), String> {
+        let path = cli
+            .config
+            .clone()
+            .or_else(inkterm_config::default_config_path);
+        if let Some(p) = cli.config.as_deref()
+            && !p.exists()
+        {
+            return Err(format!("--config: {}: no such file", p.display()));
+        }
+        let first = match path.as_deref() {
+            Some(p) => load_or_default(p),
+            None => Ok(Loaded {
+                config: Config::default(),
+                warnings: Vec::new(),
+            }),
+        };
+        let state = Self {
+            cli: cli.clone(),
+            live: LiveConfig::new(first),
+            path,
+            rx: None,
+            watcher: None,
+            names: Arc::new(Mutex::new(Vec::new())),
+        };
+        state.publish_profiles();
+        let opts = state.options_for(None, true)?;
+        for note in state.notes() {
+            tracing::warn!("config: {note}");
+        }
+        Ok((state, opts))
+    }
+
+    /// The profile names for the IPC thread (kept current across reloads).
+    pub(crate) fn profile_names(&self) -> ProfileNames {
+        self.names.clone()
+    }
+
+    fn publish_profiles(&self) {
+        if let Ok(mut names) = self.names.lock() {
+            *names = self
+                .live
+                .config()
+                .profile_names()
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+        }
+    }
+
+    /// Notes about the configuration in force that are not diagnostics of the file.
+    fn notes(&self) -> Vec<String> {
+        crate::shortcuts::shadowed_fixed(&self.live.config().keybindings)
+    }
+
+    /// The options of a window with `profile` (`None` = the command line's / the default
+    /// profile). See [`effective_options`] for `inherit_command`.
+    ///
+    /// # Errors
+    /// No such profile (the message lists the defined ones).
+    pub(crate) fn options_for(
+        &self,
+        profile: Option<&str>,
+        inherit_command: bool,
+    ) -> Result<Options, String> {
+        let config = self.live.config();
+        let wanted = profile.or(self.cli.profile.as_deref());
+        let resolved = config
+            .resolve(wanted)
+            .map_err(|e| format!("{e}; defined: {}", config.profile_names().join(", ")))?;
+        Ok(effective_options(&self.cli, &resolved, inherit_command))
+    }
+
+    /// Starts watching the file; `wake` runs on the watcher thread after a reload result was
+    /// queued (it posts `UserEvent::ConfigReloaded`).
+    pub(crate) fn watch(&mut self, wake: impl Fn() + Send + 'static) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        match ConfigWatcher::spawn(path, move |result| {
+            if tx.send(result).is_ok() {
+                wake();
+            }
+        }) {
+            Ok(w) => {
+                self.watcher = Some(w);
+                self.rx = Some(rx);
+            }
+            Err(e) => tracing::warn!("config: cannot watch the file: {e}"),
+        }
+    }
+
+    /// The banner of the first load (errors that made the defaults start, or warnings), if any.
+    pub(crate) fn banner(&self) -> Option<String> {
+        let (diags, notes) = (self.live.banner(), self.notes());
+        (!diags.is_empty() || !notes.is_empty()).then(|| banner_text(diags, &notes))
+    }
+
+    /// Whether the first load was rejected (the defaults are in force).
+    pub(crate) fn banner_is_error(&self) -> bool {
+        self.live.banner().iter().any(Diagnostic::is_error)
+    }
+
+    /// Applies the reloads queued by the watcher; `None` when there are none.
+    pub(crate) fn poll(&mut self) -> Option<Reloaded> {
+        let results: Vec<LoadResult> = self.rx.as_ref()?.try_iter().collect();
+        let mut out: Option<Reloaded> = None;
+        for result in results {
+            let r = self.apply(result);
+            out = Some(Reloaded {
+                changed: r.changed || out.as_ref().is_some_and(|o| o.changed),
+                ..r
+            });
+        }
+        out
+    }
+
+    /// Applies one reload result: a good one replaces the configuration, a rejected one keeps
+    /// the last good configuration.
+    pub(crate) fn apply(&mut self, result: LoadResult) -> Reloaded {
+        let rejected = result.is_err();
+        let changed = self.live.apply(result);
+        self.publish_profiles();
+        let notes = self.notes();
+        for note in &notes {
+            tracing::warn!("config: {note}");
+        }
+        Reloaded {
+            changed,
+            banner: banner_text(self.live.banner(), &notes),
+            rejected,
+            error: self.live.banner().iter().any(Diagnostic::is_error),
+        }
+    }
+
+    /// The configuration in force.
+    #[cfg(test)]
+    pub(crate) fn config(&self) -> &Config {
+        self.live.config()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::{Parsed, parse};
+    use inkterm_config::keys::{Action, Chord};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn opts(a: &[&str]) -> Options {
+        match parse(args(a)) {
+            Ok(Parsed::Run(o)) => *o,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn printed(a: &[&str]) -> String {
+        match parse(args(a)) {
+            Ok(Parsed::Print(t)) => t,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "ik-cfg-{}-{}-{name}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn file(&self, text: &str) -> PathBuf {
+            let p = self.0.join("inkterm.toml");
+            std::fs::write(&p, text).unwrap();
+            p
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn with_config(a: &[&str], path: &Path) -> Options {
+        let mut all = vec!["--config", path.to_str().unwrap()];
+        all.extend_from_slice(a);
+        opts(&all)
+    }
+
+    #[test]
+    fn t_cfg_print_default_config_round_trips() {
+        let text = printed(&["--print-default-config"]);
+        let loaded = inkterm_config::parse(&text, None).unwrap();
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(loaded.config, Config::default());
+        assert_eq!(text, inkterm_config::default_config_toml());
+    }
+
+    #[test]
+    fn t_cfg_list_actions_matches_menu_actions() {
+        let text = printed(&["--list-actions"]);
+        let listed: Vec<Action> = text
+            .lines()
+            .filter_map(|l| l.split_whitespace().next())
+            .filter_map(Action::parse)
+            .collect();
+        // Every action of the menu's list (`menu::Action` is `keys::Action`) is listed once,
+        // in the order of SPEC 6.
+        assert_eq!(listed, Action::ALL);
+        assert!(text.contains("none"), "the unbind entry is listed");
+    }
+
+    #[test]
+    fn t_cfg_profile_flag_selects_profile() {
+        let dir = TempDir::new("profile");
+        let file = dir.file(
+            "[font]\nsize = 14\n\n[profiles.big]\ncommand = [\"/bin/zsh\", \"-l\"]\n\
+             [profiles.big.font]\nsize = 22\n",
+        );
+        assert_eq!(opts(&["--profile", "big"]).profile.as_deref(), Some("big"));
+        let (_, base) = ConfigState::load(&with_config(&[], &file)).unwrap();
+        assert!((base.font_size - 14.0).abs() < f32::EPSILON);
+        let (_, big) = ConfigState::load(&with_config(&["--profile", "big"], &file)).unwrap();
+        assert!((big.font_size - 22.0).abs() < f32::EPSILON);
+        assert_eq!(big.command, Some(vec!["/bin/zsh".into(), "-l".into()]));
+        // `-e` wins over the profile's command, `--font-size` over its font.
+        let (_, cli) = ConfigState::load(&with_config(
+            &["--profile", "big", "--font-size", "9", "-e", "vim"],
+            &file,
+        ))
+        .unwrap();
+        assert!((cli.font_size - 9.0).abs() < f32::EPSILON);
+        assert_eq!(cli.command, Some(vec!["vim".into()]));
+    }
+
+    #[test]
+    fn t_cfg_unknown_profile_errors() {
+        let dir = TempDir::new("unknown");
+        let file = dir.file("[profiles.work]\ncwd = \"~/w\"\n");
+        let err = ConfigState::load(&with_config(&["--profile", "nope"], &file))
+            .err()
+            .unwrap();
+        assert!(err.contains("no profile named \"nope\""), "{err}");
+        assert!(err.contains("work"), "lists the defined profiles: {err}");
+        // A missing `--config` file is an error too, a missing default file is not.
+        let missing = dir.0.join("absent.toml");
+        assert!(ConfigState::load(&with_config(&[], &missing)).is_err());
+    }
+
+    #[test]
+    fn t_cfg_oversize_file_rejected() {
+        let dir = TempDir::new("oversize");
+        let mut text = String::from("[font]\nsize = 30\n");
+        text.push_str(&"# padding\n".repeat(110_000));
+        assert!(text.len() > 1_048_576);
+        let file = dir.file(&text);
+        // The app starts with the defaults and a banner naming the cap; nothing panics.
+        let (state, o) = ConfigState::load(&with_config(&[], &file)).unwrap();
+        assert!(state.banner_is_error());
+        assert_eq!(state.config(), &Config::default());
+        assert!((o.font_size - 15.0).abs() < f32::EPSILON);
+        let banner = state.banner().unwrap();
+        assert!(banner.contains("error"), "{banner}");
+    }
+
+    #[test]
+    fn t_cfg_invalid_keeps_last_good_and_locates_banner() {
+        let dir = TempDir::new("invalid");
+        let file = dir.file("[font]\nsize = 18\n");
+        let (mut state, o) = ConfigState::load(&with_config(&[], &file)).unwrap();
+        assert!((o.font_size - 18.0).abs() < f32::EPSILON);
+        let bad = "[font]\nsize = 18\n[cursor]\nblink = \"yes\"\n";
+        let r = state.apply(inkterm_config::parse(bad, Some(&file)));
+        assert!(r.rejected && !r.changed && r.error);
+        // The banner locates the error: file, line 4 and a column, then the message.
+        let display = file.display().to_string();
+        assert!(r.banner.contains(&format!("{display}:4:")), "{}", r.banner);
+        assert!(r.banner.contains("error"), "{}", r.banner);
+        // The last good configuration is still in force.
+        let kept = state.options_for(None, true).unwrap();
+        assert!((kept.font_size - 18.0).abs() < f32::EPSILON);
+        assert!(kept.cursor_blink);
+        // A good reload afterwards applies and clears the errors.
+        let r = state.apply(inkterm_config::parse("[font]\nsize = 20\n", Some(&file)));
+        assert!(r.changed && !r.rejected && !r.error);
+        assert!(r.banner.contains("reloaded"), "{}", r.banner);
+    }
+
+    #[test]
+    fn t_cfg_reload_applies_without_restart() {
+        let dir = TempDir::new("reload");
+        let file = dir.file("[font]\nsize = 16\n");
+        let (mut state, first) = ConfigState::load(&with_config(&[], &file)).unwrap();
+        let woken = Arc::new(Mutex::new(0_u32));
+        let w = woken.clone();
+        state.watch(move || {
+            if let Ok(mut n) = w.lock() {
+                *n += 1;
+            }
+        });
+        assert!((first.font_size - 16.0).abs() < f32::EPSILON);
+        std::fs::write(&file, "[font]\nsize = 21\n[cursor]\nblink = false\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let reloaded = loop {
+            if let Some(r) = state.poll() {
+                break r;
+            }
+            assert!(Instant::now() < deadline, "no reload within 10 s");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(reloaded.changed && !reloaded.rejected, "{reloaded:?}");
+        assert!(*woken.lock().unwrap() >= 1, "the event loop is woken");
+        let now = state.options_for(None, true).unwrap();
+        assert!((now.font_size - 21.0).abs() < f32::EPSILON);
+        assert!(!now.cursor_blink);
+    }
+
+    #[test]
+    fn t_cfg_carry_and_modifier_reach_the_options_and_reload() {
+        let dir = TempDir::new("carry");
+        let file = dir.file("[font]\nsize = 16\n");
+        let (mut state, first) = ConfigState::load(&with_config(&[], &file)).unwrap();
+        assert!(first.carry, "carry is on by default");
+        for (text, expect) in [
+            ("[lamp]\ncarry = false\n", false),
+            ("[lamp]\ncarry_modifier = \"none\"\n", false),
+            ("[lamp]\ncarry_modifier = \"option\"\n", true),
+            ("[font]\nsize = 16\n", true),
+        ] {
+            state.apply(inkterm_config::parse(text, Some(&file)));
+            let o = state.options_for(None, true).unwrap();
+            assert_eq!(o.carry, expect, "{text}");
+        }
+    }
+
+    #[test]
+    fn command_line_flags_win_over_the_file() {
+        let dir = TempDir::new("flags");
+        let file = dir.file(
+            "[font]\nsize = 18\n[cursor]\nblink = false\n[lamp.bottom]\nhalf_angle = 60\n\
+             [keybindings]\n\"cmd+j\" = \"toggle_lamp\"\n\"cmd+l\" = \"none\"\n",
+        );
+        let o = with_config(&["--font-size", "12", "--lamp-half-angle", "50"], &file);
+        let (mut state, eff) = ConfigState::load(&o).unwrap();
+        assert!((eff.font_size - 12.0).abs() < f32::EPSILON, "flag wins");
+        assert!(!eff.cursor_blink, "no flag: the file's value");
+        // The file's half angle comes first, the flag's after it (it wins when applied).
+        assert_eq!(
+            eff.lamp_set,
+            vec![
+                ("bottom.half_angle".to_owned(), 60.0),
+                ("bottom.half_angle".to_owned(), 50.0)
+            ]
+        );
+        // After a reload the flag still wins.
+        let text = "[font]\nsize = 30\n";
+        state.apply(inkterm_config::parse(text, Some(&file)));
+        let eff = state.options_for(None, true).unwrap();
+        assert!((eff.font_size - 12.0).abs() < f32::EPSILON);
+        assert!(
+            eff.cursor_blink,
+            "the file's value went back to the default"
+        );
+        assert!(eff.keybindings.is_empty());
+    }
+
+    #[test]
+    fn keybindings_and_defaults_reach_the_options() {
+        let dir = TempDir::new("keys");
+        let file = dir.file("[keybindings]\n\"cmd+j\" = \"toggle_lamp\"\n\"cmd+l\" = \"none\"\n");
+        let (_, o) = ConfigState::load(&with_config(&[], &file)).unwrap();
+        let j = Chord::parse("cmd+j").unwrap();
+        assert!(o.keybindings.contains_key(&j));
+    }
+
+    #[test]
+    fn the_default_file_leaves_the_options_at_their_defaults() {
+        let dir = TempDir::new("defaults");
+        let file = dir.file(&inkterm_config::default_config_toml());
+        let cli = with_config(&[], &file);
+        let (_, o) = ConfigState::load(&cli).unwrap();
+        // Same as the command line alone: the file's defaults equal the built-in ones.
+        assert_eq!(o, cli);
+    }
+
+    #[test]
+    fn t_cfg_input_colour_and_paste_keys_reach_the_options() {
+        let dir = TempDir::new("m4keys");
+        let palette: Vec<String> = (0..16)
+            .map(|i| format!("\"#{i:02x}{i:02x}{i:02x}\""))
+            .collect();
+        let text = format!(
+            "[input]\noption_as_meta = \"both\"\n[font]\nbold_is_bright = true\n\
+             [colors]\nforeground = \"#112233\"\npalette = [{}]\n\
+             [paste]\nconfirm_multiline = false\nconfirm_control_chars = false\n",
+            palette.join(", ")
+        );
+        let file = dir.file("");
+        let (mut state, base) = ConfigState::load(&with_config(&[], &file)).unwrap();
+        assert_eq!(base.option_as_meta, inkterm_input::OptionAsMeta::Left);
+        assert_eq!(base.color_policy, ColorPolicy::default());
+        assert_eq!(base.paste_confirm, Confirm::default());
+        // A reload applies them without a restart.
+        let r = state.apply(inkterm_config::parse(&text, Some(&file)));
+        assert!(r.changed && !r.rejected, "{}", r.banner);
+        let now = state.options_for(None, true).unwrap();
+        assert_eq!(now.option_as_meta, inkterm_input::OptionAsMeta::Both);
+        assert!(now.color_policy.bold_is_bright);
+        assert_eq!(now.color_policy.foreground, Some(0x11_22_33));
+        assert_eq!(now.color_policy.palette.map(|p| p[5]), Some(0x05_05_05));
+        assert!(!now.paste_confirm.multiline && !now.paste_confirm.control_chars);
+        // And back: the defaults return when the keys are removed.
+        state.apply(inkterm_config::parse("", Some(&file)));
+        let back = state.options_for(None, true).unwrap();
+        assert_eq!(back.option_as_meta, base.option_as_meta);
+        assert_eq!(back.color_policy, base.color_policy);
+    }
+
+    #[test]
+    fn theme_flag_pins_the_theme_unless_follow_system_is_given() {
+        let dir = TempDir::new("follow");
+        let file = dir.file("[appearance]\nfollow_system = true\n");
+        let (_, file_only) = ConfigState::load(&with_config(&[], &file)).unwrap();
+        assert!(file_only.follow_system);
+        let (_, pinned) = ConfigState::load(&with_config(&["--theme", "daylight"], &file)).unwrap();
+        assert!(!pinned.follow_system, "--theme pins the theme");
+        let (_, both) = ConfigState::load(&with_config(
+            &["--theme", "daylight", "--follow-system"],
+            &file,
+        ))
+        .unwrap();
+        assert!(both.follow_system);
+    }
+
+    #[test]
+    fn a_binding_on_a_fixed_chord_is_reported_and_wins() {
+        let dir = TempDir::new("fixed");
+        let file = dir.file("[keybindings]\n\"cmd+opt+r\" = \"find\"\n");
+        let (state, _) = ConfigState::load(&with_config(&[], &file)).unwrap();
+        let banner = state.banner().unwrap();
+        assert!(
+            banner.contains("cmd+opt+r replaces the fixed shortcut"),
+            "{banner}"
+        );
+        // `--list-actions` documents the fixed chords.
+        let list = printed(&["--list-actions"]);
+        assert!(list.contains("Fixed shortcuts"), "{list}");
+        assert!(list.contains("cmd+opt+shift+m"), "{list}");
+    }
+
+    #[test]
+    fn profile_check_refuses_unknown_names_and_notes_merge_into_one_banner() {
+        let names: ProfileNames = Arc::new(Mutex::new(vec!["default".into(), "work".into()]));
+        assert!(check_profile(&names, None).is_ok());
+        assert!(check_profile(&names, Some("work")).is_ok());
+        let err = check_profile(&names, Some("nope")).unwrap_err();
+        assert!(err.contains("nope") && err.contains("work"), "{err}");
+        let merged = with_notes(
+            " config reloaded ",
+            &["font family changes apply after a restart".into()],
+        );
+        assert_eq!(
+            merged,
+            " config reloaded; font family changes apply after a restart "
+        );
+        assert_eq!(with_notes(" config reloaded ", &[]), " config reloaded ");
+    }
+
+    #[test]
+    fn a_poisoned_profile_list_lets_nothing_through() {
+        let names: ProfileNames = Arc::new(Mutex::new(vec!["default".into()]));
+        let n = names.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = n.lock().unwrap();
+            panic!("poison");
+        })
+        .join();
+        assert!(check_profile(&names, Some("default")).is_err());
+        assert!(check_profile(&names, None).is_ok());
+    }
+}

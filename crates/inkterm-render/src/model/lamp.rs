@@ -5,7 +5,9 @@
 //! by the spec are multiplied by [`Geometry::scale`] once, in [`LampField::new`].
 
 use super::geometry::Geometry;
-use super::look::{BOTTOM_VIGNETTE_R, EffectiveLook, LampModel};
+use super::look::{
+    BOTTOM_HEIGHT_FRAC, BOTTOM_READING_HEIGHT_SCALE, BOTTOM_VIGNETTE_R, EffectiveLook, LampModel,
+};
 
 /// Reading-mode radius multiplier (SPEC 3.3).
 pub const READING_RADIUS_SCALE: f32 = 2.5;
@@ -29,9 +31,10 @@ pub const SETTLE_SPEED: f32 = 3.0;
 pub struct LampPose {
     /// Lamp origin `o` (px).
     pub origin: [f32; 2],
-    /// Centre y of the cursor row (px), for the band term.
+    /// Centre y of the cursor row (px), for the band term (fan model only).
     pub row_centre_y: f32,
-    /// Reading mode: wide round light (`shape = 1`, `below_ratio = 1`, radii x 2.5).
+    /// Reading mode: wide round light (fan: `shape = 1`, radii x 2.5; bottom model: `E` with
+    /// the height x 2.5).
     pub reading: bool,
 }
 
@@ -128,6 +131,12 @@ pub struct LightState {
 }
 
 impl LightState {
+    /// The pose the light mostly shows (`a` below half way through a crossfade, else `b`).
+    #[must_use]
+    pub fn dominant(&self) -> LampPose {
+        if self.mix < 0.5 { self.a } else { self.b }
+    }
+
     /// A single pose.
     #[must_use]
     pub fn single(pose: LampPose) -> Self {
@@ -148,35 +157,49 @@ pub struct LampField {
     pub ambient: f32,
     /// `brightness` (flicker excluded: the model never sees flicker).
     pub brightness: f32,
-    /// `rx` in px.
+    /// Multiplier of the lamp term `brightness * f` (1.0; an unfocused pane's
+    /// `lamp.unfocused_dim`). Ambient is never scaled.
+    pub lamp_dim: f32,
+    /// `rx` in px (fan model).
     pub rx: f32,
-    /// `ry` in px.
+    /// `ry` in px (fan model).
     pub ry: f32,
-    /// Fan half angle (radians).
+    /// Source height `h` of the bottom model in px (`BOTTOM_HEIGHT_FRAC * rx`; coverage
+    /// drives it).
+    pub height: f32,
+    /// Cone / fan half angle (radians).
     pub half_angle: f32,
-    /// Fan edge (radians).
+    /// Penumbra half-width / fan edge (radians).
     pub edge: f32,
-    /// Core radius in px.
+    /// Core radius in px (fan model).
     pub core: f32,
-    /// Band half-height in px.
+    /// Band half-height in px (fan model).
     pub band: f32,
     /// `spill`.
     pub spill: f32,
-    /// `below_ratio`.
+    /// `below_ratio` (fan model).
     pub below_ratio: f32,
-    /// `tail`.
+    /// `tail` (fan model).
     pub tail: f32,
-    /// Soft lamp (D55): smooth union of the shape terms and a smooth change of reach.
+    /// Soft lamp (D55, fan model): smooth union of the shape terms and a smooth change of reach.
     pub soft: bool,
-    /// Half-width of the soft change of reach (px).
+    /// Half-width of the soft change of reach (px, fan model).
     pub soft_band: f32,
-    /// `cos(half_angle - edge)` and `cos(half_angle + edge)`: the fan is exactly 1 / 0
-    /// beyond them (precomputed for the per-cell map).
-    cos_lo: f32,
-    cos_hi: f32,
+    /// Bottom model (SPEC 3.3.2): the physical cone instead of the fan.
+    pub bottom: bool,
+    /// Tilt of the beam axis from "up", radians (bottom model; positive = to the right).
+    pub tilt: f32,
+    /// `sin` / `cos` of [`tilt`](Self::tilt).
+    pub tilt_sc: [f32; 2],
+    /// `cos(half_angle - edge)` (2 = the cone has no fully lit part) and
+    /// `cos(half_angle + edge)` (-2 = never fully dark): the cone is exactly 1 / 0 beyond them
+    /// (precomputed for the per-cell map).
+    pub cos_lo: f32,
+    /// See [`cos_lo`](Self::cos_lo).
+    pub cos_hi: f32,
     /// Vignette strength.
     pub vignette: f32,
-    /// Vignette radius factor (bottom model 0.85, fan 1.0).
+    /// Vignette radius factor (bottom model 0.77, fan 1.0).
     pub vignette_r: f32,
     /// Soft light floor on sheets (0 = none).
     pub floor: f32,
@@ -186,7 +209,7 @@ pub struct LampField {
     pub half: [f32; 2],
 }
 
-/// Per-column parts of the lamp field for one pose (see [`LampField::light_grid`]).
+/// Per-column parts of the fan field for one pose (see [`LampField::light_grid`]).
 struct ColumnTerms {
     wx: Vec<f32>,
     ux2: Vec<f32>,
@@ -203,6 +226,14 @@ pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Illuminance `E = (1 + r^2 / h^2)^(-3/2)` of a point source at height `h` over the surface
+/// (`cos(incidence) / dist^2`, `E(0) = 1`), `r2 = r^2`.
+#[must_use]
+pub fn illuminance(r2: f32, h: f32) -> f32 {
+    let q = 1.0 + r2 / (h * h);
+    1.0 / (q * q.sqrt())
+}
+
 impl LampField {
     /// Builds the field constants for a geometry and look.
     #[must_use]
@@ -211,12 +242,16 @@ impl LampField {
         let rx = l.rx_pt() * geo.scale;
         let bottom = l.model == LampModel::Bottom;
         let (half_angle, edge, band) = l.cone();
+        let tilt = l.tilt_deg().to_radians();
+        let (lo, hi) = (half_angle - edge, half_angle + edge);
         Self {
             on: eff.lamp_on,
             ambient: l.ambient,
             brightness: l.brightness,
+            lamp_dim: 1.0,
             rx,
             ry: 0.8 * rx,
+            height: BOTTOM_HEIGHT_FRAC * rx,
             half_angle: half_angle.to_radians(),
             edge: edge.to_radians(),
             core: l.core_radius * geo.cell_h,
@@ -224,11 +259,17 @@ impl LampField {
             spill: l.spill,
             below_ratio: l.below_ratio,
             tail: l.tail,
-            // The bottom model always uses the soft union and blended reach (SPEC 3.3.2).
-            soft: l.soft || bottom,
-            cos_lo: (half_angle - edge).to_radians().cos(),
-            cos_hi: (half_angle + edge).to_radians().cos(),
+            soft: l.soft,
             soft_band: crate::model::look::SOFT_REACH_CELLS * geo.cell_h,
+            bottom,
+            tilt,
+            tilt_sc: [tilt.sin(), tilt.cos()],
+            cos_lo: if lo > 0.0 { lo.to_radians().cos() } else { 2.0 },
+            cos_hi: if hi < 180.0 {
+                hi.to_radians().cos()
+            } else {
+                -2.0
+            },
             vignette: eff.vignette,
             vignette_r: if bottom { BOTTOM_VIGNETTE_R } else { 1.0 },
             floor: eff.floor,
@@ -237,7 +278,15 @@ impl LampField {
         }
     }
 
-    /// Normalised radial distance `d` of SPEC 3.3 for a pose (non-reading).
+    /// The same field for an unfocused pane: the lamp term is multiplied by `dim`
+    /// (`lamp.unfocused_dim`, SPEC 3.3), the ambient light is not.
+    #[must_use]
+    pub fn with_lamp_dim(mut self, dim: f32) -> Self {
+        self.lamp_dim = dim;
+        self
+    }
+
+    /// Normalised radial distance `d` of the fan model (SPEC 3.3) for a pose (non-reading).
     #[must_use]
     pub fn d(&self, pose: &LampPose, p: [f32; 2]) -> f32 {
         let w = [p[0] - pose.origin[0], p[1] - pose.origin[1]];
@@ -254,15 +303,18 @@ impl LampField {
         w[0].abs().atan2(-w[1])
     }
 
-    /// `f` of SPEC 3.3 (radial times shape) for one pose.
+    /// `f` for one pose: the bottom cone (SPEC 3.3.2) or the fan (SPEC 3.3).
     ///
     /// Evaluated for every cell on every lamp frame (ink-state map), so the terms skip their
-    /// transcendental functions where the result is fixed: the fan is exactly 1 or 0 outside
-    /// its soft edge, and the core and band Gaussians are below `exp(-16)` (1e-7) beyond four
-    /// radii, where they are taken as 0.
+    /// transcendental functions where the result is fixed: the cone / fan is exactly 1 or 0
+    /// outside its soft edge, and the core and band Gaussians are below `exp(-16)` (1e-7)
+    /// beyond four radii, where they are taken as 0.
     #[must_use]
     pub fn f(&self, pose: &LampPose, p: [f32; 2]) -> f32 {
         let w = [p[0] - pose.origin[0], p[1] - pose.origin[1]];
+        if self.bottom {
+            return self.bottom_f(pose.reading, w);
+        }
         let (shape, rx, ry_up, ry_down) = if pose.reading {
             let rx = self.rx * READING_RADIUS_SCALE;
             let ry = self.ry * READING_RADIUS_SCALE;
@@ -298,21 +350,61 @@ impl LampField {
         radial * (self.spill + (1.0 - self.spill) * shape)
     }
 
+    /// The bottom model for the offset `w` from the fixture (SPEC 3.3.2):
+    /// `E * (spill + (1 - spill) * cone * P)` with `E` the illuminance of a source at height
+    /// `h`, `cone` the angular edge (fixed penumbra angle, so the linear width grows with the
+    /// distance) and `P = cos^2(phi / 2)` the mild beam profile. Reading mode (lamp lifted
+    /// overhead): `E` alone with `2.5 h`, a round pool.
+    fn bottom_f(&self, reading: bool, w: [f32; 2]) -> f32 {
+        let r2 = w[0] * w[0] + w[1] * w[1];
+        if reading {
+            return illuminance(r2, self.height * BOTTOM_READING_HEIGHT_SCALE);
+        }
+        let e = illuminance(r2, self.height);
+        // cos(phi) between `w` and the beam axis (sin tilt, -cos tilt); phi = 0 at the fixture.
+        let [s, c] = self.tilt_sc;
+        let cos_p = if r2 > 1e-12 {
+            ((w[0] * s - w[1] * c) / r2.sqrt()).clamp(-1.0, 1.0)
+        } else {
+            1.0
+        };
+        let cone = if cos_p >= self.cos_lo {
+            1.0
+        } else if cos_p <= self.cos_hi {
+            0.0
+        } else {
+            1.0 - smoothstep(
+                self.half_angle - self.edge,
+                self.half_angle + self.edge,
+                cos_p.acos(),
+            )
+        };
+        // pow(cos(phi / 2), 2) = (1 + cos phi) / 2.
+        let profile = f32::midpoint(1.0, cos_p);
+        e * (self.spill + (1.0 - self.spill) * cone * profile)
+    }
+
     /// `f` for every point of one pixel row (`y`, `xs`), added to `out` with weight `k`.
-    /// Same values as [`f`](Self::f) (to float rounding), but the separable parts are hoisted:
-    /// the Gaussian falloff is `exp(-2 ux^2) * exp(-2 uy^2)` with the `x` factor computed once
-    /// per column set and the `y` factor and the band once per row.
+    /// Same values as [`f`](Self::f) (to float rounding). Fan model: the separable parts are
+    /// hoisted (the Gaussian falloff is `exp(-2 ux^2) * exp(-2 uy^2)` with the `x` factor
+    /// computed once per column set and the `y` factor and the band once per row).
     fn f_row_add(&self, pose: &LampPose, cols: &ColumnTerms, y: f32, k: f32, out: &mut [f32]) {
         let wy = y - pose.origin[1];
-        let (ry, shape_one) = if pose.reading {
-            (self.ry * READING_RADIUS_SCALE, true)
+        if self.bottom {
+            for (wx, o) in cols.wx.iter().zip(out.iter_mut()) {
+                *o += k * self.bottom_f(pose.reading, [*wx, wy]);
+            }
+            return;
+        }
+        let ry = if pose.reading {
+            self.ry * READING_RADIUS_SCALE
         } else {
-            (self.reach(wy, self.ry, self.ry * self.below_ratio), false)
+            self.reach(wy, self.ry, self.ry * self.below_ratio)
         };
         let uy = wy / ry;
         let uy2 = uy * uy;
         let gy = (-2.0 * uy2).exp();
-        let band = if !shape_one && self.band > 0.0 {
+        let band = if !pose.reading && self.band > 0.0 {
             let q = (y - pose.row_centre_y) / self.band;
             let q2 = q * q;
             if q2 < GAUSS_CUTOFF { (-q2).exp() } else { 0.0 }
@@ -328,16 +420,11 @@ impl LampField {
             .zip(out.iter_mut())
         {
             let (wx, ux2) = (*wx, *ux2);
-            let d2 = ux2 + uy2;
-            let gauss = gx * gy;
-            let rational = 1.0 / (1.0 + 4.0 * d2);
-            let radial = gauss + (rational - gauss) * self.tail;
-            let shape = if shape_one {
+            let shape = if pose.reading {
                 1.0
             } else {
-                let w = [wx, wy];
                 let len2 = wx * wx + wy2;
-                let cone = self.cone(w, len2);
+                let cone = self.cone([wx, wy], len2);
                 let core = if self.core > 0.0 && (cone < 1.0 || self.soft) {
                     let q2 = len2 / (self.core * self.core);
                     if q2 < GAUSS_CUTOFF { (-q2).exp() } else { 0.0 }
@@ -346,11 +433,16 @@ impl LampField {
                 };
                 self.combine(cone, core, band)
             };
+            let d2 = ux2 + uy2;
+            let gauss = gx * gy;
+            let rational = 1.0 / (1.0 + 4.0 * d2);
+            let radial = gauss + (rational - gauss) * self.tail;
             *o += k * radial * (self.spill + (1.0 - self.spill) * shape);
         }
     }
 
-    /// Per-column terms of one pose for the points `xs`: `w.x`, `u.x^2`, `exp(-2 u.x^2)`.
+    /// Per-column terms of one pose for the points `xs`: `w.x`, `u.x^2`, `exp(-2 u.x^2)`
+    /// (the last two are the fan model's; the bottom model needs `w.x` only).
     fn columns(&self, pose: &LampPose, xs: &[f32]) -> ColumnTerms {
         let rx = if pose.reading {
             self.rx * READING_RADIUS_SCALE
@@ -358,6 +450,13 @@ impl LampField {
             self.rx
         };
         let wx: Vec<f32> = xs.iter().map(|x| x - pose.origin[0]).collect();
+        if self.bottom {
+            return ColumnTerms {
+                wx,
+                ux2: Vec::new(),
+                gx: Vec::new(),
+            };
+        }
         let ux2: Vec<f32> = wx.iter().map(|w| (w / rx) * (w / rx)).collect();
         let gx = ux2.iter().map(|u| (-2.0 * u).exp()).collect();
         ColumnTerms { wx, ux2, gx }
@@ -381,7 +480,7 @@ impl LampField {
                 self.f_row_add(&state.b, cb, *y, mix, row);
             }
             for o in row.iter_mut() {
-                *o = self.ambient + self.brightness * *o;
+                *o = self.ambient + self.brightness * self.lamp_dim * *o;
             }
         }
     }
@@ -402,12 +501,12 @@ impl LampField {
             self.f_row_add(&state.b, &self.columns(&state.b, xs), y, mix, out);
         }
         for o in out.iter_mut() {
-            *o = self.ambient + self.brightness * *o;
+            *o = self.ambient + self.brightness * self.lamp_dim * *o;
         }
     }
 
-    /// `shape` of SPEC 3.3: `max(cone, core, band)`, or with the soft lamp (D55) the smooth
-    /// union `1 - (1 - cone)(1 - core)(1 - band)` (no kink where two terms cross).
+    /// `shape` of SPEC 3.3 (fan model): `max(cone, core, band)`, or with the soft lamp (D55)
+    /// the smooth union `1 - (1 - cone)(1 - core)(1 - band)` (no kink where two terms cross).
     fn combine(&self, cone: f32, core: f32, band: f32) -> f32 {
         if self.soft {
             1.0 - (1.0 - cone) * (1.0 - core) * (1.0 - band)
@@ -416,8 +515,8 @@ impl LampField {
         }
     }
 
-    /// Vertical reach for an offset `wy` from the lamp: `ry_up` above, `ry_down` below; with
-    /// the soft lamp (D55) the two are blended by a smoothstep over `+-soft_band`.
+    /// Vertical reach for an offset `wy` from the lamp (fan model): `ry_up` above, `ry_down`
+    /// below; with the soft lamp (D55) the two are blended by a smoothstep over `+-soft_band`.
     fn reach(&self, wy: f32, ry_up: f32, ry_down: f32) -> f32 {
         if self.soft {
             ry_up + (ry_down - ry_up) * smoothstep(-self.soft_band, self.soft_band, wy)
@@ -428,23 +527,35 @@ impl LampField {
         }
     }
 
-    /// The fan term `1 - smoothstep(half_angle - edge, half_angle + edge, theta)`; the angle
-    /// itself is only computed inside the soft edge.
+    /// The angular term `1 - smoothstep(ha - edge, ha + edge, theta)` for one pose
+    /// (non-reading), `theta` measured from the axis ("up" turned by `tilt`), for tests and
+    /// tools. The angle itself is only computed inside the soft edge.
+    #[must_use]
+    pub fn fan(&self, pose: &LampPose, p: [f32; 2]) -> f32 {
+        let w = [p[0] - pose.origin[0], p[1] - pose.origin[1]];
+        self.cone(w, w[0] * w[0] + w[1] * w[1])
+    }
+
+    /// The angular term at offset `w`, `len2 = |w|^2`.
     fn cone(&self, w: [f32; 2], len2: f32) -> f32 {
         if len2 <= 0.0 {
             return 1.0;
         }
         let lo = self.half_angle - self.edge;
         let hi = self.half_angle + self.edge;
-        // cos(theta) = -w.y / |w|, decreasing in theta on 0..pi.
-        let cos_t = -w[1] / len2.sqrt();
-        if lo > 0.0 && cos_t >= self.cos_lo {
+        // Components of `w` along the axis (s, -c) and across it.
+        let [s, c] = self.tilt_sc;
+        let along = w[0] * s - w[1] * c;
+        let across = w[0] * c + w[1] * s;
+        // cos(theta) = along / |w|, decreasing in theta on 0..pi.
+        let cos_t = along / len2.sqrt();
+        if cos_t >= self.cos_lo {
             return 1.0;
         }
-        if hi < std::f32::consts::PI && cos_t <= self.cos_hi {
+        if cos_t <= self.cos_hi {
             return 0.0;
         }
-        let theta = w[0].abs().atan2(-w[1]);
+        let theta = across.abs().atan2(along);
         1.0 - smoothstep(lo, hi, theta)
     }
 
@@ -461,7 +572,7 @@ impl LampField {
         } else {
             fa
         };
-        self.ambient + self.brightness * f
+        self.ambient + self.brightness * self.lamp_dim * f
     }
 
     /// Vignette `v` (theme property). `r` is the distance from the window centre normalised
@@ -604,16 +715,11 @@ mod tests {
     }
 
     #[test]
-    fn worked_numbers_of_spec() {
-        // d = 0.5 inside the fan: light 0.73; d = 2 window centre-ish: about 0.18.
-        let (geo, eff) = setup();
-        let field = LampField::new(&geo, &eff);
-        let pose = LampPose::for_cursor(&geo, &eff, 50.0, 15.0);
-        let s = LightState::single(pose);
-        let up = [pose.origin[0], pose.origin[1] - 0.5 * field.ry];
-        assert!((field.light(&s, up) - 0.729).abs() < 0.005);
-        let far = [pose.origin[0], pose.origin[1] - 2.0 * field.ry];
-        assert!((field.light(&s, far) - 0.181).abs() < 0.005);
+    fn illuminance_is_the_inverse_square_cosine_law() {
+        // E(0) = 1; E(h) = 2^-1.5; E(2h) = 5^-1.5.
+        assert!((illuminance(0.0, 290.0) - 1.0).abs() < 1e-6);
+        assert!((illuminance(290.0 * 290.0, 290.0) - 2.0f32.powf(-1.5)).abs() < 1e-6);
+        assert!((illuminance(580.0 * 580.0, 290.0) - 5.0f32.powf(-1.5)).abs() < 1e-6);
     }
 
     #[test]
@@ -622,8 +728,13 @@ mod tests {
         let field = LampField::new(&geo, &eff);
         let pose = LampPose::for_cursor(&geo, &eff, 50.0, 5.0);
         let s = LightState::single(pose);
+        // Straight below the fixture only the spill is left: ambient + brightness * E * spill.
         let below = [pose.origin[0], pose.origin[1] + 0.5 * field.ry];
-        assert!(field.light(&s, below) < 0.17);
+        let l = field.light(&s, below);
+        let r = 0.5 * field.ry;
+        let want =
+            field.ambient + field.brightness * illuminance(r * r, field.height) * field.spill;
+        assert!((l - want).abs() < 1e-5, "{l} vs {want}");
     }
 
     #[test]
@@ -728,5 +839,29 @@ mod tests {
             let n = flicker_noise(i as f32 * 0.0137);
             assert!((-1.0..=1.0).contains(&n));
         }
+    }
+
+    #[test]
+    fn tilt_turns_the_fan() {
+        let (geo, _) = setup();
+        let mut look = Look::default();
+        look.lamp.bottom.tilt = 20.0;
+        let eff = look.effective();
+        let field = LampField::new(&geo, &eff);
+        let pose = LampPose::for_cursor(&geo, &eff, 50.0, 15.0);
+        let s = LightState::single(pose);
+        // Mirror points left / right of the axis: the right one is lit more with a right tilt.
+        let (l, r) = (
+            field.light(&s, [pose.origin[0] - 300.0, pose.origin[1] - 400.0]),
+            field.light(&s, [pose.origin[0] + 300.0, pose.origin[1] - 400.0]),
+        );
+        assert!(r > l * 1.2, "{l} {r}");
+        // Tilt 0 is symmetric.
+        let sym = LampField::new(&geo, &Look::default().effective());
+        let (l, r) = (
+            sym.light(&s, [pose.origin[0] - 300.0, pose.origin[1] - 400.0]),
+            sym.light(&s, [pose.origin[0] + 300.0, pose.origin[1] - 400.0]),
+        );
+        assert!((l - r).abs() < 1e-5);
     }
 }

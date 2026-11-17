@@ -956,6 +956,12 @@ above / below the viewport top to the top row (primary screen). New dependency e
 
 ## Bottom lamp model (SPEC 3.3.2 / 3.3.3, default since the 1.1 update, 2026-11-16)
 
+Since D71 (2026-11-17) the bottom field is the physical cone of SPEC 3.3.2 (56 / 8, no band /
+reach / ellipse, vignette 0.77 r); the text below is the 1.1 history. D71 uniforms
+(`crates/inkterm-render/src/gpu.rs`, `shaders/pass_b.wgsl` `lamp_f_bottom`): `strike_n.y` /
+`strike_n.z` carry sin / cos of the tilt (beam axis), `lamp2.zw` the cone's cos bounds
+(`cos_lo` / `cos_hi`, acos only inside the penumbra), `lamp1.z` = `h` for the bottom model.
+
 - **Model switch.** `LampParams::model` (`LampModel::Bottom` default, `Fan` = the M2 soft fan
   56 / 18 / 2.0), `[lamp.bottom]` = `BottomParams` (76 / 12 / 0.9, `gates` mock / midway /
   strict, from which the floor is derived; see "Default without a floor" below). Flags until
@@ -1195,3 +1201,264 @@ emissive ink (`ink.glow_in_shadow` has no effect with `lamp.model = "bottom"`).
   machine's host name in `local_hosts`), underlines the link and shows its target on the last
   row; Cmd-click opens it with `/usr/bin/open -- URL`, `file://` targets with
   `open -R -- PATH` (revealed, never executed).
+
+## Layout (M4, `inkterm-app/src/layout/`, 2026-11-17, uncommitted)
+
+Pure module (points, device pixels, pane ids; no winit / wgpu / AppKit types), tested by
+T-LAYOUT. Not yet wired into `app.rs`.
+
+- **Split tree** (`tree.rs`): n-ary; a split holds an axis (`X` side by side, `Y` stacked),
+  children and ratios (finite, positive, sum 1). Same-axis nesting is flattened, so repeated
+  split right gives one split and equalise gives equal shares per split. Splitting inside a
+  same-axis split inserts a sibling that shares the target's ratio; otherwise the pane becomes
+  a 50% two-pane split. Closing gives the space to the previous sibling (the next one when the
+  pane was first); a one-child split collapses and flattens into its grandparent.
+- **Rectangles** (`tab.rs`, `Viewport` -> `Computed`): all geometry is integer device pixels:
+  content, `desk_margin`, title-bar inset, tab bar (30 pt, shown per `TabBarMode`: auto = more
+  than one tab) and the 6 pt divider are rounded once to pixels, children are cut at rounded
+  cumulative ratios, so sheets and dividers tile the area with no gap or overlap at any scale.
+  With `desk_margin` 0 and no tab bar the sheet starts at y 0 under the title strip and
+  `grid_top_inset` tells the renderer where text may start (3.9); with a margin the strip is
+  desk. `Edges` marks the sheet edges facing desk (radius and darker edge, 3.2). If a split is
+  too small for its dividers they collapse to 0 px instead of leaving the area.
+- **Minimum pane size:** `MIN_PANE_COLS` x `MIN_PANE_ROWS` = 10 x 3 cells plus 2 x padding
+  (`min_pane_size`; not in SPEC, chosen so a prompt stays usable). `can_split` refuses a split
+  that would put a new pane below it or shrink another pane below it; divider moves are
+  clamped by the minimum extent of each side's whole subtree. Window shrinking is not clamped
+  (sheets may fall below the minimum; the window glue should set a minimum window size).
+- **Focus by direction:** candidates lie beyond the focused sheet's edge and overlap it across
+  the axis; nearest edge wins, then the largest overlap, then the most recently focused (MRU
+  kept per tab). Next/previous pane is tree order (left/top first), wrapping. Any focus change
+  ends zoom; zoom lays out the focused pane over the whole area with no dividers.
+- **Keyboard resize** (`RESIZE_STEP_PT` = 20 pt): in the deepest ancestor split on the arrow's
+  axis, the divider on the arrow's side of the pane (else the other side) moves in the arrow
+  direction. **Divider drag:** hit area 10 pt centred on the 6 pt bar; at T junctions the bar
+  under the pointer wins, then the nearest centre line; the grab offset is kept while dragging.
+- **Tabs** (`window.rs`): new tabs go to the end and are activated; closing the active tab
+  activates its right neighbour, else the left; Cmd+1..8 / Cmd+9 = last; reorder keeps the
+  active tab; rename strips control characters, caps 256 characters, blank clears; activity and
+  bell flags are set only for background tabs and cleared on activation. `Workspace` owns the
+  windows and one id counter for panes, tabs and windows, so moving a tab between windows (or
+  out into a new one) keeps every id unique; an emptied window closes.
+- **Session** (`session.rs`): `session.json` holds `version` 1, windows (frame, fullscreen,
+  active tab), tabs (title override, focused pane index, zoom) and the split tree with ratios;
+  each pane only `profile` and `cwd` (no scrollback, Q6; unknown keys are ignored on load and
+  never written back). Restore allocates fresh ids and returns the panes to spawn; the caller
+  checks the cwd still exists. Write: parent directory created / tightened to 0700, data to a
+  `create_new` (O_EXCL, never follows a planted symlink) 0600 temp file in the same directory,
+  `fsync`, `rename`, directory `fsync`. Load never panics: missing file is silent; unreadable,
+  over 4 MiB, corrupt, other-version files, more than 256 panes or trees deeper than 32 are
+  ignored with a `tracing` warning; bad ratios become equal shares, invalid frames and tabs are
+  dropped. `Debounce` (1 s, caller-supplied `Instant`): the first change arms the deadline and
+  later changes do not push it back, so steady output still saves once per second; `flush` on
+  quit.
+- **Float note:** serde_json (without its `float_roundtrip` feature) may parse a saved ratio
+  1 ulp off, which can move a boundary that sat exactly on .5 px by 1 px after restore; the
+  property test allows that 1 px.
+
+## Config (`inkterm-config`, M4, 2026-11-17)
+
+- **Crates.** `toml` 1.2.1 (default features; the crate uses only `toml::de::DeTable` from
+  `parse`) and `notify` 8.2.2 (default feature `macos_fsevent`: FSEvents through
+  `objc2-core-services` 0.3.2), both already pinned above; dev: `insta` 1.49.0. No serde derive:
+  `DeTable::parse` (`toml-1.2.1+spec-1.1.0/src/de/parser/detable.rs:20`) keeps a byte span on
+  every key and value (`serde_spanned::Spanned::span`), which gives line and column for every
+  warning and error; `toml::de::Error::span` / `message` locate syntax errors. Integers come as
+  `DeInteger::as_str` + `radix` (`i64::from_str_radix`), floats as decoded text parsed as
+  `f32` (so `0.55` is exactly `0.55_f32`). `cargo deny check licenses bans sources`: ok
+  (CC0-1.0 for `notify` is in `deny.toml`, D4).
+- **Schema.** One static field table (`schema::FIELDS`: table, key, kind with range or enum
+  names, comment, getter, setter) drives validation, profile overrides and the default file,
+  so the three cannot drift; `default_config_toml()` is generated from it and a test parses
+  it back to exactly `Config::default()`. Defaults equal the implemented ones
+  (`inkterm-render::model::look`, `inkterm-app::cli`, `inkterm-term::types`). Numbers outside
+  their range are clamped with a warning; a wrong type, invalid enum value, colour, chord or
+  action rejects the whole file (FR-CFG-1); unknown keys warn. Diagnostics carry file, line,
+  column and message (`Display`: `file:line:col: warning: message`).
+- **Ranges not written in SPEC 7** (builder's choice, recorded in the generated file):
+  `window.columns` 2..1000 and `rows` 1..500 (the CLI clamps), `window.padding` 0..100 pt,
+  `paper.texture` 0..2 (renderer clamp), `font.size` 4..96 (app zoom range), `line_height`
+  0.8..3, `letter_spacing` -2..10 pt, `cursor.blink_interval_ms` 100..5000,
+  `blink_timeout_s` and `shell_integration.notify_after_s` 0..86400, `scroll.multiplier`
+  1..100, `images.max_pixels` 1..268435456, `max_dimension` 1..65535, `memory_limit_mb`
+  0..4096, `sixel_color_registers` 2..4096, `hotkey_window.height` 0.1..1,
+  `clipboard.osc52_max_bytes` 0..786432 (D60: larger values act as 786 432). Lamp, ink and
+  vignette ranges are SPEC 3.3 / 3.5 (same as `LampParams::clamp`).
+- **Profiles.** `[profiles.NAME]` with `command`, `cwd`, `env` and the nested tables
+  `[appearance] [lamp] [lamp.bottom] [paper] [ink] [colors] [font] [cursor] [scrollback]`,
+  validated with the same field table; other tables inside a profile warn and are ignored.
+  `Config::resolve(name)`: base, then `[profiles.default]`, then the named profile (env merged
+  per variable); `None` = `general.default_profile` (a missing one warns at load and falls
+  back to `default`); an unknown `--profile` name is an error for the caller.
+- **Keybindings.** Chords `cmd|ctrl|opt|shift + key` (aliases `command`, `super`, `control`,
+  `option`, `alt`; key names `enter`, `page_up`, `f1`..`f20`, `grave`, `plus`, ...), canonical
+  form `cmd+ctrl+opt+shift+key`; a character key needs a modifier. Actions are the rows of
+  SPEC 6 (`keys::Action`, `list_actions()` for `--list-actions`); `"none"` removes a default.
+  "Scroll page" is bound to Shift+PageUp / Shift+PageDown; the "plain PageUp when the
+  application does not use it" rule of SPEC 6 is context, not a chord, and stays in the app.
+- **Live reload.** `ConfigWatcher` watches the file's directory (non-recursive), not the
+  file, so atomic saves (temp file + rename) are seen; while the directory is missing, the
+  nearest existing ancestor is watched and the watch moves down as directories appear; a
+  symlinked file also watches its target's directory. Every event schedules a read 200 ms
+  after the last event (at most 1 s while events keep coming); the read compares bytes with
+  the last delivered content, so identical saves and unrelated files deliver nothing, and a
+  deleted file keeps the current config. The callback runs on the `config-watch` thread.
+  `LiveConfig` keeps the last good config and the banner diagnostics.
+- **Path.** `$XDG_CONFIG_HOME/inkterm/inkterm.toml` when the variable is absolute (the XDG
+  spec ignores relative values), else `$HOME/.config/inkterm/inkterm.toml`;
+  `create_default_file` opens with `create_new` and never overwrites.
+- **SPEC 7 text vs implemented defaults** (the config follows the code): `clipboard.osc52_max_bytes`
+  786432, not 1048576 (D60); `cursor.blink_interval_ms` 600 (half period, D57), not 1000;
+  `lamp.enabled` absent = theme default (lamp on, daylight off), not a plain `true`;
+  `paper.color` absent = theme default (written commented out); `font.embolden` is a regular
+  key with default 0.0 (SPEC: commented PROPOSED); the soft lamp (D55, always on) and the
+  bottom vignette factor 0.77 have no key; `lamp.bottom.gates` accepts only
+  `mock|midway|strict` (the CLI's hidden alias `off` is not a config value).
+
+## macOS glue (M4, `inkterm-app` `menu.rs` / `ipc.rs` / `apple_events.rs` / `secure_input.rs`, 2026-11-17, uncommitted)
+
+New modules only; `app.rs` is not wired yet (each `mod` line in `main.rs` carries a
+`dead_code` allow with that reason). New dependencies of `inkterm-app`: `muda` (workspace pin,
+now `default-features = false`: the default `gtk3` feature pulled 40 Linux-only crates into
+`Cargo.lock`; with it off only `muda`, `keyboard-types`, `crossbeam-channel` are added),
+`serde` (derive), `serde_json`, `libc`; extra `objc2-foundation` / `objc2-app-kit` features
+(`NSAppleEventDescriptor`, `NSAppleEventManager`, `NSURL`, `NSPasteboard`,
+`NSPasteboardItem`). `cargo deny` licences / bans / sources stay green.
+
+- **Apple Events with winit's delegate (risk 13, spike done).** winit 0.30 keeps its
+  `WinitApplicationDelegate`; we never replace it. `apple_events::install(mtm, sink)`
+  registers `kAEOpenDocuments`, `kAEReopenApplication` and `kAEGetURL` handlers on
+  `NSAppleEventManager` (through `msg_send!` with `u32` codes; the typed binding would pull in
+  `objc2-core-services`) and sets one object of our class `InktermLaunchServicesHandler` as
+  `NSApp.servicesProvider`. Finding: handlers registered only before `run_app` or only after
+  `StartCause::Init` are not enough. AppKit installs its own `odoc` / `rapp` handlers inside
+  `finishLaunching` (overwriting ours) and dispatches the launch `odoc` before
+  `applicationDidFinishLaunching`, so it was lost. `install` therefore also observes
+  `NSApplicationWillFinishLaunchingNotification` and `...DidFinishLaunchingNotification` and
+  registers again from them. `GURL` is not touched by AppKit. Call `install` after
+  `EventLoop::build()` and before `run_app`.
+- **How the spike was verified.** A throwaway bundle `Spike.app` in the session scratchpad:
+  a winit 0.30.13 event loop with one window, `apple_events.rs` included unchanged by
+  `#[path]`, Info.plist from `assets/macos/Info.plist` with the bundle id, executable and
+  service names changed (so the real names were never registered), ad-hoc signed. It logged
+  every `Request` to a file. Results, with the screen locked: `open -a Spike.app ~/Documents`
+  (not running) -> `OpenFolder(~/Documents)` at 0.17 s, before winit's `Init`;
+  `open -a Spike.app DIR/file.sh` while running -> `OpenFolder(DIR)`, the script not run;
+  `open -a Spike.app` while running -> `Reopen`; `open -a Spike.app DIR /etc/hosts` -> two
+  folders (`/private/etc`, resolved by `fileURLValue`); `osascript ... «event GURLGURL»
+  "file:///tmp/"` -> `OpenFolder(/tmp/)`. Services: `lsregister -f` plus `pbs -update`
+  listed both services (`pbs -dump_pboard`); a small Swift helper calling
+  `NSPerformService(name, pasteboard with a file URL)` returned `true` for both, and the
+  spike received `OpenFolder(.., Window)` and `OpenFolder(/tmp, Tab)`. The spike was then
+  unregistered (`lsregister -u`, `pbs -update`, 0 entries left). Not verified: the Finder
+  right-click Services menu by hand, and the real `Inkterm.app` (not wired yet).
+- **Folder rule (FR-CFG-7).** `folder_for`: absolute, existing; a directory opens itself
+  (`dir/` normalised to `dir`), anything else opens its parent; only `stat` is used, nothing
+  is opened or executed. Requests are deduplicated per event. `file_url_path` accepts only
+  `file:` URLs with an empty or `localhost` host, percent-decoded to UTF-8, no NUL, no query;
+  other `GURL` URLs are ignored (no `CFBundleURLTypes` are declared).
+- **IPC (FR-CFG-6).** `ipc::claim(dir)` takes `flock(LOCK_EX|LOCK_NB)` on `ipc.lock`
+  (`O_NOFOLLOW`, 0600) in `$TMPDIR/inkterm-<uid>` (created 0700; a symlink or foreign owner is
+  refused, loose bits are tightened). The lock holder is the instance, so a leftover
+  `ipc.sock` is stale and replaced (a race-free stale check; connect-probing is not needed).
+  Socket chmod 0600 after bind (the 0700 directory closes the window). `getpeereid` on both
+  ends. Frames: 4-byte big-endian length + JSON, 64 KiB cap checked from the header before
+  allocating; request `{"verb":"new_window","cwd","profile","command"}` with
+  `deny_unknown_fields`; reply `{"ok":true}` / `{"ok":false,"error":..}`; 2 s I/O timeouts;
+  one connection at a time on the `inkterm-ipc` thread. `ipc::send` retries for 2 s while the
+  instance is starting. All descriptors are `CLOEXEC` (std default), SEC-11.
+  `NewWindow::from_cli` resolves a relative `--working-directory` against the client's cwd and
+  defaults to it. Every primary instance claims the socket at startup (`instance::acquire`
+  from `main.rs`), whether launched from a shell, Finder, the Dock or `open`; only automation
+  runs (screenshot, benchmark, timed exit) neither claim nor forward (`instance::is_automation`).
+  Logs carry the outcome only, never the command or path (SEC-10). Tested with
+  real sockets in a private temp directory (round trip, stale socket, refusal, size limit at
+  the header and at the client, foreign uid simulated through the server's allowed uid, no
+  instance).
+- **Secure Keyboard Entry (FR-IN-7, SEC-9).** `EnableSecureEventInput` /
+  `DisableSecureEventInput` / `IsSecureEventInputEnabled` linked from Carbon. The menu state is
+  persisted in the user defaults (`SecureKeyboardEntry`, bundle-id domain) and applied only
+  while Inkterm is the active application (as Terminal.app / iTerm2 do), with at most one
+  enable outstanding and a release on drop. "Active" is the application's: `secure_input::track`
+  (installed by `menu_glue::install`) drives it from `NSApplicationDidBecomeActiveNotification`
+  / `NSApplicationDidResignActiveNotification`, never from per-window focus, so moving between
+  Inkterm windows does not toggle the system switch (D68). Verified by `cargo test -p inkterm-app
+  secure_input -- --ignored`: `IsSecureEventInputEnabled` goes true on enable and back to its
+  previous value on disable (run once, passed).
+- **Menus (FR-MENU-1/2/3).** `inkterm_config::keys` is the single source of the action list
+  (`Action`, `parse`, `name`), the chord syntax (`Chord::parse`) and the default / effective
+  bindings (`default_bindings`, `effective_bindings`); `menu.rs` has no copy of them. The bar
+  is built at startup by `menu_glue::install` from the config's effective keybindings
+  (`main.rs`) and refreshed from them on every config reload that changes them (`app.rs`). It adds
+  the titles (`menu::title`, an exhaustive `match`, so a new config action does not compile
+  until it has one), the menu bar and context menu as data, `menu::Shortcuts` (the chord shown
+  per action: a user chord first, then the first default that still maps to the action),
+  `menu::accelerator` / `display_chord` (any config chord, incl. space, backspace, delete,
+  insert, F1..F20; `plus` has no muda code and shows no equivalent) and the muda realisation
+  (`AppMenu::build/install/set_checked/refresh_shortcuts`, `build_context`, `show_context`
+  taking winit's `ns_view` as a raw pointer because winit links objc2 0.5). The muda `MenuId`
+  is the config name; `ContextAction` (`open_link`, `copy_link`, `reveal_in_finder`,
+  `select_command_output`, id `context:<name>`) are pointer-position items and not config
+  actions. Config actions added for the menu: `clear_scrollback` (Cmd+Opt+K),
+  `secure_keyboard_entry` (no default chord), `help` (Cmd+Shift+/). A test requires every
+  config action to be in the bar or in `menu::MENU_LESS` (`scroll_page_up/down`,
+  `toggle_hotkey_window`). View has Narrow / Widen / Tilt Light Left / Right. The Edit menu
+  uses muda predefined selector items (Undo, Redo, Cut, Copy, Paste, Select All) so native
+  text fields keep their keys; the terminal view must answer `copy:`, `paste:`, `selectAll:`
+  itself (integrator note in the `menu.rs` module docs), and a user rebinding of those three
+  is not shown in the menu. Additions beyond FR-MENU-1: Services, Hide Others, Show All, Find
+  Next / Previous, Select Last Command Output, Scroll to Top / Bottom, Select Tab / Focus Pane /
+  Resize Pane submenus (every Cmd chord of section 6 has a menu item, so the menu shows it and
+  AppKit matches it). Quit is our own item (close confirmations), not `terminate:`. Build the
+  winit event loop with `with_default_menu(false)`. To check in the real app: shifted
+  punctuation equivalents (`Cmd+Shift+]`, `Cmd+Shift+[`) are muda `Code` accelerators with
+  Shift and may need AppKit's key-equivalent localisation.
+- **Bundle (5.8).** `just bundle` builds the release binary and writes
+  `target/release/Inkterm.app` (Info.plist from `assets/macos/Info.plist` with the workspace
+  version, `PkgInfo`, `Resources/Inkterm.icns`, `codesign --force --sign - --timestamp=none`,
+  then `codesign --verify --strict`). arm64 only; universal is M6. `just icon` renders the
+  original `assets/macos/icon.svg` (typed sheet in a platen under a desk lamp, drawn for
+  Inkterm) with `sips` (it rasterises SVG) and packs 16-1024 px with `iconutil`.
+
+## Lamp shadow reach and angle control (D70, 2026-11-17, uncommitted)
+
+Superseded by the physical cone (D71, SPEC 3.3.2): `reach`, the band and the `ry` ellipse are
+gone from the bottom model, the half-angle range is 20..90 (default 56, `edge` 8). The notes
+below are history; tilt and the live shortcuts carried over.
+
+- `BottomParams::reach` (default `BOTTOM_REACH` 0.8) and `tilt` (0); `LampField::spread`
+  gives `g = reach * (1 - exp(-(|w| / ry)^2))`, `LampField::cone(w, len2, g)` uses the inner
+  edge `(half_angle - edge) * (1 - g)` and the axis turned by the tilt; the band is scaled by
+  `1 - g`. The shader mirrors it (`strike_n.y` = reach, `strike_n.z` = tilt in radians, two
+  previously unused uniform slots). Fast paths: exactly 1 inside `(half_angle - edge) *
+  (1 - reach)`, exactly 0 beyond `half_angle + edge`. Model-vs-render scene added (half angle
+  44, tilt -16, reach 1); worst error over all scenes 0.09%.
+- Live: `Shortcut::LampHalfAngle` / `LampTilt` (Cmd+Option+[ / ] and , / .), 2-degree steps
+  clamped to 40..90 / -30..30 (`shortcuts::step_lamp`, notice e.g. "lamp half angle 74°");
+  the stepped value also becomes the base re-applied by the candidate / soft shortcuts and
+  drops the matching command-line override.
+- Config keys for the config / menu work (not wired yet): `lamp.bottom.half_angle` (40..90,
+  default 76, exists), `lamp.bottom.reach` (0..1, default 0.8), `lamp.bottom.tilt` (-30..30,
+  default 0); menu items "Narrow light" Cmd+Option+[, "Widen light" Cmd+Option+],
+  "Tilt light left" Cmd+Option+, , "Tilt light right" Cmd+Option+. .
+- Goldens regenerated (every bottom-model scene): default, default_2x, style_seasoned,
+  style_worn, style_clean, increase_contrast, colors_ink, colors_exact, boxdraw, wide_emoji,
+  bottom_strict, bottom_desk_margin, bottom_cursor_corner, carried, cursor_block,
+  cursor_underline, cursor_bar, cursor_unfocused, cursor_on_reverse. Fan scenes unchanged.
+- Tests: `lamp::shadow_reaches_the_top_row`, `shadow_reach_keeps_the_pool_and_is_smooth`,
+  `tilt_turns_the_fan`, `t_contrast::bottom_relaxed_gates_any_angle`,
+  `shortcuts::lamp_angle_shortcuts_step_and_clamp`.
+
+## M4 render (window-level scene, 2026-11-17, uncommitted)
+
+- One scene per window: pass A is re-rendered only for panes whose content is damaged (into
+  the shared window-sized pass A targets), then a single pass B lights every sheet with the
+  lamp in window coordinates (pane table of up to `MAX_PANES` = 16 rows, D79), and the chrome
+  (tab bar, search pill, banner) is drawn after pass B (`shaders/chrome.wgsl`).
+  Code: `crates/inkterm-render/src/gpu.rs`, `src/window.rs`.
+- `PaneFocus` crossfades the lamp from the old pane to the new one over 150 ms (100 ms under
+  reduced motion); the unfocused-pane dim on the lamp term eases with it (D77). Code:
+  `crates/inkterm-render/src/skin.rs`.
+- One glyph cache per window, shared by all panes (`GlyphCache` in `src/content.rs`); its
+  `epoch` increments when the cache is cleared (size, scale or font change), and a pane whose instances were built under an
+  older epoch rebuilds them.

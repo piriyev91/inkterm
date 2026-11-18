@@ -1,0 +1,60 @@
+[package]
+name = "inkterm-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+# Not a member of the product workspace: the stable build never sees this crate (D103).
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.12"
+inkterm-term = { path = "../crates/inkterm-term" }
+inkterm-input = { path = "../crates/inkterm-input" }
+inkterm-config = { path = "../crates/inkterm-config" }
+
+[[bin]]
+name = "pty_stream"
+path = "fuzz_targets/pty_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kitty_graphics"
+path = "fuzz_targets/kitty_graphics.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sixel"
+path = "fuzz_targets/sixel.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "iterm_osc1337"
+path = "fuzz_targets/iterm_osc1337.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "key_encoder"
+path = "fuzz_targets/key_encoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_parser"
+path = "fuzz_targets/config_parser.rs"
+test = false
+doc = false
+bench = false

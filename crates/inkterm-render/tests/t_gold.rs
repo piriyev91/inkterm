@@ -19,6 +19,8 @@
     reason = "test harness: setup failures must fail the test"
 )]
 
+mod common;
+
 use std::path::PathBuf;
 
 use image::{Rgba, RgbaImage};
@@ -216,6 +218,14 @@ struct Scene {
     carry: Option<(f32, f32)>,
     /// Per-pane content beyond the rows (images, gutter marks), set after the rows.
     extra: Option<fn(&mut Renderer, &Geometry)>,
+    /// Applied on every frame after the cursor (selection, marks, preedit, image removal).
+    overlay: Option<fn(&mut Renderer, &Geometry)>,
+    /// Grid size (`None` = the golden grid).
+    grid: Option<(u32, u32)>,
+    /// Font size in points (`None` = unchanged).
+    font_pt: Option<f32>,
+    /// A wide (2 cell) cursor.
+    wide: bool,
 }
 
 impl Scene {
@@ -232,6 +242,10 @@ impl Scene {
             margin: 0.0,
             carry: None,
             extra: None,
+            overlay: None,
+            grid: None,
+            font_pt: None,
+            wide: false,
         }
     }
 }
@@ -647,7 +661,17 @@ impl Golden {
     }
 
     fn render(&mut self, sc: &Scene) -> RgbaImage {
+        self.render_mode(sc, true)
+    }
+
+    /// `first`: set layout, look and rows and repaint everything (pass A forced). Otherwise
+    /// only the cursor of the previous `render_mode(.., true)` of this scale changes, so the
+    /// renderer takes its overlay-only path (D132).
+    fn render_mode(&mut self, sc: &Scene, first: bool) -> RgbaImage {
         let r = self.renderer(sc.scale);
+        if first && let Some(pt) = sc.font_pt {
+            r.set_font_size(pt, sc.scale).expect("font size");
+        }
         let m = r.cell_metrics();
         let eff = sc.look.effective();
         let opts = LayoutOpts {
@@ -655,20 +679,23 @@ impl Golden {
             fixture: eff.bottom,
             ..LayoutOpts::default()
         };
-        let (w, h) = Geometry::window_for_grid_with(COLS, ROWS, sc.scale, m.cell_w, m.cell_h, opts);
+        let (cols, rows) = sc.grid.unwrap_or((COLS, ROWS));
+        let (w, h) = Geometry::window_for_grid_with(cols, rows, sc.scale, m.cell_w, m.cell_h, opts);
         let geo = Geometry::fit_with(w, h, sc.scale, m.cell_w, m.cell_h, opts);
-        r.set_layout(&geo);
-        r.set_look(&eff, sc.mode);
-        let mut rows: Vec<GridRow> = (0..geo.rows)
-            .map(|i| {
-                let mut row = GridRow::default();
-                row.reset(geo.cols as usize, 1000 + u64::from(i));
-                row
-            })
-            .collect();
-        (sc.fill)(&mut rows);
-        for (i, src) in rows.into_iter().enumerate() {
-            *r.row_mut(i).expect("row") = src;
+        if first {
+            r.set_layout(&geo);
+            r.set_look(&eff, sc.mode);
+            let mut rows: Vec<GridRow> = (0..geo.rows)
+                .map(|i| {
+                    let mut row = GridRow::default();
+                    row.reset(geo.cols as usize, 1000 + u64::from(i));
+                    row
+                })
+                .collect();
+            (sc.fill)(&mut rows);
+            for (i, src) in rows.into_iter().enumerate() {
+                *r.row_mut(i).expect("row") = src;
+            }
         }
         // As the app: the bottom model's default cursor is the plain I-beam (SPEC 3.8).
         let bottom = sc.look.lamp.model == LampModel::Bottom;
@@ -680,19 +707,22 @@ impl Golden {
             } else {
                 style
             },
-            wide: false,
+            wide: sc.wide,
             focused: sc.focused,
         });
         r.set_cursor(cursor);
         // Renderers are shared between scenes of one scale: start from no images or marks.
-        {
+        if first {
             let pane = r.pane_mut(PaneId::PRIMARY).expect("primary pane");
             pane.set_images(&[]);
             pane.set_prompt_marks(&[]);
             pane.set_selection(&[]);
+            if let Some(extra) = sc.extra {
+                extra(r, &geo);
+            }
         }
-        if let Some(extra) = sc.extra {
-            extra(r, &geo);
+        if let Some(overlay) = sc.overlay {
+            overlay(r, &geo);
         }
         let mut skin = Skin::new();
         skin.set_focused(sc.focused);
@@ -719,7 +749,9 @@ impl Golden {
             .map(|c| (c.col, c.row));
         let frame = skin.frame(&geo, &eff, false, dots);
         let off = Offscreen::new(r.device(), geo.window_w, geo.window_h, FORMAT);
-        r.force_pass_a();
+        if first {
+            r.force_pass_a();
+        }
         r.render(&off.view, &frame);
         let bytes = off.read(r.device(), r.queue()).expect("readback");
         RgbaImage::from_raw(geo.window_w, geo.window_h, bytes).expect("image")
@@ -756,6 +788,9 @@ fn gpu() -> Option<Gpu> {
 
 #[test]
 fn golden_images() {
+    if common::skip_pixel_goldens() {
+        return;
+    }
     let Some(gpu) = gpu() else { return };
     let mut g = Golden {
         gpu,
@@ -859,4 +894,347 @@ fn box_drawing_lines_have_no_gaps() {
             "scale {scale}: stroke varies {lo}..{hi} along the line (gap at a cell edge)"
         );
     }
+}
+
+fn primary(g: &mut Golden, scale: f32) -> &mut inkterm_render::content::Content {
+    g.renderer(scale)
+        .pane_mut(PaneId::PRIMARY)
+        .expect("primary pane")
+}
+
+fn sel_a(r: &mut Renderer, _: &Geometry) {
+    r.pane_mut(PaneId::PRIMARY)
+        .expect("pane")
+        .set_selection(&[(2, 3, 12), (3, 0, 5)]);
+}
+fn sel_b(r: &mut Renderer, _: &Geometry) {
+    r.pane_mut(PaneId::PRIMARY)
+        .expect("pane")
+        .set_selection(&[(6, 10, 30)]);
+}
+fn marks(r: &mut Renderer, g: &Geometry) {
+    use inkterm_render::content::{Mark, MarkKind};
+    // A full repaint resets the selection: keep it the same as the step before.
+    sel_b(r, g);
+    r.pane_mut(PaneId::PRIMARY).expect("pane").set_marks(&[
+        Mark {
+            row: 1,
+            c0: 2,
+            c1: 9,
+            kind: MarkKind::Match,
+        },
+        Mark {
+            row: 4,
+            c0: 0,
+            c1: 40,
+            kind: MarkKind::FocusedMatch,
+        },
+        Mark {
+            row: 5,
+            c0: 3,
+            c1: 20,
+            kind: MarkKind::Link,
+        },
+    ]);
+}
+fn preedit(r: &mut Renderer, g: &Geometry) {
+    use inkterm_render::content::Preedit;
+    sel_b(r, g);
+    r.pane_mut(PaneId::PRIMARY)
+        .expect("pane")
+        .set_preedit(Some(Preedit {
+            row: 8,
+            col: 14,
+            text: "\u{3042}\u{3044}abc".to_owned(),
+            selected: Some((1, 3)),
+        }));
+}
+
+/// D132: frames where only the overlay changed repaint only its box and must give the pixels
+/// of a full repaint. One sequence of (scene, full first frame?) steps per scale; a cursor-only
+/// step must take the patch path and rebuild no row.
+fn cursor_only_sequence(scale: f32, steps: Vec<(Scene, bool)>) {
+    let Some(gpu) = gpu() else { return };
+    let mut patched = Golden {
+        gpu,
+        renderers: Vec::new(),
+    };
+    let Some(gpu) = self::gpu() else { return };
+    let mut full = Golden {
+        gpu,
+        renderers: Vec::new(),
+    };
+    for (i, (sc, first)) in steps.into_iter().enumerate() {
+        let before = patched.renderer(scale).patched_frames();
+        let a = patched.render_mode(&sc, first);
+        let b = full.render(&sc);
+        let frac = compare_exact(&a, &b);
+        if frac != 1.0 {
+            let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+            for (x, y, p) in a.enumerate_pixels() {
+                if p != b.get_pixel(x, y) {
+                    x0 = x0.min(x);
+                    y0 = y0.min(y);
+                    x1 = x1.max(x);
+                    y1 = y1.max(y);
+                }
+            }
+            eprintln!(
+                "diff box {x0},{y0}-{x1},{y1} of {}x{}",
+                a.width(),
+                a.height()
+            );
+        }
+        assert!(frac == 1.0, "step {i} ({}): {frac}", sc.name);
+        if !first {
+            let taken = patched.renderer(scale).patched_frames() - before;
+            assert_eq!(taken, 1, "step {i} ({}) took the patch path", sc.name);
+            let rows = primary(&mut patched, scale).stats().rows_rebuilt;
+            assert_eq!(rows, 0, "step {i} ({}) rebuilt rows", sc.name);
+        }
+    }
+}
+
+fn cur(name: &'static str, c: (u32, u32, CursorStyle), focused: bool, scale: f32) -> Scene {
+    Scene {
+        cursor: Some(c),
+        focused,
+        scale,
+        ..Scene::new(name, shell)
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "one scenario list")]
+fn cursor_only_frames_match_full_repaints() {
+    let b = CursorStyle::Block;
+    cursor_only_sequence(
+        1.0,
+        vec![
+            (cur("start", (21, 8, b), true, 1.0), true),
+            (cur("move", (33, 3, b), true, 1.0), false),
+            (
+                cur("underline", (2, 5, CursorStyle::Underline), true, 1.0),
+                false,
+            ),
+            (cur("bar", (9, 9, CursorStyle::Bar), true, 1.0), false),
+            (cur("unfocused", (33, 3, b), false, 1.0), false),
+            (
+                Scene {
+                    cursor: None,
+                    ..cur("hidden", (0, 0, b), true, 1.0)
+                },
+                false,
+            ),
+            (cur("guide", (21, 8, CursorStyle::Guide), true, 1.0), false),
+            (cur("ibeam", (4, 2, CursorStyle::IBeam), true, 1.0), false),
+            // Last column and last row, plain and wide (a wide cursor on the last column
+            // stays one cell).
+            (cur("last_cell", (COLS - 1, ROWS - 1, b), true, 1.0), false),
+            (
+                Scene {
+                    wide: true,
+                    ..cur("wide", (10, 3, b), true, 1.0)
+                },
+                false,
+            ),
+            (
+                Scene {
+                    wide: true,
+                    ..cur("wide_last", (COLS - 1, 4, b), true, 1.0)
+                },
+                false,
+            ),
+            // Overlay items next to the cursor.
+            (
+                Scene {
+                    overlay: Some(sel_a),
+                    ..cur("sel_a", (5, 5, b), true, 1.0)
+                },
+                false,
+            ),
+            (
+                Scene {
+                    overlay: Some(sel_b),
+                    ..cur("sel_b", (5, 5, b), true, 1.0)
+                },
+                false,
+            ),
+            (
+                Scene {
+                    overlay: Some(marks),
+                    ..cur("marks", (6, 5, b), true, 1.0)
+                },
+                false,
+            ),
+            (
+                Scene {
+                    overlay: Some(preedit),
+                    ..cur("preedit", (14, 8, b), true, 1.0)
+                },
+                false,
+            ),
+            // Scroll (other rows), resize and font size between cursor-only frames.
+            (
+                Scene {
+                    fill: colours,
+                    ..cur("scroll", (7, 7, b), true, 1.0)
+                },
+                true,
+            ),
+            (
+                Scene {
+                    fill: colours,
+                    ..cur("after_scroll", (8, 7, b), true, 1.0)
+                },
+                false,
+            ),
+            (
+                Scene {
+                    grid: Some((60, 16)),
+                    ..cur("resize", (7, 7, b), true, 1.0)
+                },
+                true,
+            ),
+            (
+                Scene {
+                    grid: Some((60, 16)),
+                    ..cur("after_resize", (9, 7, b), true, 1.0)
+                },
+                false,
+            ),
+            (
+                Scene {
+                    font_pt: Some(19.0),
+                    ..cur("font", (7, 7, b), true, 1.0)
+                },
+                true,
+            ),
+            (
+                Scene {
+                    font_pt: Some(19.0),
+                    ..cur("after_font", (9, 7, b), true, 1.0)
+                },
+                false,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn cursor_only_frames_match_full_repaints_at_2x() {
+    let b = CursorStyle::Block;
+    cursor_only_sequence(
+        2.0,
+        vec![
+            (cur("start", (21, 8, b), true, 2.0), true),
+            (cur("move", (33, 3, b), true, 2.0), false),
+            (cur("guide", (1, 1, CursorStyle::Guide), true, 2.0), false),
+            (cur("unfocused", (47, 11, b), false, 2.0), false),
+            (
+                Scene {
+                    overlay: Some(preedit),
+                    ..cur("preedit", (14, 8, b), true, 2.0)
+                },
+                false,
+            ),
+        ],
+    );
+}
+
+/// Image states of the layer-stays-alive test: two same-z placements, one removed, the
+/// survivor moved, the survivor replaced by another handle.
+fn imgs(r: &mut Renderer, g: &Geometry, ids: &[(u32, i32)]) {
+    let (cw, ch) = (g.cell_w as u32, g.cell_h as u32);
+    let list: Vec<RenderImage> = ids
+        .iter()
+        .map(|&(id, col)| {
+            placed(
+                id,
+                if id == 3 { bands(32, 24) } else { ramp(32, 24) },
+                (32, 24),
+                (2, col),
+                (4 * cw, 3 * ch),
+                [0, 0, 32, 24],
+                -1,
+            )
+        })
+        .collect();
+    set_images(r, &list);
+}
+fn imgs_two(r: &mut Renderer, g: &Geometry) {
+    imgs(r, g, &[(1, 4), (2, 20)]);
+}
+fn imgs_one(r: &mut Renderer, g: &Geometry) {
+    imgs(r, g, &[(1, 4)]);
+}
+fn imgs_moved(r: &mut Renderer, g: &Geometry) {
+    imgs(r, g, &[(1, 9)]);
+}
+fn imgs_replaced(r: &mut Renderer, g: &Geometry) {
+    imgs(r, g, &[(3, 9)]);
+}
+
+/// An image-only change that leaves the image layer alive (so nothing else forces a repaint)
+/// must take the full pass A path, not the overlay patch: one of two placements removed, the
+/// survivor moved, then replaced by another handle. Each frame equals a fresh full render.
+#[test]
+fn image_changes_repaint_while_the_layer_stays_alive() {
+    type Put = fn(&mut Renderer, &Geometry);
+    let Some(gpu) = gpu() else { return };
+    let mut patched = Golden {
+        gpu,
+        renderers: Vec::new(),
+    };
+    let Some(gpu) = self::gpu() else { return };
+    let mut full = Golden {
+        gpu,
+        renderers: Vec::new(),
+    };
+    let states: [(&'static str, Put); 4] = [
+        ("two", imgs_two),
+        ("removed_one", imgs_one),
+        ("moved", imgs_moved),
+        ("replaced", imgs_replaced),
+    ];
+    let mut prev: Option<RgbaImage> = None;
+    for (i, (name, put)) in states.into_iter().enumerate() {
+        let before = patched.renderer(1.0).patched_frames();
+        let a = if i == 0 {
+            let sc = Scene {
+                extra: Some(put),
+                ..Scene::new(name, shell)
+            };
+            patched.render_mode(&sc, true)
+        } else {
+            let sc = Scene {
+                overlay: Some(put),
+                ..Scene::new(name, shell)
+            };
+            patched.render_mode(&sc, false)
+        };
+        let reference = full.render(&Scene {
+            extra: Some(put),
+            ..Scene::new(name, shell)
+        });
+        assert_eq!(
+            patched.renderer(1.0).patched_frames(),
+            before,
+            "{name}: full repaint"
+        );
+        assert!(
+            compare_exact(&a, &reference) == 1.0,
+            "{name}: stale image left"
+        );
+        if let Some(p) = &prev {
+            assert!(compare_exact(&a, p) < 1.0, "{name}: nothing changed");
+        }
+        prev = Some(a);
+    }
+}
+
+/// Fraction of pixels that are bit-identical.
+fn compare_exact(a: &RgbaImage, b: &RgbaImage) -> f64 {
+    let same = a.pixels().zip(b.pixels()).filter(|(x, y)| x == y).count();
+    same as f64 / f64::from(a.width() * a.height())
 }

@@ -154,6 +154,13 @@ fn is_control(c: char) -> bool {
     matches!(c, '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}')
 }
 
+/// The text a dropped file contributes (SEL-15, SEC-3): the escaped path, which then goes
+/// through the same [`plan_with`] as a paste.
+#[must_use]
+pub fn dropped_text(path: &std::path::Path) -> String {
+    shell_escape_path(&path.to_string_lossy())
+}
+
 /// A dropped file path, backslash-escaped for POSIX shells (Ghostty, Terminal.app), with a
 /// trailing space so several drops line up.
 #[must_use]

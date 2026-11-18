@@ -11,6 +11,9 @@ pub const TITLEBAR_PT: f32 = 28.0;
 pub const FIXTURE_PAD_FS: f32 = 0.667 + 2.0 * 0.133;
 /// Font size the default layout assumes (points).
 pub const DEFAULT_FONT_PT: f32 = 15.0;
+/// Minimum grid width in cells (D123). Equal to `inkterm_term::MIN_COLS` (the renderer does
+/// not depend on the terminal crate; `inkterm-app` checks both at compile time).
+pub const MIN_GRID_COLS: u32 = 2;
 
 /// Layout options of [`Geometry::fit_with`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -179,7 +182,7 @@ impl Geometry {
         };
         let cell_w = cell_w.max(1);
         let cell_h = cell_h.max(1);
-        let cols = ((sheet.w() - 2.0 * pad).max(0.0) as u32 / cell_w).max(1);
+        let cols = ((sheet.w() - 2.0 * pad).max(0.0) as u32 / cell_w).max(MIN_GRID_COLS);
         let avail_h = (sheet.h() - top - pad - pad_b).max(0.0);
         let rows = (avail_h as u32 / cell_h).max(1);
         // Remaining pixels become padding: centre the grid inside the sheet (FR-WIN-1).
@@ -281,6 +284,13 @@ impl Geometry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D123: a sheet narrower than two cells still gets the 2 x 1 minimum grid.
+    #[test]
+    fn tiny_sheet_gets_the_minimum_grid() {
+        let g = Geometry::fit_with(1, 1, 1.0, 9, 18, LayoutOpts::default());
+        assert_eq!((g.cols, g.rows), (MIN_GRID_COLS, 1));
+    }
 
     /// T-LAMP: the resting fixture (height `0.667 fs` centred in the bottom padding, width
     /// `2 fs`) never intersects a grid cell, for every font size, scale, window size and desk

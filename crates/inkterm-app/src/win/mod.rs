@@ -15,6 +15,7 @@ mod events;
 mod frame;
 mod ime;
 mod input;
+mod latency;
 mod panes;
 mod quickbar;
 mod tabbar;
@@ -242,6 +243,12 @@ pub(crate) struct Win {
     pub(crate) force_frame: bool,
     pub(crate) frames: u64,
     pub(crate) bench: Option<Bench>,
+    /// `INKTERM_LATENCY_LOG`: key latency probe (SPEC 9, D105).
+    pub(crate) latency: Option<latency::Probe>,
+    /// Cold start (SPEC 9): a snapshot with visible text was taken (`output_seen`) and the
+    /// frame that shows it was logged (`output_logged`).
+    pub(crate) output_seen: bool,
+    pub(crate) output_logged: bool,
     /// `--render-occluded`: offscreen target used while the surface has no drawable.
     pub(crate) render_occluded: bool,
     pub(crate) fallback: Option<Offscreen>,
@@ -285,12 +292,15 @@ pub(crate) struct PanelSpec {
     pub(crate) height_pt: f64,
 }
 
-/// Environment entries of a pane's child: the profile's, with the automation hook variable
-/// blanked so shells and programs started in a pane never see its list.
+/// Environment entries of a pane's child: the profile's, with the automation hook and latency
+/// probe variables blanked so shells and programs started in a pane never see its list.
 pub(crate) fn pty_env(o: &Options) -> Vec<(String, String)> {
     let mut env = o.env.clone();
     if std::env::var_os(crate::app::SETUP_ENV).is_some() {
         env.push((crate::app::SETUP_ENV.to_owned(), String::new()));
+    }
+    if std::env::var_os(latency::ENV).is_some() {
+        env.push((latency::ENV.to_owned(), String::new()));
     }
     env
 }
@@ -431,6 +441,10 @@ impl Win {
             .with_option_as_alt(option_as_alt(opts.option_as_meta));
         if !opts.follow_system {
             attrs = attrs.with_theme(Some(Theme::Light));
+        }
+        if opts.bench_hidden {
+            // D133: automation never shows a window.
+            attrs = attrs.with_visible(false);
         }
         if let Some(p) = panel {
             // The hotkey window: no title bar, ordered out until the first show.
@@ -652,6 +666,9 @@ impl Win {
             force_frame: true,
             frames: 0,
             bench,
+            latency: latency::Probe::from_env(),
+            output_seen: false,
+            output_logged: false,
             render_occluded: opts.render_occluded,
             fallback: None,
             last_frame: None,

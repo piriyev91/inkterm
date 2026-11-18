@@ -1,0 +1,29 @@
+---
+source: crates/inkterm-term/tests/vttest.rs
+expression: text
+---
+cursor Some(22) 13
+00|Test of Device Attributes report (what are you)|
+01||
+02|Report is: <27> [ ? 6 2 ; 4 ; 2 2 c  VT200 family|
+03|    4 = Sixel graphics|
+04|    22 = color|
+05||
+06||
+07||
+08||
+09||
+10||
+11||
+12||
+13||
+14||
+15||
+16||
+17||
+18||
+19||
+20||
+21||
+22|Push <RETURN>|
+23||

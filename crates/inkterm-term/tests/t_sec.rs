@@ -2,6 +2,8 @@
 //! enforces, through the public API. App-side items (paste sanitising SEC-3, file modes
 //! SEC-10, no network SEC-7) are tested in their crates.
 
+#![allow(clippy::expect_used)]
+
 use inkterm_term::{
     LinkPolicy, LinkTarget, TermEvent, TermSize, Terminal, TerminalConfig, check_link,
     sanitize_text,
@@ -26,6 +28,41 @@ fn sec1_title_report_is_unanswered() {
     assert_eq!(replies(&t, b"\x1b[21t\x1b[20t\x05\x1b[=c"), b"");
     assert_eq!(replies(&t, b"\x1bP$qevil\x1b\\"), b"\x1bP0$r\x1b\\");
     assert_eq!(replies(&t, b"\x1bP+q6576696c\x1b\\"), b"\x1bP0+r\x1b\\");
+}
+
+/// SEC-1: font, kitty colour-stack (OSC 21), clipboard-transaction (OSC 5522) and iTerm2
+/// `ReportVariable` queries are not answered, and a request text is never reflected (kitty
+/// CVE-2026-54057, xterm CVE-2022-45063). Colour queries OSC 4/10/11/12 answer from state only
+/// (`m3_protocols.rs`).
+#[test]
+fn sec1_font_and_colour_control_queries_are_unanswered() {
+    let t = term();
+    for seq in [
+        &b"\x1b]50;?\x07"[..],
+        b"\x1b]50;?\x1b\\",
+        b"\x1b]21;foreground=?;x\nid\x07",
+        b"\x1b]21;foreground=?;background=?;evil\r\x1b\\",
+        b"\x1b]5522;type=read:mime=dGV4dC9wbGFpbg==\x07",
+        b"\x1b]5522;type=read;?\x1b\\",
+        b"\x1b]1337;ReportVariable=bmFtZQ==\x07",
+        b"\x1b]1337;ReportCellSize\x07",
+        b"\x1b]1337;RequestAttention=yes\x07",
+    ] {
+        assert_eq!(replies(&t, seq), b"", "{seq:?}");
+    }
+    let events = t.take_events();
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            TermEvent::ClipboardLoadRequest(_)
+                | TermEvent::ClipboardStore(..)
+                | TermEvent::Title(_)
+        )),
+        "{events:?}"
+    );
+    // The stream is still parsed afterwards.
+    t.feed(b"ok");
+    assert_eq!(t.snapshot().row_text(0), "ok");
 }
 
 /// SEC-2: OSC 52 read is denied by default (no event, no reply, nothing to answer).
@@ -176,4 +213,68 @@ fn sec8_title_and_notification_text_is_sanitised() {
     assert_eq!(titles, vec!["safetxt.exe".to_owned()]);
     assert_eq!(sanitize_text("a\u{7}b\u{9b}c\u{2066}d\ne", 100), "abcde");
     assert_eq!(sanitize_text("abcdef", 3), "abc");
+}
+
+/// Zero-width marks held by the cell at a viewport position.
+fn marks(t: &Terminal, row: usize, col: usize) -> Vec<char> {
+    let snap = t.snapshot();
+    let cell = snap.cell(row, col).expect("cell");
+    snap.zerowidth_of(cell).to_vec()
+}
+
+/// SEC-6 / D122: a flood of zero-width marks keeps at most 16 per cell (the first ones), the
+/// rest is dropped silently, and the text after the flood still prints. Covers combining
+/// marks, ZWJ, variation selectors and tag characters, a pending wrap, and a wide base.
+#[test]
+fn sec6_zero_width_flood_per_cell_is_capped() {
+    let t = term();
+    let mut flood = b"e".to_vec();
+    for _ in 0..(1 << 20) {
+        flood.extend_from_slice("\u{301}".as_bytes());
+    }
+    flood.extend_from_slice(b"z");
+    t.feed(&flood);
+    assert_eq!(marks(&t, 0, 0), vec!['\u{301}'; 16]);
+    assert!(marks(&t, 0, 1).is_empty());
+    assert_eq!(t.snapshot().cell(0, 1).map(|c| c.ch), Some('z'));
+
+    // Mixed kinds: the first 16 in arrival order are kept.
+    t.feed(b"\x1b[2J\x1b[H");
+    let kinds = ['\u{200D}', '\u{FE0F}', '\u{E0067}', '\u{300}'];
+    let mut mixed = "a".to_owned();
+    for i in 0..4000 {
+        mixed.push(kinds[i % kinds.len()]);
+    }
+    mixed.push('b');
+    t.feed(mixed.as_bytes());
+    let expected: Vec<char> = (0..16).map(|i| kinds[i % kinds.len()]).collect();
+    assert_eq!(marks(&t, 0, 0), expected);
+    assert_eq!(t.snapshot().row_text(0).chars().last(), Some('b'));
+
+    // A pending wrap: the marks join the cell in the last column, not the next row.
+    t.feed(b"\x1b[2J\x1b[H");
+    t.feed("x".repeat(40).as_bytes());
+    t.feed("\u{301}".repeat(500).as_bytes());
+    assert_eq!(marks(&t, 0, 39), vec!['\u{301}'; 16]);
+    assert!(marks(&t, 1, 0).is_empty());
+
+    // A wide base character.
+    t.feed(b"\x1b[2J\x1b[H");
+    t.feed("\u{4E2D}".as_bytes());
+    t.feed("\u{301}".repeat(500).as_bytes());
+    assert_eq!(marks(&t, 0, 0), vec!['\u{301}'; 16]);
+}
+
+/// D122: real text under the cap survives intact: an emoji tag sequence (England flag: base
+/// plus 5 tag letters and the cancel tag) and 15 stacked diacritics are not truncated.
+#[test]
+fn sec6_zero_width_cap_keeps_real_text() {
+    let t = term();
+    let flag = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+    t.feed(flag.as_bytes());
+    t.feed(format!("a{}", "\u{323}\u{302}\u{301}".repeat(5)).as_bytes());
+    assert_eq!(marks(&t, 0, 0).len(), 6);
+    let snap = t.snapshot();
+    let diacritics = snap.cell(0, 2).expect("cell");
+    assert_eq!(snap.zerowidth_of(diacritics).len(), 15);
 }

@@ -14,6 +14,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+// D123: the pane geometry (renderer clip) and the PTY size use the terminal's minimum grid.
+const _: () =
+    assert!(inkterm_render::model::geometry::MIN_GRID_COLS == inkterm_term::MIN_COLS as u32);
+
 /// Process wide id counter: pane, tab and window ids never repeat, so `INKTERM_PANE_ID` and
 /// the renderer's pane ids are unique across windows.
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);

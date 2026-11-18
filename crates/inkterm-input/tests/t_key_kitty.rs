@@ -339,6 +339,7 @@ fn kitty_modes(flags: u8, app: bool) -> KeyModes {
     KeyModes {
         app_cursor: app,
         app_keypad: app,
+        line_feed_new_line: false,
         protocol: KeyboardProtocol::Kitty(KittyFlags::from_bits_truncate(flags)),
     }
 }
@@ -1251,4 +1252,24 @@ fn inkterm_choices() {
         true,
         "\x1bOA",
     );
+}
+
+/// LNM does not touch the kitty keyboard protocol: Enter keeps its plain CR with disambiguate
+/// and its `CSI 13 u` form when modified or with "report all keys".
+#[test]
+fn lnm_does_not_change_kitty_enter() {
+    let modes = |flags| KeyModes {
+        line_feed_new_line: true,
+        ..kitty_modes(flags, false)
+    };
+    let enc = |flags: u8, m: Modifiers| {
+        encode_key(
+            &KeyEvent::press(Key::Named(NamedKey::Enter), m),
+            &modes(flags),
+            OptionAsMeta::Left,
+        )
+    };
+    assert_eq!(enc(1, Modifiers::NONE).as_deref(), Some(&b"\r"[..]));
+    assert_eq!(enc(1, Modifiers::CTRL).as_deref(), Some(&b"\x1b[13;5u"[..]));
+    assert_eq!(enc(8, Modifiers::NONE).as_deref(), Some(&b"\x1b[13u"[..]));
 }

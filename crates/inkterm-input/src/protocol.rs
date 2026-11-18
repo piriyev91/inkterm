@@ -96,6 +96,8 @@ pub struct KeyModes {
     pub app_cursor: bool,
     /// DECKPAM (`ESC =`): keypad sends SS3 application sequences.
     pub app_keypad: bool,
+    /// LNM (`CSI 20 h`): the Return key sends CR LF instead of CR (xterm `input.c`).
+    pub line_feed_new_line: bool,
     /// Active keyboard protocol.
     pub protocol: KeyboardProtocol,
 }

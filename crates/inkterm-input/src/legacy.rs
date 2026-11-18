@@ -45,7 +45,7 @@ impl KeyEncoder for LegacyEncoder {
                 text,
                 base,
                 physical_base,
-            } => encode_character(text, physical_base.unwrap_or(*base), state),
+            } => encode_character(text, physical_base.unwrap_or(*base), state, *modes),
         }
     }
 }
@@ -97,10 +97,20 @@ fn tilde_key(number: u8, param: u8) -> Vec<u8> {
     }
 }
 
+/// The Return bytes: CR, or CR LF while LNM is set (xterm sends both for Return and for the
+/// numeric-mode keypad Enter; application-mode keypad Enter stays `ESC O M`).
+fn return_bytes(modes: KeyModes) -> &'static [u8] {
+    if modes.line_feed_new_line {
+        b"\r\n"
+    } else {
+        b"\r"
+    }
+}
+
 fn encode_named(key: NamedKey, state: ModState, modes: KeyModes) -> Option<Vec<u8>> {
     let param = state.param;
     Some(match key {
-        NamedKey::Enter => with_meta(state.meta, b"\r"),
+        NamedKey::Enter => with_meta(state.meta, return_bytes(modes)),
         // Back-tab (ctlseqs `CSI Ps Z`): legacy xterm (input.c, `XK_ISO_Left_Tab`) sends bare
         // `CSI Z` whatever else is held (Ctrl too), ESC-prefixed for Meta. Modified back-tab is
         // reported only by modifyOtherKeys level 2 (`CSI 27 ; m ; 9 ~`) and kitty (`CSI 9 ; m u`);
@@ -184,10 +194,10 @@ fn encode_keypad(key: KeypadKey, state: ModState, modes: KeyModes) -> Option<Vec
     }
     // Numeric mode: the keypad types its character like the main keyboard.
     match key.numeric_char()? {
-        '\r' => Some(with_meta(state.meta, b"\r")),
+        '\r' => Some(with_meta(state.meta, return_bytes(modes))),
         c => {
             let mut buf = [0; 4];
-            encode_character(c.encode_utf8(&mut buf), c, state)
+            encode_character(c.encode_utf8(&mut buf), c, state, modes)
         }
     }
 }
@@ -208,7 +218,7 @@ pub fn ctrl_byte(c: char) -> Option<u8> {
     }
 }
 
-fn encode_character(text: &str, base: char, state: ModState) -> Option<Vec<u8>> {
+fn encode_character(text: &str, base: char, state: ModState, modes: KeyModes) -> Option<Vec<u8>> {
     if text.is_empty() {
         return None;
     }
@@ -226,8 +236,17 @@ fn encode_character(text: &str, base: char, state: ModState) -> Option<Vec<u8>> 
             _ => None,
         };
         if let Some(byte) = byte {
-            return Some(with_meta(state.meta, &[byte]));
+            return Some(lnm_after_cr(with_meta(state.meta, &[byte]), modes));
         }
     }
-    Some(with_meta(state.meta, text.as_bytes()))
+    Some(lnm_after_cr(with_meta(state.meta, text.as_bytes()), modes))
+}
+
+/// LNM: any key that produces a bare CR (Return, Ctrl+M, a CR in the text) sends CR LF, as
+/// xterm checks per keyboard character (an ESC prefix is kept in front).
+fn lnm_after_cr(mut bytes: Vec<u8>, modes: KeyModes) -> Vec<u8> {
+    if modes.line_feed_new_line && matches!(bytes.as_slice(), [b'\r'] | [ESC, b'\r']) {
+        bytes.push(b'\n');
+    }
+    bytes
 }

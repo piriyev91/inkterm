@@ -21,7 +21,7 @@ below (merged from the former `docs/STACK-audit.md`).
 | rustc / cargo | 1.98.1 (Homebrew, rustc 2026-09-01, cargo 2026-08-05) |
 | Host | macOS 27, arm64 (Darwin 27.0.0) |
 | Edition | 2024 |
-| Workspace `rust-version` | 1.90 (highest MSRV in the table: `muda` 1.90; next `cosmic-text` 1.89) |
+| Workspace `rust-version` | 1.91 (D137: `notify-types` 2.3.1 requires 1.91; before that `muda` 1.90 was the highest MSRV in the table) |
 
 Note: `cargo fetch` of `libloading` fails on this network (the download is truncated at
 16 KiB). Workaround used: fetch the `.crate` in two HTTP range requests, verify its SHA-256
@@ -667,7 +667,8 @@ Additive public API only (no existing item changed or removed); tests in docs/TE
   reason recorded in `deny.toml`.
 - **D5 - Version cells in 5.1.** wgpu "30.x" -> 30.0.2 with the explicit feature set of
   fact 4; `toml` is 1.x (1.2.1); `notify` stays on 8.2.2 (9.0 is still RC); add the MSRV floor
-  `rust-version = "1.90"`. Everything else in the table matches the verified latest versions.
+  `rust-version = "1.90"` (superseded by D137: 1.91). Everything else in the table matches the
+  verified latest versions.
 - **D6 - Global hotkey (FR-HK-2).** Mark as verified: global-hotkey 0.10.0 uses Carbon
   `RegisterEventHotKey`; add "media keys are not accepted as `hotkey_window.key` because the
   crate registers them with a CGEventTap that needs the Accessibility permission".

@@ -248,6 +248,53 @@ fn a_fault_closes_only_that_pane() {
     assert!(String::from_utf8_lossy(&written).starts_with("\x1bP>|Inkterm"));
 }
 
+/// SEC-6: a panic in the parser on the PTY thread (here injected by test-only marker output of
+/// a real child) closes only that pane: it reports `TermEvent::Fault`, stops being alive and
+/// keeps its grid, while a sibling pane keeps parsing, answering input and stays alive.
+#[test]
+fn sec6_pty_thread_panic_closes_only_the_pane() {
+    let marker = String::from_utf8(crate::pane::TEST_FAULT_MARKER.to_vec()).unwrap();
+    let doomed = spawn(
+        &[
+            "/bin/sh",
+            "-c",
+            &format!("echo before; sleep 0.3; printf '{marker}'; sleep 5"),
+        ],
+        TermSize::new(5, 40),
+    );
+    let sibling = spawn(&["/bin/cat"], TermSize::new(5, 40));
+    let events = wait_for(&doomed, LONG, |e| matches!(e, TermEvent::Fault(_)));
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            TermEvent::Fault(m) if m.contains("injected parser fault")
+                && m.starts_with("pane stopped after an internal fault")
+        )),
+        "{events:?}"
+    );
+    assert!(!doomed.is_alive());
+    assert!(text(&doomed).starts_with("before"), "{}", text(&doomed));
+    // The sibling is untouched: alive, parsing, echoing what it is typed.
+    assert!(sibling.is_alive());
+    sibling.write_input(b"after the fault\n").expect("queued");
+    let start = Instant::now();
+    while !text(&sibling).contains("after the fault") {
+        assert!(
+            start.elapsed() < LONG,
+            "sibling stalled: {}",
+            text(&sibling)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(sibling.is_alive());
+    assert!(
+        !sibling
+            .take_events()
+            .iter()
+            .any(|e| matches!(e, TermEvent::Fault(_)))
+    );
+}
+
 struct SharedSink(Arc<Mutex<Vec<u8>>>);
 
 impl Write for SharedSink {

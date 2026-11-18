@@ -30,7 +30,7 @@ use inkterm_render::chrome::BannerKind;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::{Ime, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
@@ -96,6 +96,48 @@ fn setup_actions(enabled: bool, list: Option<&str>) -> Option<Vec<inkterm_config
     Some(actions)
 }
 
+/// PTY quiet time after which a finished output burst releases free memory.
+const BURST_QUIET: Duration = Duration::from_secs(1);
+/// Wakeups that make an output run a bulk burst (a typed key is one or two).
+const BURST_WAKEUPS: u32 = 64;
+
+/// Tracks bulk PTY output so the allocator's free pages are returned once it ends (D132 note).
+#[derive(Debug, Default)]
+struct Burst {
+    wakeups: u32,
+    last: Option<Instant>,
+}
+
+impl Burst {
+    fn wakeup(&mut self, now: Instant) {
+        if self.last.is_some_and(|t| now >= t + BURST_QUIET) {
+            // The previous run was quiet in between and (if bulk) is handled by `due`.
+            self.wakeups = 0;
+        }
+        self.wakeups = self.wakeups.saturating_add(1);
+        self.last = Some(now);
+    }
+
+    /// When the relief is due (only while a bulk burst is pending).
+    fn deadline(&self) -> Option<Instant> {
+        self.last
+            .filter(|_| self.wakeups >= BURST_WAKEUPS)
+            .map(|t| t + BURST_QUIET)
+    }
+
+    /// `true` once, when the burst has been quiet long enough; resets the tracker. A small
+    /// burst is forgotten without a call.
+    fn due(&mut self, now: Instant) -> bool {
+        let Some(last) = self.last else { return false };
+        if now < last + BURST_QUIET {
+            return false;
+        }
+        let bulk = self.wakeups >= BURST_WAKEUPS;
+        *self = Self::default();
+        bulk
+    }
+}
+
 /// The winit application.
 pub struct App {
     opts: Options,
@@ -135,6 +177,12 @@ pub struct App {
     hotkey_selftest: Option<selftest::SelfTest>,
     /// Slide timings collected for the self-test summary.
     slide_log: Vec<hotkey_panel::SlideStats>,
+    /// A bulk output burst is running or just ended: when the PTYs have been quiet for
+    /// [`BURST_QUIET`] after at least [`BURST_WAKEUPS`] wakeups, free memory is released once.
+    burst: Burst,
+    /// T-SOAK driver (D112, feature `soak`; active when `INKTERM_SOAK_SECS` is set).
+    #[cfg(feature = "soak")]
+    soak: Option<crate::soak::Soak>,
     /// Process exit code.
     pub exit_code: i32,
     /// Fatal error to report after the loop ends.
@@ -167,6 +215,7 @@ impl App {
             sounds,
             wins: HashMap::new(),
             started,
+            burst: Burst::default(),
             a11y_observer: None,
             intake: None,
             front: None,
@@ -182,6 +231,8 @@ impl App {
             hotkey_win: None,
             hotkey_selftest: selftest::SelfTest::from_env(started),
             slide_log: Vec::new(),
+            #[cfg(feature = "soak")]
+            soak: crate::soak::Soak::from_env(),
             exit_code: 0,
             error: None,
         }
@@ -275,7 +326,9 @@ impl App {
             r.run_shortcut(a);
         }
         r.window.request_redraw();
-        r.window.focus_window();
+        if !self.opts.bench_hidden {
+            r.window.focus_window();
+        }
         self.front = Some(r.window.id());
         let id = r.window.id();
         if self.menu.is_some()
@@ -299,6 +352,10 @@ impl App {
     /// A tab request opens a tab in the front window (a window when none is open). A profile
     /// of the request applies through the configuration.
     pub(crate) fn open(&mut self, el: &ActiveEventLoop, request: &OpenRequest) {
+        // D121: a command named over the socket runs only after the user said yes.
+        if !crate::instance::command_allowed(request, &crate::macos::confirm_ipc_command) {
+            return;
+        }
         let Some(params) = request.spawn_params() else {
             // Reopen: bring a window forward, or open one when there is none.
             let front = self
@@ -306,7 +363,9 @@ impl App {
                 .and_then(|id| self.wins.get(&id))
                 .or_else(|| self.wins.values().next());
             if let Some(w) = front {
-                w.window.focus_window();
+                if !self.opts.bench_hidden {
+                    w.window.focus_window();
+                }
                 return;
             }
             let mut opts = self.opts.clone();
@@ -330,7 +389,9 @@ impl App {
             let cwd =
                 crate::instance::resolve_cwd(params.cwd.as_deref().or(self.opts.cwd.as_deref()));
             w.new_tab_at(cwd);
-            w.window.focus_window();
+            if !self.opts.bench_hidden {
+                w.window.focus_window();
+            }
             self.front = Some(id);
             return;
         }
@@ -573,6 +634,7 @@ impl App {
             cwd: None,
             profile,
             command: None,
+            requester: crate::ipc::Requester::default(),
         };
         self.open(el, &request);
     }
@@ -646,6 +708,9 @@ impl App {
     /// before the event loop runs, as the spike that received hotkey events did: Carbon
     /// handlers installed after `applicationDidFinishLaunching` were never seen to fire.
     pub(crate) fn register_hotkey(&mut self) {
+        if self.opts.bench_hidden {
+            return; // D133: an automation run registers no global hotkey
+        }
         let settings = self.hotkey_settings();
         let proxy = self.proxy.clone();
         let notify: hotkey::Notify = Arc::new(move |id, at| {
@@ -661,6 +726,9 @@ impl App {
     /// (start-up and every reload): registers or releases the key, creates the hidden window
     /// ahead (pre-warm) or drops it. A refused registration shows as an error banner.
     fn apply_hotkey(&mut self, el: &ActiveEventLoop) {
+        if self.opts.bench_hidden {
+            return; // D133: no hotkey, so no pre-warmed panel either
+        }
         self.register_hotkey();
         let settings = self.hotkey_settings();
         if let Some(msg) = self.hotkey_error.take() {
@@ -913,6 +981,7 @@ impl App {
         let paced = self.wins.values().filter_map(|r| r.paced_redraw).min();
         let skin = self.wins.values().filter_map(Win::skin_deadline).min();
         let session = self.saver.deadline();
+        let relief = self.burst.deadline();
         let prewarm = self
             .hotkey_win
             .and_then(|i| self.wins.get(&i))
@@ -921,17 +990,25 @@ impl App {
             .hotkey_selftest
             .as_ref()
             .and_then(selftest::SelfTest::deadline);
-        [shot, exit, paced, skin, session, prewarm, selftest]
-            .into_iter()
-            .flatten()
-            .min()
+        let soak = self.soak_deadline();
+        [
+            shot, exit, paced, skin, session, relief, prewarm, selftest, soak,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn handle_deadlines(&mut self, el: &ActiveEventLoop) {
         self.session_tick();
         self.hotkey_housekeeping();
         self.hotkey_selftest_tick(el);
+        self.soak_tick(el);
         let now = Instant::now();
+        if self.burst.due(now) {
+            let freed = crate::macos::release_free_memory();
+            tracing::debug!(freed, "memory relief after an output burst");
+        }
         for r in self.wins.values_mut() {
             if r.paced_redraw.is_some_and(|t| now >= t) {
                 r.paced_redraw = None;
@@ -969,6 +1046,44 @@ impl App {
             self.finish(el);
         }
     }
+
+    /// Next step of the T-SOAK driver.
+    #[cfg(feature = "soak")]
+    fn soak_deadline(&self) -> Option<Instant> {
+        self.soak.as_ref().map(crate::soak::Soak::deadline)
+    }
+
+    #[cfg(not(feature = "soak"))]
+    #[allow(
+        clippy::unused_self,
+        reason = "the soak feature reads the driver's state"
+    )]
+    fn soak_deadline(&self) -> Option<Instant> {
+        None
+    }
+
+    /// Runs one step of the T-SOAK driver on the first ordinary window; ends the run when the
+    /// soak is over (a failed verdict sets exit code 1).
+    #[cfg(feature = "soak")]
+    fn soak_tick(&mut self, el: &ActiveEventLoop) {
+        let Some(soak) = self.soak.as_mut() else {
+            return;
+        };
+        let Some(win) = self.wins.values_mut().find(|w| !w.is_hotkey()) else {
+            return;
+        };
+        if let Some(verdict) = soak.tick(Instant::now(), win) {
+            self.soak = None;
+            if !verdict.pass {
+                self.exit_code = 1;
+            }
+            self.finish(el);
+        }
+    }
+
+    #[cfg(not(feature = "soak"))]
+    #[allow(clippy::unused_self, reason = "the soak feature runs the driver here")]
+    fn soak_tick(&mut self, _el: &ActiveEventLoop) {}
 
     fn finish(&mut self, el: &ActiveEventLoop) {
         if !el.exiting() {
@@ -1080,6 +1195,7 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::Wakeup => {
+                self.burst.wakeup(Instant::now());
                 self.pane_events(el);
                 self.session_tick();
             }
@@ -1133,7 +1249,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::DroppedFile(path) => {
                 // Drag-and-drop (SEL-15): shell-escaped path through the paste path.
-                r.paste_text(&paste::shell_escape_path(&path.to_string_lossy()));
+                r.paste_text(&paste::dropped_text(&path));
             }
             WindowEvent::RedrawRequested => {
                 r.redraw();
@@ -1268,5 +1384,38 @@ mod tests {
                 Action::FocusPaneLeft
             ])
         );
+    }
+}
+
+#[cfg(test)]
+mod burst_tests {
+    use super::*;
+
+    #[test]
+    fn a_bulk_burst_releases_memory_once_after_the_quiet_time() {
+        let t0 = Instant::now();
+        let mut b = Burst::default();
+        assert_eq!(b.deadline(), None);
+        for i in 0..BURST_WAKEUPS {
+            b.wakeup(t0 + Duration::from_millis(u64::from(i)));
+        }
+        let last = t0 + Duration::from_millis(u64::from(BURST_WAKEUPS - 1));
+        assert_eq!(b.deadline(), Some(last + BURST_QUIET));
+        assert!(!b.due(last + BURST_QUIET.saturating_sub(Duration::from_millis(1))));
+        assert!(b.due(last + BURST_QUIET));
+        assert!(!b.due(last + BURST_QUIET * 2), "once per burst");
+        assert_eq!(b.deadline(), None);
+    }
+
+    #[test]
+    fn typing_never_counts_as_a_burst() {
+        let t0 = Instant::now();
+        let mut b = Burst::default();
+        // Many wakeups, each more than the quiet time apart: never bulk.
+        for i in 0..200u64 {
+            b.wakeup(t0 + Duration::from_secs(i * 2));
+            assert_eq!(b.deadline(), None);
+        }
+        assert!(!b.due(t0 + Duration::from_secs(1000)));
     }
 }

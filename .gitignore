@@ -1,3 +1,8 @@
 docs/reference/
 target/
-tools/
+/tools/
+fuzz/artifacts/
+fuzz/coverage/
+.DS_Store
+__pycache__/
+*.pyc

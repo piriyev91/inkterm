@@ -203,6 +203,14 @@ impl Shared {
         let mut grid_changed = false;
         for chunk in data.chunks(LOCK_CHUNK) {
             let mut engine = self.engine.lock();
+            // SEC-6 test hook (tests only): a parser fault while the pane lock is held.
+            #[cfg(test)]
+            assert!(
+                !chunk
+                    .windows(TEST_FAULT_MARKER.len())
+                    .any(|w| w == TEST_FAULT_MARKER),
+                "injected parser fault"
+            );
             let mut start = Instant::now();
             for slice in chunk.chunks(SLICE) {
                 engine.advance(slice, Instant::now(), outputs);
@@ -234,6 +242,11 @@ impl Shared {
         self.wake();
     }
 }
+
+/// Output containing this makes the parser panic in test builds (the SEC-6 fault isolation
+/// test in `tests/pty.rs`); the constant does not exist in release builds.
+#[cfg(test)]
+pub(crate) const TEST_FAULT_MARKER: &[u8] = b"\x1b]inkterm-test-fault\x07";
 
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(s) = payload.downcast_ref::<&str>() {

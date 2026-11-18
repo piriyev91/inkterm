@@ -129,6 +129,7 @@ fn modes(level: ModifyOtherKeysLevel) -> impl Iterator<Item = KeyModes> {
         .map(move |(app_cursor, app_keypad)| KeyModes {
             app_cursor,
             app_keypad,
+            line_feed_new_line: false,
             protocol: KeyboardProtocol::ModifyOtherKeys(level),
         })
 }
@@ -389,4 +390,30 @@ fn literal_level_differences() {
         encode_key(&composed, &two, OptionAsMeta::Left).as_deref(),
         Some("å".as_bytes())
     );
+}
+
+/// LNM does not touch modifyOtherKeys sequences: a modified Enter stays `CSI 27 ; m ; 13 ~`
+/// at both levels (an unreported plain Enter falls back to the legacy CR LF).
+#[test]
+fn lnm_does_not_change_modified_enter() {
+    for level in [ModifyOtherKeysLevel::One, ModifyOtherKeysLevel::Two] {
+        let modes = KeyModes {
+            line_feed_new_line: true,
+            protocol: KeyboardProtocol::ModifyOtherKeys(level),
+            ..KeyModes::default()
+        };
+        let enc = |m: Modifiers| {
+            encode_key(
+                &KeyEvent::press(Key::Named(NamedKey::Enter), m),
+                &modes,
+                OptionAsMeta::Left,
+            )
+        };
+        assert_eq!(enc(Modifiers::CTRL).as_deref(), Some(&b"\x1b[27;5;13~"[..]));
+        assert_eq!(
+            enc(Modifiers::SHIFT).as_deref(),
+            Some(&b"\x1b[27;2;13~"[..])
+        );
+        assert_eq!(enc(Modifiers::NONE).as_deref(), Some(&b"\r\n"[..]));
+    }
 }

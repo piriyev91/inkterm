@@ -1614,10 +1614,10 @@ impl Sink for Apply<'_> {
             PreEvent::Osc133(payload) => self.prompt_mark(&payload),
             PreEvent::SoftReset => self.soft_reset(),
             PreEvent::ExtendedCursorReport => {
-                // DECXCPR, same coordinates as the core's DSR 6. No page parameter: the core's
-                // DA2 does not claim a VT400 level.
-                let point = self.term.grid().cursor.point;
-                let reply = format!("\x1b[?{};{}R", point.line.0 + 1, point.column.0 + 1);
+                // DECXCPR, same coordinates as our CPR (origin-relative under DECOM). No page
+                // parameter: the core's DA2 does not claim a VT400 level.
+                let (line, col) = crate::handler::cursor_report_position(self.term, &*self.st);
+                let reply = format!("\x1b[?{line};{col}R");
                 self.st.reply(reply.into_bytes());
             }
             PreEvent::ImageDiscarded(protocol) => self.st.emit(TermEvent::ImageDiscarded(protocol)),

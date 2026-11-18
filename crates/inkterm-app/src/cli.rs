@@ -135,6 +135,9 @@ pub struct Options {
     /// `--render-occluded`: when the window has no drawable (locked screen, hidden), render
     /// into an offscreen target instead, paced at 60 Hz (measurements without a display).
     pub render_occluded: bool,
+    /// `--bench-hidden` (D133, only with `--exit-after`): the window is created hidden and never
+    /// ordered front; implies `--render-occluded` (a hidden window has no drawable).
+    pub bench_hidden: bool,
     /// `--look-preset spec|ref` (default from `INKTERM_LOOK_PRESET`, else `spec`).
     pub preset: Preset,
     /// `--theme lamp|daylight`.
@@ -248,6 +251,7 @@ impl Default for Options {
             shot: None,
             exit_after: None,
             render_occluded: false,
+            bench_hidden: false,
             preset: Preset::Spec,
             theme: ThemeKind::Lamp,
             plain: false,
@@ -327,6 +331,8 @@ reload; settings without a flag come from the file.
       --select R1,C1-R2,C2   select viewport cells (0-based) before --shot-after renders
       --render-occluded      render offscreen (60 Hz) while the window has no drawable,
                              e.g. on a locked screen (for the measurements above)
+      --bench-hidden         automation: never show the window (needs --exit-after; implies
+                             --render-occluded)
 
 Look (temporary until the M4 config and menus; shortcuts: Cmd+L lamp, Cmd+Shift+L theme,
 Cmd+Shift+P plain mode; comparison: Cmd+Option+Shift + M lamp model, G gates, B blink,
@@ -543,14 +549,15 @@ const SHELLS: [&str; 3] = ["zsh", "bash", "fish"];
 
 /// The folder of the integration scripts: `Contents/Resources/shell-integration/` of the app
 /// bundle when `exe` is `Contents/MacOS/<binary>`, else (a development build) the repository's
-/// `assets/shell-integration/`.
-fn scripts_dir(exe: Option<&Path>, repo_assets: &Path) -> Option<PathBuf> {
+/// `assets/shell-integration/` (`repo_assets` is `None` in release and dist builds, D124: the
+/// build-time source path is not compiled in, so no home path ships).
+fn scripts_dir(exe: Option<&Path>, repo_assets: Option<&Path>) -> Option<PathBuf> {
     exe.and_then(Path::parent)
         .and_then(Path::parent)
         .map(|contents| contents.join("Resources").join("shell-integration"))
         .filter(|dir| dir.is_dir())
         .or_else(|| {
-            let dir = repo_assets.join("shell-integration");
+            let dir = repo_assets?.join("shell-integration");
             dir.is_dir().then(|| dir.canonicalize().unwrap_or(dir))
         })
 }
@@ -590,8 +597,11 @@ fn shell_integration(shell: Option<&str>) -> Result<String, String> {
     let exe = std::env::current_exe()
         .ok()
         .map(|p| p.canonicalize().unwrap_or(p));
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-    let dir = scripts_dir(exe.as_deref(), &repo)
+    #[cfg(debug_assertions)]
+    let repo = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"));
+    #[cfg(not(debug_assertions))]
+    let repo: Option<PathBuf> = None;
+    let dir = scripts_dir(exe.as_deref(), repo.as_deref())
         .ok_or("shell-integration: the integration scripts were not found")?;
     Ok(source_line(shell, &dir))
 }
@@ -604,10 +614,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, String> {
     parse_with_env(args, std::env::var(PRESET_ENV).ok().as_deref())
 }
 
+/// Longest `--exit-after` of a hidden automation run (D133): it cannot outlive a forgotten run.
+const BENCH_HIDDEN_MAX: Duration = Duration::from_secs(600);
+
 /// [`parse`] with an explicit value of `INKTERM_LOOK_PRESET`.
 ///
 /// # Errors
 /// A message for an unknown flag or a bad value.
+#[allow(clippy::too_many_lines, reason = "one match over every flag")]
 pub fn parse_with_env(
     args: impl IntoIterator<Item = String>,
     preset_env: Option<&str>,
@@ -692,11 +706,21 @@ pub fn parse_with_env(
             }
             "--exit-after" => o.exit_after = Some(millis(&arg, it.next())?),
             "--render-occluded" => o.render_occluded = true,
+            "--bench-hidden" => (o.bench_hidden, o.render_occluded) = (true, true),
             other => {
                 if !look_flag(&mut o, other, &mut it)? {
                     return Err(format!("unknown argument {other:?}\n\n{USAGE}"));
                 }
             }
+        }
+    }
+    if o.bench_hidden {
+        match o.exit_after {
+            None => return Err("--bench-hidden needs --exit-after".to_owned()),
+            Some(d) if d > BENCH_HIDDEN_MAX => {
+                return Err("--bench-hidden: --exit-after is at most 600000 ms".to_owned());
+            }
+            Some(_) => {}
         }
     }
     if let Some(file) = &o.bench_cat {
@@ -761,14 +785,16 @@ mod tests {
         let repo = root.join("repo");
         std::fs::create_dir_all(repo.join("shell-integration")).unwrap();
         // No bundle folder: the repository one.
-        let dir = scripts_dir(Some(&exe), &repo).unwrap();
+        let dir = scripts_dir(Some(&exe), Some(&repo)).unwrap();
         assert!(dir.ends_with("repo/shell-integration"), "{dir:?}");
         std::fs::create_dir_all(&bundle).unwrap();
-        assert_eq!(scripts_dir(Some(&exe), &repo).unwrap(), bundle);
+        assert_eq!(scripts_dir(Some(&exe), Some(&repo)).unwrap(), bundle);
         // Neither.
         std::fs::remove_dir_all(&bundle).unwrap();
         std::fs::remove_dir_all(repo.join("shell-integration")).unwrap();
-        assert_eq!(scripts_dir(Some(&exe), &repo), None);
+        assert_eq!(scripts_dir(Some(&exe), Some(&repo)), None);
+        // D124: without a repository folder (release builds) only the bundle counts.
+        assert_eq!(scripts_dir(Some(&exe), None), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -806,6 +832,24 @@ mod tests {
             ])
         );
         assert_eq!(o.on_exit, OnExit::Auto);
+    }
+
+    #[test]
+    fn bench_hidden_needs_exit_after_and_implies_render_occluded() {
+        assert!(
+            parse(["--bench-hidden".to_owned()])
+                .err()
+                .is_some_and(|e| e.contains("--exit-after"))
+        );
+        let o = run(&["--bench-hidden", "--exit-after", "1000"]);
+        assert!(o.bench_hidden && o.render_occluded);
+        assert!(!run(&[]).bench_hidden);
+        assert!(run(&["--bench-hidden", "--exit-after", "600000"]).bench_hidden);
+        assert!(
+            parse(["--bench-hidden", "--exit-after", "600001"].map(str::to_owned))
+                .err()
+                .is_some_and(|e| e.contains("600000"))
+        );
     }
 
     #[test]

@@ -242,6 +242,96 @@ pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     }
 }
 
+/// Who sent a request: the connecting process, as the kernel reports it (`LOCAL_PEERPID`).
+/// Resolved while the client still waits for its reply, because a CLI client exits right
+/// after it (D121).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Requester {
+    /// The peer's process id; `None` when the kernel did not report one.
+    pub pid: Option<u32>,
+    /// The peer's executable path (or command name); `None` when it cannot be resolved.
+    pub process: Option<String>,
+    /// The peer's parent process id (the program that ran `inkterm`); `None` if unknown.
+    pub parent_pid: Option<u32>,
+    /// The parent's executable path (or command name); `None` when it cannot be resolved.
+    pub parent_process: Option<String>,
+}
+
+/// The peer's process id (`getsockopt(SOL_LOCAL, LOCAL_PEERPID)`).
+///
+/// # Errors
+/// The system error.
+pub fn peer_pid(stream: &UnixStream) -> io::Result<u32> {
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: the descriptor is a connected Unix socket owned by `stream` for the duration of
+    // the call; `pid` and `len` are valid out-pointers sized for `LOCAL_PEERPID`'s `pid_t`.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&raw mut pid).cast(),
+            &raw mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    u32::try_from(pid)
+        .ok()
+        .filter(|p| *p > 0)
+        .ok_or_else(|| io::Error::other("no peer pid"))
+}
+
+/// The peer's audit token (`getsockopt(SOL_LOCAL, LOCAL_PEERTOKEN)`); word 5 is the pid.
+///
+/// # Errors
+/// The system error.
+pub fn peer_token(stream: &UnixStream) -> io::Result<[u32; 8]> {
+    let mut token = [0u32; 8];
+    let mut len = std::mem::size_of::<[u32; 8]>() as libc::socklen_t;
+    // SAFETY: the descriptor is a connected Unix socket owned by `stream` for the duration of
+    // the call; `token` and `len` are valid out-pointers sized for an `audit_token_t`.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERTOKEN,
+            token.as_mut_ptr().cast(),
+            &raw mut len,
+        )
+    };
+    if rc == 0 {
+        Ok(token)
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// The requester behind `stream`: pid and process path, each `None` when unknown. The path
+/// comes from the audit token, so a pid reused after the client exited is never named; if
+/// the token path is unavailable only the pid is shown. The parent is best-effort and
+/// pid-based (a reused parent pid can name the wrong program).
+#[must_use]
+pub fn requester_of(stream: &UnixStream) -> Requester {
+    let name = |p: u32| crate::macos::process_path(p).or_else(|| crate::macos::process_name(p));
+    let (pid, process) = match peer_token(stream) {
+        Ok(token) => (
+            Some(token[5]).filter(|p| *p > 0),
+            crate::macos::process_path_by_token(&token),
+        ),
+        Err(_) => (peer_pid(stream).ok(), None),
+    };
+    let parent_pid = pid.and_then(crate::macos::parent_pid);
+    Requester {
+        pid,
+        process,
+        parent_pid,
+        parent_process: parent_pid.and_then(name),
+    }
+}
+
 /// `$TMPDIR/inkterm-<uid>` (`/tmp` when `TMPDIR` is unset).
 #[must_use]
 pub fn default_dir() -> PathBuf {
@@ -425,6 +515,18 @@ impl Server {
         &self,
         check: &dyn Fn(&NewWindow) -> Result<(), String>,
     ) -> io::Result<Option<NewWindow>> {
+        Ok(self.accept_one_from(check)?.map(|(req, _)| req))
+    }
+
+    /// Like [`Server::accept_one_checked`], and the request comes with its [`Requester`]
+    /// (resolved only for a request that carries a `command`, D121).
+    ///
+    /// # Errors
+    /// `accept` failures.
+    pub fn accept_one_from(
+        &self,
+        check: &dyn Fn(&NewWindow) -> Result<(), String>,
+    ) -> io::Result<Option<(NewWindow, Requester)>> {
         let (mut stream, _) = self.listener.accept()?;
         Ok(self.serve(&mut stream, check))
     }
@@ -433,7 +535,7 @@ impl Server {
         &self,
         stream: &mut UnixStream,
         check: &dyn Fn(&NewWindow) -> Result<(), String>,
-    ) -> Option<NewWindow> {
+    ) -> Option<(NewWindow, Requester)> {
         match peer_uid(stream) {
             Ok(uid) if uid == self.allowed_uid => {}
             Ok(uid) => {
@@ -458,6 +560,11 @@ impl Server {
                 return None;
             }
         };
+        // Before the reply: the client exits right after it and its process would be gone.
+        let requester = match &outcome {
+            Ok(req) if req.command.is_some() => requester_of(stream),
+            _ => Requester::default(),
+        };
         let reply = match &outcome {
             Ok(_) => Reply {
                 ok: true,
@@ -472,7 +579,7 @@ impl Server {
         if let Ok(body) = serde_json::to_vec(&reply) {
             let _ = write_frame(stream, &body);
         }
-        outcome.ok()
+        outcome.ok().map(|req| (req, requester))
     }
 
     /// Serves forever on a background thread, handing each valid request to `sink`.
@@ -496,12 +603,25 @@ impl Server {
         check: impl Fn(&NewWindow) -> Result<(), String> + Send + 'static,
         sink: impl Fn(NewWindow) + Send + 'static,
     ) -> io::Result<std::thread::JoinHandle<()>> {
+        self.spawn_from(check, move |req, _| sink(req))
+    }
+
+    /// Like [`Server::spawn_checked`], and each request reaches `sink` with its
+    /// [`Requester`] (D121).
+    ///
+    /// # Errors
+    /// Thread creation failure.
+    pub fn spawn_from(
+        self,
+        check: impl Fn(&NewWindow) -> Result<(), String> + Send + 'static,
+        sink: impl Fn(NewWindow, Requester) + Send + 'static,
+    ) -> io::Result<std::thread::JoinHandle<()>> {
         std::thread::Builder::new()
             .name("inkterm-ipc".into())
             .spawn(move || {
                 loop {
-                    match self.accept_one_checked(&check) {
-                        Ok(Some(req)) => sink(req),
+                    match self.accept_one_from(&check) {
+                        Ok(Some((req, requester))) => sink(req, requester),
                         Ok(None) => {}
                         Err(e) => {
                             tracing::warn!("ipc: accept: {e}");

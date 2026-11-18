@@ -266,3 +266,4 @@ VTTests.test_VT_Scrolls
 VTTests.test_VT_ScrollsInTopBottomRegionStartingAbove
 VTTests.test_VT_ScrollsInTopBottomRegionStartingWithin
 VTTests.test_VT_StopsAtBottomLineWhenBegunBelowScrollRegion
+VPATests.test_VPA_IgnoresOriginMode

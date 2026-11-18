@@ -245,6 +245,7 @@ impl GlyphCache {
 /// CPU side of pass A for one pane. Glyphs come from the window's shared [`GlyphCache`],
 /// passed to [`Content::prepare`].
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools, reason = "independent dirty flags")]
 pub struct Content {
     /// [`GlyphCache::epoch`] the cached instances were built under.
     epoch: u64,
@@ -269,6 +270,8 @@ pub struct Content {
     /// `colors.cursor` override (linear), `None` = ink.
     cursor_colour: Option<Rgb>,
     cursor_dirty: bool,
+    /// Image placements changed: the image layers must be redrawn, so pass A runs in full.
+    images_dirty: bool,
     geo: Option<Geometry>,
     eff: Option<EffectiveLook>,
     mode: ColorMode,
@@ -279,6 +282,22 @@ pub struct Content {
     /// Instance ranges of washes, ink and knockouts inside `staging`.
     pub(crate) ranges: [std::ops::Range<u32>; 4],
     cursor_out: RowInstances,
+    /// The overlay (selection, marks, gutter, preedit, cursor), a separate small instance
+    /// set drawn after the rows' instances of each layer (D132): a frame where only the
+    /// overlay changed re-uploads just this and repaints just its region.
+    pub(crate) overlay: Vec<u32>,
+    /// Instance ranges of the overlay's washes, ink, knockouts and over-ink inside `overlay`.
+    pub(crate) overlay_ranges: [std::ops::Range<u32>; 4],
+    /// The last [`Content::prepare`] rebuilt rows (staging was rewritten): pass A must run in
+    /// full. `false`: only the overlay changed.
+    pub(crate) rows_changed: bool,
+    /// Pixel box (x0, y0, x1, y1) of the old and the new overlay together, set by an
+    /// overlay-only [`Content::prepare`] (`None`: both overlays are empty).
+    pub(crate) overlay_region: Option<[f32; 4]>,
+    /// Pixel box of the overlay as last built.
+    overlay_box: Option<[f32; 4]>,
+    /// Instance count of the rows as last concatenated.
+    rows_instances: u32,
     stats: PrepareStats,
 }
 
@@ -307,6 +326,7 @@ impl Content {
             selection_colour: None,
             cursor_colour: None,
             cursor_dirty: true,
+            images_dirty: false,
             geo: None,
             eff: None,
             mode: ColorMode::Ink,
@@ -314,6 +334,12 @@ impl Content {
             staging: Vec::new(),
             ranges: [0..0, 0..0, 0..0, 0..0],
             cursor_out: RowInstances::default(),
+            overlay: Vec::new(),
+            overlay_ranges: [0..0, 0..0, 0..0, 0..0],
+            rows_changed: true,
+            overlay_region: None,
+            overlay_box: None,
+            rows_instances: 0,
             stats: PrepareStats::default(),
         }
     }
@@ -410,6 +436,7 @@ impl Content {
             self.images.clear();
             self.images.extend_from_slice(images);
             self.cursor_dirty = true;
+            self.images_dirty = true;
         }
     }
 
@@ -475,7 +502,7 @@ impl Content {
     /// True when [`Content::prepare`] has work to do.
     #[must_use]
     pub fn needs_prepare(&self) -> bool {
-        self.any_dirty || self.cursor_dirty || self.globals_dirty
+        self.any_dirty || self.cursor_dirty || self.globals_dirty || self.images_dirty
     }
 
     /// [`needs_prepare`](Self::needs_prepare), or the shared atlases moved glyphs since the
@@ -502,6 +529,10 @@ impl Content {
         }
         g.mask.begin_frame();
         g.color.begin_frame();
+        // Rows are concatenated again only when something other than the overlay changed.
+        let mut rows_changed =
+            self.any_dirty || self.globals_dirty || self.images_dirty || self.staging.is_empty();
+        let old_box = self.overlay_box;
         let mut rebuilt = 0;
         self.stats.atlas_overflow = false;
         for pass in 0..MAX_BUILD_PASSES {
@@ -539,31 +570,76 @@ impl Content {
         }
         self.any_dirty = false;
         self.cursor_dirty = false;
+        self.images_dirty = false;
         // The renderer writes the pass A globals itself (compare and write).
         self.globals_dirty = false;
         self.epoch = g.epoch;
-        self.concat();
+        rows_changed |= rebuilt > 0;
+        self.concat(rows_changed);
+        self.rows_changed = rows_changed;
+        self.overlay_region = if rows_changed {
+            None
+        } else {
+            union_box(old_box, self.overlay_box)
+        };
         self.stats.rows_rebuilt = rebuilt;
         true
     }
 
-    fn concat(&mut self) {
-        let mut n = [0usize; 4];
-        for (k, total) in n.iter_mut().enumerate() {
-            *total = self.cache.iter().map(|r| r.part(k).len()).sum::<usize>()
-                + self.cursor_out.part(k).len();
-        }
-        self.staging.clear();
-        self.staging.reserve(n.iter().sum());
-        for k in 0..4 {
-            for r in &self.cache {
-                self.staging.extend_from_slice(r.part(k));
+    /// Concatenates the rows' instances into `staging` (only when `rows` changed) and the
+    /// overlay's into `overlay`.
+    fn concat(&mut self, rows: bool) {
+        if rows {
+            let mut n = [0usize; 4];
+            for (k, total) in n.iter_mut().enumerate() {
+                *total = self.cache.iter().map(|r| r.part(k).len()).sum::<usize>();
             }
-            self.staging.extend_from_slice(self.cursor_out.part(k));
+            self.staging.clear();
+            self.staging.reserve(n.iter().sum());
+            for k in 0..4 {
+                for r in &self.cache {
+                    self.staging.extend_from_slice(r.part(k));
+                }
+            }
+            let [a, b, c, d] = n.map(|w| (w / INSTANCE_WORDS) as u32);
+            self.ranges = [0..a, a..a + b, a + b..a + b + c, a + b + c..a + b + c + d];
+            self.rows_instances = a + b + c + d;
+        }
+        let mut n = [0usize; 4];
+        self.overlay.clear();
+        for (k, total) in n.iter_mut().enumerate() {
+            let part = self.cursor_out.part(k);
+            *total = part.len();
+            self.overlay.extend_from_slice(part);
         }
         let [a, b, c, d] = n.map(|w| (w / INSTANCE_WORDS) as u32);
-        self.ranges = [0..a, a..a + b, a + b..a + b + c, a + b + c..a + b + c + d];
-        self.stats.instances = a + b + c + d;
+        self.overlay_ranges = [0..a, a..a + b, a + b..a + b + c, a + b + c..a + b + c + d];
+        self.stats.instances = self.rows_instances + a + b + c + d;
+    }
+
+    /// Pixel box of every instance of the overlay, grown by the ink model's jitter and
+    /// rotation (pass A moves a non-exempt glyph by up to a few pixels).
+    fn compute_overlay_box(&mut self, eff: &EffectiveLook) {
+        let style = eff.style.params();
+        let rot = style.rotation_deg.to_radians().abs().sin();
+        let shift = style.offset_x.abs().max(style.offset_y.abs());
+        let mut b: Option<[f32; 4]> = None;
+        for k in 0..4 {
+            let (insts, _) = self.cursor_out.part(k).as_chunks::<INSTANCE_WORDS>();
+            for inst in insts {
+                let [x, y, w, h] = [0, 1, 2, 3].map(|i| f32::from_bits(inst[i]));
+                let flags_ = inst[13];
+                let g = if flags_ & (FLAG_EXEMPT | FLAG_PLAIN) == 0 {
+                    // Rotation about the centre moves a corner by half the diagonal times
+                    // sin(angle); plus the jitter offset and a pixel of edge.
+                    0.5 * w.hypot(h) * rot + shift + 2.0
+                } else {
+                    1.0
+                };
+                b = union_box(b, Some([x - g, y - g, x + w + g, y + h + g]));
+            }
+        }
+        self.overlay_box = b;
     }
 
     fn build_row(&mut self, i: usize, geo: &Geometry, eff: &EffectiveLook, g: &mut GlyphCache) {
@@ -968,6 +1044,7 @@ impl Content {
             self.cursor_instances(c, geo, eff, g, &mut out);
         }
         self.cursor_out = cur;
+        self.compute_overlay_box(eff);
     }
 
     /// Gutter marks (FR-SH-2): a 3 pt wide ink bar, 60% of the row tall, centred in the left
@@ -1251,6 +1328,19 @@ impl Content {
     }
 }
 
+/// Smallest box holding both (either may be absent).
+fn union_box(a: Option<[f32; 4]>, b: Option<[f32; 4]>) -> Option<[f32; 4]> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some([
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]),
+        (a, b) => a.or(b),
+    }
+}
+
 /// Characters that take part in programming ligatures (ASCII symbols).
 fn is_ligature_char(ch: char) -> bool {
     "-<>=!/*+|&:.~#$%^?@\\_;".contains(ch)
@@ -1417,7 +1507,7 @@ mod tests {
     }
 
     fn range_len(c: &Content, k: usize) -> u32 {
-        c.ranges[k].end - c.ranges[k].start
+        c.ranges[k].end - c.ranges[k].start + c.overlay_ranges[k].end - c.overlay_ranges[k].start
     }
 
     fn one_cell(flags_: u16, cursor: Option<CursorStyle>) -> (Content, GlyphCache) {
@@ -1494,8 +1584,12 @@ mod tests {
         assert!(c.prepare(&mut g));
         assert_eq!(c.stats().rows_rebuilt, 0);
         assert_eq!(c.stats().instances, on - 1, "the I-beam is one instance");
+        // D132: the rows' instances are not rewritten; the old cursor's box is repainted.
+        assert!(!c.rows_changed && c.overlay_region.is_some());
+        assert_eq!(c.overlay.len(), 0);
         c.set_cursor(guide);
         assert!(c.prepare(&mut g));
+        assert!(!c.rows_changed && c.overlay_region.is_some());
         assert_eq!(c.stats().rows_rebuilt, 0);
         assert_eq!(c.stats().instances, on);
         // The same phase again leaves nothing to rebuild.

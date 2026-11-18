@@ -61,9 +61,14 @@ fn iterm(args: &str, w: u32, h: u32) -> Vec<u8> {
 
 /// A sixel of 16 x 30 pixels (2 x 2 cells at 8 x 16), square pixels.
 fn sixel() -> Vec<u8> {
+    sixel_wide(16)
+}
+
+/// A sixel of `w` x 30 pixels.
+fn sixel_wide(w: u32) -> Vec<u8> {
     let mut s = b"\x1bP7;1q#0;2;100;0;0#0".to_vec();
     for band in 0..5 {
-        s.extend_from_slice(b"!16~");
+        s.extend_from_slice(format!("!{w}~").as_bytes());
         if band < 4 {
             s.push(b'-');
         }
@@ -362,12 +367,31 @@ fn sixel_display_mode_draws_at_the_origin_and_keeps_the_cursor() {
 
 #[test]
 fn sixel_display_mode_clips_at_the_screen() {
-    let t = term(1, 1);
+    // The 2 x 1 minimum grid (D123); the 32 x 30 px image is cut to 2 columns and 1 row.
+    let t = term(1, 2);
     feed_str(&t, "\x1b[?80h");
-    feed(&t, &sixel());
+    feed(&t, &sixel_wide(32));
     let s = t.snapshot();
-    assert_eq!((s.images[0].cols, s.images[0].rows), (1, 1));
-    assert_eq!((s.images[0].crop.w, s.images[0].crop.h), (8, 16));
+    assert_eq!((s.images[0].cols, s.images[0].rows), (2, 1));
+    assert_eq!((s.images[0].crop.w, s.images[0].crop.h), (16, 16));
+}
+
+#[test]
+fn tab_with_pending_wrap_keeps_an_image_over_the_last_cell() {
+    // TAB with a pending wrap writes no cell (it wraps with DECAWM on, does nothing with it
+    // off): the image under the last cell stays.
+    for (decawm, cursor_after) in [("\x1b[?7h", (1, 0)), ("\x1b[?7l", (0, 1))] {
+        let t = term(3, 2);
+        feed_str(&t, decawm);
+        feed_str(&t, "ab");
+        feed_str(&t, "\x1b[?80h");
+        feed(&t, &sixel());
+        feed_str(&t, "\x1b[?80l");
+        assert_eq!(placed(&t), vec![(0, 0, 2, 2)], "{decawm}");
+        feed_str(&t, "\t");
+        assert_eq!(cursor(&t), cursor_after, "{decawm}");
+        assert_eq!(placed(&t), vec![(0, 0, 2, 2)], "{decawm}");
+    }
 }
 
 #[test]

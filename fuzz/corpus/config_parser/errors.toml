@@ -1,0 +1,7 @@
+[colors]
+background = "#0f0b0a"
+bogus = 1
+[window]
+opacity = "x"
+[[profiles]]
+name = "a"

@@ -5,12 +5,15 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// Minimum grid width in cells (D123, Alacritty's `MIN_COLUMNS`); the minimum height is 1.
+pub const MIN_COLS: u16 = 2;
+
 /// Grid size in cells plus the cell size in device pixels (for pixel reports and the PTY).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TermSize {
     /// Visible rows (at least 1).
     pub rows: u16,
-    /// Columns (at least 1).
+    /// Columns (at least 2, D123).
     pub cols: u16,
     /// Cell width in pixels.
     pub cell_width: u16,
@@ -30,12 +33,13 @@ impl TermSize {
         }
     }
 
-    /// Clamps rows and columns to at least one cell.
+    /// Clamps to the minimum grid of 2 columns x 1 row (D123: Alacritty's `MIN_COLUMNS`; a
+    /// wide character needs two cells).
     #[must_use]
     pub(crate) fn sanitized(self) -> Self {
         Self {
             rows: self.rows.max(1),
-            cols: self.cols.max(1),
+            cols: self.cols.max(MIN_COLS),
             ..self
         }
     }

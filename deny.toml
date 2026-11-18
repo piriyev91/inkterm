@@ -10,7 +10,7 @@ targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 # Licence allow-list of SPEC 5.1 (MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0, OFL for fonts).
 # Unicode-3.0 and CC0-1.0 are proposed additions pending owner approval
 # (docs/DEVIATIONS.md D4): Unicode-3.0 is required by `unicode-ident` (data tables) and
-# CC0-1.0 by `notify` 8.2.2 (not yet in the graph). Both are permissive.
+# CC0-1.0 by `notify` 8.2.2 (in the graph; the only CC0-1.0 crate). Both are permissive.
 allow = [
     "MIT",
     "Apache-2.0",
@@ -26,7 +26,8 @@ allow = [
 confidence-threshold = 0.93
 # The spec allow-list is kept whole even where no current dependency uses an entry.
 unused-allowed-license = "allow"
-# Workspace crates are unpublished and carry no licence field yet (owner decision).
+# Workspace crates are unpublished (`publish = false`); they inherit the workspace licence
+# (`MIT OR Apache-2.0`), and `private.ignore` keeps cargo-deny from checking them as registry crates.
 private = { ignore = true }
 
 [bans]

@@ -43,6 +43,10 @@ const POST_PANE_VEC4S: usize = MAX_PANES * 6;
 const POST_VEC4S: usize = POST_PARAM_VEC4S + POST_PANE_VEC4S + MAX_STRIKES;
 /// `f32`s per chrome instance (rect, uv, colour, misc).
 const CHROME_WORDS: usize = 16;
+/// Initial capacity (instances) of a pane's overlay buffer.
+const OVERLAY_CAP: usize = 64;
+/// Chunk size of the staging belt (one chunk covers a full 200 x 60 frame).
+const BELT_CHUNK: u64 = 2 << 20;
 
 /// Renderer errors.
 #[derive(Debug, thiserror::Error)]
@@ -382,6 +386,7 @@ fn sync_atlas(
 }
 
 /// One pane of the window: its pass A content and the GPU buffers of it.
+#[allow(clippy::struct_excessive_bools, reason = "independent dirty flags")]
 struct Pane {
     id: PaneId,
     content: Content,
@@ -389,8 +394,16 @@ struct Pane {
     instance_cap: usize,
     /// The instance buffer must be rewritten (content was rebuilt).
     upload: bool,
+    /// The overlay (cursor, selection, marks, preedit; D132): a small separate instance
+    /// buffer, so a frame where only the overlay changed does not touch `instances`.
+    overlay: wgpu::Buffer,
+    overlay_cap: usize,
+    overlay_upload: bool,
     /// Pass A of this pane must be re-rendered into the shared targets.
     a_dirty: bool,
+    /// Only the overlay changed: pass A repaints just this pixel box (x0, y0, x1, y1) of
+    /// the sheet. Ignored while `a_dirty`.
+    patch: Option<[f32; 4]>,
     /// Ink-state map as last uploaded (`cols * rows` bytes) and its size.
     ink_bytes: Vec<u8>,
     ink_dims: (u32, u32),
@@ -403,19 +416,23 @@ impl Pane {
         Self {
             id,
             content: Content::new(),
-            instances: Self::buffer(device, instance_cap),
+            instances: Self::buffer(device, "instances", instance_cap),
             instance_cap,
             upload: false,
+            overlay: Self::buffer(device, "overlay", OVERLAY_CAP),
+            overlay_cap: OVERLAY_CAP,
+            overlay_upload: false,
             a_dirty: true,
+            patch: None,
             ink_bytes: Vec::new(),
             ink_dims: (0, 0),
             ink_dirty: false,
         }
     }
 
-    fn buffer(device: &wgpu::Device, cap: usize) -> wgpu::Buffer {
+    fn buffer(device: &wgpu::Device, label: &'static str, cap: usize) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("instances"),
+            label: Some(label),
             size: (cap * INSTANCE_WORDS * 4) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -424,11 +441,16 @@ impl Pane {
 
     /// Writes the clear instance (the sheet rectangle, replaces the target with
     /// transparent) followed by the content's instances.
-    fn write_instances(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &mut Vec<u8>) {
+    fn write_instances(
+        &mut self,
+        device: &wgpu::Device,
+        belt: &mut wgpu::util::StagingBelt,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
         let count = self.content.staging.len() / INSTANCE_WORDS + 1;
         if count > self.instance_cap {
             self.instance_cap = count.next_power_of_two();
-            self.instances = Self::buffer(device, self.instance_cap);
+            self.instances = Self::buffer(device, "instances", self.instance_cap);
         }
         let sheet = self.content.geometry().map_or([0.0; 4], |g| {
             [g.sheet.x0, g.sheet.y0, g.sheet.w(), g.sheet.h()]
@@ -439,14 +461,76 @@ impl Pane {
         }
         // Words 4..8 uv and 8..12 colour stay zero (transparent); 12 seed; 13 flags.
         clear[13] = FLAG_SOLID | FLAG_PLAIN;
-        words_to_bytes(&clear, bytes);
-        bytes.reserve(self.content.staging.len() * 4);
-        for w in &self.content.staging {
-            bytes.extend_from_slice(&w.to_ne_bytes());
-        }
-        queue.write_buffer(&self.instances, 0, bytes);
+        belt_words(
+            belt,
+            encoder,
+            &self.instances,
+            &clear,
+            &self.content.staging,
+        );
         self.upload = false;
     }
+
+    /// Writes the overlay's instances (no clear instance: the rows' buffer has it).
+    fn write_overlay(
+        &mut self,
+        device: &wgpu::Device,
+        belt: &mut wgpu::util::StagingBelt,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        let count = self.content.overlay.len() / INSTANCE_WORDS;
+        if count > self.overlay_cap {
+            self.overlay_cap = count.next_power_of_two();
+            self.overlay = Self::buffer(device, "overlay", self.overlay_cap);
+        }
+        belt_words(belt, encoder, &self.overlay, &[], &self.content.overlay);
+        self.overlay_upload = false;
+    }
+}
+
+/// Copies `head` then `tail` into `target` at offset 0 through the staging belt (the copy is
+/// recorded in `encoder`, so it runs before the frame's passes; no per-call staging buffer).
+fn belt_words(
+    belt: &mut wgpu::util::StagingBelt,
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::Buffer,
+    head: &[u32],
+    tail: &[u32],
+) {
+    let Some(size) = wgpu::BufferSize::new(((head.len() + tail.len()) * 4) as u64) else {
+        return;
+    };
+    let mut view = belt.write_buffer(encoder, target, 0, size);
+    // Mapped memory may be write-combined: write it in blocks, front to back.
+    let mut block = [0u8; 4096];
+    let mut at = 0usize;
+    let mut words = head.iter().chain(tail);
+    loop {
+        let mut n = 0;
+        for (dst, w) in block.as_chunks_mut::<4>().0.iter_mut().zip(&mut words) {
+            *dst = w.to_ne_bytes();
+            n += 4;
+        }
+        if n == 0 {
+            break;
+        }
+        view.slice(at..at + n).copy_from_slice(&block[..n]);
+        at += n;
+    }
+}
+
+/// Same for a byte slice whose length is a multiple of 4 (uniform and chrome blocks).
+fn belt_bytes(
+    belt: &mut wgpu::util::StagingBelt,
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::Buffer,
+    bytes: &[u8],
+) {
+    let Some(size) = wgpu::BufferSize::new(bytes.len() as u64) else {
+        return;
+    };
+    belt.write_buffer(encoder, target, 0, size)
+        .copy_from_slice(bytes);
 }
 
 /// The ink-state maps of every visible pane, stacked in one texture (`cols` = widest pane,
@@ -488,6 +572,14 @@ pub struct Renderer {
     /// Bit patterns of the globals last written.
     last_globals: [u32; 16],
     post_buf: wgpu::Buffer,
+    /// Pass B uniforms and chrome instances as last uploaded (unchanged blocks are skipped).
+    last_post: Vec<u8>,
+    last_chrome: Vec<u8>,
+    /// Persistent upload memory: instance and uniform writes are copies out of recycled
+    /// chunks (D132 note; `queue.write_buffer` allocates a staging buffer on every call).
+    belt: wgpu::util::StagingBelt,
+    /// Pane repaints that took the overlay-only path (D132), for tests.
+    patched: u64,
     mask_tex: AtlasTex,
     color_tex: AtlasTex,
     glyphs: GlyphCache,
@@ -501,7 +593,6 @@ pub struct Renderer {
     chrome_buf: wgpu::Buffer,
     chrome_cap: usize,
     chrome_words: Vec<f32>,
-    bytes: Vec<u8>,
     look: Option<(EffectiveLook, ColorMode)>,
     selection_colour: Option<u32>,
     cursor_colour: Option<u32>,
@@ -519,15 +610,6 @@ impl std::fmt::Debug for Renderer {
 
 fn f32s_to_bytes(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_ne_bytes()).collect()
-}
-
-/// Serialises instance words into a reusable byte buffer (no `unsafe` cast in this crate).
-fn words_to_bytes(words: &[u32], out: &mut Vec<u8>) {
-    out.clear();
-    out.reserve(words.len() * 4);
-    for w in words {
-        out.extend_from_slice(&w.to_ne_bytes());
-    }
 }
 
 fn premultiplied_over() -> wgpu::BlendState {
@@ -899,6 +981,10 @@ impl Renderer {
             globals_a,
             last_globals: [u32::MAX; 16],
             post_buf,
+            last_post: Vec::new(),
+            last_chrome: Vec::new(),
+            belt: wgpu::util::StagingBelt::new(gpu.device.clone(), BELT_CHUNK),
+            patched: 0,
             mask_tex,
             color_tex,
             glyphs: GlyphCache::new(text),
@@ -911,7 +997,6 @@ impl Renderer {
             chrome_buf,
             chrome_cap,
             chrome_words: Vec::new(),
-            bytes: Vec::new(),
             look: None,
             selection_colour: None,
             cursor_colour: None,
@@ -1139,12 +1224,22 @@ impl Renderer {
         self.primary_mut().set_selection(spans);
     }
 
+    /// Pane repaints so far that took the overlay-only path (D132).
+    #[must_use]
+    pub fn patched_frames(&self) -> u64 {
+        self.patched
+    }
+
     /// True when content changed since the last frame (a frame must be rendered).
     #[must_use]
     pub fn needs_frame(&self) -> bool {
-        self.panes
-            .iter()
-            .any(|p| p.a_dirty || p.upload || p.content.needs_prepare_with(&self.glyphs))
+        self.panes.iter().any(|p| {
+            p.a_dirty
+                || p.upload
+                || p.overlay_upload
+                || p.patch.is_some()
+                || p.content.needs_prepare_with(&self.glyphs)
+        })
     }
 
     /// Caps the bytes of image textures kept (default [`crate::images::CACHE_CAP_BYTES`]);
@@ -1242,13 +1337,31 @@ impl Renderer {
     /// Returns `true` when pass A must be re-rendered for some pane. Called by
     /// `Renderer::render`; call it earlier to separate CPU build time from encoding.
     pub fn prepare(&mut self) -> bool {
-        self.prepare_panes(None, &Chrome::new())
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("prepare"),
+            });
+        let any = self.prepare_panes(&mut encoder, None, &Chrome::new());
+        self.submit(encoder);
+        any
+    }
+
+    /// Submits `encoder` and recycles the staging belt's chunks once the GPU is done with them.
+    fn submit(&mut self, encoder: wgpu::CommandEncoder) {
+        self.belt.finish_and_recall_on_submit(&encoder);
+        self.queue.submit([encoder.finish()]);
     }
 
     /// Prepares the panes in `only` (all when `None`) and the chrome text glyphs; the shared
     /// atlases are synced once at the end. Pane instances built before another pane (or the
     /// chrome) evicted atlas pages are rebuilt, so every instance points at a live glyph.
-    fn prepare_panes(&mut self, only: Option<&[PaneId]>, chrome: &Chrome) -> bool {
+    fn prepare_panes(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        only: Option<&[PaneId]>,
+        chrome: &Chrome,
+    ) -> bool {
         let mut any = false;
         let mut settled = false;
         for _ in 0..4 {
@@ -1267,7 +1380,10 @@ impl Renderer {
         }
         for pane in &mut self.panes {
             if pane.upload {
-                pane.write_instances(&self.device, &self.queue, &mut self.bytes);
+                pane.write_instances(&self.device, &mut self.belt, encoder);
+            }
+            if pane.overlay_upload {
+                pane.write_overlay(&self.device, &mut self.belt, encoder);
             }
         }
         let grew_mask = sync_atlas(
@@ -1334,9 +1450,27 @@ impl Renderer {
                 continue;
             }
             if pane.content.prepare(&mut self.glyphs) {
-                pane.upload = true;
-                pane.a_dirty = true;
-                any = true;
+                pane.overlay_upload = true;
+                if pane.content.rows_changed {
+                    pane.upload = true;
+                    pane.a_dirty = true;
+                    pane.patch = None;
+                    any = true;
+                } else if !pane.a_dirty
+                    && let Some(r) = pane.content.overlay_region
+                {
+                    // Only the overlay changed (cursor blink, selection): repaint its box.
+                    pane.patch = Some(match pane.patch {
+                        Some(o) => [
+                            o[0].min(r[0]),
+                            o[1].min(r[1]),
+                            o[2].max(r[2]),
+                            o[3].max(r[3]),
+                        ],
+                        None => r,
+                    });
+                    any = true;
+                }
             }
         }
         let epoch = self.glyphs.epoch;
@@ -1348,7 +1482,13 @@ impl Renderer {
     }
 
     /// Pass A globals: target size, ink style, scale (identical for every pane).
-    fn write_globals(&mut self, window: (u32, u32), scale: f32, eff: &EffectiveLook) {
+    fn write_globals(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        window: (u32, u32),
+        scale: f32,
+        eff: &EffectiveLook,
+    ) {
         let p = eff.style.params();
         let globals = [
             window.0 as f32,
@@ -1370,8 +1510,12 @@ impl Renderer {
         ];
         let bits = globals.map(f32::to_bits);
         if bits != self.last_globals {
-            self.queue
-                .write_buffer(&self.globals_a, 0, &f32s_to_bytes(&globals));
+            belt_bytes(
+                &mut self.belt,
+                encoder,
+                &self.globals_a,
+                &f32s_to_bytes(&globals),
+            );
             self.last_globals = bits;
         }
     }
@@ -1892,8 +2036,14 @@ impl Renderer {
         for pf in panes {
             self.add_pane(pf.id).set_layout(&pf.geo);
         }
-        self.write_globals((win_w, win_h), first.geo.scale, &scene.eff);
-        self.prepare_panes(Some(&ids), chrome);
+        // One encoder per frame: the belt's buffer copies, pass A and pass B.
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("frame"),
+            });
+        self.write_globals(&mut encoder, (win_w, win_h), first.geo.scale, &scene.eff);
+        self.prepare_panes(&mut encoder, Some(&ids), chrome);
         self.ensure_targets(win_w, win_h);
         let ink_off = self.sync_ink(panes);
         let mut want = [false; 2];
@@ -1937,10 +2087,19 @@ impl Renderer {
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            self.last_chrome.clear();
         }
         if n_chrome > 0 {
-            self.queue
-                .write_buffer(&self.chrome_buf, 0, &f32s_to_bytes(&self.chrome_words));
+            let bytes = f32s_to_bytes(&self.chrome_words);
+            if bytes != self.last_chrome {
+                belt_bytes(&mut self.belt, &mut encoder, &self.chrome_buf, &bytes);
+                self.last_chrome = bytes;
+            }
+        }
+        if self.targets.is_none() || self.ink.is_none() || self.bind_a.is_none() {
+            // Not drawable yet: still submit, the encoder holds this frame's uploads.
+            self.submit(encoder);
+            return FrameTiming::default();
         }
         let (Some(targets), Some(ink), Some(bind_a)) = (&self.targets, &self.ink, &self.bind_a)
         else {
@@ -1982,23 +2141,22 @@ impl Renderer {
                 ],
             }));
         }
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("frame"),
-            });
         let ts = self.timestamps.as_ref();
         let mut timing = FrameTiming {
             panes_dropped,
             ..FrameTiming::default()
         };
-        let dirty: Vec<usize> = (0..self.panes.len())
-            .filter(|&i| self.panes[i].a_dirty && ids.contains(&self.panes[i].id))
-            .collect();
-        let n_passes = dirty.len() * 2;
-        let mut pass_i = 0;
-        for &pi in &dirty {
+        // Panes needing pass A: a full repaint (`a_dirty`), or only the box the overlay moved
+        // through (`patch`, the same passes under a smaller scissor).
+        // Scissors are computed up front: a pane with nothing to repaint (no geometry, an
+        // empty patch box) is dropped here, so the timestamp writes below always get their
+        // first and last pass.
+        let mut jobs: Vec<(usize, [u32; 4], [u32; 4], bool)> = Vec::new();
+        for pi in 0..self.panes.len() {
             let pane = &self.panes[pi];
+            if !(pane.a_dirty || pane.patch.is_some()) || !ids.contains(&pane.id) {
+                continue;
+            }
             let Some(sheet) = pane.content.geometry().map(|g| g.sheet) else {
                 continue;
             };
@@ -2007,13 +2165,41 @@ impl Renderer {
             let y = (sheet.y0.max(0.0) as u32).min(win_h.saturating_sub(1));
             let w = (sheet.x1.ceil() as u32).min(win_w).saturating_sub(x).max(1);
             let h = (sheet.y1.ceil() as u32).min(win_h).saturating_sub(y).max(1);
-            for (i, (view_a, pipe, ranges)) in [
+            let full = pane.a_dirty;
+            // Patch: the overlay's old and new box, clipped to the sheet's scissor.
+            let rect = match pane.patch.filter(|_| !full) {
+                Some(b) => {
+                    let x0 = (b[0].floor().max(x as f32) as u32).min(x + w);
+                    let y0 = (b[1].floor().max(y as f32) as u32).min(y + h);
+                    let x1 = (b[2].ceil().max(0.0) as u32).min(x + w).max(x0);
+                    let y1 = (b[3].ceil().max(0.0) as u32).min(y + h).max(y0);
+                    [x0, y0, x1 - x0, y1 - y0]
+                }
+                None => [x, y, w, h],
+            };
+            if rect[2] == 0 || rect[3] == 0 {
+                self.panes[pi].patch = None;
+                continue;
+            }
+            jobs.push((pi, [x, y, w, h], rect, full));
+        }
+        let n_passes = jobs.len() * 2;
+        let mut pass_i = 0;
+        for &(pi, [x, y, w, h], [sx, sy, sw, sh], full) in &jobs {
+            let pane = &self.panes[pi];
+            for (i, (view_a, pipe, ranges, over_ranges)) in [
                 (
                     &targets.wash,
                     &self.pipe_wash,
                     pane.content.ranges[0].clone(),
+                    pane.content.overlay_ranges[0].clone(),
                 ),
-                (&targets.ink, &self.pipe_ink, pane.content.ranges[1].clone()),
+                (
+                    &targets.ink,
+                    &self.pipe_ink,
+                    pane.content.ranges[1].clone(),
+                    pane.content.overlay_ranges[1].clone(),
+                ),
             ]
             .into_iter()
             .enumerate()
@@ -2043,25 +2229,43 @@ impl Renderer {
                     multiview_mask: None,
                 });
                 pass_i += 1;
-                pass.set_scissor_rect(x, y, w, h);
+                pass.set_scissor_rect(sx, sy, sw, sh);
                 pass.set_bind_group(0, bind_a, &[]);
                 pass.set_vertex_buffer(0, pane.instances.slice(..));
                 pass.set_pipeline(&self.pipe_clear);
                 pass.draw(0..4, 0..1);
-                if !ranges.is_empty() {
-                    pass.set_pipeline(pipe);
-                    pass.draw(0..4, shift(ranges));
-                }
+                // Per layer the rows' instances, then the overlay's (own buffer, no clear
+                // instance): the order the cursor had when it was part of the rows.
                 let knock = pane.content.ranges[2].clone();
-                if i == 1 && !knock.is_empty() {
-                    pass.set_pipeline(&self.pipe_knockout);
-                    pass.draw(0..4, shift(knock));
-                }
                 let over = pane.content.ranges[3].clone();
-                if i == 1 && !over.is_empty() {
-                    pass.set_pipeline(&self.pipe_ink);
-                    pass.draw(0..4, shift(over));
+                let (over_knock, over_over) = (
+                    pane.content.overlay_ranges[2].clone(),
+                    pane.content.overlay_ranges[3].clone(),
+                );
+                let layer = |pass: &mut wgpu::RenderPass<'_>,
+                             pipe: &wgpu::RenderPipeline,
+                             rows: std::ops::Range<u32>,
+                             overlay: std::ops::Range<u32>| {
+                    if !rows.is_empty() {
+                        pass.set_pipeline(pipe);
+                        pass.set_vertex_buffer(0, pane.instances.slice(..));
+                        pass.draw(0..4, shift(rows));
+                    }
+                    if !overlay.is_empty() {
+                        pass.set_pipeline(pipe);
+                        pass.set_vertex_buffer(0, pane.overlay.slice(..));
+                        pass.draw(0..4, overlay);
+                    }
+                };
+                layer(&mut pass, pipe, ranges, over_ranges);
+                if i == 1 {
+                    layer(&mut pass, &self.pipe_knockout, knock, over_knock);
+                    layer(&mut pass, &self.pipe_ink, over, over_over);
                 }
+            }
+            if !full {
+                self.patched += 1;
+                continue;
             }
             for (layer, view_i) in targets.img.iter().enumerate() {
                 let Some(view_i) = view_i else { continue };
@@ -2101,21 +2305,27 @@ impl Renderer {
                 }
             }
         }
-        if !dirty.is_empty() {
+        if !jobs.is_empty() {
             timing.cpu_pass_a_us = t0.elapsed().as_secs_f64() * 1e6;
         }
-        for &pi in &dirty {
+        for &(pi, ..) in &jobs {
             // Images over the upload budget wait for the next frame.
-            self.panes[pi].a_dirty = quads
-                .iter()
-                .any(|q| q.pane == self.panes[pi].id && q.incomplete);
+            if self.panes[pi].a_dirty {
+                self.panes[pi].a_dirty = quads
+                    .iter()
+                    .any(|q| q.pane == self.panes[pi].id && q.incomplete);
+            }
+            self.panes[pi].patch = None;
         }
         let t1 = Instant::now();
         let mut uniforms = self.post_uniforms(scene, panes, &ink_off);
         // Only the strike cells in use are uploaded (parameter rows, pane table, n cells).
         uniforms.truncate((POST_PARAM_VEC4S + POST_PANE_VEC4S + scene.strikes.len()) * 4);
-        self.queue
-            .write_buffer(&self.post_buf, 0, &f32s_to_bytes(&uniforms));
+        let post_bytes = f32s_to_bytes(&uniforms);
+        if post_bytes != self.last_post {
+            belt_bytes(&mut self.belt, &mut encoder, &self.post_buf, &post_bytes);
+            self.last_post = post_bytes;
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("pass_b"),
@@ -2156,6 +2366,7 @@ impl Renderer {
             encoder.resolve_query_set(&t.set, 0..4, &t.resolve, 0);
             encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.read, 0, 32);
         }
+        self.belt.finish_and_recall_on_submit(&encoder);
         self.queue.submit([encoder.finish()]);
         timing.cpu_pass_b_us = t1.elapsed().as_secs_f64() * 1e6;
         timing

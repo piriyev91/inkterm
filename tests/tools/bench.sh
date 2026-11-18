@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# `just bench` (SPEC 9, T-BENCH, D105, D113, D114): every automatable budget measurement, each
+# printed next to its budget with PASS / FAIL. Key latency (D105) is not here: it needs the
+# owner typing (`just latency-owner`). Per-additional-pane memory and the occluded 0-frame row
+# have no automation hook and are manual (docs/TESTING.md "M6 budgets").
+#
+# GUI runs are automation runs (`--exit-after` / `--bench-cat`): a separate process that never
+# forwards to a running instance, with HOME pointed at a scratch directory (own log, own
+# session, no state shared with an Inkterm the owner may be running). They use
+# `--bench-hidden --focus on` (D133: the window is never shown, so the owner's screen is not
+# disturbed; works on a locked screen; the offscreen fallback waits for the GPU each frame, the
+# wait blocks on a condvar and costs no CPU). A visible run for the owner:
+# INKTERM_BENCH_GUI_FLAGS="--render-occluded --focus on" (or an empty string for a plain window).
+# Hidden runs need `--exit-after`; the throughput run gets a 300 s safety timeout for that.
+# While a fuzz run loads the machine (`cargo-fuzz` / libFuzzer processes) every row is marked
+# PROVISIONAL. Exit 1 when a row FAILs.
+set -uo pipefail
+
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$root"
+gui_flags="${INKTERM_BENCH_GUI_FLAGS---bench-hidden --focus on}"
+grid="--cols 200 --rows 60"
+work="$root/target/bench/run-$$"
+mkdir -p "$work"
+trap 'rm -rf "$work"' EXIT
+fail=0
+note=""
+if pgrep -f 'cargo-fuzz|libfuzzer|just fuzz' >/dev/null 2>&1; then
+    note=" PROVISIONAL (fuzz load)"
+fi
+
+# row NAME VALUE BUDGET STATUS: STATUS is PASS, FAIL or INFO.
+row() {
+    printf '%-46s %-30s budget %-24s %s%s\n' "$1" "$2" "$3" "$4" "$note"
+    [[ "$4" == FAIL ]] && fail=1
+    return 0
+}
+# le VALUE LIMIT: exit 0 when VALUE <= LIMIT.
+le() { awk -v v="$1" -v l="$2" 'BEGIN { exit !(v <= l) }'; }
+ge() { awk -v v="$1" -v l="$2" 'BEGIN { exit !(v >= l) }'; }
+# judge_le NAME VALUE LIMIT UNIT BUDGET-TEXT
+judge_le() { if le "$2" "$3"; then s=PASS; else s=FAIL; fi; row "$1" "$2 $4" "$5" "$s"; }
+judge_ge() { if ge "$2" "$3"; then s=PASS; else s=FAIL; fi; row "$1" "$2 $4" "$5" "$s"; }
+median() { sort -n | awk '{a[NR]=$1} END { if (NR) print a[int((NR+1)/2)]; }'; }
+
+echo "== bench: $(date '+%Y-%m-%d %H:%M') | $(sysctl -n machdep.cpu.brand_string) | macOS $(sw_vers -productVersion) | $(rustc -V) | load $(uptime | sed 's/.*load averages*: //') =="
+[[ -n "$note" ]] && echo "!! a fuzz run is loading the machine: all rows are PROVISIONAL"
+
+cargo build --release --locked --offline -q -p inkterm-app -p inkterm-term --bin inkterm --bin echo-loop || exit 2
+bin="$root/target/release/inkterm"
+echo_loop="$root/target/release/echo-loop"
+
+# Starts the release app in the background on a scratch HOME; sets $pid and $log.
+start_app() { # SECONDS-TO-LIVE LOG-LEVEL EXTRA-ARGS... -- COMMAND...
+    local live="$1" level="$2"
+    shift 2
+    local home="$work/home-$RANDOM"
+    mkdir -p "$home"
+    log="$home/Library/Logs/Inkterm/inkterm.log"
+    # shellcheck disable=SC2086
+    HOME="$home" INKTERM_LOG="$level" "$bin" $gui_flags $grid --exit-after "$((live * 1000))" "$@" >/dev/null 2>&1 &
+    pid=$!
+}
+cpu_seconds() { ps -o cputime= -p "$1" 2>/dev/null | awk -F'[:]' '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; print s }'; }
+frames_in_log() { grep -c ' frame=' "$log" 2>/dev/null || true; }
+
+# ---- Throughput: cat of a 100 MB mixed ASCII/UTF-8 file through the real PTY (3 runs, worst) ----
+min_mbs=""
+max_gap=""
+for i in 1 2 3; do
+    # shellcheck disable=SC2086
+    out="$(tests/tools/throughput.sh $gui_flags $grid --exit-after 300000 2>&1 | grep '^bench-cat:' || true)"
+    mbs="$(sed -n 's/.*= \([0-9.]*\) MB\/s.*/\1/p' <<<"$out")"
+    gap="$(sed -n 's/.*max frame gap \([0-9.]*\) ms.*/\1/p' <<<"$out")"
+    [[ -z "$mbs" ]] && { echo "throughput run $i: no result ($out)"; continue; }
+    if [[ -z "$min_mbs" ]] || le "$mbs" "$min_mbs"; then min_mbs="$mbs"; fi
+    if [[ -z "$max_gap" ]] || ge "$gap" "$max_gap"; then max_gap="$gap"; fi
+done
+if [[ -n "$min_mbs" ]]; then
+    judge_ge "throughput (cat 100 MB, worst of 3)" "$min_mbs" 40 "MB/s" ">= 40 MB/s"
+    judge_le "throughput: max frame gap (worst of 3)" "$max_gap" 100 "ms" "<= 100 ms"
+else
+    row "throughput" "no result" ">= 40 MB/s" FAIL
+fi
+
+# ---- Cold start: process launch -> first frame containing echo-loop's first output (5 runs) ----
+: >"$work/cold.txt"
+for i in 1 2 3 4 5; do
+    start_app 4 info --no-flicker --cursor-blink off -e "$echo_loop"
+    wait "$pid" 2>/dev/null
+    sed -n 's/.*first output frame after process start ms=\([0-9]*\).*/\1/p' "$log" >>"$work/cold.txt"
+done
+if [[ -s "$work/cold.txt" ]]; then
+    cm="$(median <"$work/cold.txt")"
+    cmax="$(sort -n "$work/cold.txt" | tail -1)"
+    judge_le "cold start (median of 5; max $cmax ms)" "$cm" 400 "ms" "<= 400 ms"
+else
+    row "cold start" "no result" "<= 400 ms" FAIL
+fi
+
+# ---- Idle CPU: 6 s warm-up, then 18 s window; process CPU from ps, frames from the debug log ----
+idle() { # NAME BUDGET-CPU FRAMES-MUST-BE-ZERO(0/1) FLAGS...
+    local name="$1" limit="$2" zero="$3"
+    shift 3
+    start_app 26 debug "$@" -e "$echo_loop"
+    sleep 6
+    local c1 f1 c2 f2 r1 r2
+    r1="$(python3 -I tests/tools/rusage.py "$pid" 2>/dev/null)"
+    c1="$(cpu_seconds "$pid")"
+    f1="$(frames_in_log)"
+    sleep 18
+    c2="$(cpu_seconds "$pid")"
+    f2="$(frames_in_log)"
+    r2="$(python3 -I tests/tools/rusage.py "$pid" 2>/dev/null)"
+    kill "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    local pct frames
+    pct="$(awk -v a="${c1:-0}" -v b="${c2:-0}" 'BEGIN { printf "%.2f", (b - a) / 18 * 100 }')"
+    frames=$((f2 - f1))
+    # Instructions and cycles per frame (proc_pid_rusage); empty when unavailable.
+    perframe="$(python3 -I -c '
+import json, sys
+a, b, n = json.loads(sys.argv[1]), json.loads(sys.argv[2]), max(int(sys.argv[3]), 1)
+print("%.2f Minstr, %.2f Mcycles per frame" % ((b["instructions"] - a["instructions"]) / n / 1e6, (b["cycles"] - a["cycles"]) / n / 1e6))' "$r1" "$r2" "$frames" 2>/dev/null)"
+    [[ -n "$perframe" ]] && echo "   ($name: $perframe, offscreen)"
+    if [[ "$zero" == 1 ]]; then
+        if le "$pct" "$limit" && [[ "$frames" -eq 0 ]]; then s=PASS; else s=FAIL; fi
+        row "$name" "$pct% of a core, $frames frames" "<= $limit%, 0 frames" "$s"
+    else
+        judge_le "$name" "$pct" "$limit" "% of a core ($frames frames)" "<= $limit%"
+    fi
+}
+idle "idle CPU, flicker off, blink off" 0.3 1 --no-flicker --cursor-blink off
+idle "idle CPU, blink on, flicker off" 0.5 0 --no-flicker
+idle "idle CPU, flicker on (30 fps)" 3 0
+
+# ---- Memory: RSS after 20 000 lines into one pane with 10 000 lines of scrollback (D114, D136) ----
+# D136: the budget is measured at the default grid (no --cols/--rows, 100x30); the 200x60 run is
+# information only. The shell touches a marker when the output is written; 3 s later five RSS
+# samples 1 s apart (macOS compresses and releases pages, so a single sample is noisy); the
+# largest counts.
+mem_run() { # NAME BUDGET(yes/info) GRID-FLAGS
+    local name="$1" kind="$2" grid_flags="$3"
+    rm -f "$work/loaded"
+    # shellcheck disable=SC2086
+    local home="$work/home-$RANDOM"
+    mkdir -p "$home"
+    log="$home/Library/Logs/Inkterm/inkterm.log"
+    HOME="$home" INKTERM_LOG=info "$bin" $gui_flags $grid_flags --exit-after 45000 --no-flicker --cursor-blink off \
+        -e /bin/sh -c "yes '0123456789 the quick brown fox jumps over the lazy dog 0123456789 0123456789' | head -n 20000; touch '$work/loaded'; sleep 60" >/dev/null 2>&1 &
+    pid=$!
+    for _ in $(seq 1 40); do
+        [[ -e "$work/loaded" ]] && break
+        sleep 1
+    done
+    sleep 3
+    local rss_max=0 r
+    for _ in 1 2 3 4 5; do
+        r="$(ps -o rss= -p "$pid" | tr -d ' ')"
+        [[ -n "$r" && "$r" -gt "$rss_max" ]] && rss_max="$r"
+        sleep 1
+    done
+    fp="$(footprint -p "$pid" 2>/dev/null | grep -o 'Footprint: [0-9.]* [KMG]B' | head -1 | sed 's/Footprint: //')"
+    kill "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    if [[ -e "$work/loaded" && "$rss_max" -gt 0 ]]; then
+        mb="$(awk -v a="$rss_max" 'BEGIN { printf "%.1f", a / 1024 }')"
+        if [[ "$kind" == yes ]]; then
+            judge_le "$name" "$mb" 150 "MB (footprint ${fp:-n/a}, info)" "<= 150 MB"
+        else
+            row "$name" "$mb MB (footprint ${fp:-n/a})" "none (D136)" INFO
+        fi
+    elif [[ "$kind" == yes ]]; then
+        row "$name" "no result" "<= 150 MB" FAIL
+    else
+        row "$name" "no result" "none (D136)" INFO
+    fi
+}
+mem_run "memory, one pane, 10 000 lines, 100x30 (RSS)" yes ""
+mem_run "memory, one pane, 10 000 lines, 200x60 (RSS)" info "$grid"
+row "memory per additional pane" "not automated" "<= 40 MB" INFO
+
+# ---- Sound latency: enqueue -> first output callback on the real device (gain 0, silent) ----
+sl="$(cargo test --release --locked --offline -p inkterm-audio --test engine -- --ignored latency --nocapture 2>&1 | sed -n 's/^worst enqueue -> callback latency: //p')"
+if [[ -n "$sl" ]]; then
+    ms="$(awk -v s="$sl" 'BEGIN {
+        if (s ~ /ms$/) { sub(/ms$/, "", s); v = s }
+        else if (s ~ /µs$/) { sub(/µs$/, "", s); v = s / 1000 }
+        else if (s ~ /ns$/) { sub(/ns$/, "", s); v = s / 1e6 }
+        else { sub(/s$/, "", s); v = s * 1000 }
+        printf "%.2f", v }')"
+    judge_le "sound latency (worst of 20)" "$ms" 20 "ms" "<= 20 ms"
+else
+    row "sound latency" "no result (no audio device?)" "<= 20 ms" FAIL
+fi
+
+# ---- Hotkey slide: the debug hook INKTERM_HOTKEY_LIFECYCLE shows and hides the panel ----
+# SPEC 9 has no numeric budget for it (D86: 200 ms ease-out); the values are informational.
+if [[ "$gui_flags" == *--bench-hidden* ]]; then
+    # D133: the panel is a real window; the owner's visible run measures it.
+    row "hotkey slide" "SKIPPED (needs visible window; owner run)" "none in SPEC 9" INFO
+else
+    cargo build --locked --offline -q -p inkterm-app 2>/dev/null
+    hkhome="$work/home-hotkey"
+    mkdir -p "$hkhome"
+    printf '[hotkey_window]\nenabled = true\nkey = "ctrl+alt+shift+f12"\n' >"$hkhome/c.toml"
+    HOME="$hkhome" INKTERM_LOG=info INKTERM_HOTKEY_LIFECYCLE=quit-hidden target/debug/inkterm --config "$hkhome/c.toml" \
+        --exit-after 12000 -e /bin/sh -c 'sleep 30' >"$work/hotkey.txt" 2>&1
+    hk="$(sed -n 's/^hotkey self-test: SUMMARY //p' "$work/hotkey.txt")"
+    if [[ -n "$hk" ]]; then
+        row "hotkey slide (debug build)" "$hk" "none in SPEC 9 (D86: 200 ms)" INFO
+    else
+        row "hotkey slide" "no result (needs a GUI session)" "none in SPEC 9" INFO
+    fi
+fi
+
+# ---- Renderer in a tight loop (frame CPU, GPU time) and the criterion benches ----
+proto="$(cargo run --release --locked --offline -q -p inkterm-render --example proto -- --bench 2>/dev/null | grep '^| 200x60')"
+if [[ -n "$proto" ]]; then
+    f() { awk -F'|' -v n="$1" '{ print $n }' <<<"$proto" | sed 's/^ *//; s/ *$//'; }
+    lamp_cpu_p95="$(f 3 | awk -F'/' '{ gsub(/ /, "", $2); print $2 }')"
+    full_cpu_p95="$(f 7 | awk -F'/' '{ gsub(/ /, "", $2); print $2 }')"
+    lamp_wall="$(f 6 | tr -d ' ')"
+    full_wall="$(f 9 | tr -d ' ')"
+    gpu="$(awk -v a="$lamp_wall" -v b="$full_wall" 'BEGIN { print (a > b) ? a : b }')"
+    judge_le "frame CPU, lamp-only (p95, 200x60)" "$lamp_cpu_p95" 1 "ms" "<= 1 ms"
+    judge_le "frame CPU, full damage (p95, 200x60)" "$full_cpu_p95" 4 "ms" "<= 4 ms"
+    judge_le "GPU time/frame at 2x (wall upper bound)" "$gpu" 4 "ms" "<= 4 ms"
+else
+    row "frame CPU / GPU (proto --bench)" "no result (no GPU adapter?)" "<= 1 / 4 / 4 ms" FAIL
+fi
+crit="$(cargo bench --locked --offline -q -p inkterm-term --bench snapshot -- --warm-up-time 1 --measurement-time 3 2>/dev/null)"
+snap="$(grep -A2 '^snapshot_into 200x60' <<<"$crit" | grep 'time:' | head -1)"
+# Criterion prints "time:   [lo mid hi]" (units ns, µs or ms); the mid value in ms.
+snap_ms="$(sed -n 's/.*time: *\[[^ ]* [^ ]* *\([0-9.]*\) *\([^ ]*\) .*/\1 \2/p' <<<"$snap" | awk '{ u = $2; v = $1; if (u == "ns") v /= 1e6; else if (u ~ /s$/ && u != "ms") { if (u == "s") v *= 1000; else v /= 1000 } printf "%.3f", v }')"
+if [[ -n "$snap_ms" ]]; then
+    judge_le "criterion snapshot_into 200x60" "$snap_ms" 0.3 "ms" "<= 0.3 ms (SPEC 5.5)"
+else
+    row "criterion snapshot_into 200x60" "no result" "<= 0.3 ms" FAIL
+fi
+parse="$(grep -A3 '^parse/' <<<"$crit" | grep -o 'thrpt: *\[[^]]*\]' | head -1)"
+[[ -n "$parse" ]] && row "criterion parse throughput (core only)" "$parse" ">= 40 MB/s (end to end above)" INFO
+
+row "key latency (p99)" "owner run: just latency-owner" "<= 8 ms" INFO
+exit "$fail"

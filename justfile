@@ -19,7 +19,7 @@ setup:
     @echo "setup: esctest2 at {{esctest2_rev}} in tools/esctest2"
 
 # Full offline gate: format, clippy (pedantic, -D warnings), tests, T-ESC, licences/bans/sources.
-check: fmt-check clippy test esc deny single-pane-guard
+check: fmt-check clippy test esc deny single-pane-guard net-guard fuzz-check
 
 # inkterm-app must not see the renderer's single-pane shortcuts (they address PaneId::PRIMARY,
 # not the app's layout-id panes): it has to build without them and never enable the feature.
@@ -27,14 +27,29 @@ single-pane-guard:
     cargo check -p inkterm-app --all-targets --locked --offline
     @if cargo tree --locked --offline -p inkterm-app -e features -i inkterm-render | grep -q single-pane; then echo "inkterm-app enables single-pane"; exit 1; fi
 
+# SEC-7 / D138: the app opens no network sockets. Fails when a networking crate shows up in the
+# normal or build dependency tree of either macOS target, or when the app's own non-test source
+# uses a direct network API. The IPC uses a Unix socket (UnixStream / UnixListener are allowed).
+# `url` is not on the list: it is not in the graph today, and it is only a parser (no sockets).
+net_crates := "hyper|reqwest|ureq|rustls|native-tls|openssl|openssl-sys|ring|socket2|tokio|mio|h2|quinn|curl|curl-sys"
+net_apis := "TcpStream|UdpSocket|TcpListener|NSURLSession|NSURLConnection|CFNetwork|CFSocket|CFStream|NWConnection|ToSocketAddrs|SocketAddr|libc::socket|libc::connect"
+
+# SEC-7 no-network guard: no network crates in the dependency tree, no direct network APIs in app source.
+net-guard:
+    @for target in aarch64-apple-darwin x86_64-apple-darwin; do tree="$(cargo tree -e normal,build --target "$target" --locked --offline --prefix none)" || { echo "net-guard: cargo tree failed for $target"; exit 1; }; grep -q '^inkterm-app v' <<<"$tree" || { echo "net-guard: empty tree for $target"; exit 1; }; hits="$(grep -E '^({{net_crates}}) v' <<<"$tree" | sort -u || true)"; if [ -n "$hits" ]; then echo "net-guard: network crate in the $target dependency tree (SEC-7):"; echo "$hits"; exit 1; fi; done
+    @hits="$(grep -rnwE '{{net_apis}}' crates --include='*.rs' | grep -vE '/(tests?|benches)/|/tests\.rs:' || true)"; if [ -n "$hits" ]; then echo "net-guard: direct network API in app source (SEC-7):"; echo "$hits"; exit 1; fi
+    @echo "net-guard: ok (no network crates on aarch64 / x86_64, no direct network APIs)"
+
 fmt-check:
     cargo fmt --all -- --check
 
 clippy:
     cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+    cargo clippy -p inkterm-app --all-targets --features soak --locked --offline -- -D warnings
 
 test:
     cargo test --workspace --locked --offline
+    cargo test -p inkterm-app --features soak --locked --offline --bin inkterm soak::
 
 # T-ESC (SPEC 10): esctest2 in a PTY pane at 80x24 through the production path, compared with
 # tests/esctest/known-good.txt (must pass) and known-fail.txt. Also checks that no other crate
@@ -45,8 +60,9 @@ esc:
     @tree="$(cargo tree --locked --offline -p inkterm-app -e features -i inkterm-term)" || { echo "T-ESC: cargo tree failed; cannot check the esctest-harness feature guard"; exit 1; }; if grep -q esctest-harness <<<"$tree"; then echo "T-ESC: inkterm-app enables esctest-harness"; exit 1; fi
     cargo run --locked --offline -q -p inkterm-term --features esctest-harness --bin esctest-harness -- tools/esctest2 tests/esctest
 
-# vttest sections 1, 2, 8 (M1 acceptance) through the production path at 80x24, compared with
-# hand-checked insta snapshots. Needs vttest (Homebrew); not part of `just check`.
+# vttest sections 1, 2, 3, 6, 8, 10 (M1 acceptance, D109) through the production path at 80x24,
+# compared with hand-checked insta snapshots; sections 4, 5, 7, 9, 11 are the manual checklist in
+# docs/TESTING.md. Needs vttest (Homebrew); skips with a message without it; not part of `just check`.
 vttest:
     @if ! command -v vttest >/dev/null && [ ! -x /opt/homebrew/bin/vttest ]; then echo "vttest: SKIPPED - vttest is not installed (brew install vttest)"; exit 0; fi
     cargo test --locked --offline -p inkterm-term --test vttest -- --ignored --nocapture
@@ -57,6 +73,50 @@ esc-lists:
 
 deny:
     cargo deny --offline check licenses bans sources
+
+# T-FUZZ (SPEC 10, D103): cargo-fuzz targets in fuzz/, built with one pinned nightly through
+# rustup (keg-only Homebrew formula); the stable build never uses it. Seed corpora are checked
+# in at fuzz/corpus/<target>; runs write new inputs to target/fuzz-work/<target>, never to the
+# checked-in corpus. Reproducers land in fuzz/artifacts/<target>/.
+fuzz_nightly := "nightly-2026-11-15"
+fuzz_targets := "pty_stream kitty_graphics sixel iterm_osc1337 key_encoder config_parser"
+
+# D130: type-check the fuzz crate (its own workspace, so the steps above never build it) so API
+# drift fails the gate. Skipped with a notice when the pinned nightly is not installed.
+fuzz-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
+    if ! command -v rustup >/dev/null || ! rustup run {{fuzz_nightly}} rustc -V >/dev/null 2>&1; then echo "fuzz-check: SKIPPED - toolchain {{fuzz_nightly}} is not installed (D103)"; exit 0; fi
+    cargo +{{fuzz_nightly}} check --locked --offline --manifest-path fuzz/Cargo.toml --bins
+
+# Fuzz one target for SECS seconds (default 60): pty_stream kitty_graphics sixel iterm_osc1337 key_encoder config_parser.
+fuzz target secs="60":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
+    case " {{fuzz_targets}} " in *" {{target}} "*) ;; *) echo "fuzz: unknown target '{{target}}' (one of: {{fuzz_targets}})"; exit 1;; esac
+    command -v cargo-fuzz >/dev/null || { echo "fuzz: cargo-fuzz is not installed (cargo +{{fuzz_nightly}} install cargo-fuzz --locked)"; exit 1; }
+    mkdir -p "target/fuzz-work/{{target}}"
+    cargo +{{fuzz_nightly}} fuzz run --fuzz-dir fuzz "{{target}}" "target/fuzz-work/{{target}}" "fuzz/corpus/{{target}}" -- -max_total_time={{secs}} -rss_limit_mb=2048
+
+# `just check-long` fuzz part: 2 minutes per target (T-FUZZ).
+check-long: (fuzz-all "120")
+
+# M6 gate (T-FUZZ): 30 CPU-minutes (one process, 1800 s) per target, 3 hours for the six targets.
+fuzz-gate: (fuzz-all "1800")
+
+# Every fuzz target for SECS seconds each; a crash does not stop the others, the recipe fails at the end.
+fuzz-all secs:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    failed=""
+    for t in {{fuzz_targets}}; do
+        echo "== fuzz $t ({{secs}} s) =="
+        just fuzz "$t" {{secs}} || failed="$failed $t"
+    done
+    if [ -n "$failed" ]; then echo "fuzz: crashes or failures in:$failed (reproducers in fuzz/artifacts/)"; exit 1; fi
+    echo "fuzz: all targets clean"
 
 # D119: the hotkey panel shown, hidden, then quit or closed through the real window path
 # (real windows: needs a GUI session, so not part of `just check`).
@@ -73,7 +133,7 @@ audit:
 run *ARGS:
     cargo run --release --locked -p inkterm-app -- {{ARGS}}
 
-# arm64 only for now (universal arm64 + x86_64 via lipo is M6). Fonts and sounds are compiled
+# arm64 only: the universal (arm64 + x86_64) release bundle and DMG come from `just dist`. Fonts and sounds are compiled
 # into the binary (`include_bytes!`); the shell-integration scripts go to
 # Contents/Resources/shell-integration/, where `inkterm shell-integration <shell>` looks (FR-SH-4).
 # Build target/release/Inkterm.app (SPEC 5.8): release binary, Info.plist, icon, shell-integration scripts, ad-hoc signature.
@@ -90,6 +150,9 @@ bundle:
     printf 'APPL????' > "$app/Contents/PkgInfo"
     cp target/release/inkterm "$app/Contents/MacOS/inkterm"
     cp assets/macos/Inkterm.icns "$app/Contents/Resources/Inkterm.icns"
+    # Licences ship with the app (the OFL requires the font licence to travel with the font).
+    install -m 0644 NOTICE LICENSE-MIT LICENSE-APACHE "$app/Contents/Resources/"
+    install -m 0644 assets/fonts/courier-prime/OFL.txt "$app/Contents/Resources/OFL.txt"
     mkdir -p "$app/Contents/Resources/shell-integration"
     for sh in zsh bash fish; do
         install -m 0644 "assets/shell-integration/inkterm.$sh" "$app/Contents/Resources/shell-integration/inkterm.$sh"
@@ -97,6 +160,58 @@ bundle:
     codesign --force --sign - --timestamp=none "$app"
     codesign --verify --strict "$app"
     echo "bundle: $app $version ($(lipo -archs "$app/Contents/MacOS/inkterm"))"
+
+# D104, D110, SPEC 5.8: universal (arm64 + x86_64) Inkterm.app and a compressed DMG in target/dist-pkg/.
+# Builds both targets with the `dist` profile through the pinned rustup toolchain (D102; the
+# Homebrew rustc on PATH is not used) with home and workspace paths remapped (D124), joins the
+# slices with `lipo`, assembles the bundle like `just bundle`, signs it ad hoc with the hardened
+# runtime and no entitlements (D125; no notarization, no network) and runs `hdiutil create` on
+# Inkterm.app plus an /Applications symlink (D126; `hdiutil create` is deprecated in favour of
+# `diskutil image` and is kept on purpose). The x86_64 slice is only inspected locally (no
+# Rosetta, D104); its smoke run is a CI job.
+dist_toolchain := "1.98.1"
+
+# Build target/dist-pkg/Inkterm.app (universal, ad-hoc signed) and target/dist-pkg/Inkterm-<version>.dmg.
+dist:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+    # D124: no home or workspace path ships in the binary (panic locations, file!()).
+    export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo/registry/src=/cargo --remap-path-prefix=$(pwd -P)=/inkterm"
+    for t in aarch64-apple-darwin x86_64-apple-darwin; do
+        cargo +{{dist_toolchain}} build --profile dist --locked --offline -p inkterm-app --target "$t"
+    done
+    version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+    out=target/dist-pkg
+    rm -rf "$out"
+    app="$out/Inkterm.app"
+    dmg="$out/Inkterm-$version.dmg"
+    rm -rf "$app" "$dmg"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+    lipo -create -output "$app/Contents/MacOS/inkterm" \
+        target/aarch64-apple-darwin/dist/inkterm target/x86_64-apple-darwin/dist/inkterm
+    sed "s/@VERSION@/$version/g" assets/macos/Info.plist > "$app/Contents/Info.plist"
+    plutil -lint -s "$app/Contents/Info.plist"
+    printf 'APPL????' > "$app/Contents/PkgInfo"
+    cp assets/macos/Inkterm.icns "$app/Contents/Resources/Inkterm.icns"
+    # Licences ship with the app (the OFL requires the font licence to travel with the font).
+    install -m 0644 NOTICE LICENSE-MIT LICENSE-APACHE "$app/Contents/Resources/"
+    install -m 0644 assets/fonts/courier-prime/OFL.txt "$app/Contents/Resources/OFL.txt"
+    mkdir -p "$app/Contents/Resources/shell-integration"
+    for sh in zsh bash fish; do
+        install -m 0644 "assets/shell-integration/inkterm.$sh" "$app/Contents/Resources/shell-integration/inkterm.$sh"
+    done
+    codesign --force --sign - --options runtime --timestamp=none "$app"
+    codesign --verify --deep --strict "$app"
+    stage="$out/dmg-stage"
+    rm -rf "$stage"
+    mkdir -p "$stage"
+    cp -R "$app" "$stage/Inkterm.app"
+    ln -s /Applications "$stage/Applications"
+    hdiutil create -volname Inkterm -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg" >/dev/null
+    rm -rf "$stage"
+    echo "dist: $app $version ($(lipo -archs "$app/Contents/MacOS/inkterm"))"
+    echo "dist: $dmg ($(du -h "$dmg" | cut -f1))"
 
 # Run after editing the SVG and commit both.
 # Render assets/macos/icon.svg into assets/macos/Inkterm.icns (macOS sips + iconutil).
@@ -121,6 +236,31 @@ icon:
 bench-cat *ARGS:
     cargo build --release --locked -p inkterm-app
     tests/tools/throughput.sh {{ARGS}}
+
+# SPEC 9 budgets (T-BENCH, M6 WP5): every automatable measurement, each printed next to its budget
+# with PASS / FAIL (PROVISIONAL while a fuzz run loads the machine): throughput, cold start, idle
+# CPU, RSS, sound latency, hotkey slide (informational), frame CPU / GPU time, criterion benches.
+# Key latency (D105) is `just latency-owner`; GUI runs are separate instances (tests/tools/bench.sh).
+bench:
+    tests/tools/bench.sh
+
+# Key latency of SPEC 9 (D105, D113): you type for 60 s in a live Inkterm window running
+# `echo-loop`; the app's own key -> present timestamps are summarised as p50 / p95 / p99 (<= 8 ms).
+latency-owner:
+    tests/tools/latency-owner.sh
+
+# T-SOAK (SPEC 10, D112): the in-app soak driver (cargo feature `soak`, release build) for MINUTES.
+# Up to 9 minutes it is hidden (D133). Longer runs, such as the 8-hour overnight run
+# (`caffeinate -dimsu just soak 480 --visible`), open a VISIBLE window and are refused unless
+# `--visible` (or INKTERM_SOAK_VISIBLE=1) is given and stdin is a terminal.
+# The phys_footprint growth (< 5 % after the first hour, D134), thread, handle and panic
+# criteria are printed; RSS is information only.
+soak minutes *flags:
+    tests/tools/soak.sh {{minutes}} {{flags}}
+
+# T-SOAK smoke: 5 minutes in hidden mode (warm-up 60 s instead of the SPEC hour); no window.
+soak-smoke:
+    tests/tools/soak.sh 5 60
 
 # Regenerate the M1 smoke screenshots in docs/m1 (scripted scenes in tests/tools/m1).
 shots-m1:

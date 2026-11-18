@@ -12,8 +12,12 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.91"
 publish = false
+license = "MIT OR Apache-2.0"
+# D101: placeholders until the owner fixes the public identity at publish time.
+repository = "https://github.com/<GITHUB_USER>/<REPO>"
+readme = "README.md"
 
 # Exact pins verified in docs/STACK.md. A crate only compiles what it lists itself.
 [workspace.dependencies]
@@ -78,6 +82,15 @@ similar_names = "allow"
 
 [profile.release]
 debug = "line-tables-only"
+
+# D110: the distribution profile (`just dist`): fat LTO, one codegen unit, symbols stripped.
+# `panic = "unwind"` is kept on purpose: SEC-6 catches panics around the PTY threads.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"
 
 [profile.dev.package."*"]
 # Dependencies (font rasteriser, shader compiler) are unusably slow unoptimised.

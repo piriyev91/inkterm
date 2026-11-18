@@ -2,7 +2,7 @@
 
 `just check` is the offline gate: `cargo fmt --check`, `cargo clippy --workspace
 --all-targets -- -D warnings` (pedantic, reviewed exceptions in `Cargo.toml`), `cargo test
---workspace`, T-ESC (`just esc`, needs `just setup` once), `cargo deny check licenses bans sources`. `just audit` runs the advisory
+--workspace`, T-ESC (`just esc`, needs `just setup` once), `cargo deny check licenses bans sources`, `just net-guard` (SEC-7, D138: no network crates in the aarch64 / x86_64 dependency trees, no direct network APIs in app source; UnixStream / UnixListener are allowed). `just audit` runs the advisory
 checks (network). Suites follow SPEC 10.
 
 ## Suites present in M0
@@ -12,7 +12,7 @@ checks (network). Suites follow SPEC 10.
 | Unit tests of the look model | `crates/inkterm-render/src/model/*.rs`, `boxdraw.rs`, `text.rs` | `cargo test -p inkterm-render --lib` | colour math vs spec luminances, lamp formula vs the worked numbers of SPEC 3.5, follower without overshoot, flicker range, switch point and hysteresis, palette tone mapping and contrast guard, seeds, procedural glyph tiling |
 | T-CONTRAST | `crates/inkterm-render/tests/t_contrast.rs` | `cargo test -p inkterm-render --test t_contrast -- --nocapture` | G1/G2 of SPEC 3.11 per cell from the model, Fresh/Seasoned/Worn/Clean, lamp and daylight themes, plain mode, presets "spec" and "ref", 100x30 at 1x and 2x: cursor at the centre, and the final scene after a snake sweep over the window (eased lamp, hysteresis history kept, cursor back at the centre); typing along a row never flips nearby cells; prints both contrast tables recorded in `docs/STACK.md` |
 | T-CONTRAST model-vs-render | `crates/inkterm-render/tests/model_vs_render.rs` | `cargo test -p inkterm-render --test model_vs_render -- --nocapture` | renders through Metal into `Rgba16Float` and checks paper luminance at every cell centre against the model within 2% (four scenes); skips with a message if no Metal adapter exists |
-| T-ESC | `just esc` (part of `just check`) | needs `just setup` once | esctest2 (pinned commit, `tools/esctest2/`) runs as the child of a PTY pane at 80x24 through the production path; harness `crates/inkterm-term/src/bin/esctest_harness.rs` (feature `esctest-harness`, DECRQCRA). Every test in `tests/esctest/known-good.txt` must pass; `known-fail.txt` holds the rest with a reason category; a known-fail test that starts passing is reported for promotion; a test in neither list fails the run. Missing `tools/esctest2` fails with "run just setup". Also checks with `cargo tree` that `inkterm-app` does not enable the feature (plus `tests/feature_guard.rs`). Regenerate lists: `just esc-lists`. Run 2026-11-16: 567 tests, 266 passed, 258 known failures, 43 not run (esctest's own xterm known bugs / VT level) |
+| T-ESC | `just esc` (part of `just check`) | needs `just setup` once | esctest2 (pinned commit, `tools/esctest2/`) runs as the child of a PTY pane at 80x24 through the production path; harness `crates/inkterm-term/src/bin/esctest_harness.rs` (feature `esctest-harness`, DECRQCRA). Every test in `tests/esctest/known-good.txt` must pass; `known-fail.txt` holds the rest with a reason category; a known-fail test that starts passing is reported for promotion; a test in neither list fails the run. Missing `tools/esctest2` fails with "run just setup". Also checks with `cargo tree` that `inkterm-app` does not enable the feature (plus `tests/feature_guard.rs`). Regenerate lists: `just esc-lists`. Run 2026-11-18: 567 tests, 267 passed, 257 known failures, 43 not run (esctest's own xterm known bugs / VT level) |
 
 Ignored, non-gating diagnostic: `t_contrast::diagnostic_fan_gates_at_every_cursor_position`
 takes the minimum over every frame of the sweep (cursor next to the window edges). It is not a
@@ -27,7 +27,7 @@ change). Run it with `cargo test -p inkterm-render --test t_contrast -- --ignore
 | T-PRE properties | `src/tests/preparse_props.rs` | same | any split (random cut points and byte-at-a-time) of mixed streams gives identical events and forwarded bytes; non-consumed input is byte-identical; random UTF-8 text is never C1, inside or outside a consumed OSC. 256 cases each; more with `PROPTEST_CASES=30000` (run 2026-11-16: green) |
 | Line identity / T-SEED basis | `src/tests/line_identity.rs` | same | random tagged streams with wrapped lines, cursor moves, ED 2, ED 3, resizes of all three kinds (rows only, columns only, both) at scrollback 0, 3, 20, 10 000: tracker length equals the core's, ids unique and never reused, a tag's id is unchanged without reflow, the seed basis `hash(id, column, char)` of an unchanged tagged row is unchanged, prompt-mark anchors survive reflow unless the core changed that line's text and never move to another line. Plus a fixed case for a row shrink with the cursor above the bottom. Run 2026-11-16 with `PROPTEST_CASES=50000` (release): green |
 | Engine (SEC-1, SEC-6, reports, modes) | `src/tests/engine.rs` | same | stream order of mixed core/own replies, XTVERSION, `CSI 16/14/18 t`, DECRQSS, unanswered title/icon/ENQ/DA3 reports, oversized title/OSC 8/OSC 52/APC dropped, kitty push flood (core panic path) bounded, `modifyOtherKeys`, 1016, 9, 47/1047, OSC 7/133 events and marks, marks evicted with their line, colour queries with the configured palette, synchronized output hold (nested BSU, 150 ms timeout, second ESU, resize ends it, snapshot held), damage rows, wide/combining/hyperlink cells, selection, search |
-| PTY | `src/tests/pty.rs` | same | real children: output written just before exit is never lost (600 000 lines then exit, all in grid/history), output and exit status, FR-PTY-2 environment (no `ALACRITTY_WINDOW_ID`/`WINDOWID`), no inherited fds (SEC-11, lsof in the child), resize reaches the PTY (`stty size`), input order, replies reach the child (XTVERSION read back in raw mode), drop does not block on a child ignoring SIGHUP, a parser fault stops only its pane (SEC-6). Ignored, manual: `login_shell_starts_and_exits` (runs the user's login shell and rc files; run 2026-11-16: green) |
+| PTY | `src/tests/pty.rs` | same | real children: output written just before exit is never lost (600 000 lines then exit, all in grid/history), output and exit status, FR-PTY-2 environment (no `ALACRITTY_WINDOW_ID`/`WINDOWID`), no inherited fds (SEC-11, lsof in the child), resize reaches the PTY (`stty size`), input order, replies reach the child (XTVERSION read back in raw mode), drop does not block on a child ignoring SIGHUP, a parser fault stops only its pane (SEC-6; `a_fault_closes_only_that_pane` with a panicking reader, `sec6_pty_thread_panic_closes_only_the_pane` with a real PTY child whose output makes the parser panic through a test-only marker, a sibling pane keeps echoing). Ignored, manual: `login_shell_starts_and_exits` (runs the user's login shell and rc files; run 2026-11-16: green) |
 | T-REF upstream | `src/tests/ref_upstream.rs`, fixtures `tests/ref/upstream/` | same | 39 alacritty ref fixtures replayed through pre-parser -> processor -> wrapper -> core; the final grid must equal the recorded one (anonymous OSC 8 ids renumbered: they come from a process-global counter) |
 | T-REF own | `crates/inkterm-term/tests/t_ref.rs`, streams `tests/ref/ours/`, snapshots `tests/snapshots/` | `cargo test -p inkterm-term --test t_ref` | 18 recordings through the public API; grid, history, attributes, cursor, modes, replies and events compared with `insta`. Update after an intended change: `INSTA_UPDATE=always cargo test -p inkterm-term --test t_ref`, then review the snapshot diff |
 | T-BENCH (core) | `crates/inkterm-term/benches/snapshot.rs` | `cargo bench -p inkterm-term` | `snapshot_into` 200x60 (budget 0.3 ms) and parse throughput; results in docs/STACK.md "M1 terminal core decisions" |
@@ -43,21 +43,35 @@ change). Run it with `cargo test -p inkterm-render --test t_contrast -- --ignore
 
 One test per SEC item the core enforces, through the public API:
 `crates/inkterm-term/tests/t_sec.rs`, run with `cargo test -p inkterm-term --test t_sec`.
-App-side items (SEC-3 paste sanitising, SEC-7 no network, SEC-9 secure keyboard entry, SEC-10
-file modes) and SEC-5 images (M5) are tested in their crates when they land.
+App-side items are in `crates/inkterm-app/src/t_sec_app.rs` (below); SEC-5 images are in `t_img_core.rs` (see the Images row), SEC-10 file modes in their crates.
 
 | Test | SEC item | Checks |
 |---|---|---|
 | `sec1_title_report_is_unanswered` | SEC-1 | after setting a title and icon: `CSI 21 t`, `CSI 20 t`, ENQ, DA3 give no bytes; DECRQSS and XTGETTCAP of unknown names reply "invalid" without echo |
+| `sec1_font_and_colour_control_queries_are_unanswered` | SEC-1 | OSC 50 (font), OSC 21 (kitty colour stack, with newline / CR in the key), OSC 5522 and iTerm2 `ReportVariable` / `ReportCellSize` queries give no bytes and no clipboard / title event; parsing continues afterwards |
 | `sec2_osc52_read_denied_by_default` | SEC-2 | `OSC 52 ; c ; ?` and `; p ; ?` produce no reply and no request event with the default config; a later `answer_clipboard_load` writes nothing |
 | `sec2_osc52_write_limit_and_invalid_base64` | SEC-2 | writes over `osc52_max_bytes` and invalid base64 give no clipboard event |
 | `sec4_link_scheme_filter` | SEC-4, SEC-6 | `check_link`: allowed `http`/`https`/`mailto`/`file`, refused `javascript:`, `ftp`, custom schemes, hostless `http:`, whitespace and control characters, remote `file://` hosts, relative `file:`, URIs over 2083 bytes, `file` when not in the scheme list |
 | `sec6_oversize_osc_and_dcs_are_dropped` | SEC-6 | title over 4096 bytes, OSC 52 and an unknown OSC over 1 MiB, DECRQSS over its limit (no echo), a 2 MiB sixel DCS: all dropped, no panic, the text after each prints |
 | `sec6_hyperlink_limits` | SEC-6 | OSC 8 URI of 2084+ bytes and id of 251 bytes start no link (snapshot and link detection) |
 | `sec8_title_and_notification_text_is_sanitised` | SEC-8 | title events carry no bidi override; `sanitize_text` removes C0/C1 controls and bidi override / isolate characters and caps the length |
+| `sec6_zero_width_flood_per_cell_is_capped` | SEC-6, D122 | 1 Mi U+0301 after `e`: the cell keeps 16 marks, the next cell is untouched and the following text prints; mixed ZWJ / VS16 / tag / combining marks keep the first 16 in order; a pending wrap and a wide base character cap the same way |
+| `sec6_zero_width_cap_keeps_real_text` | SEC-6, D122 | an emoji tag sequence (6 marks) and 15 stacked diacritics survive intact |
 
 Older SEC-1 / SEC-6 checks remain in `src/tests/engine.rs` (`sec1_unanswered_reports`,
 `sec6_oversized_strings_are_dropped_without_panic`) and the pre-parser unit tests.
+
+### T-SEC, app side (M6 WP2)
+
+`crates/inkterm-app/src/t_sec_app.rs`, run with `cargo test -p inkterm-app t_sec_app`. The crate is a binary, so these are unit tests of the crate; each drives the production function the window code calls (the window itself needs a GUI).
+
+| Test | SEC item | Checks |
+|---|---|---|
+| `sec2_osc52_read_enabled_asks_before_answering` | SEC-2 | with `osc52_read = true` the request raises an event and nothing is sent before the answer; a declined confirmation sends nothing and never reads the clipboard; an accepted one answers with the base64 clipboard |
+| `sec3_dropped_file_goes_through_the_paste_plan` | SEC-3 | a dropped path with LF, CR, ESC, `ESC[201~`, an OSC 52 sequence, C1 and shell metacharacters reaches the PTY escaped, without any control byte, wrapped in `ESC[200~ ... ESC[201~` when bracketed paste is on and plain when it is off |
+| `sec4_open_link_reveals_files_and_never_executes` | SEC-4 | `open_link_args`: a URL is `-- URL`, a file is `-R -- PATH`; the target is the one operand after `--` even when it looks like an option or an application; no `-a` / `-b` / `-e` / `--args` option |
+| `sec7_ipc_command_request_asks_first` | SEC-7, D121 | through a real socket: a `new_window` with a `command` is asked first with the exact command (quoted, control characters visible), the folder and the requester (own pid and path from `LOCAL_PEERPID`); confirm lets it proceed, cancel stops it, no command never prompts, Launch Services requests never prompt |
+| `sec7_ipc_prompt_falls_back_and_refuses_unreadable_commands` | SEC-7, D121 | requester shown as pid only, or as an unknown process; a command over 4000 displayed characters is refused without a dialog |
 
 ## Suites of the renderer and application (M1)
 
@@ -104,10 +118,12 @@ arrows with a real mouse, focus reporting, Cmd+Q, ScaleFactorChanged between dis
 the visible (non-occluded) present path. Each is covered by unit tests of the mapping code
 only; the manual matrix is still to be run at the M1 review.
 
-## vttest (M1 acceptance "vttest sections 1, 2, 8 match expected")
+## vttest (M1 acceptance "vttest sections 1, 2, 8 match expected"; M6 complete pass, D109)
 
-`just vttest` (needs `vttest`, Homebrew 2.7 / 20251205; not in `just check`) runs
-`crates/inkterm-term/tests/vttest.rs`: vttest is the child of a PTY pane at 80x24 (production
+`just vttest` (needs `vttest`, Homebrew 2.7 / 20251205; not in `just check`; prints SKIPPED
+without it) runs `crates/inkterm-term/tests/vttest.rs`, two tests: `vttest_sections_1_2_8` and
+`vttest_sections_3_6_10` (M6, D109; sections 3, 6 and 10 per menu item, snapshots
+`vttest__vttest_s{3,6,10}_II_NN.snap`, II the menu item, NN the screen). vttest is the child of a PTY pane at 80x24 (production
 path, `Terminal::spawn`), the menu keys are typed through `write_input`, and every screen that
 waits for <RETURN> is captured as text once output is quiet for 400 ms. The 35 snapshots
 (`tests/snapshots/vttest__vttest_s{1,2,8}_NN.snap`) were checked by hand on 2026-11-16 against
@@ -134,6 +150,116 @@ a `script(1)` recording of vttest's output): `docs/m1/vttest-s1-cursor-frame.png
 | 8.01-8.07 accordion (IL/DL), insert mode, delete character, staggered DCH, ANSI ICH (80 col) | pass |
 | 8.08-8.12 the same tests in 132-column mode | differ: DECCOLM (D38; screens assume 132 columns) |
 | 8.13, 8.14 staggered DCH and ICH after returning to 80 columns | pass |
+
+### vttest M6: sections 3, 6 and 10 (scripted), run 2026-11-18
+
+Same harness (80x24, `Terminal::spawn`, each screen captured once output is quiet for 400 ms,
+Return sent as a raw CR as the app's legacy encoder does). 3.12 is "not implemented" by vttest
+itself; 3.13 (keyboard layout) needs real key presses and is in the manual list below. Items 3.1-3.7
+only change vttest settings and show nothing. Every reference is the expectation vttest prints or
+implies on the screen; "by eye" marks a reference judged from vttest's own description of a set or
+report (there is no second terminal to diff against). A screen is a mismatch when its text
+shows what vttest calls a failure; the snapshots hold what the engine produces today. Second run
+with `INSTA_UPDATE=no`: identical (the snapshots are deterministic).
+
+| Screen | Verdict | Cause / note |
+|---|---|---|
+| 3.8 `s3_08_01` VT100 character sets, G0 and G1 | mismatch (D127) | Sets B (US ASCII) and 0 (DEC special graphics) match (by eye: the line-drawing table is the standard one). Set A (British) shows `#` where `£` is expected, and set 2 (Alternate ROM special graphics) shows plain ASCII instead of graphics (set 1 is plain ASCII, as expected). Cause: `alacritty_terminal` 0.26.0 / `vte` 0.15.0 `esc_dispatch` (`ansi.rs:1783-1812`) designates only `B` and `0`; every other final byte is dropped. Out of scope: SPEC FR-VT-1 lists "charsets (DEC special graphics)" only |
+| 3.9 `s3_09_01` SI/SO, G1 = ISO Latin-1 | mismatch (by eye, D127) | The G1 row (SO) shows ASCII where vttest expects the Latin-1 upper half (`¡¢£...`). Cause: the 96-character designations (`ESC - A`, `ESC . A`, `ESC / A`) are not dispatched (same lines). Out of scope as above |
+| 3.10 `s3_10_01` VT220 locking shifts (LS1R, LS2, LS2R, LS3, LS3R) | mismatch (by eye, D127) | GL rows show ASCII, GR columns show U+FFFD: vttest writes raw 8-bit bytes, which a UTF-8 engine cannot take as GR, and LS2/LS3 (`ESC n`, `ESC o`) and LS1R..LS3R are not implemented. Cause: core limitation plus UTF-8 only input (FR-VT-1). Out of scope |
+| 3.11 `s3_11_01`, `s3_11_02` VT220 single shifts (SS2, SS3) | mismatch (by eye, D127) | The printed table shows ASCII for every code where Latin-1 (G2 / G3) is expected: `ESC N` / `ESC O` are not dispatched (`ansi.rs:1800-1815`, the final match has no `N` / `O`). Core limitation, out of scope |
+| 6.1 `s6_01_01` ENQ answerback | match | Empty answerback, as with the default xterm and as the core (ignores ENQ); nothing to display |
+| 6.2 `s6_02_01` LF/NL mode, NewLine set | match | Prompt screen |
+| 6.2 `s6_02_02`, `s6_02_03` Return with NewLine set | match (fixed) | Was a mismatch (Return sent CR only). `inkterm-input` `KeyModes.line_feed_new_line` (from `InputModes`, `keys.rs` `key_modes`) makes Return and the numeric-mode keypad Enter send CR LF while LNM is set (xterm `input.c`); kitty disambiguate keeps its plain CR (xterm has no kitty protocol), modifyOtherKeys falls back to the same legacy path. The harness sends Return as the app's encoder does. Tests: `t_key.rs` `lnm_return_sends_cr_lf`, `keys.rs` `lnm_set_by_a_child_makes_return_send_cr_lf` (real PTY) |
+| 6.3 `s6_03_01` DSR 5, DSR 6 | match (fixed) | Was a mismatch (absolute row in origin mode). `handler.rs` `device_status` now answers CPR itself, relative to the scroll-region top while DECOM is set (xterm); screen reads `5;1R` in both parts. Test: `engine.rs` `cpr_in_origin_mode_is_relative_to_the_scroll_region` |
+| 6.4 `s6_04_01` DA1 | match | `?62;4;22c` ("VT200 family", sixel, colour): images are on by default, DA1 is `?6c` when they are off (`handler.rs` `identify_terminal`, FR-VT-5, 4.8). vttest accepts any answer and prints it |
+| 6.5 `s6_05_01` DA2 | match (informational) | `>0;2600;1c`, the core's own value; vttest only decodes it. xterm answers differently; listed as xterm-specific in `tests/esctest/known-fail.txt` |
+| 6.6 `s6_06_01` DA3 | mismatch (D128) | "not supported": DA3 (unit ID, `CSI = c`) is VT420 only and is not answered. Out of scope: DA1 declares level 62 |
+| 6.7 `s6_07_01` DECREQTPARM (args 0 and 1) | mismatch (D128) | No report ("Bad format"): `CSI x` is not dispatched by the core and the wrapper does not answer it; VT100 legacy, not answered by decision |
+| 10.1 `s10_01_01`, `s10_01_02` RIS | match | Prompt, then a cleared screen with the cursor at home and the next prompt |
+| 10.2 `s10_02_01`, `s10_02_02` DECTST | match (by eye) | `CSI 2 ; 1 y` is ignored (no hardware); vttest shows no error code, which is the pass state of its text |
+| 10.3 `s10_03_01`, `s10_03_02` DECSTR | match | The screen is kept (a soft reset must not clear it), D28 |
+
+Counts: section 3: 0 match, 5 mismatch (4 items, D127); section 6: 7 match, 2 mismatch
+(9 screens, D128); section 10: 6 match, 0 mismatch (6 screens). With the M1 result: section 1: 4 / 2
+(D38), section 2: 13 / 2 (D38), section 8: 9 / 5 (D38). Every mismatch now has a D entry (D38, D127,
+D128). 3.13 (keyboard layout) is manual: see the 5.3 row below, which shows the same screen.
+
+### vttest M6: manual checklist, sections 4, 5, 7, 9 and 11 (owner runs)
+
+D109: these need a human eye, key presses or timing. Run with the release app: open a window,
+type `vttest` at the prompt, use the 80x24 default size (resize first if you changed it), type the
+section number and Return, answer each screen with Return unless the row says otherwise. Each
+screen states its own expectation; a row passes when the screen matches it (or the difference has
+a D entry), and the owner writes `pass` / `fail` / `D<n>` in the last column. Screen texts below
+were read from vttest 2.7 (20251205) at 80x24 on 2026-11-18 through the headless engine; "engine
+shows" notes are what the engine produced there (only what the screen text itself revealed;
+nothing was judged on a rendered window).
+
+**Section 4: double-sized characters** (5 screens, Return between them)
+
+| Screen | What to look for | Result |
+|---|---|---|
+| 4.1 80 columns, plain | "80 column mode"; one normal line, one double-width line, two lines of double width and height (top and bottom half), a second such pair; the left-margin markers `v` / `^` line up; last line `This is not a double-width line` is single size. Expected to differ, D129: the engine shows the lines at normal size (no DECDWL / DECDHL handling in the core: `ESC # 3..6` is dropped) | |
+| 4.2 80 columns, attributes | Same layout; last line reads `This **is** a double-width line` with `is` bold/blinking and double width | |
+| 4.3 132 columns, plain | As 4.1 in 132-column mode (DECCOLM, D38: not switched; the screen is drawn at 80) | |
+| 4.4 132 columns, attributes | As 4.2 in 132-column mode (D38) | |
+| 4.5 double-size frame | A box of line-drawing characters, two text lines `* The mad programmer strikes again *` in double height and double width, blinking bold; the frame closes on all four sides with no gaps | |
+
+**Section 5: keyboard** (menu 5; needs the real keyboard; "Finish with TAB" screens end on TAB)
+
+| Screen | What to look for | Result |
+|---|---|---|
+| 5.1 LED lights (4 screens plus the first) | "These LEDs should be on: L1 L2 L3 L4", then fewer. A software terminal has no LEDs: expected gap, D129 | |
+| 5.2 auto repeat | Auto Repeat OFF then ON: hold a letter key; with OFF the terminal should not repeat. macOS key repeat is the system's: expected gap, D129 | |
+| 5.3 / 3.13 keyboard layout (3.13 is the same screen, moved here from the scripted section) | Press every key shown on the keyboard drawing, shifted and unshifted, finish with Return: each key's glyph echoes, nothing prints a different character | |
+| 5.4 cursor keys (ANSI cursor mode reset, set, then VT52) | Press the four arrows: reset mode echoes `ESC [ A` .. `D`, set mode `ESC O A` .. `D`; VT52 screen is a known gap (section 7) | |
+| 5.5 numeric keypad (ANSI numeric, ANSI application, VT52 numeric, VT52 application) | Digits and `. , - Enter` on the keypad: numeric mode echoes the characters, application mode echoes `ESC O p` .. `y`, `ESC O l/m/n/M`; VT52 screens as above | |
+| 5.6 editing keypad (normal, VT52) | Find / Insert / Remove / Select / Prev / Next keys: macOS has no such keys: record which of these keys the keyboard has and what each sends | |
+| 5.7 function keys (normal, VT52) | F1-F20: `Normal mode (F6-F20, except xterm also F1-F5)`: F6-F12 send `ESC [ 17 ~` .. `24 ~`; F1-F4 send `ESC O P` .. `S`; F13-F20 as the app's encoder maps them (judge by the screen text) | |
+| 5.8 answerback | Instructions for loading an answerback in a DEC VT set-up: expected gap (no answerback, matches 6.1), record `n/a` | |
+| 5.9 control keys | Push each of the 32 CTRL combinations twice, including CTRL-S and CTRL-Q (must reach the program, no flow-control stall), finish with DEL | |
+
+**Section 7: VT52 mode** (3 screens)
+
+| Screen | What to look for | Result |
+|---|---|---|
+| 7.1 VT52 cursor movement | The screen is cleared, a centred rectangle of `*` with `!` inside on the left and right, and nothing else. Engine shows garbage (staircase of `:5*`, `:3*` ..): the core has no VT52 mode (`CSI ? 2 l`, `ESC <`), so expect a fail, D129 | |
+| 7.2 VT52 character sets | The normal character set line and the special graphics set line (VT52 graphics); same expectation and cause | |
+| 7.3 back to ANSI | `Testing S8C1T`, the CUP/DSR response `ESC [ 1 ; 1 R ok`, the IDENTIFY response `ESC [ ? 6 2 ; 4 ; 2 2 c` (DA1 with images on), "Verify operating level after restoring ANSI mode"; the screen should be clean after leaving VT52 | |
+
+**Section 9: known bugs** (menu 9; none of these may show the bug)
+
+| Screen | What to look for | Result |
+|---|---|---|
+| 9.1 bug A, smooth scroll to jump scroll (12 screens: intro, then one more line per Return) | Lines `Softscroll bug test, line N` stack at the bottom, none duplicated, cursor never disappears or moves up | |
+| 9.2 bug B, scrolling region (2 screens) | Line 11 double-wide, line 12 cleared, then letters A-P written at the start of lines 12-24 and A-E scrolled away; K-P not confused. Double-wide is not drawn by the engine (see 4.1) | |
+| 9.3 bug C, wide to narrow screen (1 screen) | Except for the one line, the screen is blank | |
+| 9.4 bug D, narrow to wide (3 screens) | Blinking text at the bottom line, `If you can see this then the bug did not appear`; `1` repeats the test, `0` exits; the last screen ("things much worse") shows only repeated lines | |
+| 9.5 bug E, cursor from double to single-wide line (1 screen) | `X` at line 3 column 100 per the screen text: on an 80-column grid it ends at the right margin or is clipped; judge by the screen text | |
+| 9.6 bug F, column-mode escape sequence (2 screens) | Part 1 should be reverse and 132 columns, part 2 non-reverse and 80 columns. 132 columns is D38; reverse video must follow | |
+| 9.7 wrap around with cursor addressing (1 screen) | `+` along the top, `*` down the right edge, `Push <RETURN>` at the bottom left: no wrapped characters in the wrong place | |
+| 9.8 erase right half of double-width lines (6 screens) | The 80-character and 132-character single-width lines come back whole after a double-width / single-width toggle. Needs DECDWL (D129, see 4.1) | |
+| 9.9 funny scroll regions (2 screens) | 20 lines of text and a scroll region; lines end up as the screen text says, nothing left behind outside the region | |
+
+**Section 11: non-VT100 terminals** (menu 11; vttest lists its items by terminal level and each leaf
+below shows its own pass text on the screen; an item whose number carries `*` is one vttest itself
+marks as unsupported by the terminal level reported in DA1, record `n/a`)
+
+| Item | What to look for | Result |
+|---|---|---|
+| 11.1 VT220: .1 reporting, .2 screen-display, .3 S7C1T / S8C1T, .4 printer (MC), .5 soft character sets (DECDLD), .6 DECSTR, .7 user-defined keys (DECUDK) | Each screen's printed expectation; DECDLD, MC and DECUDK are expected gaps (record D entry) | |
+| 11.2 VT320: .2 cursor movement, .3 page-format, .4 page-movement, .5 reporting, .6 screen-display (.1 repeats 11.1) | Same; page controls (NP, PP, PPA...) are expected gaps | |
+| 11.3 VT420: .2 cursor movement, .3 editing sequences, .4 keyboard control, .5 DECDMAC (`*`), .6 rectangular area, .7 reporting, .8 screen-display (.1 repeats 11.2) | Same; rectangular operations (DECCRA, DECFRA, DECERA, DECSERA, DECCARA, DECRARA) and left/right margins are expected gaps (esctest2 lists them) | |
+| 11.4 VT520: .2 cursor movement, .5 reporting, .6 screen-display (.3 and .4 are `*`; .1 repeats 11.3) | Same | |
+| 11.5 ISO-6429 cursor movement: .1 HPA, .2 CBT, .3 CHA, .4 CHT, .5 HPR, .6 VPA, .7 CNL, .8 CPL, .9 VPR | The text on each screen lands in the box or row it names | |
+| 11.6 ISO-6429 colours: .1 disable colour switching, .2 colour test pattern, .3 SGR 0 reset, .4 BCE with ED/EL, .5 BCE with ECH/indexing, .6 VT102 features with BCE, .7 other ISO-6429 with BCE, .8 screen features with BCE, .9 SGR 22-27 | Each colour block is solid and the right colour; BCE (erase in the current background colour) fills the erased cells | |
+| 11.7 other ISO-6429: .1 protected areas, .2 REP, .3 SD, .4 SL, .5 SR, .6 SU | Scroll direction and the repeated character count as printed; SL / SR need left/right margins (expected gaps) | |
+| 11.8 xterm: .2 reporting, .3 set window title, .4 font features, .5 mouse features, .6 Tektronix 4014, .7 alternate screen, .8 dtterm window modify, .9 dtterm window report (.1 repeats 11.4) | Title shows in the window title bar; mouse screen reports clicks, drags and wheel in each encoding; alternate screen leaves the main screen intact; Tektronix, fonts and window operations are expected gaps | |
+
+Row granularity for section 11 is one row per leaf menu item, not per screen: vttest prints 1 to
+about 12 screens per leaf (a loop that adds one line per Return, for example) and each screen carries
+its own expected text, so the screen count was not enumerated.
 
 ## Suites of the skin (M2)
 
@@ -260,11 +386,11 @@ All rows below run inside `just check` (`cargo test --workspace`) unless marked 
 | Sounds | `crates/inkterm-audio/tests/engine.rs` | `cargo test -p inkterm-audio --test engine` | engine against a fake output (no device): lazy open, pre-open, close after silence and reopen, `play` never blocks, key repeat limit, bell not limited, mute silences typing but not the bell, volume, stale typing sounds dropped after a slow open, bell throttle, health and recovery after a failed open |
 | Sounds | latency (`#[ignore]`) | `cargo test -p inkterm-audio -- --ignored latency` | enqueue -> first output callback <= 20 ms on a real device (FR-SND-2, SPEC 9). Manual: needs an audio output; result goes to `docs/PERF.md` |
 | Sounds | `crates/inkterm-app/src/sound.rs` (tests) | `cargo test -p inkterm-app sound::` | user key -> sound kind table (program output never plays), Secure Keyboard Entry mute matrix and live changes (FR-SND-3), bell plays with `sound.enabled = false`, `macos::beep` fallback when the device failed or there is no engine, pre-open when sound turns on |
-| Images (T-IMG) | `crates/inkterm-term/tests/t_img_core.rs` | `cargo test -p inkterm-term --test t_img_core` | pure kitty / iTerm2 / sixel parsers and decoders under the SEC-5 limits: header limits before allocation, zlib bomb and input cap, oversized PNG refused by peak memory, file transfer refused by default (D84), decode pool timeout and panic survival, bounded queue, store LRU and delete targets, never-panic property tests |
+| Images (T-IMG) | `crates/inkterm-term/tests/t_img_core.rs` | `cargo test -p inkterm-term --test t_img_core` | pure kitty / iTerm2 / sixel parsers and decoders under the SEC-5 limits: header limits before allocation, zlib bomb and input cap, oversized PNG refused by peak memory, file transfer refused by default (D84), kitty `t=t` sibling temp dir, FIFO (no blocking) and `t=s` refused (`sec5_*`), decode pool timeout and panic survival, bounded queue, store LRU and delete targets, never-panic property tests |
 | Images (T-IMG) | `crates/inkterm-term/tests/t_img.rs` | `cargo test -p inkterm-term --test t_img` | images in the engine: placement at the stream position, cursor rules (D90), replies and quiet modes, delete with and without free, erase / scroll / scroll region / alternate screen / reflow rules (D92), DA1 with sixel only while images are on (D91), memory limit evicts the least recently used image, `memory_limit_mb = 0` refuses images, disabled path discards without replies, property "placements never outlive their cells" |
 | Images | `crates/inkterm-render/tests/t_images.rs`, `t_gold.rs` (`golden_images`), `t_multipane.rs`, `model_vs_render.rs` | `cargo test -p inkterm-render` | texture cache upload budget, keys by id and generation, eviction of unreferenced textures (256 MiB LRU, D88); goldens `image_kitty`, `image_sixel`, `image_scrolled`, `image_clipped`, `image_selection`, `image_z_above` (`t_gold.rs`) and `image_split_clipped` (`t_multipane.rs`); image pixels equal source x `lit(p)`. GPU tests skip without a Metal adapter |
 | Images | app glue, end-to-end and memory cap | see `docs/m5/images.md` | WP9 records the headless end-to-end test and the manual `kitty +kitten icat`, `imgcat`, `img2sixel` checks there |
-| Shell integration (T-SH) | `crates/inkterm-term/tests/t_sh.rs` | `cargo test -p inkterm-term --test t_sh` | OSC 133 marks and jump targets through scrollback and reflow, command output ranges (D-on-one-row, no trailing newline, next prompt without D, none on the alternate screen), `CommandFinished` status and duration, duplicate marks once, OSC 7 local hosts only and percent decoding, OSC 1337 CurrentDir absolute only, `prompt_marks = false`; the shipped `inkterm.zsh` / `.bash` / `.fish` run in a real PTY (each skipped with a message when that shell is not installed) |
+| Shell integration (T-SH) | `crates/inkterm-term/tests/t_sh.rs` | `cargo test -p inkterm-term --test t_sh` | OSC 133 marks and jump targets through scrollback and reflow, command output ranges (D-on-one-row, no trailing newline, next prompt without D, none on the alternate screen), `CommandFinished` status and duration, duplicate marks once, OSC 7 local hosts only and percent decoding, OSC 1337 CurrentDir absolute only, `prompt_marks = false`; the shipped `inkterm.zsh` / `.bash` / `.fish` run in a real PTY (each skipped with a message when that shell is not installed), including `sh_osc7_hostile_directory_name_is_percent_encoded` (a directory name with ESC, BEL, newline, `\e`, `%`, quotes: no injected title / clipboard event, OSC not cut short, plain-character names round-trip exactly) |
 | Shell integration | `crates/inkterm-app/src/act/shell.rs`, `notify.rs`, `cli.rs` (tests) | `cargo test -p inkterm-app` | output ends found by line identity, outside the viewport, alternate screen id space, output longer than three pages selected whole; notification policy (threshold, attended pane, first-use permission, denied / unbundled fallback, banner needs a visible pane, texts; D94); `inkterm shell-integration` prints one quoted `source` line per shell, rejects unknown / missing shells and extra arguments, prefers the bundle folder over the repository |
 | Shell integration | gutter marks | `cargo test -p inkterm-render --test t_gold` | golden `prompt_marks` (3 pt bar, red when failed, lit by the lamp) |
 
@@ -276,6 +402,166 @@ All rows below run inside `just check` (`cargo test --workspace`) unless marked 
 | Sounds | `sound.enabled = true`, type in a shell (key, space, return, backspace variants), hold a key (at most 12/s), `printf '\a'` with sound off (bell still plays when `bell.audio = true`), Secure Keyboard Entry on mutes typing; `--ignored latency` on the reference machine | M5 demo record |
 | Images | `kitty +kitten icat`, `imgcat`, `img2sixel` display, scroll and erase correctly; memory cap | `docs/m5/images.md` |
 | Shell integration | `inkterm shell-integration zsh >> ~/.zshrc` from `Inkterm.app`; prompt jumps (Cmd+Up/Down), failed-command gutter mark, "Copy command output" context item; command-finished notification from the bundled app: first-use permission prompt, notification with the app in the background, Dock bounce + banner when permission is denied and under `cargo run` | M5 demo record |
+| IPC command confirmation (D121) | With Inkterm running, from another app (for example Terminal.app, not from Inkterm) run `<path>/inkterm -e /bin/echo hi` (only `/bin/echo`, never another command). Expect the dialog with the caution icon, the command box, Folder, Requested by and Started by, Cancel highlighted (default) at the right and Run to its left. Press Return: the dialog closes, no window opens and nothing runs. Repeat and click Run once to see the window run `echo hi`. Offline look check without a dialog: `target/debug/inkterm --render-ipc-dialog out.png` (debug builds only; draws the same alert off screen, flatten the transparent PNG on a dark background to read it) | M6 owner check |
+
+## T-FUZZ (M6 WP1)
+
+`cargo-fuzz` crate in `fuzz/` (SPEC 10; not a workspace member, its own `Cargo.lock` copied from the root one so versions match). It builds with one pinned nightly through `rustup` (D103), `nightly-2026-11-15`, used only for fuzzing; the stable build is untouched. Install once: `brew install rustup`, `rustup toolchain install nightly-2026-11-15 --profile minimal`, `cargo +nightly-2026-11-15 install cargo-fuzz --locked` (rustup is keg-only: the recipes put `/opt/homebrew/opt/rustup/bin` and `~/.cargo/bin` first on `PATH` themselves).
+
+| Target | Covers | Input format |
+|---|---|---|
+| `pty_stream` | PTY bytes into the pre-parser and the core (`Terminal::headless`), images on with small limits | raw stream; `FF FE rows cols` = resize, `FF FD` = end of a feed chunk |
+| `kitty_graphics` | kitty APC assembler (`images::kitty::Assembler`) and decode of accepted transmissions; file transfer off | APC payloads (bytes after `G`) separated by `FF` |
+| `sixel` | `images::sixel::SixelDecoder` in two chunks | byte 0 = P1, byte 1 = P2, byte 2 = split point, rest = data |
+| `iterm_osc1337` | `images::iterm::Assembler` (File, MultipartFile, FilePart, FileEnd) and decode | OSC payloads (bytes after `1337;`) separated by `FF` |
+| `key_encoder` | `encode_key` over legacy, modifyOtherKeys and kitty, all modes | `arbitrary::Unstructured` bytes |
+| `config_parser` | `inkterm_config::parse` | UTF-8 TOML text |
+
+Seed corpora are checked in at `fuzz/corpus/<target>` (small, hand-made). Runs write new inputs to `target/fuzz-work/<target>` (git-ignored), never to the checked-in corpus; crash reproducers go to `fuzz/artifacts/<target>/`. The fuzz build has debug assertions on, so `debug_assert!` failures count as crashes.
+
+| Command | What it does |
+|---|---|
+| `just fuzz <target> [secs]` | one target, default 60 s |
+| `just check-long` | every target 120 s (SPEC: 2 minutes per target) |
+| `just fuzz-gate` | M6 gate: every target 1800 s (30 CPU-minutes, one process each), 3 h in all; a crash in one target does not stop the others and the recipe fails at the end |
+
+`cargo fuzz` 0.13.2 has no `--locked` option: `fuzz/Cargo.lock` must match the root `Cargo.lock` for the shared crates (copy it again after a dependency bump, then let cargo add `libfuzzer-sys`).
+
+`just check` includes `fuzz-check` (D130): a type-check of the fuzz crate with the pinned nightly, so API drift in the product crates fails the gate; skipped with a notice when the nightly is not installed.
+
+Replay a reproducer: `cargo +nightly-2026-11-15 fuzz run --fuzz-dir fuzz <target> <file>`.
+
+Gate run 2026-11-18 (`just fuzz-gate`, 1800 s per target; logs `target/fuzz-gate.log` and `target/fuzz-gate-rerun.log`, not tracked): `kitty_graphics` 12 049 369 runs, `sixel` 12 608 617, `iterm_osc1337` 9 384 886, `config_parser` 49 630 921, all clean. `pty_stream` crashed in the first pass (deadly signal; fixed in the engine, D123 and the TAB / pending-wrap line-tracker fix with regressions in `src/tests/line_identity.rs`) and `key_encoder` failed to build in the first pass (missing `line_feed_new_line` field, D130; not a crash); the rerun of both was clean: `key_encoder` 966 446 895 runs, `pty_stream` 1 626 039 runs. Engine or encoder changes made after the rerun are not covered by it: run `just fuzz-gate` again before the release tag (RELEASE.md, Release step 1).
+
+## Skipping pixel comparisons (D111, D135)
+
+`INKTERM_SKIP_PIXEL_GOLDENS=1` makes every test that compares rendered pixels with a golden image, the CPU lamp model or fixed colours print `skipped (INKTERM_SKIP_PIXEL_GOLDENS): pixel comparison` and return (helper `skip_pixel_goldens()` in `crates/inkterm-render/tests/common/mod.rs`). CI sets it (hosted runners have no stable GPU); the local `just check` does not, so the goldens run. The affected tests are listed in D135; render-versus-render and logic checks (counters, geometry, model maths, glyph presence) always run.
+
+## Distribution build (M6 WP8, D104, D110)
+
+`just dist` builds the universal, ad-hoc signed `target/dist-pkg/Inkterm.app` and the compressed `target/dist-pkg/Inkterm-<version>.dmg` (version from the workspace manifest, 0.1.0). Both targets (`aarch64-apple-darwin`, `x86_64-apple-darwin`) are built with `[profile.dist]` (inherits release: fat LTO, `codegen-units = 1`, `strip = "symbols"`, `panic = "unwind"` kept for SEC-6) through the rustup toolchain 1.98.1 (`/opt/homebrew/opt/rustup/bin` is put first on `PATH` inside the recipe only; installed with `rustup toolchain install 1.98.1 --profile minimal -t aarch64-apple-darwin -t x86_64-apple-darwin`, D102). The slices are joined with `lipo -create`; the bundle is assembled as in `just bundle`; `codesign --force --sign - --options runtime --timestamp=none` (hardened runtime, no entitlements, D125); `hdiutil create -format UDZO` of `Inkterm.app` plus an `/Applications` symlink (D126; macOS prints a deprecation warning for `hdiutil create`, kept). `RUSTFLAGS` remaps `$HOME/.cargo/registry/src` to `/cargo` and the workspace root to `/inkterm` (D124), and the shell-integration source-tree fallback exists only in debug builds. No notarization, no network (`--locked --offline`).
+
+Checks after `just dist` (B = `target/dist-pkg/Inkterm.app/Contents/MacOS/inkterm`):
+
+| Check | Command | Expected |
+|---|---|---|
+| Both slices | `lipo -archs B` | `x86_64 arm64` |
+| Only system libraries | `otool -L B` | only `/System/...` and `/usr/lib/...`; nothing from `/opt/homebrew` |
+| Signature | `codesign --verify --deep --strict target/dist-pkg/Inkterm.app` | exit 0 |
+| No local paths | `strings B \| grep -c /Users/` | 0 (D124) |
+| Size | `ls -l B target/release/inkterm` | dist universal vs release arm64 only |
+| arm64 slice runs | `B --render-occluded --exit-after 3000 -e /bin/sh -c 'sleep 10'` | exit 0; `--exit-after` is an automation run, so it never forwards to a running instance |
+| DMG | `hdiutil attach -readonly -nobrowse -mountpoint DIR target/dist-pkg/Inkterm-<version>.dmg`, `ls DIR`, `codesign --verify --deep --strict DIR/Inkterm.app`, `hdiutil detach DIR` | read-only mount, contains `Inkterm.app`, signature valid |
+
+The x86_64 slice is never executed on the build machine (no Rosetta, D104); its smoke run is a CI job (WP10).
+
+Run 2026-11-18 (macOS arm64): `lipo -archs` = `x86_64 arm64`; `otool -L` system only; `codesign --verify --deep --strict` passed (also on the mounted copy); binary 23 847 600 bytes universal (arm64 slice 11 461 296) vs 19 585 576 for the arm64 release binary (with line tables); arm64 launch with `--exit-after 3000` exited 0 and logged `session end`; DMG 14 100 644 bytes, mounted read-only (`hfs, read-only`), contains `Inkterm.app`.
+
+Run 2026-11-18 with D124-D126 (macOS arm64): `lipo -archs` = `x86_64 arm64`; `otool -L` system only; `strings B | grep -c /Users/` = 0; `codesign -dv` flags `adhoc,runtime`, no entitlements; `codesign --verify --deep --strict` passed (also on the mounted copy); universal binary 23 798 416 bytes; arm64 launch with `--exit-after 3000 -e /bin/sh -c 'echo hi; sleep 10'` exited 0; DMG 14 917 879 bytes, mounted read-only, holds `Inkterm.app` and `Applications -> /Applications`. Shell-integration tests (`cargo test -p inkterm-app shell_integration`, `scripts_come_from_the_bundle...`) pass.
+
+## Performance budgets (M6 WP5, SPEC 9, D105, D113, D114)
+
+`echo-loop` (D113) is a binary target of `inkterm-term` (`crates/inkterm-term/src/bin/echo_loop.rs`): raw mode on stdin, prints `echo-loop ready` once, then writes every byte it reads straight back. Run it by hand with `cargo run --release -p inkterm-term --bin echo-loop`, or as the pane command: `target/release/inkterm -e target/release/echo-loop`.
+
+`just bench` (`tests/tools/bench.sh`) runs every automatable row of SPEC 9 and prints the value next to its budget with PASS / FAIL (exit 1 on a FAIL). GUI rows run as separate automation instances (`--exit-after` / `--bench-cat`: no forwarding to a running instance) with `HOME` pointed at a scratch directory, `--bench-hidden --focus on` (D133: the window is created hidden and never ordered front, so the owner's screen is never disturbed; it needs `--exit-after`, implies `--render-occluded`, and frames go to the offscreen target because a hidden window has no drawable; the throughput run adds `--exit-after 300000` as a safety timeout). For a visible run set `INKTERM_BENCH_GUI_FLAGS="--render-occluded --focus on"` (or an empty string for a plain window) and a 200x60 grid. While a fuzz run is alive (`pgrep -f 'cargo-fuzz|libfuzzer|just fuzz'`) every row carries `PROVISIONAL (fuzz load)`.
+
+| Row | How it is measured | Judged on |
+|---|---|---|
+| Throughput, max frame gap | `tests/tools/throughput.sh` (`--bench-cat`, 100 MB mixed file through the real PTY into the engine), 3 runs | lowest MB/s, longest gap |
+| Cold start | release app with `echo-loop` as the pane command, 5 runs; info log line `first output frame after process start ms=N` (first presented frame whose snapshot holds visible text; the shell and rc files are excluded; the clock starts in `main()`, so process exec and dyld time, a few ms, is not counted). Warm file cache: a purge needs root and is not done | median |
+| Idle CPU (3 cases) | 6 s warm-up, then 18 s: `ps -o cputime` delta of the process, `frame=` lines of the debug log | CPU %, frames (0 for the flicker-off, blink-off case) |
+| Memory, one pane | 20 000 lines into one pane (10 000 lines scrollback); once the shell has written them (marker file) and 3 s have passed, five `ps -o rss` samples 1 s apart; `footprint -p` is printed as information only (D114); no images (D96) | largest sample |
+| Sound latency | `cargo test --release -p inkterm-audio --test engine -- --ignored latency --nocapture` (real output device, gain 0, silent) | worst of 20 |
+| Hotkey slide | debug build, hook `INKTERM_HOTKEY_LIFECYCLE=quit-hidden` shows and hides the panel (a panel flashes on screen for about 2 s); the `SUMMARY` slide line is printed. SPEC 9 has no numeric budget (D86: 200 ms ease-out), so the row is INFO | - |
+| Frame CPU (lamp-only, full damage), GPU time per frame | `proto --bench` (`just bench-proto`), 200x60 at 2x; CPU p95, GPU as the wall-time upper bound of 300 back-to-back frames | p95, wall |
+| Criterion | `cargo bench -p inkterm-term --bench snapshot`: `snapshot_into` 200x60 (SPEC 5.5, 0.3 ms); the parse throughput is informational | mid estimate |
+
+Not automated (no hook, manual): memory per additional pane (open a split in a release build with the same output and compare `ps -o rss`; budget 40 MB), occluded or minimised window 0 frames (put the display to sleep with a pane running, count `frame=` lines in `~/Library/Logs/Inkterm/inkterm.log` at `INKTERM_LOG=debug`), live resize.
+
+Owner visible run (the real blink and flicker budgets; hidden mode renders offscreen without a present): quit other Inkterm instances, then `INKTERM_BENCH_GUI_FLAGS="" just bench` (plain visible window, real present; use `--render-occluded --focus on` instead on a locked screen). This run also executes the hotkey-slide row, which is skipped in hidden mode. Read the idle rows and the "(... per frame, offscreen)" lines of a hidden run only as relative numbers. Steps: docs/m6/SIGNOFF.md, step A.
+
+### Key latency, owner run (`just latency-owner`, D105)
+
+The owner types for 60 s in a live session; nothing is injected (no Accessibility permission, no event tool).
+
+1. Stop other instances if you want a quiet machine (the recipe never touches them: it is a separate automation instance), and close heavy apps.
+2. Run `just latency-owner`. A 200x60 Inkterm window opens with `echo-loop` and closes by itself after 60 s.
+3. Click the window and type at your normal speed for the whole minute: letters, spaces, Return, no pasting (about 300 keys or more; the summary warns below 200).
+4. The recipe prints one line, for example `key latency: 412 keys, p50 3.57 ms, p95 4.83 ms, p99 5.26 ms, max 5.68 ms; budget p99 <= 8 ms PASS`. Paste it into docs/PERF.md "M6".
+
+How it works: with `INKTERM_LATENCY_LOG=<file>` the app stamps each key press when the key event is received (entry of `Win::key`), and stamps the frame submitted for present after the first pane snapshot with damage taken after the key was written (`echo-loop` writes nothing but the echo). One line `key_to_present_us N` per key goes to the file (`target/bench/latency.log`, mode 0600); without the variable no probe exists. `tests/tools/latency-summary.py FILE [--budget-ms 8]` prints count, p50, p95, p99 (nearest rank) and PASS / FAIL against the 8 ms p99 budget (exit 1 on FAIL or an empty log). Smoke test of the summariser on a generated log (no GUI): `python3 -I tests/tools/latency-summary.py FAKE.log`.
+
+## T-SOAK (M6 WP6, SPEC 10, D112, D114)
+
+SPEC T-SOAK: 8-hour run, 4 panes with continuous output, periodic resize, tab open/close; no crash, memory growth < 5% after the first hour (measured as phys_footprint, D134). The driver is the Cargo feature `soak` of `inkterm-app` (off by default; `just bundle` and `just dist` never enable it): `crates/inkterm-app/src/soak.rs`, started by the environment (`INKTERM_SOAK_SECS`, `INKTERM_SOAK_CSV`), driven by `tests/tools/soak.sh`. The release binary is built with the feature into its own target dir `target/soak-build` (it never overwrites `target/release/inkterm`) and copied to `target/soak/inkterm`; the run is a separate automation instance on a scratch `HOME` (never forwards to a running Inkterm).
+
+What it does on the first window: splits to 4 panes (every pane runs `tests/tools/soak-output.sh`, about 800 colour / UTF-8 lines per second, so the scrollback churns), toggles the window between full and 3/4 size every 10 s, opens a tab (during a shrunk phase only) about every 40 s and closes it 5 s later. It samples every 10 s into `target/soak/soak-<stamp>.csv`: phys_footprint (`proc_pid_rusage`, the gate, D134), RSS (`ps -o rss=`, information only), threads (`ps -M`), open descriptors (`/dev/fd`), tabs, panes, window size, frame count and frames per second, panics (a panic hook counts every panic, also those SEC-6 catches around the PTY threads). The hotkey show / hide is not part of SPEC T-SOAK and is not driven (a hidden run registers no hotkey, D133).
+
+Criteria printed at the end (`# verdict:` line, exit code 1 on FAIL): phys_footprint growth after the warm-up below 5% (D134; the gate uses only phase-aligned samples, one per full-size phase, 3 s after the resize and a presented frame, no tab open, marked `aligned` in the CSV `phase` column, because the GPU memory in the footprint moves with the window size; median of the first 5 against the last 5 aligned samples after the warm-up; the slope in MB per hour is printed), thread and descriptor medians not growing (allowed +2 threads, +4 descriptors: SPEC gives no number, so this is the driver's own limit), no panic, and a verdict at all (a crash or early exit leaves no verdict and the script prints FAIL).
+
+Smoke runs 2026-11-18 (5 minutes, hidden, CSVs in `target/soak/`, not tracked): with the phase-aligned D134 gate (`soak-20261118-140815.csv`) footprint growth 0.37% (376.7 -> 378.0 MB), threads 13 -> 14, descriptors 30 -> 30, panics 0, `verdict: PASS`. The earlier run without phase alignment (`soak-20261118-140102.csv`) failed on footprint growth (24.34%), which led to the aligned sampling of D134. The 8-hour run has not been done.
+
+`just soak-smoke`: 5 minutes, hidden (`--bench-hidden`, D133: no window), warm-up 60 s instead of the SPEC hour. It proves the driver and the plumbing, it is not the T-SOAK result. A running fuzz or other load makes its numbers provisional.
+
+### Owner steps: the 8-hour overnight run
+
+A run over 9 minutes cannot be hidden (D133 caps `--exit-after` of a hidden run at 600 s), so it opens a visible window with 4 panes of scrolling output. Start it when you will not use the Mac for 8 hours.
+
+1. Plug in the power, close other heavy apps, quit other Inkterm instances (not required, the run is a separate instance with its own scratch `HOME`, but they add noise).
+2. From the repository root, in an interactive terminal, run (without `--visible` or `INKTERM_SOAK_VISIBLE=1`, or without a TTY on stdin, the script refuses with exit 2; it then prints the visible-window notice; `caffeinate` keeps the Mac awake for the whole run, `-d` also the display, so lock the screen instead of closing the lid):
+
+   ```
+   caffeinate -dimsu just soak 480 --visible
+   ```
+
+   The run builds the feature release binary first (a minute or two), then ends by itself after 480 minutes (plus at most a 2 minute safety cap).
+3. In the morning read the last lines of the terminal output, or:
+
+   ```
+   ls -t target/soak/soak-*.csv | head -1
+   grep '^# ' "$(ls -t target/soak/soak-*.csv | head -1)"
+   ```
+
+   Expected: `footprint_growth: ... PASS`, `threads: ... PASS`, `handles: ... PASS`, `panics=0 PASS`, `verdict: PASS`. The exit code of `just soak 480 --visible` is 0 on PASS.
+4. Look at the curve if a criterion fails: `awk -F, 'NR>1 && $1 ~ /^[0-9]/ {printf "%.0f min  %.0f MB  %s threads  %s fds\n", $1/60, $2/1024, $3, $4}' target/soak/soak-*.csv | awk 'NR%30==1'`. The app log of the run is kept next to the CSV (`target/soak/soak-<stamp>.log`); for more detail `soak.sh` sets `INKTERM_LOG=info` itself (edit that line for a debug run).
+5. A shorter visible rehearsal (same script, warm-up 60 s so the growth is judged): `tests/tools/soak.sh 15 60` (a 15 minute visible run).
+
+## T-APP (M6 WP7, manual matrix, SPEC 10, D102)
+
+Owner session with the release app (`just bundle`, then open `target/release/Inkterm.app`; or the
+DMG from `just dist`). Default config unless a row says otherwise. Write `pass`, `fail` (with what
+was seen) or `skipped` and the date in the last column. "Tool" lists what the row needs; on the
+build machine on 2026-11-18 (`command -v`) zsh, bash, vim, less, man, ssh, git, fzf and vttest
+were present; fish, nvim, tmux, htop, lazygit, emacs, mc, kitty, imgcat, img2sixel and chafa were
+not. D102: installing them is not approved, so their rows are `skipped (D102)` unless the owner
+installs the tool himself.
+
+| Row | Tool | Steps | Expected | Result |
+|---|---|---|---|---|
+| zsh | zsh | default shell; type, Tab completion, Ctrl+R, `ls -la`, Ctrl+C on `sleep 10` | prompt and completion menus draw cleanly; Ctrl+C stops the command | |
+| bash | bash | `bash -l`, same as zsh | same | |
+| fish | fish (missing) | `fish`, autosuggestion, Tab | suggestions grey, Tab menu clean | |
+| vim | vim | `vim SPEC.md`: scroll, `/search`, visual mode, `:set mouse=a` then click and drag; `:q` | no leftover cells; mouse moves the cursor and selects; the screen comes back on quit | |
+| neovim | nvim (missing) | truecolor theme (`:set termguicolors`), mouse, kitty keyboard (`:lua print(vim.o.term)`; keys like Ctrl+I vs Tab) | 24-bit colours; mouse works; Ctrl+I and Tab distinguishable | |
+| tmux | tmux (missing) | `tmux`, split (prefix + `%`, `"`), `set -g mouse on`, click panes, wheel into copy mode, select and copy | splits draw; mouse selects panes; copy mode scrolls | |
+| htop | htop (missing) | `htop`, sort with F6, mouse click on a row, `q` | bars and colours, no tearing; clean exit | |
+| less | less | `less SPEC.md`, Space, `/text`, `q` | pages, search highlight, alternate screen restored | |
+| man | man | `man ls` | bold and underline drawn, pager works | |
+| ssh | ssh | `ssh` to a host the owner uses; run `ls`, `vim` there | remote session behaves like local (TERM, colours, keys) | |
+| git | git | `git log --oneline --graph`, `git diff`, `git add -p` (answer `q`) | pager colours; interactive prompts take single keys | |
+| fzf | fzf | `ls \| fzf`, type, arrows, Return | list redraws in place, selection printed | |
+| lazygit | lazygit (missing) | open in a repository, move between panels | layout and colours correct | |
+| emacs -nw | emacs (missing) | `emacs -nw`, `C-x C-f`, Meta keys with Option-as-Meta | Meta works, no stray characters | |
+| mc | mc (missing) | `mc`, F-keys, mouse | line drawing intact, F-keys work | |
+| Text: emoji, CJK, combining, RTL | none | `printf '\U1F600 \U1F44D\U1F3FD 漢字 かな e\u0301 \u05E9\u05DC\u05D5\u05DD\n'` | emoji and CJK take 2 cells; the combining accent sits on `e`; Hebrew shown (logical order, no bidi reordering is expected) | |
+| Powerline prompt | a Powerline font or prompt (optional) | a prompt with U+E0B0 separators | separators join the segments (fallback glyph if the font lacks them) | |
+| Images | kitty, imgcat, img2sixel, chafa (all missing) | `kitty +kitten icat x.png`, `imgcat x.png`, `img2sixel x.png`, `chafa x.png` | image shown at the cursor, scrolls with the text (docs/m5/images.md) | |
+| Lamp carry in vim (mouse on) | vim | `:set mouse=a`; Option+click | the click reaches vim (cursor moves); Shift+Option+click carries the lamp; nothing is forwarded while carried | |
+| Lamp carry in tmux (mouse on) | tmux (missing) | same in tmux with `mouse on` | same | |
+| vttest manual sections | vttest | the checklist in "vttest M6: manual checklist" above (sections 4, 5, 7, 9, 11 and 3.13 = 5.3) | each row's expectation or its D entry | see that table |
+
+T-IME rows: the "T-IME (M4)" human matrix above (not run yet), plus Option-as-Meta left / right
+and Option+click carry with either Option key (SPEC 10 T-IME).
 
 ## Prototype checks
 

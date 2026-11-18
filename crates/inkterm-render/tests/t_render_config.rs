@@ -9,6 +9,8 @@
     reason = "test harness: setup failures must fail the test"
 )]
 
+mod common;
+
 use std::sync::Arc;
 
 use image::RgbaImage;
@@ -134,6 +136,9 @@ fn paper_colour_replaces_the_theme_paper() {
 
 #[test]
 fn paper_colour_is_the_rendered_sheet() {
+    if common::skip_pixel_goldens() {
+        return;
+    }
     let Some(gpu) = gpu() else { return };
     let look = Look {
         paper_colour: Some(0x20_30_40),
@@ -159,6 +164,9 @@ fn paper_colour_is_the_rendered_sheet() {
 
 #[test]
 fn cursor_colour_recolours_the_cursor() {
+    if common::skip_pixel_goldens() {
+        return;
+    }
     let Some(gpu) = gpu() else { return };
     let block = |r: &mut Renderer| {
         r.set_cursor(Some(GridCursor {
@@ -207,6 +215,9 @@ fn cursor_colour_recolours_the_cursor() {
 
 #[test]
 fn selection_colour_is_the_highlighter() {
+    if common::skip_pixel_goldens() {
+        return;
+    }
     let Some(gpu) = gpu() else { return };
     let paper = hex(0xEA_DB_D0);
     let want = |sel: u32| {

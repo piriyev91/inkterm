@@ -4,7 +4,7 @@
 //! actions whose feature a later package builds go to [`Win::not_available`].
 
 mod app;
-mod edit;
+pub(crate) mod edit;
 mod scroll;
 mod shell;
 mod view;

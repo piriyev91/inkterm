@@ -549,6 +549,121 @@ fn kitty_file_transfer_rules_when_enabled() {
     assert_eq!(reply_bytes(&out), b"\x1b_Gi=2;ENOTSUP:Not supported\x1b\\");
 }
 
+/// SEC-5 (Ghostty GHSA-mhff-mv4q-fp63): the `t=t` temp-dir check is component-wise, so a
+/// sibling directory sharing the temp dir's name as a prefix is outside it. The file is kept.
+#[test]
+fn sec5_kitty_temp_sibling_dir_is_refused() {
+    let limits = ImageLimits {
+        kitty_file_transfer: true,
+        ..ImageLimits::default()
+    };
+    let root = std::env::temp_dir().join(format!("inkterm-t-img-sib-{}", std::process::id()));
+    let temp = root.join("t");
+    let sibling = root.join("tX");
+    std::fs::create_dir_all(&temp).unwrap();
+    std::fs::create_dir_all(&sibling).unwrap();
+    let file = png(2, 2, [0, 255, 0, 255]);
+    let name = "x-tty-graphics-protocol.png";
+    let outside = sibling.join(name);
+    let inside = temp.join(name);
+    std::fs::write(&outside, &file).unwrap();
+    std::fs::write(&inside, &file).unwrap();
+    let mut a = kitty::Assembler::with_temp_dir(limits, temp.clone());
+    assert_eq!(
+        reply_bytes(&a.feed(file_apc('t', &outside, "").as_bytes())),
+        b"\x1b_Gi=2;ENOTSUP:Not supported\x1b\\"
+    );
+    assert!(outside.exists(), "a refused t=t must not delete the file");
+    // The same file name inside the real temp dir works (and is deleted).
+    assert!(matches!(
+        a.feed(file_apc('t', &inside, "").as_bytes()),
+        Outcome::Command(Command::Transmit { .. })
+    ));
+    assert!(!inside.exists());
+    // A `..` hop out of the temp dir into the sibling is refused after canonicalisation.
+    let hop = temp.join("..").join("tX").join(name);
+    assert_eq!(
+        reply_bytes(&a.feed(file_apc('t', &hop, "").as_bytes())),
+        b"\x1b_Gi=2;ENOTSUP:Not supported\x1b\\"
+    );
+    assert!(outside.exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// SEC-5: a FIFO is refused (regular files only) and opening it never blocks, for `t=f` and
+/// `t=t` (a named pipe in the temp dir with the protocol marker).
+#[test]
+fn sec5_kitty_file_fifo_is_refused_without_blocking() {
+    let limits = ImageLimits {
+        kitty_file_transfer: true,
+        ..ImageLimits::default()
+    };
+    let dir = std::env::temp_dir().join(format!("inkterm-t-img-fifo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut fifos = Vec::new();
+    for medium in ['f', 't'] {
+        let path = dir.join(format!("p{medium}-tty-graphics-protocol.fifo"));
+        let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: `c` is a valid NUL-terminated path for the duration of the call.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        fifos.push((medium, path));
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let dir2 = dir.clone();
+    let fifos2 = fifos.clone();
+    std::thread::spawn(move || {
+        let mut a = kitty::Assembler::with_temp_dir(limits, dir2);
+        let replies: Vec<Vec<u8>> = fifos2
+            .iter()
+            .map(|(m, p)| reply_bytes(&a.feed(file_apc(*m, p, "").as_bytes())))
+            .collect();
+        let _ = tx.send(replies);
+    });
+    let replies = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("reading a FIFO must not block");
+    for r in replies {
+        assert_eq!(r, b"\x1b_Gi=2;ENOTSUP:Not supported\x1b\\");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// SEC-5 / FR-IMG-1: `t=s` (POSIX shared memory) is always refused with `ENOTSUP`, with the
+/// file transfer switched on or off, whatever the name, and nothing is opened or unlinked.
+#[test]
+fn sec5_kitty_shm_medium_is_refused() {
+    let shm_like = std::env::temp_dir().join(format!("inkterm-t-img-shm-{}", std::process::id()));
+    std::fs::write(&shm_like, png(2, 2, [1, 2, 3, 255])).unwrap();
+    for transfer in [false, true] {
+        let limits = ImageLimits {
+            kitty_file_transfer: transfer,
+            ..ImageLimits::default()
+        };
+        let mut a = kitty::Assembler::new(limits);
+        for name in [
+            &b"/shm"[..],
+            b"shm",
+            b"",
+            shm_like.to_str().unwrap().as_bytes(),
+        ] {
+            let apc = format!("a=T,f=100,t=s,i=2;{}", b64(name));
+            assert_eq!(
+                reply_bytes(&a.feed(apc.as_bytes())),
+                b"\x1b_Gi=2;ENOTSUP:Not supported\x1b\\",
+                "transfer={transfer} name={name:?}"
+            );
+        }
+        // Also with an explicit size / offset (the kitty `S=` / `O=` keys).
+        let apc = format!("a=T,f=100,t=s,i=2,S=10,O=1;{}", b64(b"/shm"));
+        assert_eq!(
+            reply_bytes(&a.feed(apc.as_bytes())),
+            b"\x1b_Gi=2;ENOTSUP:Not supported\x1b\\"
+        );
+    }
+    assert!(shm_like.exists());
+    std::fs::remove_file(&shm_like).unwrap();
+}
+
 // ---------- iTerm2 ----------
 
 #[test]

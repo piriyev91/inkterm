@@ -237,6 +237,7 @@ impl Win {
         reason = "one routing order: consumed releases, carry, search, Cmd shortcuts, PTY"
     )]
     pub(crate) fn key(&mut self, event: &KeyEvent) -> bool {
+        let received = self.latency.is_some().then(Instant::now);
         let mods = keys::modifiers(self.modifiers);
         let modifier_only = matches!(
             event.logical_key,
@@ -380,6 +381,13 @@ impl Win {
                 self.pane.term.scroll(Scroll::Bottom);
             }
             self.write(&bytes);
+            if pressed
+                && !modifier_only
+                && let Some(probe) = &mut self.latency
+                && let Some(at) = received
+            {
+                probe.key(at);
+            }
         }
         false
     }

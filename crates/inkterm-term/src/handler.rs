@@ -209,12 +209,54 @@ pub(crate) fn headroom(lines: usize) -> usize {
     2 * lines + 16
 }
 
+/// The 1-based (row, column) a cursor report (CPR, DECXCPR) carries: with DECOM set the row is
+/// relative to the top of the scroll region (xterm), otherwise absolute.
+pub(crate) fn cursor_report_position(term: &Term<Listener>, st: &CoreState) -> (i32, usize) {
+    let point = term.grid().cursor.point;
+    let mut line = point.line.0;
+    if term.mode().contains(TermMode::ORIGIN) {
+        line -= to_i32(st.region.0);
+    }
+    (line.max(0) + 1, point.column.0 + 1)
+}
+
 pub(crate) fn to_i32(v: usize) -> i32 {
     i32::try_from(v).unwrap_or(i32::MAX)
 }
 
 pub(crate) fn line_index(line: i32) -> usize {
     usize::try_from(line).unwrap_or(0)
+}
+
+/// Most zero-width marks (combining marks, ZWJ, variation selectors, tag characters) kept
+/// in one cell; further marks are dropped (D122, SEC-6).
+pub(crate) const MAX_ZEROWIDTH_PER_CELL: usize = 16;
+
+/// Characters that are certainly zero-width (combining marks, joiners, variation selectors,
+/// tag characters). There is no width table here (no dependency may be added), so this is a
+/// conservative list: any other zero-width character takes the slower restore path in
+/// `Wrapper::input`.
+/// Ranges of [`surely_zero_width`].
+const ZERO_WIDTH_RANGES: &[(u32, u32)] = &[
+    (0x0300, 0x036F),
+    (0x0483, 0x0489),
+    (0x0591, 0x05BD),
+    (0x064B, 0x065F),
+    (0x1AB0, 0x1AF0),
+    (0x1DC0, 0x1DFF),
+    (0x200B, 0x200F),
+    (0x20D0, 0x20F0),
+    (0x2060, 0x2064),
+    (0xFE00, 0xFE0F),
+    (0xFE20, 0xFE2F),
+    (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
+    (0xE0100, 0xE01EF),
+];
+
+fn surely_zero_width(c: char) -> bool {
+    let u = u32::from(c);
+    ZERO_WIDTH_RANGES.iter().any(|&(a, b)| (a..=b).contains(&u))
 }
 
 /// The handler passed to `Processor::advance`.
@@ -251,6 +293,30 @@ impl Wrapper<'_> {
             line: line_index(cursor.line.0),
             col: cursor.column.0,
         }
+    }
+
+    /// The cell the next zero-width mark would join (the core's rule: the cell before the
+    /// cursor, the cursor cell itself while a wrap is pending, the base of a wide character)
+    /// when it already holds [`MAX_ZEROWIDTH_PER_CELL`] marks.
+    #[inline]
+    fn full_zerowidth_cell(&self) -> Option<alacritty_terminal::index::Point> {
+        use alacritty_terminal::index::Column;
+        use alacritty_terminal::term::cell::Flags;
+        let grid = self.term.grid();
+        let cursor = &grid.cursor;
+        let mut column = cursor.point.column;
+        if !cursor.input_needs_wrap {
+            column = Column(column.0.saturating_sub(1));
+        }
+        let line = cursor.point.line;
+        if grid[line][column].flags.contains(Flags::WIDE_CHAR_SPACER) {
+            column = Column(column.0.saturating_sub(1));
+        }
+        let cell = &grid[line][column];
+        if cell.zerowidth().map_or(0, <[char]>::len) < MAX_ZEROWIDTH_PER_CELL {
+            return None;
+        }
+        Some(alacritty_terminal::index::Point::new(line, column))
     }
 
     fn cursor_line(&self) -> usize {
@@ -608,7 +674,28 @@ impl Handler for Wrapper<'_> {
 
     #[inline]
     fn input(&mut self, c: char) {
+        // D122: the core appends every zero-width mark to the cell without a limit. When the
+        // cell a mark would join already holds the maximum, a mark that is surely zero-width
+        // is dropped here (no copy of the cell). For any other character the storage is kept
+        // aside and put back if the call grew it (a printable character never changes that
+        // cell).
+        let full = self.full_zerowidth_cell();
+        if full.is_some() && surely_zero_width(c) {
+            return;
+        }
+        let saved = full.map(|point| {
+            (
+                point,
+                self.term.grid()[point.line][point.column].extra.clone(),
+            )
+        });
         self.input_like(|t| t.input(c));
+        if let Some((point, saved)) = saved {
+            let cell = &mut self.term.grid_mut()[point.line][point.column];
+            if cell.zerowidth().map_or(0, <[char]>::len) > MAX_ZEROWIDTH_PER_CELL {
+                cell.extra = saved;
+            }
+        }
     }
 
     fn goto(&mut self, line: i32, col: usize) {
@@ -654,6 +741,13 @@ impl Handler for Wrapper<'_> {
     }
 
     fn device_status(&mut self, arg: usize) {
+        if arg == 6 {
+            // CPR: with DECOM set the row is relative to the top of the scroll region (xterm;
+            // vttest 6.3). The core reports the absolute row, so the report is made here.
+            let (line, col) = cursor_report_position(self.term, self.st);
+            self.st.reply(format!("\x1b[{line};{col}R").into_bytes());
+            return;
+        }
         self.term.device_status(arg);
     }
 
@@ -676,6 +770,22 @@ impl Handler for Wrapper<'_> {
     }
 
     fn put_tab(&mut self, count: u16) {
+        // With a pending wrap (and DECAWM on) the core wraps the line instead (`Term::put_tab`
+        // calls `wrapline`): a line feed at the bottom margin, no cell written. Accounted as a
+        // line feed, without image damage.
+        if self.term.grid().cursor.input_needs_wrap
+            && self.term.mode().contains(TermMode::LINE_WRAP)
+        {
+            let b = self.before();
+            let scrolled = b.line + 1 == self.st.region.1;
+            if scrolled {
+                self.img_region_moves(b.alt);
+            }
+            self.term.put_tab(count);
+            self.after_line_feed(&b, scrolled);
+            self.touch_cursor_line();
+            return;
+        }
         self.term.put_tab(count);
         self.touch_cursor_line();
     }
@@ -1178,5 +1288,22 @@ impl Handler for Wrapper<'_> {
 
     fn set_scp(&mut self, char_path: ScpCharPath, update_mode: ScpUpdateMode) {
         self.term.set_scp(char_path, update_mode);
+    }
+}
+
+#[cfg(test)]
+mod zero_width_tests {
+    use super::ZERO_WIDTH_RANGES;
+    use unicode_width::UnicodeWidthChar as _;
+
+    /// Every character `surely_zero_width` accepts has width 0 in the table the core uses.
+    #[test]
+    fn surely_zero_width_ranges_are_zero_width() {
+        for &(a, b) in ZERO_WIDTH_RANGES {
+            for u in a..=b {
+                let c = char::from_u32(u).unwrap_or_else(|| panic!("U+{u:04X} is not a char"));
+                assert_eq!(c.width(), Some(0), "U+{u:04X}");
+            }
+        }
     }
 }

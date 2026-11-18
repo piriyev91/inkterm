@@ -6,14 +6,18 @@
 //! Rules for callers: never log terminal content (output, titles, keys, pasted text) at
 //! `info` or above; titles and other content may appear only at `trace`, which the user sets
 //! explicitly (SEC-10).
+//!
+//! A panic hook (D120) writes the panic message, location and a backtrace to the same file
+//! before the default hook runs (and before an abort), through its own handle of the file:
+//! never through the subscriber's lock, which the panicking thread may hold.
 
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use tracing::field::{Field, Visit};
@@ -22,6 +26,16 @@ use tracing::{Event, Level, Metadata, Subscriber};
 
 /// Log rotation threshold: a larger file is renamed to `inkterm.log.1` at start.
 const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Longest panic record the hook writes (message plus backtrace); the rest is cut.
+const MAX_PANIC_BYTES: usize = 64 * 1024;
+
+/// Longest panic message the hook writes: a message can carry runtime or terminal text
+/// (a failed `str` slice, an `expect` on parsed input; SEC-10), so only its start is kept.
+const MAX_PANIC_MESSAGE_BYTES: usize = 512;
+
+/// The panic hook's own handle of the log file (D120).
+static PANIC_LOG: OnceLock<File> = OnceLock::new();
 
 /// Parses `INKTERM_LOG`.
 #[must_use]
@@ -173,6 +187,10 @@ pub fn init() -> Option<PathBuf> {
     let dir = log_dir()?;
     match open_log(&dir) {
         Ok((file, path)) => {
+            match file.try_clone() {
+                Ok(dup) => install_panic_hook(dup),
+                Err(e) => eprintln!("inkterm: no panic record in the log: {e}"),
+            }
             let sub = FileSubscriber::new(file, level, true);
             if tracing::subscriber::set_global_default(sub).is_err() {
                 eprintln!("inkterm: a log subscriber is already installed");
@@ -186,9 +204,123 @@ pub fn init() -> Option<PathBuf> {
     }
 }
 
+/// Installs the panic hook (D120): the record goes to `file`, then the previous hook (the
+/// default one prints to stderr) runs. Installed once; later calls do nothing.
+fn install_panic_hook(file: File) {
+    if PANIC_LOG.set(file).is_err() {
+        return;
+    }
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(mut f) = PANIC_LOG.get() {
+            let payload = info.payload();
+            let message = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("Box<dyn Any>");
+            let location = info
+                .location()
+                .map_or_else(|| "?".to_owned(), ToString::to_string);
+            let thread = std::thread::current();
+            let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+            let wall = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default();
+            let record = panic_record(
+                wall,
+                thread.name().unwrap_or("<unnamed>"),
+                &location,
+                message,
+                &backtrace,
+            );
+            // `&File` writes without a lock; the file is opened in append mode.
+            let _ = f.write_all(record.as_bytes());
+        }
+        previous(info);
+    }));
+}
+
+/// One panic record: a log-style first line, then the backtrace, at most
+/// [`MAX_PANIC_BYTES`] long.
+fn panic_record(
+    wall: std::time::Duration,
+    thread: &str,
+    location: &str,
+    message: &str,
+    backtrace: &str,
+) -> String {
+    let message = cap_message(message);
+    let mut out = format!(
+        "{}.{:03} PANIC thread '{thread}' panicked at {location}: {message}\nbacktrace:\n{backtrace}",
+        wall.as_secs(),
+        wall.subsec_millis(),
+    );
+    if out.len() > MAX_PANIC_BYTES {
+        let mut cut = MAX_PANIC_BYTES;
+        while !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.truncate(cut);
+        out.push_str("\n[panic record cut]");
+    }
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// `message` cut to [`MAX_PANIC_MESSAGE_BYTES`] on a character boundary, with a marker.
+fn cap_message(message: &str) -> std::borrow::Cow<'_, str> {
+    if message.len() <= MAX_PANIC_MESSAGE_BYTES {
+        return std::borrow::Cow::Borrowed(message);
+    }
+    let mut cut = MAX_PANIC_MESSAGE_BYTES;
+    while !message.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    std::borrow::Cow::Owned(format!("{} [message cut]", &message[..cut]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panic_record_has_message_location_and_backtrace() {
+        let r = panic_record(
+            std::time::Duration::from_millis(1_500),
+            "main",
+            "src/x.rs:1:2",
+            "boom",
+            "   0: frame",
+        );
+        assert_eq!(
+            r,
+            "1.500 PANIC thread 'main' panicked at src/x.rs:1:2: boom\nbacktrace:\n   0: frame\n"
+        );
+    }
+
+    #[test]
+    fn panic_message_is_capped_on_a_char_boundary() {
+        assert_eq!(cap_message("short"), "short");
+        let long = "é".repeat(MAX_PANIC_MESSAGE_BYTES);
+        let c = cap_message(&long);
+        assert!(c.ends_with(" [message cut]"));
+        let kept = c.trim_end_matches(" [message cut]");
+        assert!(kept.len() <= MAX_PANIC_MESSAGE_BYTES);
+        assert!(kept.chars().all(|ch| ch == 'é'));
+        let r = panic_record(std::time::Duration::ZERO, "t", "l", &long, "bt");
+        assert!(r.contains("[message cut]"));
+    }
+
+    #[test]
+    fn panic_record_is_bounded() {
+        let huge = "é".repeat(MAX_PANIC_BYTES);
+        let r = panic_record(std::time::Duration::ZERO, "t", "l", "m", &huge);
+        assert!(r.len() <= MAX_PANIC_BYTES + "\n[panic record cut]\n".len());
+        assert!(r.ends_with("[panic record cut]\n"));
+    }
 
     #[test]
     fn levels() {

@@ -58,6 +58,11 @@ esc-lists:
 deny:
     cargo deny --offline check licenses bans sources
 
+# D119: the hotkey panel shown, hidden, then quit or closed through the real window path
+# (real windows: needs a GUI session, so not part of `just check`).
+e2e-hotkey:
+    cargo test --locked --offline -p inkterm-app --test hotkey_lifecycle -- --ignored --test-threads=1
+
 # Advisory checks (need the network); run and record at the end of every milestone.
 audit:
     @command -v cargo-audit >/dev/null || { echo "audit: cargo-audit is not installed (install it after owner approval: cargo install cargo-audit --locked)"; exit 1; }

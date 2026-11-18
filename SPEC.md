@@ -88,6 +88,9 @@ Changelog:
 - 1.1 update (2026-11-17, M5 WP9 review): D98 amended (an anchor not in the viewport with a
   distance inside `0..rows` is not drawn that frame; a negative distance stays the negative
   row; anchors in the viewport are exact, 4.8).
+- 1.1 update (2026-11-18, M6 fix): D119 (hotkey window abort on quit or close: the panel
+  class swap must be undone before winit drops the window; regression `just e2e-hotkey`) and
+  D120 (panic hook writes message, location and backtrace to `inkterm.log`, 5.1).
 - 1.0 (2026-11-16): first version.
 
 Inkterm is a native macOS terminal emulator with the functional scope of Terminal.app / iTerm2

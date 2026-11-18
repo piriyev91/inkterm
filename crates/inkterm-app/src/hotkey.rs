@@ -331,13 +331,25 @@ impl Registry {
 
 /// The automation hook for the hotkey window (debug builds only, `INKTERM_HOTKEY_SELFTEST`):
 /// shows and hides the window by itself, captures frames of the slide with `screencapture`
-/// and prints the timing summary, then exits.
+/// and prints the timing summary, then exits. In release builds the environment variables are
+/// not compiled in (their names do not appear in the binary) and the hook never starts.
+#[cfg_attr(
+    not(debug_assertions),
+    allow(dead_code, reason = "the hook only starts in debug builds")
+)]
 pub(crate) mod selftest {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
     /// Environment variable of the hook; its value is the output folder for the PNG frames.
+    #[cfg(debug_assertions)]
     pub(crate) const ENV: &str = "INKTERM_HOTKEY_SELFTEST";
+
+    /// Environment variable of the window lifecycle hook (D119): `quit-shown`, `quit-hidden`
+    /// or `close-shown`. Shows and hides the panel without any key press, then quits or
+    /// closes the panel through the production paths (`exiting`, `close_win`).
+    #[cfg(debug_assertions)]
+    pub(crate) const LIFECYCLE_ENV: &str = "INKTERM_HOTKEY_LIFECYCLE";
 
     /// The next step of the hook.
     #[derive(Debug, Clone, PartialEq)]
@@ -359,6 +371,8 @@ pub(crate) mod selftest {
         Type(Vec<u8>),
         /// Render the panel's content offscreen to this PNG (the renderer's own frame).
         Shot(PathBuf),
+        /// Close the hotkey window (the Cmd+W / close path, `App::close_win`).
+        Close,
         Exit,
     }
 
@@ -420,12 +434,61 @@ pub(crate) mod selftest {
 
     impl SelfTest {
         /// The hook when enabled (debug build, variable set).
+        #[cfg(debug_assertions)]
         pub(crate) fn from_env(now: Instant) -> Option<Self> {
-            if !cfg!(debug_assertions) {
-                return None;
+            if let Some(mode) = std::env::var_os(LIFECYCLE_ENV) {
+                return Self::lifecycle(&mode.to_string_lossy(), now);
             }
             let dir = PathBuf::from(std::env::var_os(ENV)?);
             Some(Self::new(&dir, now))
+        }
+
+        /// Release builds have no hook.
+        #[cfg(not(debug_assertions))]
+        pub(crate) fn from_env(_now: Instant) -> Option<Self> {
+            None
+        }
+
+        /// The lifecycle hook (D119): show, hide and show the panel again (the show runs the
+        /// class swap's window through AppKit's key and ordering paths), then end it as `mode`
+        /// says. `None` for an unknown mode.
+        pub(crate) fn lifecycle(mode: &str, now: Instant) -> Option<Self> {
+            let ms = Duration::from_millis;
+            let mut steps = vec![
+                (ms(800), Cmd::Show),
+                (ms(1400), Cmd::Status),
+                (ms(1500), Cmd::Hide),
+                (ms(2300), Cmd::Status),
+            ];
+            match mode {
+                "quit-shown" => {
+                    steps.push((ms(2400), Cmd::Show));
+                    steps.push((ms(3000), Cmd::Status));
+                    steps.push((ms(3100), Cmd::Exit));
+                }
+                "quit-hidden" => steps.push((ms(2400), Cmd::Exit)),
+                "quit-sliding" => {
+                    steps.push((ms(2400), Cmd::Show));
+                    steps.push((ms(2450), Cmd::Exit));
+                }
+                "close-sliding" => {
+                    steps.push((ms(2400), Cmd::Show));
+                    steps.push((ms(2450), Cmd::Close));
+                    steps.push((ms(3200), Cmd::Exit));
+                }
+                "close-shown" => {
+                    steps.push((ms(2400), Cmd::Show));
+                    steps.push((ms(3000), Cmd::Status));
+                    steps.push((ms(3100), Cmd::Close));
+                    steps.push((ms(3600), Cmd::Exit));
+                }
+                _ => return None,
+            }
+            Some(Self {
+                steps,
+                next: 0,
+                origin: now,
+            })
         }
 
         pub(crate) fn new(dir: &std::path::Path, now: Instant) -> Self {

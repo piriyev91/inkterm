@@ -871,6 +871,10 @@ impl App {
                         }
                     }
                 }
+                Cmd::Close => {
+                    self.close_win(el, id);
+                    eprintln!("hotkey self-test: closed the hotkey window");
+                }
                 Cmd::Exit => {
                     self.hotkey_housekeeping();
                     for s in &self.slide_log {
@@ -880,6 +884,7 @@ impl App {
                         "hotkey self-test: {}",
                         hotkey_panel::summary(&self.slide_log)
                     );
+                    #[cfg(debug_assertions)]
                     if let Some(dir) = std::env::var_os(selftest::ENV) {
                         let (height, offsets) =
                             hotkey_panel::first_show_offsets().unwrap_or_default();

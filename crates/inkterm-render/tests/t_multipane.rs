@@ -13,6 +13,8 @@
     reason = "test harness: setup failures must fail the test"
 )]
 
+mod common;
+
 use std::path::PathBuf;
 
 use image::{Rgba, RgbaImage};
@@ -222,6 +224,11 @@ impl Window {
     }
 
     fn render(&mut self, chrome: &Chrome) -> RgbaImage {
+        self.render_with(chrome, true)
+    }
+
+    /// `force`: repaint every pane's pass A (otherwise only what changed).
+    fn render_with(&mut self, chrome: &Chrome, force: bool) -> RgbaImage {
         let light = self.light();
         for (i, skin) in self.skins.iter_mut().enumerate() {
             skin.set_lamp_dim(
@@ -234,7 +241,9 @@ impl Window {
         let off = Offscreen::new(self.r.device(), self.size.0, self.size.1, FORMAT);
         let scene = self.scene();
         let frames = self.frames();
-        self.r.force_pass_a();
+        if force {
+            self.r.force_pass_a();
+        }
         self.r.render_scene(&off.view, &scene, &frames, chrome);
         let bytes = off.read(self.r.device(), self.r.queue()).expect("readback");
         RgbaImage::from_raw(self.size.0, self.size.1, bytes).expect("image")
@@ -304,6 +313,9 @@ fn mean_luma(img: &RgbaImage, x: u32, y: u32, w: u32, h: u32) -> f32 {
 /// right pane, the left pane is lit by the spill across the divider and by the ambient.
 #[test]
 fn bottom_split_2pane() {
+    if common::skip_pixel_goldens() {
+        return;
+    }
     let Some(gpu) = gpu() else { return };
     let mut w = Window::new(&gpu, Split::Two, Look::default(), 1, &[(20, 8), (31, 8)]);
     let img = w.render(&Chrome::new());
@@ -324,6 +336,9 @@ fn bottom_split_2pane() {
 /// dark outside it; mirrored when the focus moves to the right pane.
 #[test]
 fn split_spill() {
+    if common::skip_pixel_goldens() {
+        return;
+    }
     let Some(gpu) = gpu() else { return };
     let mut w = Window::new(&gpu, Split::Two, Look::default(), 0, &[(40, 8), (5, 8)]);
     let img = w.render(&Chrome::new());
@@ -348,6 +363,9 @@ fn split_spill() {
 /// 2 x 2 split, focus on the bottom-right pane.
 #[test]
 fn split_2x2() {
+    if common::skip_pixel_goldens() {
+        return;
+    }
     let Some(gpu) = gpu() else { return };
     let mut w = Window::new(
         &gpu,
@@ -364,6 +382,9 @@ fn split_2x2() {
 /// window edge with no radius and no darker edge (SPEC 3.2): the window corners are paper.
 #[test]
 fn sheets_reach_the_window_edges_and_dividers_are_desk() {
+    if common::skip_pixel_goldens() {
+        return;
+    }
     let Some(gpu) = gpu() else { return };
     let mut w = Window::new(&gpu, Split::Two, Look::default(), 1, &[(20, 8), (31, 8)]);
     let img = w.render(&Chrome::new());
@@ -384,6 +405,9 @@ fn sheets_reach_the_window_edges_and_dividers_are_desk() {
 /// The chrome layer draws rectangles (lit and unlit) and text over the sheets.
 #[test]
 fn chrome_rects_and_text_are_drawn_after_the_sheets() {
+    if common::skip_pixel_goldens() {
+        return;
+    }
     let Some(gpu) = gpu() else { return };
     let mut w = Window::new(&gpu, Split::Two, Look::default(), 1, &[(20, 8), (31, 8)]);
     let base = w.render(&Chrome::new());
@@ -899,6 +923,9 @@ fn chrome_metrics() -> inkterm_render::chrome::Metrics {
 #[test]
 fn tabbar_paper() {
     use inkterm_render::chrome::{TabBarSpec, TabSpec, tab_bar};
+    if common::skip_pixel_goldens() {
+        return;
+    }
     let Some(gpu) = gpu() else { return };
     let mut w = Window::new(&gpu, Split::Two, Look::default(), 1, &[(20, 8), (31, 8)]);
     let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect { x0, y0, x1, y1 };
@@ -933,6 +960,9 @@ fn tabbar_paper() {
 #[test]
 fn search_pill() {
     use inkterm_render::chrome::{SearchPill, pill_layout, search_pill};
+    if common::skip_pixel_goldens() {
+        return;
+    }
     let Some(gpu) = gpu() else { return };
     let mut w = Window::new(&gpu, Split::Two, Look::default(), 1, &[(20, 8), (31, 8)]);
     let m = chrome_metrics();
@@ -964,6 +994,9 @@ fn search_pill() {
 #[test]
 fn banner() {
     use inkterm_render::chrome::{BannerKind, QuickState, banner, quick_bar, quick_layout, tip};
+    if common::skip_pixel_goldens() {
+        return;
+    }
     let Some(gpu) = gpu() else { return };
     let mut w = Window::new(&gpu, Split::Two, Look::default(), 1, &[(20, 8), (31, 8)]);
     let m = chrome_metrics();
@@ -1046,5 +1079,70 @@ fn image_is_clipped_by_the_split() {
         inside > 10_000,
         "image not drawn inside the sheet: {inside}"
     );
-    golden("image_split_clipped", &with);
+    if !common::skip_pixel_goldens() {
+        golden("image_split_clipped", &with);
+    }
+}
+
+/// D132 in a split at 2x (offset sheets, wide and last-cell cursors, a selection): frames where
+/// only a cursor or selection changed repaint just the overlay box of that pane and must
+/// match a full repaint bit for bit.
+#[test]
+fn cursor_only_frames_match_full_repaints_in_a_split() {
+    type Step = fn(&mut Window);
+    let Some(gpu) = gpu() else { return };
+    let start = [(20, 8), (31, 8)];
+    let mut live = Window::new(&gpu, Split::Two, Look::default(), 1, &start);
+    live.render(&Chrome::new());
+    let steps: [Step; 4] = [
+        |w| set_cursor(w, 1, (47, 11), false),
+        |w| set_cursor(w, 1, (10, 3), true),
+        |w| set_cursor(w, 0, (0, 0), false),
+        |w| {
+            w.r.pane_mut(PaneId(1))
+                .expect("pane")
+                .set_selection(&[(2, 3, 12)]);
+        },
+    ];
+    for (i, step) in steps.iter().enumerate() {
+        let before = live.r.patched_frames();
+        step(&mut live);
+        let a = live.render_with(&Chrome::new(), false);
+        assert!(
+            live.r.patched_frames() > before,
+            "step {i} took the patch path"
+        );
+        for id in [PaneId(0), PaneId(1)] {
+            let rows = live.r.pane(id).expect("pane").stats().rows_rebuilt;
+            assert_eq!(rows, 0, "step {i}: pane {id:?} rebuilt rows");
+        }
+        let mut reference = Window::new(&gpu, Split::Two, Look::default(), 1, &start);
+        for s in &steps[..=i] {
+            s(&mut reference);
+        }
+        let b = reference.render(&Chrome::new());
+        let same = a.pixels().zip(b.pixels()).filter(|(x, y)| x == y).count();
+        assert_eq!(
+            same,
+            (a.width() * a.height()) as usize,
+            "step {i}: pixels differ"
+        );
+    }
+}
+
+fn set_cursor(w: &mut Window, pane: u32, (col, row): (u32, u32), wide: bool) {
+    let focused = pane == 1;
+    w.r.pane_mut(PaneId(pane))
+        .expect("pane")
+        .set_cursor(Some(GridCursor {
+            col,
+            row,
+            style: if wide {
+                CursorStyle::Block
+            } else {
+                CursorStyle::IBeam
+            },
+            wide,
+            focused,
+        }));
 }

@@ -5,6 +5,14 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[features]
+# T-SOAK driver (D112): scripts the soak workload inside the running app and samples RSS,
+# threads and descriptors into a CSV. Off by default; never enabled by `just dist` or `bundle`.
+soak = []
 
 [[bin]]
 name = "inkterm"
@@ -26,7 +34,7 @@ image = { workspace = true, features = ["png"] }
 # secure input; `unsafe` only in
 # src/a11y.rs, src/macos.rs and the M4 glue (apple_events, ipc, menu, secure_input).
 objc2.workspace = true
-objc2-app-kit = { workspace = true, features = ["NSWorkspace", "NSAccessibility", "NSGraphics", "NSAlert", "NSApplication", "NSResponder", "NSRunningApplication", "NSButton", "NSControl", "NSView", "NSPasteboard", "NSPasteboardItem", "NSSavePanel", "NSPanel", "NSWindow", "NSScreen", "NSPrintOperation", "NSPrintInfo", "NSTextView", "NSText", "NSFont", "NSColor", "NSMenu", "NSMenuItem", "NSEvent", "NSTextInputContext", "block2"] }
+objc2-app-kit = { workspace = true, features = ["NSWorkspace", "NSAccessibility", "NSGraphics", "NSAlert", "NSApplication", "NSResponder", "NSRunningApplication", "NSButton", "NSControl", "NSView", "NSPasteboard", "NSPasteboardItem", "NSSavePanel", "NSPanel", "NSWindow", "NSScreen", "NSPrintOperation", "NSPrintInfo", "NSTextView", "NSBitmapImageRep", "NSImageRep", "NSTextContainer", "NSParagraphStyle", "NSScrollView", "NSClipView", "NSText", "NSFont", "NSColor", "NSMenu", "NSMenuItem", "NSEvent", "NSTextInputContext", "block2"] }
 objc2-foundation = { workspace = true, features = ["NSNotification", "NSOperation", "NSString", "block2", "NSUserDefaults", "NSDictionary", "NSValue", "NSArray", "NSAppleEventDescriptor", "NSAppleEventManager", "NSURL", "NSGeometry", "NSBundle"] }
 # Command-finished notification (FR-SH-2, D94): UNUserNotificationCenter, bundled app only.
 objc2-user-notifications = { workspace = true, features = ["UNUserNotificationCenter", "UNNotificationRequest", "UNNotificationContent", "UNNotificationTrigger", "UNNotificationSound", "block2", "bitflags"] }

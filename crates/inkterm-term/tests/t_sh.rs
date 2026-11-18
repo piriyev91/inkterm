@@ -666,3 +666,153 @@ fn fish_script_marks_commands() {
     let s = run_shell("fish", &["-i"], env, &["true", "false", "echo hello"]);
     check_session(&s, &dir);
 }
+
+// ---------- OSC 7 emitters with hostile directory names (SEC-4, GHSA-2r63-vmw6-3m3c) ----------
+
+/// Starts `shell` with the shipped script, `cd`s into `cwd` before the first prompt and runs
+/// one command. `None` (skipped) when the shell is not installed.
+fn session_in(shell: &str, cwd: &Path) -> Option<Session> {
+    find_shell(shell)?;
+    let tag = format!("{shell}-cfg");
+    let cfg = temp_dir(&tag);
+    let cd = cwd.to_string_lossy().into_owned();
+    assert!(!cd.contains('\''), "the rc file quotes the path with '");
+    let si = script(&format!("inkterm.{shell}"));
+    let (args, env): (Vec<String>, Vec<(String, String)>) = match shell {
+        "zsh" => {
+            std::fs::write(
+                cfg.join(".zshrc"),
+                format!(
+                    "PS1='$ '\nHISTFILE=/dev/null\ncd '{cd}'\nsource '{}'\n",
+                    si.display()
+                ),
+            )
+            .unwrap();
+            (
+                vec!["-i".into()],
+                vec![("ZDOTDIR".into(), cfg.to_string_lossy().into_owned())],
+            )
+        }
+        "bash" => {
+            let rc = cfg.join("rc");
+            std::fs::write(
+                &rc,
+                format!("PS1='\\$ '\ncd '{cd}'\nsource '{}'\n", si.display()),
+            )
+            .unwrap();
+            (
+                vec![
+                    "--noprofile".into(),
+                    "--rcfile".into(),
+                    rc.to_string_lossy().into_owned(),
+                    "-i".into(),
+                ],
+                Vec::new(),
+            )
+        }
+        _ => {
+            let fish = cfg.join("fish");
+            std::fs::create_dir_all(&fish).unwrap();
+            std::fs::write(
+                fish.join("config.fish"),
+                format!(
+                    "function fish_prompt; printf '$ '; end\ncd '{cd}'\nsource '{}'\n",
+                    si.display()
+                ),
+            )
+            .unwrap();
+            (
+                vec!["-i".into()],
+                vec![("XDG_CONFIG_HOME".into(), cfg.to_string_lossy().into_owned())],
+            )
+        }
+    };
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let s = run_shell_with(shell, &args, env, &["true"]);
+    let _ = std::fs::remove_dir_all(&cfg);
+    Some(s)
+}
+
+/// Like [`run_shell`], with `TERM_PROGRAM=Inkterm` (the scripts are inert without it).
+fn run_shell_with(
+    shell: &str,
+    args: &[&str],
+    mut env: Vec<(String, String)>,
+    inputs: &[&str],
+) -> Session {
+    env.push(("TERM_PROGRAM".into(), "Inkterm".into()));
+    run_shell(shell, args, env, inputs)
+}
+
+fn screen_text(t: &Terminal) -> String {
+    let s = t.snapshot();
+    (0..s.rows)
+        .map(|r| s.row_text(r))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The OSC 7 emitters of the zsh, bash and fish scripts percent-encode a hostile directory
+/// name. (a) A name with ESC, BEL, newline, a literal `\e` and `%`: the receiver refuses the
+/// decoded control characters (no cwd event), no `Title` / `ClipboardStore` / `Cwd` event
+/// appears, the OSC is not cut short (no tail of the name on the screen) and the next prompt
+/// is still marked. (b) A name with `\e`, `%`, `$`, spaces and quotes but no control
+/// character: the cwd event equals the path exactly.
+#[test]
+fn sh_osc7_hostile_directory_name_is_percent_encoded() {
+    let mut ran = 0;
+    for shell in ["zsh", "bash", "fish"] {
+        if find_shell(shell).is_none() {
+            eprintln!("skipped: {shell} not installed");
+            continue;
+        }
+        ran += 1;
+        let base = temp_dir(&format!("{shell}-hostile"));
+
+        // (a) control characters in the name.
+        let evil = base.join("a\x1b]0;PWNED\x07b\nc\\e%41%1b]52;c;ZXZpbA==\x07ZQTAIL");
+        std::fs::create_dir_all(&evil).unwrap();
+        let s = session_in(shell, &evil).expect("shell present");
+        for e in &s.events {
+            assert!(
+                !matches!(
+                    e,
+                    TermEvent::Title(_) | TermEvent::ClipboardStore(..) | TermEvent::Cwd { .. }
+                ),
+                "{shell}: injected or accepted {e:?}"
+            );
+        }
+        let text = screen_text(&s.term);
+        assert!(
+            !text.contains("ZQTAIL") && !text.contains("PWNED"),
+            "{shell}:\n{text}"
+        );
+        assert!(
+            kinds(&s.events).contains(&PromptMarkKind::CommandStart),
+            "{shell}: prompt marks still arrive"
+        );
+
+        // (b) no control characters: the decoded path is exact.
+        // The rc file quotes the path with `'`, so the name has none; every other shell
+        // special character is present.
+        let plain = base.join("sp ace \\e %41 $HOME `x` \"q\" \u{e9}\u{20ac}");
+        std::fs::create_dir_all(&plain).unwrap();
+        let s = session_in(shell, &plain).expect("shell present");
+        let got = s
+            .term
+            .cwd()
+            .unwrap_or_else(|| panic!("{shell}: no OSC 7 cwd"));
+        assert_eq!(
+            Path::new(&got.1).canonicalize().unwrap(),
+            plain.canonicalize().unwrap(),
+            "{shell}: {got:?}"
+        );
+        assert!(
+            !s.events
+                .iter()
+                .any(|e| matches!(e, TermEvent::Title(_) | TermEvent::ClipboardStore(..)))
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    assert!(ran > 0, "no shell available");
+}

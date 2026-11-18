@@ -17,7 +17,8 @@
 //!
 //! Nothing that arrives is ever executed: a folder or file path only chooses a working
 //! directory ([`OpenRequest::spawn_params`]); only an explicit `command` of the socket
-//! protocol (the CLI's `-e`) names a program.
+//! protocol (the CLI's `-e`) names a program, and it runs only after the user confirmed it
+//! ([`command_allowed`], D121).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -25,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use crate::apple_events::{self, Request, Target};
 use crate::cli::Options;
 use crate::config_bridge::{ProfileNames, check_profile};
-use crate::ipc::{self, Claim, NewWindow};
+use crate::ipc::{self, Claim, NewWindow, Requester};
 
 /// Most requests held before the event loop is ready; the rest are dropped (a launch delivers
 /// a handful, a flood is a misbehaving sender).
@@ -54,6 +55,9 @@ pub(crate) enum OpenRequest {
         profile: Option<String>,
         /// Program and arguments instead of the login shell (the CLI's `-e`).
         command: Option<Vec<String>>,
+        /// Who sent it over the socket (D121: shown in the confirmation of a `command`);
+        /// empty for Launch Services requests.
+        requester: Requester,
     },
     /// "New Inkterm Tab at Folder". P3 (tabs) turns this into a tab of the front window;
     /// until then it opens a window.
@@ -75,12 +79,13 @@ pub(crate) struct SpawnParams {
 
 impl OpenRequest {
     /// From a validated socket request.
-    pub(crate) fn from_ipc(req: NewWindow) -> Self {
+    pub(crate) fn from_ipc(req: NewWindow, requester: Requester) -> Self {
         Self::Window {
             origin: Origin::Ipc,
             cwd: req.cwd,
             profile: req.profile,
             command: req.command,
+            requester,
         }
     }
 
@@ -95,6 +100,7 @@ impl OpenRequest {
                 cwd: Some(folder),
                 profile: None,
                 command: None,
+                requester: Requester::default(),
             },
             Request::OpenFolder {
                 folder,
@@ -287,11 +293,179 @@ pub(crate) fn acquire(opts: &Options) -> Acquired {
 pub(crate) fn serve(server: ipc::Server, intake: &Intake, profiles: ProfileNames) {
     let intake = intake.clone();
     let check = move |req: &ipc::NewWindow| check_profile(&profiles, req.profile.as_deref());
-    if let Err(e) = server.spawn_checked(check, move |req| {
-        intake.push(OpenRequest::from_ipc(req));
+    if let Err(e) = server.spawn_from(check, move |req, requester| {
+        intake.push(OpenRequest::from_ipc(req, requester));
     }) {
         tracing::warn!("ipc: cannot start the server thread: {e}");
     }
+}
+
+/// Longest command text (characters, after quoting) the confirmation shows. A longer one is
+/// refused without a dialog: the user could not read what would run.
+const MAX_SHOWN_COMMAND: usize = 4000;
+
+/// Quotes one argument for display so that the argument boundaries are visible.
+fn quote_arg(arg: &str) -> String {
+    let plain = !arg.is_empty()
+        && arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+,:=@%".contains(c));
+    if plain {
+        arg.to_owned()
+    } else {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    }
+}
+
+/// Code points of general category Cf (format) that are not escaped by `char::is_control`
+/// (Cc). The standard library has no category data and no dependency may be added, so this
+/// is an explicit list (Unicode 16 Cf).
+const FORMAT_RANGES: &[(u32, u32)] = &[
+    (0x00AD, 0x00AD),
+    (0x0600, 0x0605),
+    (0x061C, 0x061C),
+    (0x06DD, 0x06DD),
+    (0x070F, 0x070F),
+    (0x0890, 0x0891),
+    (0x08E2, 0x08E2),
+    (0x180E, 0x180E),
+    (0x200B, 0x200F),
+    (0x2028, 0x2029), // Zl, Zp
+    // Invisible fillers that are not Cf (Hangul / Braille-style blanks, combining grapheme joiner).
+    (0x034F, 0x034F),
+    (0x115F, 0x1160),
+    (0x3164, 0x3164),
+    (0xFFA0, 0xFFA0),
+    (0x202A, 0x202E),
+    (0x2060, 0x2064),
+    (0x2066, 0x206F),
+    (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
+];
+
+/// Text for the confirmation: every Cc, Cf, Zl and Zp character is shown as `<U+XXXX>`, a
+/// line feed as `⏎` and a tab as `⇥`, so the text never breaks a line, never reorders and
+/// never hides a character (bidi overrides, zero-width and format characters included).
+fn escape_display(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let u = c as u32;
+        match c {
+            '\n' => out.push('\u{23ce}'),
+            '\t' => out.push('\u{21e5}'),
+            _ if c.is_control() || FORMAT_RANGES.iter().any(|&(a, b)| (a..=b).contains(&u)) => {
+                let _ = write!(out, "<U+{u:04X}>");
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The texts of the D121 confirmation for an IPC `command` request: the message and the
+/// details (exact command with control characters made visible, folder, requester). `None`
+/// when the request carries no command (no dialog) or the command is too long to show.
+pub(crate) fn command_prompt(request: &OpenRequest) -> Option<(String, String)> {
+    let OpenRequest::Window {
+        origin: Origin::Ipc,
+        cwd,
+        command: Some(command),
+        requester,
+        ..
+    } = request
+    else {
+        return None;
+    };
+    let shown = command
+        .iter()
+        .map(|a| quote_arg(a))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let shown = escape_display(&shown);
+    if shown.chars().count() > MAX_SHOWN_COMMAND {
+        return None;
+    }
+    let folder = cwd.as_deref().map_or_else(
+        || "(default)".to_owned(),
+        |c| c.to_string_lossy().into_owned(),
+    );
+    let describe = |process: &Option<String>, pid: Option<u32>| match (process, pid) {
+        (Some(path), Some(pid)) => format!("{path} (pid {pid})"),
+        (Some(path), None) => path.clone(),
+        (None, Some(pid)) => format!("pid {pid}"),
+        (None, None) => "an unknown process".to_owned(),
+    };
+    let who = describe(&requester.process, requester.pid);
+    let parent = describe(&requester.parent_process, requester.parent_pid);
+    let info = format!(
+        "Command:\n{}\n\nFolder:\n{}\n\nRequested by:\n{}\n\nStarted by:\n{}",
+        shown,
+        escape_display(&folder),
+        escape_display(&who),
+        escape_display(&parent),
+    );
+    Some((
+        "Another process asks Inkterm to run a command".to_owned(),
+        info,
+    ))
+}
+
+/// Debug builds only: the D121 prompt texts of a fixed sample request (long command with
+/// U+202E and a newline, a folder, a requester and its parent), built by [`command_prompt`]
+/// like a real one. For `--render-ipc-dialog`; nothing in it is ever run.
+#[cfg(debug_assertions)]
+pub(crate) fn sample_command_prompt() -> (String, String) {
+    let long = format!(
+        "hello_{}\u{202e}_evil\nsecond line {}",
+        "A".repeat(120),
+        "B".repeat(120)
+    );
+    let request = OpenRequest::Window {
+        origin: Origin::Ipc,
+        cwd: Some(PathBuf::from("/private/tmp")),
+        profile: None,
+        command: Some(vec!["/bin/echo".to_owned(), long]),
+        requester: crate::ipc::Requester {
+            pid: Some(4242),
+            process: Some("/usr/local/bin/inkterm".to_owned()),
+            parent_pid: Some(4141),
+            parent_process: Some("/bin/zsh".to_owned()),
+        },
+    };
+    command_prompt(&request).unwrap_or_default()
+}
+
+/// D121: whether `request` may proceed. A request from the socket that carries a `command`
+/// is shown through `ask` (message, details; `true` = run) before anything runs; a command
+/// too long to show is refused. Everything else (no command, Launch Services, folders) needs
+/// no answer. Logs name the outcome only, never the command or the path.
+pub(crate) fn command_allowed(request: &OpenRequest, ask: &dyn Fn(&str, &str) -> bool) -> bool {
+    let carries_command = matches!(
+        request,
+        OpenRequest::Window {
+            origin: Origin::Ipc,
+            command: Some(_),
+            ..
+        }
+    );
+    if !carries_command {
+        return true;
+    }
+    let Some((message, info)) = command_prompt(request) else {
+        tracing::warn!("ipc: command request refused (too long to show)");
+        return false;
+    };
+    let run = ask(&message, &info);
+    tracing::info!(run, "ipc: command request answered");
+    run
 }
 
 /// Registers the Apple Event handlers and the services provider (main thread). They are
@@ -331,6 +505,7 @@ mod tests {
             cwd: Some(PathBuf::from(cwd)),
             profile: None,
             command: None,
+            requester: Requester::default(),
         }
     }
 
@@ -418,6 +593,11 @@ mod tests {
         };
         assert!(matches!(acquire_in(&dir, &req), Acquired::Forwarded));
         let got = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        // The requester of a command request is this process (D121).
+        let OpenRequest::Window { requester, .. } = &got else {
+            panic!("{got:?}");
+        };
+        assert_eq!(requester.pid, Some(std::process::id()));
         assert_eq!(
             got,
             OpenRequest::Window {
@@ -425,6 +605,7 @@ mod tests {
                 cwd: Some(PathBuf::from("/tmp")),
                 profile: Some("work".into()),
                 command: Some(vec!["/usr/bin/top".into()]),
+                requester: requester.clone(),
             }
         );
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
@@ -452,7 +633,7 @@ mod tests {
     #[test]
     fn only_launch_services_replace_the_default_window() {
         let ls = window("/a");
-        let ipc_req = OpenRequest::from_ipc(NewWindow::default());
+        let ipc_req = OpenRequest::from_ipc(NewWindow::default(), Requester::default());
         assert!(replaces_default_window(false, std::slice::from_ref(&ls)));
         assert!(replaces_default_window(
             false,

@@ -31,6 +31,7 @@ fn all_modes() -> impl Iterator<Item = KeyModes> {
         .map(|(app_cursor, app_keypad)| KeyModes {
             app_cursor,
             app_keypad,
+            line_feed_new_line: false,
             protocol: KeyboardProtocol::Legacy,
         })
 }
@@ -662,4 +663,75 @@ fn legacy_menu_and_keys_without_sequence() {
             assert_eq!(enc(key, m), None, "{key:?} {m:?}");
         }
     }
+}
+
+/// LNM (`CSI 20 h`, vttest 6.2): Return sends CR LF, with the Option prefix first; the
+/// numeric-mode keypad Enter does the same, application-mode keypad Enter stays `ESC O M`;
+/// no other key changes. xterm `input.c`: only the CR of a plain Return / keypad Enter.
+#[test]
+fn lnm_return_sends_cr_lf() {
+    let lnm = KeyModes {
+        line_feed_new_line: true,
+        ..KeyModes::default()
+    };
+    let enc = |key: Key, modes: &KeyModes, m: Modifiers| {
+        encode_key(&KeyEvent::press(key, m), modes, OptionAsMeta::Left)
+    };
+    let enter = || Key::Named(NamedKey::Enter);
+    assert_eq!(
+        enc(enter(), &lnm, Modifiers::NONE).as_deref(),
+        Some(&b"\r\n"[..])
+    );
+    assert_eq!(
+        enc(enter(), &KeyModes::default(), Modifiers::NONE).as_deref(),
+        Some(&b"\r"[..])
+    );
+    assert_eq!(
+        enc(enter(), &lnm, Modifiers::LEFT_ALT).as_deref(),
+        Some(&b"\x1b\r\n"[..])
+    );
+    assert_eq!(
+        enc(Key::Keypad(KeypadKey::Enter), &lnm, Modifiers::NONE).as_deref(),
+        Some(&b"\r\n"[..])
+    );
+    let app = KeyModes {
+        app_keypad: true,
+        ..lnm
+    };
+    assert_eq!(
+        enc(Key::Keypad(KeypadKey::Enter), &app, Modifiers::NONE).as_deref(),
+        Some(&b"\x1bOM"[..])
+    );
+    assert_eq!(
+        enc(Key::Named(NamedKey::Tab), &lnm, Modifiers::NONE).as_deref(),
+        Some(&b"\t"[..])
+    );
+}
+
+/// LNM: every key that produces a bare CR sends CR LF in the legacy encoder, Ctrl+M included
+/// (xterm checks each keyboard character); other control keys are unchanged.
+#[test]
+fn lnm_ctrl_m_sends_cr_lf() {
+    let lnm = KeyModes {
+        line_feed_new_line: true,
+        ..KeyModes::default()
+    };
+    let enc = |text: &str, modes: &KeyModes, m: Modifiers| {
+        let c = text.chars().next().unwrap();
+        encode_key(
+            &KeyEvent::press(Key::character(text, c), m),
+            modes,
+            OptionAsMeta::Left,
+        )
+    };
+    assert_eq!(
+        enc("m", &lnm, Modifiers::CTRL).as_deref(),
+        Some(&b"\r\n"[..])
+    );
+    assert_eq!(
+        enc("m", &KeyModes::default(), Modifiers::CTRL).as_deref(),
+        Some(&b"\r"[..])
+    );
+    assert_eq!(enc("j", &lnm, Modifiers::CTRL).as_deref(), Some(&b"\n"[..]));
+    assert_eq!(enc("a", &lnm, Modifiers::NONE).as_deref(), Some(&b"a"[..]));
 }

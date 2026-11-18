@@ -38,7 +38,11 @@ mod secure_input;
 mod select;
 mod session_glue;
 mod shortcuts;
+#[cfg(feature = "soak")]
+mod soak;
 mod sound;
+#[cfg(test)]
+mod t_sec_app;
 mod win;
 
 use std::process::ExitCode;
@@ -49,8 +53,33 @@ use winit::platform::macos::EventLoopBuilderExtMacOS as _;
 use crate::app::{App, UserEvent};
 use crate::cli::Parsed;
 
+/// Debug builds only: `inkterm --render-ipc-dialog PNG` renders the D121 dialog to a PNG
+/// without showing it (no window, no modal loop, no command run). `None` for any other launch.
+#[cfg(debug_assertions)]
+fn render_ipc_dialog_flag() -> Option<ExitCode> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [flag, png] = args.as_slice() else {
+        return None;
+    };
+    if flag != "--render-ipc-dialog" {
+        return None;
+    }
+    Some(match macos::render_ipc_dialog(std::path::Path::new(png)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("inkterm: --render-ipc-dialog: {e}");
+            ExitCode::from(1)
+        }
+    })
+}
+
+#[allow(clippy::too_many_lines, reason = "start-up sequence in one place")]
 fn main() -> ExitCode {
     let started = std::time::Instant::now();
+    #[cfg(debug_assertions)]
+    if let Some(code) = render_ipc_dialog_flag() {
+        return code;
+    }
     let opts = match cli::parse(std::env::args().skip(1)) {
         Ok(Parsed::Run(o)) => *o,
         Ok(Parsed::Print(text)) => {
@@ -133,6 +162,8 @@ fn main() -> ExitCode {
         .map(|n| n.clone())
         .unwrap_or_default();
     let menu = menu_glue::install(proxy.clone(), &effective.keybindings, profiles);
+    // D133: an automation run never registers the global hotkey.
+    let app_hidden = effective.bench_hidden;
     let mut app = App::new(effective, proxy.clone(), started);
     let quit_proxy = proxy.clone();
     apple_events::set_quit_hook(apple_events::QuitHook {
@@ -149,7 +180,9 @@ fn main() -> ExitCode {
     }
     app.set_config(config);
     // The global hotkey is registered before the event loop runs (see `App::register_hotkey`).
-    app.register_hotkey();
+    if !app_hidden {
+        app.register_hotkey();
+    }
     app.set_intake(intake);
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("inkterm: event loop: {e}");

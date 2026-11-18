@@ -360,6 +360,7 @@ pub fn key_modes(m: &InputModes) -> KeyModes {
     KeyModes {
         app_cursor: m.app_cursor,
         app_keypad: m.app_keypad,
+        line_feed_new_line: m.line_feed_new_line,
         protocol,
     }
 }
@@ -604,5 +605,53 @@ mod tests {
             !c.release(PhysicalKey::Code(K::KeyA)),
             "other releases go to the app"
         );
+    }
+    /// vttest 6.2: a child sets LNM (`CSI 20 h`) through a real PTY; the app's own mapping
+    /// (`key_modes` from the terminal's input modes -> `encode_key`) then sends CR LF for
+    /// Return, and CR again once the child resets the mode.
+    #[test]
+    fn lnm_set_by_a_child_makes_return_send_cr_lf() {
+        use inkterm_input::{OptionAsMeta, encode_key};
+        use inkterm_term::{PtyOptions, TermSize, Terminal, TerminalConfig};
+        use std::time::{Duration, Instant};
+        let options = PtyOptions {
+            command: Some(vec![
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                r"printf '\033[20h'; sleep 1; printf '\033[20l'; sleep 4".to_owned(),
+            ]),
+            pane_id: 11,
+            ..PtyOptions::default()
+        };
+        let t = Terminal::spawn(
+            TermSize::new(4, 20),
+            TerminalConfig::default(),
+            &options,
+            || {},
+        )
+        .expect("spawn");
+        let wait = |want: bool| {
+            let start = Instant::now();
+            while t.input_modes().line_feed_new_line != want {
+                assert!(start.elapsed() < Duration::from_secs(5), "LNM never {want}");
+                let _ = t.take_events();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let ret = || {
+            let key = map_key(
+                &WKey::Named(winit::keyboard::NamedKey::Enter),
+                &WKey::Named(winit::keyboard::NamedKey::Enter),
+                PhysicalKey::Code(winit::keyboard::KeyCode::Enter),
+                KeyLocation::Standard,
+            )
+            .expect("key");
+            let ev = key_event(key, Modifiers::default(), ElementState::Pressed, false);
+            encode_key(&ev, &key_modes(&t.input_modes()), OptionAsMeta::Left)
+        };
+        wait(true);
+        assert_eq!(ret().as_deref(), Some(&b"\r\n"[..]));
+        wait(false);
+        assert_eq!(ret().as_deref(), Some(&b"\r"[..]));
     }
 }

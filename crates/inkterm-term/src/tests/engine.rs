@@ -32,7 +32,7 @@ fn xtversion_cell_size_and_native_size_reports() {
 #[test]
 fn replies_keep_stream_order() {
     let t = headless(24, 80);
-    // DSR 6 (core), XTVERSION (ours), DA1 (ours: sixel and colour while images are on),
+    // DSR 6 (ours), XTVERSION (ours), DA1 (ours: sixel and colour while images are on),
     // DECRQM 2026 (ours).
     let out = replies(&t, b"\x1b[6n\x1b[>q\x1b[c\x1b[?2026$p");
     let expected = format!(
@@ -40,6 +40,20 @@ fn replies_keep_stream_order() {
         crate::VERSION
     );
     assert_eq!(String::from_utf8_lossy(&out), expected);
+}
+
+/// vttest 6.3: CPR with DECOM set is relative to the top of the scroll region (xterm); with
+/// DECOM reset it is absolute.
+#[test]
+fn cpr_in_origin_mode_is_relative_to_the_scroll_region() {
+    let t = headless(24, 80);
+    // Region rows 5-10; DECOM set homes the cursor to the region top (row 5, shown as 1).
+    assert_eq!(replies(&t, b"\x1b[5;10r\x1b[?6h\x1b[6n"), b"\x1b[1;1R");
+    assert_eq!(replies(&t, b"\x1b[3;7H\x1b[6n"), b"\x1b[3;7R");
+    // DECXCPR (`CSI ? 6 n`) is origin-relative the same way.
+    assert_eq!(replies(&t, b"\x1b[?6n"), b"\x1b[?3;7R");
+    // DECOM reset: rows are absolute again.
+    assert_eq!(replies(&t, b"\x1b[?6l\x1b[7;9H\x1b[6n"), b"\x1b[7;9R");
 }
 
 #[test]
@@ -548,4 +562,22 @@ fn jump_to_prompt_scrolls_between_osc_133_marks() {
     assert_eq!(top(&t), "p1  ");
     assert!(t.jump_to_prompt(false));
     assert_eq!(top(&t), "p2  ");
+}
+
+/// D123: the grid has at least 2 columns (Alacritty's `MIN_COLUMNS`); a wide character can
+/// not fit a 1-column grid (fuzz `pty_stream` crash-f0d851a7: out-of-bounds write in the
+/// core). The PTY sees the clamped size too.
+#[test]
+fn one_column_resize_clamps_to_two_and_wide_char_fits() {
+    for size in [TermSize::new(0, 0), TermSize::new(5, 1)] {
+        let t = headless(4, 20);
+        t.resize(size);
+        let s = t.snapshot();
+        assert_eq!((s.rows, s.cols), (usize::from(size.rows.max(1)), 2));
+        t.feed("a\u{4FA3}b\u{4FA3}\u{4FA3}".as_bytes());
+        assert_eq!(t.snapshot().cols, 2);
+        let fresh = crate::Terminal::headless(size, TerminalConfig::default());
+        fresh.feed("\u{4FA3}".as_bytes());
+        assert_eq!(fresh.snapshot().cols, 2);
+    }
 }

@@ -141,15 +141,15 @@ impl Win {
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| "the program".to_owned());
         let title = convert::sanitize_title(&self.window.title());
-        if macos::confirm_clipboard_read(&who, &title) {
-            let text = self
-                .clipboard()
-                .and_then(|cb| cb.get_text().ok())
-                .unwrap_or_default();
-            self.pane.term.answer_clipboard_load(&text);
-        } else {
-            self.pane.term.deny_clipboard_load();
-        }
+        let answer = confirmed_clipboard_text(
+            || macos::confirm_clipboard_read(&who, &title),
+            || {
+                self.clipboard()
+                    .and_then(|cb| cb.get_text().ok())
+                    .unwrap_or_default()
+            },
+        );
+        finish_clipboard_load(&self.pane.term, answer);
     }
 
     /// Cmd+V.
@@ -241,5 +241,23 @@ impl Win {
             ui.case_sensitive = !ui.case_sensitive;
             self.search_edit();
         }
+    }
+}
+
+/// The text an OSC 52 read may answer with (SEC-2): `ask` is the user's confirmation; only on
+/// a yes is the clipboard read (`read`). `None`: declined, the clipboard was not read.
+pub(crate) fn confirmed_clipboard_text(
+    ask: impl FnOnce() -> bool,
+    read: impl FnOnce() -> String,
+) -> Option<String> {
+    ask().then(read)
+}
+
+/// Ends one pending OSC 52 read: answers with `text`, or drops the request when it is `None`
+/// (nothing reaches the PTY).
+pub(crate) fn finish_clipboard_load(term: &inkterm_term::Terminal, text: Option<String>) {
+    match text {
+        Some(text) => term.answer_clipboard_load(&text),
+        None => term.deny_clipboard_load(),
     }
 }

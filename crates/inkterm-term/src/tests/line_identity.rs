@@ -367,3 +367,73 @@ fn row_only_resize_on_the_alternate_screen_keeps_primary_ids() {
     let kept = after.iter().filter(|r| old.get(&r.0) == Some(&r.1)).count();
     assert!(kept >= after.len() - 1, "{before:?}\n{after:?}");
 }
+
+/// Replays a `pty_stream` fuzz input (see `fuzz/fuzz_targets/pty_stream.rs`): `FF FE rows
+/// cols` resizes, `FF FD` ends a feed chunk.
+fn replay_pty_stream(data: &[u8]) {
+    let config = TerminalConfig {
+        scrollback: 200,
+        ..TerminalConfig::default()
+    };
+    let t = crate::Terminal::headless(TermSize::new(24, 80), config);
+    let mut rest = data;
+    while !rest.is_empty() {
+        let Some(at) = rest
+            .windows(2)
+            .position(|w| w[0] == 0xFF && (w[1] == 0xFE || w[1] == 0xFD))
+        else {
+            t.feed(rest);
+            break;
+        };
+        t.feed(&rest[..at]);
+        let marker = rest[at + 1];
+        rest = &rest[at + 2..];
+        if marker == 0xFE
+            && let [rows, cols, tail @ ..] = rest
+        {
+            t.resize(TermSize::new(
+                u16::from(*rows % 120),
+                u16::from(*cols % 200),
+            ));
+            rest = tail;
+        }
+        let _ = t.snapshot();
+    }
+    let _ = t.snapshot();
+}
+
+/// Fuzz crashes (`pty_stream`): a TAB with a pending wrap wraps the line in the core (it may
+/// scroll the region); the tracker missed the pushed row. The debug assertion in
+/// `check_consistency` is the oracle.
+#[test]
+fn tab_with_pending_wrap_keeps_tracker_in_sync_fuzz_artifacts() {
+    // minimized-from-a9c13d8a: "a", resize to 1x1, TAB.
+    replay_pty_stream(&[0x61, 0xFF, 0xFE, 0x00, 0x00, 0x09]);
+    // crash-64fe861a
+    replay_pty_stream(&[
+        0x61, 0x62, 0x63, 0xFF, 0xFE, 0x00, 0x00, 0x00, 0x00, 0x05, 0x20, 0x64, 0x65, 0x7F, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0x3B, 0x35, 0x72, 0x1B, 0xA1, 0xC0, 0x32,
+    ]);
+    // crash-6ed471a9
+    replay_pty_stream(&[
+        0x61, 0x24, 0x63, 0xFF, 0x7A, 0x7A, 0xFF, 0xFE, 0x7A, 0x00, 0x00, 0x00, 0x05, 0x01, 0x18,
+        0x20, 0x00, 0x7A, 0x7A, 0x7A, 0x34, 0x72, 0x1B, 0x30, 0x9B, 0x5B, 0x09, 0x1B, 0xA1, 0xC0,
+        0x32,
+    ]);
+}
+
+/// Same at a normal width: a full bottom row, then TAB, scrolls one row into history and
+/// every row keeps its id (no recovery renumbering).
+#[test]
+fn tab_with_pending_wrap_at_bottom_scrolls_with_ids_kept() {
+    let mut m = Model::new(3, 10, 100);
+    m.feed(b"one\r\ntwo\r\n0123456789");
+    let before = m.engine.primary_rows();
+    assert_eq!(before.len(), 3);
+    m.feed(b"\t");
+    let after = m.engine.primary_rows();
+    assert_eq!(after.len(), 4, "{after:?}");
+    let ids = |rows: &[(u64, String, bool)]| rows.iter().map(|r| r.0).collect::<Vec<_>>();
+    assert_eq!(ids(&after[..3]), ids(&before), "{before:?}\n{after:?}");
+    assert!(!ids(&before).contains(&after[3].0));
+}

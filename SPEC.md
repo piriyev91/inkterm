@@ -88,9 +88,32 @@ Changelog:
 - 1.1 update (2026-11-17, M5 WP9 review): D98 amended (an anchor not in the viewport with a
   distance inside `0..rows` is not drawn that frame; a negative distance stays the negative
   row; anchors in the viewport are exact, 4.8).
+- 1.1 update (2026-11-18, M6 WP0): M6 decisions D100..D118 recorded before implementation
+  and linked from "M6 - Hardening": owner decisions D100 (history rewrite on a mirror, parked
+  until publish), D101 (public identity, placeholders until publish), D102 (installs: `rustup`
+  and `cargo-fuzz` only); coordinator decisions D103..D108 (nightly for fuzz only, universal
+  build via `rustup` target and `lipo`, owner-typed key latency, GitHub private vulnerability
+  reporting, version 0.1.0, read-only web research for WP3); builder defaults D109..D118.
 - 1.1 update (2026-11-18, M6 fix): D119 (hotkey window abort on quit or close: the panel
   class swap must be undone before winit drops the window; regression `just e2e-hotkey`) and
   D120 (panic hook writes message, location and backtrace to `inkterm.log`, 5.1).
+- 1.1 update (2026-11-18, M6 WP0): WP0 open points resolved: D100, D107, D111, D113, D115.
+- 1.1 update (2026-11-18, M6 fix): D121 (owner: an IPC `NewWindow` with a `command` asks
+  first, FR-CFG-6), D122 (zero-width marks capped at 16 per cell, FR-VT-2, SEC-6) recorded for
+  WP2; D123 (minimum grid 2 columns x 1 row, as Alacritty; fixes a wide-character panic in a
+  1-column grid).
+- 1.1 update (2026-11-18, M6 WP1..WP12): D124..D126 (`just dist`: path remap, ad-hoc
+  signature with hardened runtime, DMG layout; WP8), D127..D129 (vttest gaps: ISO 2022 sets,
+  DA3 / DECREQTPARM, VT52 / DECDWL / LEDs / DECARM; WP4), D130 (`fuzz-check` in `just check`;
+  WP1), D131 (key-latency probe in release builds; WP5), D132 (cursor-only frames repaint the
+  overlay box; WP5), D133 (`--bench-hidden`; WP5), D134 (T-SOAK gate on phys_footprint, partly
+  supersedes D114; WP6), D135 (CI details, pixel goldens skipped on hosted runners, README
+  without the `xattr` alternative; WP10), D136 (memory budget at the default 100x30 grid; WP5),
+  D137 (MSRV 1.91, supersedes the 1.90 of D5; WP10).
+- 1.1 update (2026-11-18, M6 WP13): D138 (SEC-7 regression guard: `just net-guard`, part of
+  `just check`, fails on a network or TLS crate in the macOS dependency graph; builder decision).
+- 1.1 update (2026-11-18, M6 WP13): DEVIATIONS closeout (statuses, WP links, superseded
+  entries) and the owner sign-off pack `docs/m6/SIGNOFF.md`; no normative text changed.
 - 1.0 (2026-11-16): first version.
 
 Inkterm is a native macOS terminal emulator with the functional scope of Terminal.app / iTerm2
@@ -1875,7 +1898,7 @@ one window, 200x60 grid unless stated. Measured by `just bench` and recorded in
 
 | Metric | Budget |
 |---|---|
-| Key latency (p99): key event received -> frame containing the echoed character submitted for present, measured against the fixed local echo program `tests/tools/echo-loop` (raw mode, writes each byte back immediately), never against the user's shell | <= 8 ms |
+| Key latency (p99): key event received -> frame containing the echoed character submitted for present, measured against the fixed local echo program `echo-loop`, a binary target of `inkterm-term` run as `cargo run --release -p inkterm-term --bin echo-loop` (raw mode, writes each byte back immediately; D113), never against the user's shell | <= 8 ms |
 | Frame CPU time, full-screen damage (pass A + B encode) | <= 4 ms |
 | Frame CPU time, lamp-only change (pass B only) | <= 1 ms |
 | GPU time per frame at 2x scale | <= 4 ms |
@@ -1884,9 +1907,9 @@ one window, 200x60 grid unless stated. Measured by `just bench` and recorded in
 | Idle CPU with cursor blink on (flicker off) | <= 0.5% of one core; blink-only frames redraw the cursor only |
 | Idle CPU, flicker on (30 fps) | <= 3% of one core |
 | Occluded or minimised window | 0 frames rendered |
-| Memory, one pane, 10 000 lines scrollback | <= 150 MB RSS |
+| Memory, one pane, 10 000 lines scrollback (D114, D136) | <= 150 MB RSS |
 | Memory per additional pane (10 000 lines) | <= 40 MB |
-| Cold start: process launch to first frame containing the first output of `tests/tools/echo-loop` used as the profile command (the user's shell and rc files are excluded) | <= 400 ms |
+| Cold start: process launch to first frame containing the first output of `echo-loop` (D113) used as the profile command (the user's shell and rc files are excluded) | <= 400 ms |
 | Resize (live drag) | reflow + redraw within one frame for 10 000 lines; no blank frames |
 | Sound latency | <= 20 ms |
 
@@ -1923,7 +1946,7 @@ to run it and how to update snapshots.
 | T-APP (manual matrix) | Real applications: zsh, bash, fish, vim, neovim (truecolor theme, mouse, kitty keyboard), tmux (splits, mouse, copy mode), htop, less, man, ssh to a remote host, git (log, diff, add -p), fzf, lazygit, emacs -nw, mc; emoji, CJK, combining, RTL text display, powerline prompt, `kitty +kitten icat`, `imgcat`, `img2sixel`, `chafa`; lamp carry in vim and tmux with mouse on (Option+click reaches the application, Shift+Option+click carries, nothing is forwarded while carried) | all |
 | T-IME (manual matrix) | Japanese (Hiragana -> Kanji), Pinyin, Korean 2-Set, US-International dead keys, Option-as-Meta left/right (and Option+click carry with either Option key), emoji picker (Ctrl+Cmd+Space), dictation text; type Korean, click another window or app, return: one syllable, no duplicate; switch pane / tab during a composition: committed once, no leftover marked text (D78). Unit tests of the IME reducer in `crates/inkterm-app/src/win/ime.rs` (preedit never reaches the PTY, Enter commits without CR, Korean syllable kept by a key or a flush, preedit cleared on pane switch, window blur commits once, IME cursor area follows the focused pane) | FR-IN-2, FR-IN-3 |
 | T-MULTIPANE | `crates/inkterm-render/tests/t_multipane.rs`: the multi-pane goldens of T-GOLD, sheets reach the window edges with desk dividers, chrome drawn after the sheets, fixture clamped to the focused pane, pane-focus crossfade, unfocused sheets dimmed on the lamp term with equal ambient (D77), T-CONTRAST `bottom_2x2_split`, four-pane frame time | 3.2, 3.3, 4.5, 5.6 |
-| T-SOAK | 8-hour run: 4 panes with continuous output, periodic resize, tab open/close; no crash, RSS growth < 5% after the first hour | section 9 |
+| T-SOAK | 8-hour run: 4 panes with continuous output, periodic resize, tab open/close; no crash, RSS growth < 5% after the first hour (gate on phys_footprint: D134) | section 9 |
 
 `just check` = `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace`, T-ESC, `cargo deny check licenses bans sources`. It MUST pass fully
@@ -2055,7 +2078,11 @@ performed and recorded, `docs/PERF.md` updated, and an owner review before the n
 
 - **Deliverables:** full fuzzing gate, T-SOAK, complete T-APP matrix, vttest complete pass,
   all performance budgets verified, universal binary, `README.md` (build, install, config,
-  shell integration, troubleshooting), final `docs/DEVIATIONS.md`.
+  shell integration, troubleshooting), final `docs/DEVIATIONS.md`. Decisions: fuzzing D103
+  (WP1); vttest D109 (WP4); budgets D105, D113, D114 (WP5); T-SOAK D112, D114 (WP6); T-APP
+  tools D102 (WP7); universal binary and `dist` profile D104, D110, D124..D126 (WP8);
+  fixes D119..D123 (D121, D122: WP2; D123: WP1); vttest gaps D127..D129 (WP4); fuzz D130;
+  budgets D131..D133, D136 (WP5); T-SOAK gate D134 (WP6); CI D135, MSRV D137 (WP10).
 - **Pre-publication security audit (owner decision, 1.1 update):** the owner intends to publish
   the repository on GitHub, so before publication M6 delivers `docs/SECURITY-AUDIT.md`
   covering:
@@ -2065,11 +2092,12 @@ performed and recorded, `docs/PERF.md` updated, and an owner review before the n
      opening (schemes, `file:`, argument injection), image decoders, escape-sequence DoS and
      memory growth, IPC socket permissions.
   2. Comparison with the published security advisories and fix commits of Ghostty, WezTerm,
-     Alacritty and kitty (read only; no GPL code copied).
+     Alacritty and kitty (read only; no GPL code copied; web research D108, WP3).
   3. Repository hygiene: no personal paths, e-mail addresses or names in the tree or in the
      git history (commit author metadata included), reference screenshots and other
      third-party assets not published, licences and `NOTICE` complete, `cargo deny` and
-     `cargo audit` clean.
+     `cargo audit` clean. History rewrite and public identity: D100, D101 (WP11); unused fonts
+     D115 (WP9).
   Every finding is fixed before publication. Nothing is pushed or published anywhere without
   the owner's explicit approval.
 - **M6 release readiness (owner decisions, 2026-11-17):**
@@ -2078,9 +2106,10 @@ performed and recorded, `docs/PERF.md` updated, and an owner review before the n
   - **Signing and distribution:** no notarization and no Developer ID; the release is an
     ad-hoc signed (`codesign -s -`) `Inkterm.app` in a DMG. `README.md` documents the
     Gatekeeper steps for an unnotarized app (System Settings > Privacy & Security > Open
-    Anyway, or `xattr -d com.apple.quarantine` on the installed app).
+    Anyway, or `xattr -d com.apple.quarantine` on the installed app; D135: the README names
+    the System Settings path only).
   - **Homebrew:** a cask in the project's own tap (not `homebrew/cask`, which may refuse an
-    unsigned app).
+    unsigned app). Cask caveats only, no quarantine removal (D116, WP10).
   - **No auto-update and no in-app network access:** updates come through the tap or a new
     DMG; the app makes no network request of its own.
   - **Scope:** dual licence files; `cargo deny` (licences, bans, sources, advisories) and
@@ -2091,7 +2120,9 @@ performed and recorded, `docs/PERF.md` updated, and an owner review before the n
     stripped, with LTO, and produces the DMG; the tap's cask; the pre-publication security
     audit above, including a git history rewrite to a public author identity; the audit
     re-checks every `cargo deny` advisory ignore (D99: RUSTSEC-2026-0192, `ttf-parser`
-    unmaintained) and removes it once an upgrade allows.
+    unmaintained) and removes it once an upgrade allows. Decisions: `SECURITY.md` contact D106
+    and version D107 (WP9); CI and release workflow D102, D104, D111, D117 (WP10); D99
+    re-check D118 (WP12); placeholders for the public identity D101 (WP9, WP10, WP11).
   Nothing of this is published or pushed without the owner's explicit approval.
 - **Acceptance:** the "bug-free" definition of section 10 is met; all budgets of section 9 met
   and recorded; `just bundle` on a clean checkout produces a working `Inkterm.app`; the

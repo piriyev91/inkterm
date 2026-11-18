@@ -3,6 +3,8 @@
 //! `Rgba16Float` target (no sRGB encode, no dither), paper texture 0, flicker frozen.
 //! Skips with a message when no Metal adapter is available.
 
+mod common;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -47,6 +49,9 @@ const TILTED_CURSOR: (f32, f32) = (30.0, 10.0);
 #[allow(clippy::too_many_lines, reason = "one table of scenes and its checks")]
 #[test]
 fn rendered_paper_matches_model() {
+    if common::skip_pixel_goldens() {
+        return;
+    }
     let Ok(gpu) = Gpu::new(Gpu::instance(), None) else {
         eprintln!("skipped: no Metal adapter");
         return;
@@ -214,6 +219,9 @@ fn rendered_paper_matches_model() {
 /// that row must match the model within 2%.
 #[test]
 fn lamp_origin_row_matches_model() {
+    if common::skip_pixel_goldens() {
+        return;
+    }
     let Ok(gpu) = Gpu::new(Gpu::instance(), None) else {
         eprintln!("skipped: no Metal adapter");
         return;
@@ -280,6 +288,9 @@ fn lamp_origin_row_matches_model() {
 #[test]
 fn image_pixels_are_source_times_lit() {
     use inkterm_render::images::RenderImage;
+    if common::skip_pixel_goldens() {
+        return;
+    }
     let Ok(gpu) = Gpu::new(Gpu::instance(), None) else {
         eprintln!("skipped: no Metal adapter");
         return;

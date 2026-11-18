@@ -51,10 +51,10 @@ ChangeSpecialColorTests.test_ChangeSpecialColor_Multiple2 | xterm-specific | xte
 ChangeSpecialColorTests.test_ChangeSpecialColor_RGB | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
 ChangeSpecialColorTests.test_ChangeSpecialColor_RGBI | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
 ChangeSpecialColorTests.test_ChangeSpecialColor_TekHVC | xterm-specific | xterm special colours (OSC 5 / OSC 105) are not implemented
-DA2Tests.test_DA2_0 | xterm-specific | the core reports DA1 VT102 and its own DA2 version, not xterm VT525 levels
-DA2Tests.test_DA2_NoParameter | xterm-specific | the core reports DA1 VT102 and its own DA2 version, not xterm VT525 levels
-DATests.test_DA_0 | xterm-specific | the core reports DA1 VT102 and its own DA2 version, not xterm VT525 levels
-DATests.test_DA_NoParameter | xterm-specific | the core reports DA1 VT102 and its own DA2 version, not xterm VT525 levels
+DA2Tests.test_DA2_0 | xterm-specific | DA1 reports ?6c, or ?62;4;22c when images are on (`identify_terminal` in handler.rs), and DA2 is the core version, not xterm VT525 levels
+DA2Tests.test_DA2_NoParameter | xterm-specific | DA1 reports ?6c, or ?62;4;22c when images are on (`identify_terminal` in handler.rs), and DA2 is the core version, not xterm VT525 levels
+DATests.test_DA_0 | xterm-specific | DA1 reports ?6c, or ?62;4;22c when images are on (`identify_terminal` in handler.rs), and DA2 is the core version, not xterm VT525 levels
+DATests.test_DA_NoParameter | xterm-specific | DA1 reports ?6c, or ?62;4;22c when images are on (`identify_terminal` in handler.rs), and DA2 is the core version, not xterm VT525 levels
 DCHTests.test_DCH_DeleteAllWithMargins | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
 DCHTests.test_DCH_DoesNothingOutsideLeftRightMargin | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
 DCHTests.test_DCH_RespectsMargins | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
@@ -226,7 +226,6 @@ SUTests.test_SU_BigScrollLeftRightAndTopBottomScrollRegion | core-limitation | l
 SUTests.test_SU_LeftRightAndTopBottomScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
 SUTests.test_SU_OutsideLeftRightScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
 SUTests.test_SU_RespectsLeftRightScrollRegion | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
-VPATests.test_VPA_IgnoresOriginMode | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
 VPRTests.test_VPR_IgnoresOriginMode | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
 VTTests.test_VT_MovesDoesNotScrollOutsideLeftRight | core-limitation | left/right margins (DECLRMM/DECSLRM) are not implemented by the core
 XtermSaveTests.test_XtermSave_SaveResetState | xterm-specific | XTSAVE/XTRESTORE (CSI ? s / CSI ? r) are xterm extensions

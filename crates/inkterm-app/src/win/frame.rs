@@ -94,6 +94,24 @@ impl Win {
             && (self.render_occluded || !(self.occluded || self.no_drawable))
     }
 
+    /// Bookkeeping of the measurement hooks for a snapshot just taken: the cold-start log
+    /// waits for visible text, the key latency probe for damage (SPEC 9).
+    fn note_snapshot(&mut self, damaged: bool) {
+        if !self.output_seen
+            && self
+                .pane
+                .snap
+                .cells
+                .iter()
+                .any(|c| c.ch != ' ' && c.ch != '\0')
+        {
+            self.output_seen = true;
+        }
+        if damaged && let Some(probe) = &mut self.latency {
+            probe.snapshot();
+        }
+    }
+
     /// Copies the snapshot and converts damaged rows; starts strike animations for cells
     /// printed next to the cursor and moves ink states with their lines.
     fn update_content(&mut self, now: Instant) {
@@ -105,6 +123,7 @@ impl Win {
             self.pane.snapshot_due = false;
             let cols = self.geo.cols as usize;
             let mut damage = convert::damaged_rows(&self.pane.snap.damage, self.geo.rows as usize);
+            self.note_snapshot(!damage.is_empty());
             if std::mem::take(&mut self.pane.reconvert)
                 || self.pane.snap.modes.reverse_video != self.pane.reverse_video
             {
@@ -583,6 +602,16 @@ impl Win {
         let now = Instant::now();
         self.last_frame = Some(now);
         self.force_frame = false;
+        if let Some(probe) = &mut self.latency {
+            probe.presented(now);
+        }
+        if self.output_seen && !self.output_logged {
+            self.output_logged = true;
+            tracing::info!(
+                ms = (now - self.started).as_millis(),
+                "first output frame after process start"
+            );
+        }
         self.frames += 1;
         // At most one map job per rendered frame: its result wakes the loop (MapReady), so
         // submitting on frames that were not drawn would spin through the map thread.

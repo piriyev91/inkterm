@@ -1,0 +1,139 @@
+# Inkterm release workflow (SPEC 11 M6 release readiness; D104, D107, D117, D124-D126).
+# This workflow has not been run yet.
+#
+# It builds the universal, ad-hoc signed DMG with `just dist` and creates a DRAFT release only
+# (D117): it never publishes. No notarization, no signing secrets; the only credential is the
+# job-scoped GITHUB_TOKEN. The owner reviews the draft and publishes it by hand (RELEASE.md).
+#
+# Every `uses:` is pinned to a full commit SHA. The SHAs are PLACEHOLDERS that could not be
+# verified offline: resolve each one before the first run (RELEASE.md, "Before the first run").
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  # Manual run: pick a tag (not a branch) in "Use workflow from"; the build job refuses any
+  # other ref.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  JUST_VERSION: "1.59.0"
+
+jobs:
+  build:
+    name: build universal DMG
+    runs-on: macos-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    env:
+      # `just dist` builds with `cargo +1.98.1` (dist_toolchain in the justfile, D102).
+      RUSTUP_TOOLCHAIN: "1.98.1"
+      REF_TYPE: ${{ github.ref_type }}
+      REF_NAME: ${{ github.ref_name }}
+    steps:
+      # Builds exactly the tag ref that triggered the run.
+      - uses: actions/checkout@<SHA_ACTIONS_CHECKOUT> # v4.2.2 (placeholder, unverified)
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@<SHA_DTOLNAY_RUST_TOOLCHAIN> # master (placeholder, unverified)
+        with:
+          toolchain: "1.98.1"
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Cache cargo-installed tools
+        uses: actions/cache@<SHA_ACTIONS_CACHE> # v4.2.3 (placeholder, unverified)
+        with:
+          path: ~/.cargo-tools
+          key: tools-${{ runner.os }}-${{ runner.arch }}-just${{ env.JUST_VERSION }}
+      - name: Install just (pinned, D135)
+        run: |
+          set -euo pipefail
+          cargo install --locked --root "$HOME/.cargo-tools" --version "$JUST_VERSION" just
+          echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
+      - name: Resolve and check the tag (D107)
+        id: meta
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" != "tag" ]; then echo "release only from a tag: this run is on $REF_TYPE '$REF_NAME'"; exit 1; fi
+          tag="$REF_NAME"
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          case "$tag" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "tag '$tag' is not vMAJOR.MINOR.PATCH"; exit 1;;
+          esac
+          if [ "$tag" != "v$version" ]; then echo "tag '$tag' does not match Cargo.toml version '$version'"; exit 1; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Fetch crates (just dist builds offline)
+        run: cargo fetch --locked
+      - name: just dist
+        run: just dist
+      - name: Verify the bundle
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          bin=target/dist-pkg/Inkterm.app/Contents/MacOS/inkterm
+          test "$(lipo -archs "$bin" | tr ' ' '\n' | sort | tr '\n' ' ')" = "arm64 x86_64 "
+          codesign --verify --deep --strict target/dist-pkg/Inkterm.app
+          test -f "target/dist-pkg/Inkterm-$VERSION.dmg"
+      - name: SHA-256 of the DMG
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          cd target/dist-pkg
+          shasum -a 256 "Inkterm-$VERSION.dmg" > "Inkterm-$VERSION.dmg.sha256"
+          cat "Inkterm-$VERSION.dmg.sha256"
+      - uses: actions/upload-artifact@<SHA_ACTIONS_UPLOAD_ARTIFACT> # v4.6.2 (placeholder, unverified)
+        with:
+          name: inkterm-dmg
+          path: |
+            target/dist-pkg/Inkterm-${{ steps.meta.outputs.version }}.dmg
+            target/dist-pkg/Inkterm-${{ steps.meta.outputs.version }}.dmg.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  # D117: a DRAFT only. The only job with a write permission; it checks out and runs no
+  # repository code, it only uploads the two files built above.
+  draft:
+    name: create draft release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.build.outputs.tag }}
+      VERSION: ${{ needs.build.outputs.version }}
+      REPO: ${{ github.repository }}
+      TARGET_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/download-artifact@<SHA_ACTIONS_DOWNLOAD_ARTIFACT> # v4.3.0 (placeholder, unverified)
+        with:
+          name: inkterm-dmg
+          path: dist
+      - name: Create the draft release
+        run: |
+          set -euo pipefail
+          ls -l dist
+          gh release create "$TAG" \
+            --repo "$REPO" \
+            --draft \
+            --verify-tag \
+            --target "$TARGET_SHA" \
+            --title "Inkterm $VERSION" \
+            --notes "Draft release $TAG. Ad-hoc signed, not notarized: see the Gatekeeper steps in README.md. Verify the DMG against the attached .sha256 file." \
+            "dist/Inkterm-$VERSION.dmg" \
+            "dist/Inkterm-$VERSION.dmg.sha256"

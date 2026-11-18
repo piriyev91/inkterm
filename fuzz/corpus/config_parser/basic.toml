@@ -1,0 +1,9 @@
+[font]
+size = 14
+
+[images]
+enabled = true
+max_pixels = 1000000
+
+[keys]
+"cmd+t" = "new_tab"

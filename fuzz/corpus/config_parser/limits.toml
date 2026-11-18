@@ -1,0 +1,6 @@
+[clipboard]
+osc52_max_bytes = 99999999999
+[hotkey]
+chord = "ctrl+grave"
+[scrollback]
+lines = -1

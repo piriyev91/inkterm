@@ -5,6 +5,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
 
 [features]
 # Answers DECRQCRA (rectangle checksum) for the T-ESC harness only. Never enabled in the app
@@ -26,11 +29,18 @@ insta.workspace = true
 proptest.workspace = true
 criterion.workspace = true
 serde_json.workspace = true
+# Test only: checks `surely_zero_width` against the width table the core uses (same locked
+# version as alacritty_terminal pulls).
+unicode-width = "=0.2.3"
 
 [[bin]]
 name = "esctest-harness"
 path = "src/bin/esctest_harness.rs"
 required-features = ["esctest-harness"]
+
+[[bin]]
+name = "echo-loop"
+path = "src/bin/echo_loop.rs"
 
 [[bench]]
 name = "snapshot"

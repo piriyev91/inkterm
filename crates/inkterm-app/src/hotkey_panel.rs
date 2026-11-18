@@ -239,7 +239,28 @@ pub(crate) fn convert(window: &NSWindow) -> Result<*const AnyClass, String> {
 }
 
 /// Puts the class [`convert`] returned back (before the window is destroyed).
+///
+/// Required on every path that drops the window (D119): winit's `WindowDelegate::drop`
+/// removes its `effectiveAppearance` KVO observer, which KVO registered on the window's KVO
+/// subclass of `WinitWindow`. Removed from an `InktermHotkeyPanel` instead, KVO throws "not
+/// registered as an observer"; the exception unwinds into objc2's `extern "C"` `dealloc` and
+/// the process aborts (`panic in a function that cannot unwind`).
 pub(crate) fn restore(window: &NSWindow, original: *const AnyClass) {
+    // SAFETY: the class pointer of a live object.
+    let now = unsafe { objc2::ffi::object_getClass(std::ptr::from_ref(window).cast()) };
+    if !std::ptr::eq(now.cast::<AnyClass>(), HotkeyPanel::class()) {
+        // Something re-classed the panel after the swap (e.g. a KVO observer added while it
+        // was a panel): the restore below still runs, but the log names the cause if winit's
+        // observer removal aborts afterwards.
+        // SAFETY: a live class pointer.
+        let name = unsafe {
+            (*now.cast::<AnyClass>())
+                .name()
+                .to_string_lossy()
+                .into_owned()
+        };
+        tracing::error!(class = %name, "hotkey window: unexpected class at restore");
+    }
     // SAFETY: `original` is the class the same object had before `convert`.
     unsafe {
         objc2::ffi::object_setClass(
@@ -526,7 +547,9 @@ pub(crate) fn take_slide_stats() -> Vec<SlideStats> {
     DONE.with(|d| std::mem::take(&mut *d.borrow_mut()))
 }
 
-/// Height and measured per-frame offsets (points above the window top) of the first show slide.
+/// Height and measured per-frame offsets (points above the window top) of the first show slide
+/// (the self-test hook, debug builds only).
+#[cfg(debug_assertions)]
 pub(crate) fn first_show_offsets() -> Option<(f64, Vec<f64>)> {
     FIRST_SHOW.with(|f| f.borrow().clone())
 }

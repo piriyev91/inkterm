@@ -6,7 +6,7 @@ use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly as _};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle, NSApplication,
-    NSFont, NSLineBreakMode, NSMutableParagraphStyle, NSScrollView, NSTextView, NSView,
+    NSCursor, NSFont, NSLineBreakMode, NSMutableParagraphStyle, NSScrollView, NSTextView, NSView,
 };
 use objc2_foundation::{NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString, NSUserDefaults};
 
@@ -424,6 +424,13 @@ pub fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
         .collect();
     let path = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&bytes));
     path.is_absolute().then_some(path)
+}
+
+/// Hides the pointer until the mouse moves (KEY-5, D140): the OS owns the state, so no
+/// show / hide counting is needed and any pointer movement brings it back, over any region of
+/// any window.
+pub fn hide_pointer_until_moved() {
+    NSCursor::setHiddenUntilMouseMoves(true);
 }
 
 #[cfg(test)]

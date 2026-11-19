@@ -268,6 +268,7 @@ pub const fn title(action: Action) -> &'static str {
         Action::ZoomReset => "Actual Size",
         Action::Fullscreen => "Toggle Full Screen",
         Action::OpenSettings => "Settings\u{2026}",
+        Action::OpenConfigFile => "Open Config File",
         Action::SecureKeyboardEntry => "Secure Keyboard Entry",
         Action::ToggleLamp => "Lamp",
         Action::ToggleTheme => "Daylight Theme",
@@ -291,6 +292,7 @@ pub const MENU_LESS: &[Action] = &[
     Action::ScrollPageUp,
     Action::ScrollPageDown,
     Action::ToggleHotkeyWindow,
+    Action::OpenConfigFile,
 ];
 
 /// Actions that work with no terminal window open (the application stays open after the last
@@ -317,6 +319,9 @@ pub enum KeyWindow {
     Terminal,
     /// Another window of the app (save panel, alert, ...).
     Other,
+    /// The Settings window (FR-SET-1): Close and Close Window close it, the pane steppers step
+    /// its sections, every other terminal action is off.
+    Settings,
     /// No key window (no window open).
     None,
 }
@@ -325,8 +330,18 @@ pub enum KeyWindow {
 /// is key.
 #[must_use]
 pub fn item_enabled(action: Action, key: KeyWindow) -> bool {
-    key == KeyWindow::Terminal || WINDOWLESS.contains(&action)
+    key == KeyWindow::Terminal
+        || WINDOWLESS.contains(&action)
+        || (key == KeyWindow::Settings && SETTINGS_ACTIONS.contains(&action))
 }
+
+/// What the menu does while the Settings window is key: close it, and step its sections.
+pub const SETTINGS_ACTIONS: &[Action] = &[
+    Action::ClosePane,
+    Action::CloseWindow,
+    Action::NextPane,
+    Action::PreviousPane,
+];
 
 /// Whether the Edit menu's selector item `selector` (`copy:`, `paste:`, `selectAll:`, `undo:`,
 /// `redo:`, `cut:`) is enabled; `None` for any other selector. The menu is not auto-enabling
@@ -350,7 +365,7 @@ pub fn edit_item_enabled(
     };
     Some(match key {
         KeyWindow::Terminal => terminal,
-        KeyWindow::Other => true,
+        KeyWindow::Other | KeyWindow::Settings => true,
         KeyWindow::None => false,
     })
 }
@@ -1514,6 +1529,37 @@ mod tests {
         assert!(!item_enabled(Action::ToggleQuickBar, KeyWindow::None));
         // The secure-input check stays on without a window.
         assert!(item_enabled(Action::SecureKeyboardEntry, NoWin));
+    }
+
+    #[test]
+    fn set_menu_and_actions_settings_window_closes_and_steps_sections() {
+        // With the Settings window key: Close and Close Window (Cmd+W) and the pane steppers
+        // (Cmd+[ / Cmd+]) are on; no other terminal action is.
+        for &a in Action::ALL {
+            let on = WINDOWLESS.contains(&a) || SETTINGS_ACTIONS.contains(&a);
+            assert_eq!(item_enabled(a, KeyWindow::Settings), on, "{}", a.name());
+        }
+        for a in [
+            Action::ClosePane,
+            Action::CloseWindow,
+            Action::NextPane,
+            Action::PreviousPane,
+        ] {
+            assert!(item_enabled(a, KeyWindow::Settings), "{}", a.name());
+            assert!(!item_enabled(a, KeyWindow::Other), "{}", a.name());
+        }
+        assert!(!item_enabled(Action::Paste, KeyWindow::Settings));
+        assert!(!item_enabled(Action::ToggleLamp, KeyWindow::Settings));
+        // The window's own text fields keep Copy / Paste / Select All.
+        let all = EditEnabled {
+            copy: true,
+            paste: true,
+            select_all: true,
+        };
+        assert_eq!(
+            edit_item_enabled("paste:", KeyWindow::Settings, all, false),
+            Some(true)
+        );
     }
 
     #[test]

@@ -27,7 +27,7 @@ struct Post {
     bottom: vec4<f32>,     // bottom model (0/1), light floor, vignette radius factor, paper tint (0/1)
     fixture: vec4<f32>,    // fixture centre x, y (px), font size px, drawn (0/1)
     fixture2: vec4<f32>,   // bottom padding top y, bottom y (px), desk visible (0/1), flicker multiplier
-    clip: vec4<f32>,       // fixture glow clip: left x, right x (px), unused, unused
+    clip: vec4<f32>,       // fixture glow clip: left x, right x (px), fixture deferred (1: drawn by `fs_fixture` above the falling glyphs, 0: here), unused
     // Per pane, 6 vec4: sheet rect (x0, y0, x1, y1), grid (origin x, y, cell w, h), info (cols,
     // rows, ink-state map row offset, pane id), corner radii (tl, tr, br, bl px), desk-facing
     // sides (left, top, right, bottom as 0/1), extra (multiplier of the sheet's lamp term: 1 focused,
@@ -313,12 +313,12 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, x <= vec3<f32>(0.0031308));
 }
 
-// Final dim multiplier, sRGB encoding and dither.
-fn finish(colour_in: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
+// Final dim multiplier, sRGB encoding and (when `dither_on`) dither.
+fn finish_with(colour_in: vec3<f32>, px: vec2<f32>, dither_on: bool) -> vec3<f32> {
     let colour = colour_in * u.fin.x;
     if (u.fin.z > 0.5) {
         var s = linear_to_srgb(colour);
-        if (u.fin.y > 0.5) {
+        if (dither_on) {
             // Interleaved gradient noise: +-0.5 LSB ordered dither.
             let n = fract(52.9829189 * fract(0.06711056 * px.x + 0.00583715 * px.y)) - 0.5;
             s = s + vec3<f32>(n / 255.0);
@@ -326,6 +326,11 @@ fn finish(colour_in: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
         return s;
     }
     return colour;
+}
+
+// Final dim multiplier, sRGB encoding and the window's dither setting.
+fn finish(colour_in: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
+    return finish_with(colour_in, px, u.fin.y > 0.5);
 }
 
 @fragment
@@ -453,7 +458,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     // Bottom-model fixture (SPEC 3.3.3): flat dark pill, two emissive amber dots with a
     // glow clipped to the bottom padding.
-    if (u.fixture.w > 0.5) {
+    if (u.fixture.w > 0.5 && u.clip.z < 0.5) {
         let fs = u.fixture.z;
         let c = u.fixture.xy;
         let body = pill_sdf(px, c, fs, fs / 3.0);
@@ -472,4 +477,39 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     return vec4<f32>(finish(colour, px), 1.0);
+}
+
+// The fixture as its own layer (premultiplied, linear): used while letters fall, so they land
+// behind it (the main pass skips it when `clip.z` is set). Same body, glow and dots as `fs_main`,
+// composed as three overs: body, dot glow, dots.
+@fragment
+fn fs_fixture(in: VsOut) -> @location(0) vec4<f32> {
+    if (u.fixture.w < 0.5 || u.clip.z < 0.5) {
+        return vec4<f32>(0.0);
+    }
+    let px = in.pos.xy;
+    let fs = u.fixture.z;
+    let c = u.fixture.xy;
+    let body = pill_sdf(px, c, fs, fs / 3.0);
+    let r = 0.113 * fs;
+    let d = min(length(px - (c - vec2<f32>(0.333 * fs, 0.0))), length(px - (c + vec2<f32>(0.333 * fs, 0.0))));
+    var col = vec3<f32>(0.0);
+    var a = 0.0;
+    let cb = clamp(0.5 - body, 0.0, 1.0);
+    col = FIXTURE_BODY * cb;
+    a = cb;
+    if (px.y >= u.fixture2.x && px.y <= u.fixture2.y && px.x >= u.clip.x && px.x <= u.clip.y) {
+        let sigma = 0.2 * fs;
+        let k = 2.0 * sigma * sigma;
+        let glow = clamp(0.9 * (1.0 - exp(-(r * r) / k)) * exp(-(d * d) / k) * u.fixture2.w, 0.0, 1.0);
+        col = u.amber.rgb * glow + col * (1.0 - glow);
+        a = glow + a * (1.0 - glow);
+    }
+    let core = clamp(r + 0.5 - d, 0.0, 1.0);
+    col = u.amber.rgb * core + col * (1.0 - core);
+    a = core + a * (1.0 - core);
+    if (a <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(finish(col / a, px) * a, a);
 }

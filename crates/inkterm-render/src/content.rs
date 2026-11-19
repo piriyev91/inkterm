@@ -174,6 +174,12 @@ pub struct GlyphCache {
     /// Bumped whenever atlas entries may have moved (eviction, clear): panes whose cached
     /// instances were built under an older epoch rebuild everything.
     pub(crate) epoch: u64,
+    /// Counts [`GlyphCache::clear`] (font, size, scale or style change): the glyphs of live
+    /// falls no longer match their cells (FR-FX-9, "atlas rebuild").
+    pub(crate) rebuilds: u64,
+    /// Atlas layers `(coverage, colour)` the live falling glyphs draw from: touched right after
+    /// every `begin_frame`, so they count as used in that frame (FR-FX-4).
+    pub(crate) pinned: (Vec<u32>, Vec<u32>),
 }
 
 impl GlyphCache {
@@ -185,6 +191,8 @@ impl GlyphCache {
             mask: Atlas::new(1),
             color: Atlas::new(4),
             epoch: 0,
+            rebuilds: 0,
+            pinned: (Vec::new(), Vec::new()),
         }
     }
 
@@ -196,6 +204,8 @@ impl GlyphCache {
             mask,
             color,
             epoch: 0,
+            rebuilds: 0,
+            pinned: (Vec::new(), Vec::new()),
         }
     }
 
@@ -222,6 +232,7 @@ impl GlyphCache {
         self.mask.clear();
         self.color.clear();
         self.epoch += 1;
+        self.rebuilds += 1;
     }
 
     /// Looks up or rasterises a coverage glyph.
@@ -342,6 +353,11 @@ impl Content {
             rows_instances: 0,
             stats: PrepareStats::default(),
         }
+    }
+
+    /// Colour mode of the cells (`colors.mode`).
+    pub(crate) fn mode(&self) -> ColorMode {
+        self.mode
     }
 
     /// Statistics of the last prepare.
@@ -529,6 +545,12 @@ impl Content {
         }
         g.mask.begin_frame();
         g.color.begin_frame();
+        for &l in &g.pinned.0 {
+            g.mask.touch_layer(l);
+        }
+        for &l in &g.pinned.1 {
+            g.color.touch_layer(l);
+        }
         // Rows are concatenated again only when something other than the overlay changed.
         let mut rows_changed =
             self.any_dirty || self.globals_dirty || self.images_dirty || self.staging.is_empty();
@@ -712,16 +734,7 @@ impl Content {
         let wide = f & flags::WIDE != 0;
         let width = geo.cell_w * if wide { 2.0 } else { 1.0 };
         let seed = row.seed(col as usize);
-        let mut ink_flags = 0;
-        if boxdraw::is_geometry_critical(cell.ch) {
-            ink_flags |= FLAG_EXEMPT;
-        }
-        if f & flags::BOLD != 0 {
-            ink_flags |= FLAG_BOLD;
-        }
-        if f & flags::FAINT != 0 {
-            ink_flags |= FLAG_FAINT;
-        }
+        let ink_flags = ink_flags_of(cell);
         let reverse = f & flags::REVERSE != 0;
         if reverse {
             // Solid ink block; the glyph is knocked out to paper (SPEC 3.4, 3.8).
@@ -1326,6 +1339,100 @@ impl Content {
             }
         }
     }
+}
+
+/// Ink flags of a cell's glyph (geometry-critical, bold, faint).
+fn ink_flags_of(cell: &GridCell) -> u32 {
+    let mut ink_flags = 0;
+    if boxdraw::is_geometry_critical(cell.ch) {
+        ink_flags |= FLAG_EXEMPT;
+    }
+    if cell.flags & flags::BOLD != 0 {
+        ink_flags |= FLAG_BOLD;
+    }
+    if cell.flags & flags::FAINT != 0 {
+        ink_flags |= FLAG_FAINT;
+    }
+    ink_flags
+}
+
+/// One glyph quad of a falling glyph (FR-FX-4): the pass A instance of its cell with the
+/// rectangle and the cell centre taken relative to the centre of the glyph's box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FallQuad {
+    /// `x y w h` in px, relative to the box centre.
+    pub rect: [f32; 4],
+    /// Atlas texels `u0 v0 u1 v1`.
+    pub uv: [f32; 4],
+    /// Linear colour and alpha.
+    pub col: [f32; 4],
+    /// Ink seed (absolute line id and column, SPEC 3.5).
+    pub seed: u32,
+    /// Instance flags (low 16 bits flags, atlas layer in bits 16..24).
+    pub flags: u32,
+    /// Cell centre relative to the box centre (the pivot of the ink rotation).
+    pub centre: [f32; 2],
+}
+
+/// The ink quads of one cell for the fall layer: exactly the glyph instances pass A builds for
+/// the cell (same atlas keys, flags, seed and colour), so the glyph at `t = 0` is the glyph of
+/// the cell. `cell.fg` / `cell.bg` are the effective colours (the caller resolved reverse
+/// video); washes, underlines and the cursor are not part of it.
+pub(crate) fn fall_quads(
+    g: &mut GlyphCache,
+    cell: &GridCell,
+    zw: &[char],
+    line_id: u64,
+    col: u32,
+    mode: ColorMode,
+    eff: &EffectiveLook,
+) -> Vec<FallQuad> {
+    let m = g.text.metrics();
+    let box_w = m.cell_w as f32
+        * if cell.flags & flags::WIDE != 0 {
+            2.0
+        } else {
+            1.0
+        };
+    let (bx, by) = (box_w * 0.5, m.cell_h as f32 * 0.5);
+    let fg = map_cell(cell.fg, cell.bg, mode).fg;
+    let seed = crate::model::seed::cell_seed(line_id, col, cell.ch as u32, u32::from(cell.flags));
+    let (mut wash, mut ink, mut knock, mut over) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut out = Out {
+        wash: &mut wash,
+        ink: &mut ink,
+        knock: &mut knock,
+        over: &mut over,
+    };
+    Content::emit_glyphs(
+        g,
+        cell,
+        zw,
+        None,
+        0.0,
+        0.0,
+        fg,
+        seed,
+        ink_flags_of(cell),
+        eff,
+        Layer::Ink,
+        &mut out,
+    );
+    ink.as_chunks::<INSTANCE_WORDS>()
+        .0
+        .iter()
+        .map(|w| {
+            let f = |i: usize| f32::from_bits(w[i]);
+            FallQuad {
+                rect: [f(0) - bx, f(1) - by, f(2), f(3)],
+                uv: [f(4), f(5), f(6), f(7)],
+                col: [f(8), f(9), f(10), f(11)],
+                seed: w[12],
+                flags: w[13],
+                centre: [f(14) - bx, f(15) - by],
+            }
+        })
+        .collect()
 }
 
 /// Smallest box holding both (either may be absent).

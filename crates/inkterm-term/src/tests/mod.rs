@@ -1,6 +1,7 @@
 //! Crate tests that need internals (suites T-PRE, T-SEED basis, SEC-1, SEC-6, PTY).
 
 mod engine;
+mod fall;
 mod line_identity;
 mod preparse_props;
 mod pty;

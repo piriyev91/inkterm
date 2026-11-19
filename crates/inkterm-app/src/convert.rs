@@ -121,7 +121,7 @@ pub fn line_id(id: LineId) -> u64 {
     }
 }
 
-fn convert_cell(cell: &Cell, zw_start: u32, policy: &ColorPolicy) -> GridCell {
+pub(crate) fn convert_cell(cell: &Cell, zw_start: u32, policy: &ColorPolicy) -> GridCell {
     let bold = cell.flags.contains(CellFlags::BOLD);
     let (fg, dim_fg) = color(cell.fg);
     let (bg, _) = color(cell.bg);

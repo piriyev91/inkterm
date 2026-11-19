@@ -77,8 +77,10 @@ pub(crate) enum Dispatch {
     NewTab,
     /// Quit: one aggregate confirmation over every window (`App::quit_all`, FR-PTY-5).
     Quit,
-    /// Settings: the config file in the editor (needs no window).
+    /// Settings: the Settings window (needs no terminal window).
     Settings,
+    /// Open Config File: the file in the default editor (needs no window).
+    ConfigFile,
     /// Secure Keyboard Entry: the application-wide toggle.
     SecureKeyboardEntry,
     /// An action of the target terminal window (`Win::run_shortcut`).
@@ -96,6 +98,7 @@ pub(crate) fn dispatch(cmd: &Command) -> Dispatch {
         Command::Action(Action::NewTab) => Dispatch::NewTab,
         Command::Action(Action::Quit) => Dispatch::Quit,
         Command::Action(Action::OpenSettings) => Dispatch::Settings,
+        Command::Action(Action::OpenConfigFile) => Dispatch::ConfigFile,
         Command::Action(Action::SecureKeyboardEntry) => Dispatch::SecureKeyboardEntry,
         // Every other configured action runs in the target window, whose `run_shortcut` is the
         // exhaustive table of actions.
@@ -108,7 +111,7 @@ pub(crate) fn dispatch(cmd: &Command) -> Dispatch {
     }
 }
 
-/// Settings (Cmd+,, FR-CFG-3): creates the commented default file (at `config` or the default
+/// Open Config File (`open_config_file`, FR-CFG-3): creates the commented default file (at `config` or the default
 /// location) unless it exists, then opens it in the default text editor (`open -t`; the path is
 /// an argument, never parsed). Needs no window. Returns the path.
 ///
@@ -495,6 +498,7 @@ mod tests {
                 Dispatch::NewTab => assert_eq!(cmd, Command::Action(Action::NewTab)),
                 Dispatch::Quit => assert_eq!(cmd, Command::Action(Action::Quit)),
                 Dispatch::Settings => assert_eq!(cmd, Command::Action(Action::OpenSettings)),
+                Dispatch::ConfigFile => assert_eq!(cmd, Command::Action(Action::OpenConfigFile)),
                 Dispatch::SecureKeyboardEntry => {
                     assert_eq!(cmd, Command::Action(Action::SecureKeyboardEntry));
                 }
@@ -564,5 +568,18 @@ mod tests {
         );
         assert!(!context_click(false, false, false), "plain click");
         assert!(!context_click(false, false, true), "cmd click");
+    }
+
+    #[test]
+    fn set_menu_and_actions_settings_and_config_file_have_their_own_routes() {
+        let route = |a| dispatch(&Command::Action(a));
+        // Cmd+, and the quick bar's icon open the window; the file has its own action.
+        assert_eq!(route(Action::OpenSettings), Dispatch::Settings);
+        assert_eq!(route(Action::OpenConfigFile), Dispatch::ConfigFile);
+        // Both are application-level: a key press posts them to the event loop.
+        assert_ne!(
+            route(Action::OpenSettings),
+            Dispatch::Window(Action::OpenSettings)
+        );
     }
 }

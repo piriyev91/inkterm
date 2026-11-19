@@ -60,6 +60,7 @@ Licences are the SPDX strings published on crates.io for that exact version.
 | global-hotkey | 0.10.0 | Apache-2.0 OR MIT | 1.77 | Released 2026-11-09 |
 | serde | 1.0.229 | MIT OR Apache-2.0 | 1.56 | |
 | toml | 1.2.1+spec-1.1.0 | MIT OR Apache-2.0 | 1.76 | Major version is 1.x now (spec says "latest") |
+| toml_edit | 0.25.19+spec-1.1.0 | MIT OR Apache-2.0 | 1.85 | D156, Settings window: format-preserving edits of the config file in `inkterm-config` (`edit.rs`); `default-features = false`, features `parse` + `display`; via `[workspace.dependencies]`; was already in `Cargo.lock` (Android-only path through `num_enum`), now also pulls `toml_writer` (already locked, 1.2.0) for `display` |
 | notify | 8.2.2 | **CC0-1.0** | 1.88 | 9.0.0-rc.9 exists, not stable. Licence not in the spec allow-list, see deviations |
 | image | 0.25.10 | MIT OR Apache-2.0 | 1.88 | `default-features = false`, features `png`, `jpeg`, `gif`, `webp`, `bmp` |
 | gif | 0.14.2 | MIT OR Apache-2.0 | 1.62 | M5, transitive via `image` feature `gif`; pulls `weezl` 0.1.12 (MIT OR Apache-2.0) and `color_quant` 1.1.0 (MIT) |

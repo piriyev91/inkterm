@@ -31,8 +31,8 @@ single-pane-guard:
 # normal or build dependency tree of either macOS target, or when the app's own non-test source
 # uses a direct network API. The IPC uses a Unix socket (UnixStream / UnixListener are allowed).
 # `url` is not on the list: it is not in the graph today, and it is only a parser (no sockets).
-net_crates := "hyper|reqwest|ureq|rustls|native-tls|openssl|openssl-sys|ring|socket2|tokio|mio|h2|quinn|curl|curl-sys"
-net_apis := "TcpStream|UdpSocket|TcpListener|NSURLSession|NSURLConnection|CFNetwork|CFSocket|CFStream|NWConnection|ToSocketAddrs|SocketAddr|libc::socket|libc::connect"
+net_crates := "hyper|reqwest|ureq|rustls|native-tls|openssl|openssl-sys|ring|socket2|tokio|mio|h2|quinn|curl|curl-sys|objc2-web-kit"
+net_apis := "TcpStream|UdpSocket|TcpListener|WKWebView|NSURLRequest|NSURLSession|NSURLConnection|CFNetwork|CFSocket|CFStream|NWConnection|ToSocketAddrs|SocketAddr|libc::socket|libc::connect"
 
 # SEC-7 no-network guard: no network crates in the dependency tree, no direct network APIs in app source.
 net-guard:
@@ -123,6 +123,21 @@ fuzz-all secs:
 e2e-hotkey:
     cargo test --locked --offline -p inkterm-app --test hotkey_lifecycle -- --ignored --test-threads=1
 
+# T-FALL real path: the real binary, hidden (--bench-hidden, never a visible window), a real PTY
+# clearing its screen: a fall ran, ended, and nothing rendered afterwards (needs a GUI session).
+e2e-fall:
+    cargo test --locked --offline -p inkterm-app --test fall_e2e -- --ignored --test-threads=1
+
+# T-SET real path: the real Settings window in an offscreen NSWindow (never shown) on a temp
+# config file, driven with sendAction (needs a window-server connection).
+e2e-settings:
+    cargo test --locked --offline -p inkterm-app --test settings_e2e -- --ignored --test-threads=1 set_offscreen_window_writes_file
+
+# Real OS path of the app key path: the real audio engine on the real device at an inaudible level
+# (volume 1e-4), a down and an up through `Sounds::mech_event`; prints the latency probe.
+e2e-sound:
+    cargo test --locked --offline -p inkterm-app --bin inkterm -- --ignored --nocapture mech_key_path_reaches_the_real_device
+
 # Advisory checks (need the network); run and record at the end of every milestone.
 audit:
     @command -v cargo-audit >/dev/null || { echo "audit: cargo-audit is not installed (install it after owner approval: cargo install cargo-audit --locked)"; exit 1; }
@@ -203,6 +218,8 @@ dist:
     done
     codesign --force --sign - --options runtime --timestamp=none "$app"
     codesign --verify --deep --strict "$app"
+    # D162 / SEC-7: the Settings window is native controls, no web view: WebKit is not linked.
+    if otool -L "$app/Contents/MacOS/inkterm" | grep -q "WebKit"; then echo "dist: the binary links WebKit (SEC-7, D162)"; exit 1; fi
     stage="$out/dmg-stage"
     rm -rf "$stage"
     mkdir -p "$stage"

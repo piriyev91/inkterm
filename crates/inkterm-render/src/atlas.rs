@@ -192,6 +192,13 @@ impl Atlas {
         Some(e)
     }
 
+    /// Marks page `layer` as used in the current frame (glyphs drawn without a lookup).
+    pub fn touch_layer(&mut self, layer: u32) {
+        if let Some(p) = self.pages.get_mut(layer as usize) {
+            p.last_used = self.frame;
+        }
+    }
+
     /// Records a blank glyph.
     pub fn insert_blank(&mut self, key: GlyphKey) {
         self.entries.insert(key, None);

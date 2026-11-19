@@ -9,6 +9,7 @@ use crate::atlas::GlyphKey;
 use crate::atlas::{ATLAS_SIZE, Atlas};
 use crate::boxdraw;
 use crate::content::{Content, FLAG_PLAIN, FLAG_SOLID, GlyphCache, INSTANCE_WORDS, PrepareStats};
+use crate::fall_gpu::{FALL_WORDS, FallGlyph, FallItem, FallState};
 #[cfg(feature = "single-pane")]
 use crate::grid::{CursorStyle, GridCell, GridCursor, GridRow, flags};
 use crate::images::{ImageCache, PaneQuads, live_keys};
@@ -23,7 +24,9 @@ use crate::scene::{CursorShape, Screen, attr};
 use crate::text::{CellMetrics, FontFamily, TextError, TextSystem};
 use crate::window::{Chrome, ChromeItem, MAX_PANES, PaneFrame, PaneId, SceneParams};
 
+const INK_COMMON_WGSL: &str = include_str!("../../../shaders/ink_common.wgsl");
 const PASS_A_WGSL: &str = include_str!("../../../shaders/pass_a.wgsl");
+const FALL_WGSL: &str = include_str!("../../../shaders/fall.wgsl");
 const PASS_B_WGSL: &str = include_str!("../../../shaders/pass_b.wgsl");
 const CHROME_WGSL: &str = include_str!("../../../shaders/chrome.wgsl");
 const IMAGE_WGSL: &str = include_str!("../../../shaders/image.wgsl");
@@ -562,6 +565,14 @@ pub struct Renderer {
     pipe_clear: wgpu::RenderPipeline,
     pipe_post: wgpu::RenderPipeline,
     pipe_chrome: wgpu::RenderPipeline,
+    /// Falling glyphs (FR-FX-4): templates, items, the instance buffer and its pipeline.
+    pipe_fall: wgpu::RenderPipeline,
+    /// The lamp fixture over the falling glyphs.
+    pipe_fixture: wgpu::RenderPipeline,
+    fall: FallState,
+    /// Created when glyphs fall, released when the last one is gone.
+    fall_buf: Option<wgpu::Buffer>,
+    fall_cap: usize,
     bgl_a: wgpu::BindGroupLayout,
     bgl_post: wgpu::BindGroupLayout,
     bgl_chrome: wgpu::BindGroupLayout,
@@ -661,7 +672,7 @@ impl Renderer {
 
         let shader_a = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pass_a"),
-            source: wgpu::ShaderSource::Wgsl(PASS_A_WGSL.into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{INK_COMMON_WGSL}\n{PASS_A_WGSL}").into()),
         });
         let shader_b = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pass_b"),
@@ -670,6 +681,13 @@ impl Renderer {
         let shader_c = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("chrome"),
             source: wgpu::ShaderSource::Wgsl(format!("{PASS_B_WGSL}\n{CHROME_WGSL}").into()),
+        });
+
+        let shader_f = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fall"),
+            source: wgpu::ShaderSource::Wgsl(
+                format!("{INK_COMMON_WGSL}\n{PASS_B_WGSL}\n{FALL_WGSL}").into(),
+            ),
         });
 
         let mask_tex = AtlasTex::new(&device, "atlas_mask", wgpu::TextureFormat::R8Unorm, 1);
@@ -787,6 +805,11 @@ impl Renderer {
         let layout_c = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("chrome"),
             bind_group_layouts: &[Some(&bgl_post), Some(&bgl_chrome)],
+            immediate_size: 0,
+        });
+        let layout_f = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("fall"),
+            bind_group_layouts: &[Some(&bgl_post), Some(&bgl_a)],
             immediate_size: 0,
         });
         let attrs = [
@@ -913,6 +936,96 @@ impl Renderer {
             cache: None,
         });
 
+        let fall_attrs = [
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 0,
+                shader_location: 0,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 16,
+                shader_location: 1,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 32,
+                shader_location: 2,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Uint32x4,
+                offset: 48,
+                shader_location: 3,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 64,
+                shader_location: 4,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 80,
+                shader_location: 5,
+            },
+        ];
+        let pipe_fixture = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("fixture"),
+            layout: Some(&layout_b),
+            vertex: wgpu::VertexState {
+                module: &shader_b,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader_b,
+                entry_point: Some("fs_fixture"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: output_format,
+                    blend: Some(premultiplied_over()),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        // Falling glyphs (FR-FX-4): pass B, over the composited sheets, under the chrome.
+        let pipe_fall = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("fall"),
+            layout: Some(&layout_f),
+            vertex: wgpu::VertexState {
+                module: &shader_f,
+                entry_point: Some("vs_fall"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: (FALL_WORDS * 4) as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &fall_attrs,
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader_f,
+                entry_point: Some("fs_fall"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: output_format,
+                    blend: Some(premultiplied_over()),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let chrome_cap = 256;
         let chrome_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("chrome"),
@@ -972,6 +1085,11 @@ impl Renderer {
             pipe_clear,
             pipe_post,
             pipe_chrome,
+            pipe_fall,
+            pipe_fixture,
+            fall: FallState::default(),
+            fall_buf: None,
+            fall_cap: 0,
             bgl_a,
             bgl_post,
             bgl_chrome,
@@ -1106,6 +1224,67 @@ impl Renderer {
     #[must_use]
     pub fn output_format(&self) -> wgpu::TextureFormat {
         self.output_format
+    }
+
+    // ---- clear-screen letter fall (FR-FX-4) -------------------------------------------
+
+    /// Registers a glyph of a clear snapshot for `pane`: its pass A quads are built through
+    /// the shared glyph cache now. Returns a handle for [`FallItem::glyph`] (valid until
+    /// [`Renderer::fall_release`]; the caller may use the top 32 bits for its own tags).
+    pub fn fall_register(&mut self, pane: PaneId, glyph: FallGlyph) -> u64 {
+        let look = self
+            .panes
+            .iter()
+            .find(|p| p.id == pane)
+            .and_then(|p| Some((*p.content.look()?, p.content.mode())));
+        self.fall.register(&mut self.glyphs, pane, look, glyph)
+    }
+
+    /// Sets the glyphs drawn from the next frame on (an empty list ends the layer). Pass A is
+    /// never re-rendered for it.
+    pub fn set_fall(&mut self, items: &[FallItem]) {
+        self.fall.items.clear();
+        self.fall.items.extend_from_slice(items);
+        // Glyphs of finished or evicted triggers are no longer referenced: free them now.
+        self.fall.retain_items();
+        if items.is_empty() {
+            self.fall_release();
+        } else {
+            self.glyphs.pinned = self.fall.layers();
+        }
+    }
+
+    /// Drops every registered glyph and item and the instance buffer (the falls ended).
+    pub fn fall_release(&mut self) {
+        self.fall.release();
+        self.glyphs.pinned = (Vec::new(), Vec::new());
+        self.fall_buf = None;
+        self.fall_cap = 0;
+    }
+
+    /// Registered falling glyphs and an estimate of their heap size in bytes (FR-FX-8).
+    #[must_use]
+    pub fn fall_stats(&self) -> (usize, usize) {
+        self.fall.stats()
+    }
+
+    /// Items are set for the next frame.
+    #[must_use]
+    pub fn fall_live(&self) -> bool {
+        self.fall.live()
+    }
+
+    /// Number of times the glyph atlases were rebuilt from scratch (font, size, scale or style
+    /// change): the live falls end when it changes (FR-FX-9).
+    #[must_use]
+    pub fn glyph_rebuilds(&self) -> u64 {
+        self.glyphs.rebuilds
+    }
+
+    /// `true` once after a rebuild pushed atlas pages out from under the live glyphs; the
+    /// renderer already dropped them and the caller ends its falls.
+    pub fn take_fall_dropped(&mut self) -> bool {
+        std::mem::take(&mut self.fall.dropped)
     }
 
     // ---- panes -------------------------------------------------------------------------
@@ -1377,6 +1556,13 @@ impl Renderer {
             // the panes): start over with an empty atlas, one more round.
             self.glyphs.clear();
             any |= self.prepare_round(only, chrome).0;
+        }
+        {
+            let panes = &self.panes;
+            self.fall.refresh(&mut self.glyphs, |id| {
+                let c = &panes.iter().find(|p| p.id == id)?.content;
+                Some((*c.look()?, c.mode()))
+            });
         }
         for pane in &mut self.panes {
             if pane.upload {
@@ -1783,7 +1969,15 @@ impl Renderer {
         clippy::too_many_lines,
         reason = "one flat list mirroring the WGSL uniform struct row by row"
     )]
-    fn post_uniforms(&self, f: &SceneParams, panes: &[PaneFrame], ink_off: &[u32]) -> Vec<f32> {
+    /// `n_fall` is this frame's falling-quad count, the same value that gates the fall pass, so the
+    /// fixture is lifted above the glyphs exactly when glyphs are drawn.
+    fn post_uniforms(
+        &self,
+        f: &SceneParams,
+        panes: &[PaneFrame],
+        ink_off: &[u32],
+        n_fall: usize,
+    ) -> Vec<f32> {
         let geo = &panes[0].geo;
         let eff = &f.eff;
         let field = LampField::new(geo, eff);
@@ -1934,7 +2128,8 @@ impl Renderer {
             f.flicker,
             clip_x[0],
             clip_x[1],
-            0.0,
+            // The fixture is drawn above the falling glyphs while any fall.
+            if n_fall > 0 { 1.0 } else { 0.0 },
             0.0,
         ];
         let radius = CORNER_RADIUS_PT * geo.scale;
@@ -2077,6 +2272,21 @@ impl Renderer {
                 ));
             }
             self.images.flush(&self.device, &self.queue);
+        }
+        let n_fall = self.fall.build(&ids);
+        if n_fall > self.fall_cap {
+            self.fall_cap = n_fall.next_power_of_two().max(256);
+            self.fall_buf = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("fall"),
+                size: (self.fall_cap * FALL_WORDS * 4) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        if n_fall > 0
+            && let Some(buf) = &self.fall_buf
+        {
+            belt_words(&mut self.belt, &mut encoder, buf, &[], &self.fall.words);
         }
         let n_chrome = self.chrome_words.len() / CHROME_WORDS;
         if n_chrome > self.chrome_cap {
@@ -2318,7 +2528,7 @@ impl Renderer {
             self.panes[pi].patch = None;
         }
         let t1 = Instant::now();
-        let mut uniforms = self.post_uniforms(scene, panes, &ink_off);
+        let mut uniforms = self.post_uniforms(scene, panes, &ink_off, n_fall);
         // Only the strike cells in use are uploaded (parameter rows, pane table, n cells).
         uniforms.truncate((POST_PARAM_VEC4S + POST_PANE_VEC4S + scene.strikes.len()) * 4);
         let post_bytes = f32s_to_bytes(&uniforms);
@@ -2352,6 +2562,31 @@ impl Renderer {
                 pass.set_bind_group(0, b, &[]);
             }
             pass.draw(0..3, 0..1);
+            if n_fall > 0
+                && let (Some(b), Some(a), Some(fb)) =
+                    (&self.bind_post, &self.bind_a, &self.fall_buf)
+            {
+                // Falling glyphs: after the content composite, before the chrome, each pane's
+                // glyphs under its own sheet scissor (never over a divider or the desk).
+                pass.set_pipeline(&self.pipe_fall);
+                pass.set_bind_group(0, b, &[]);
+                pass.set_bind_group(1, a, &[]);
+                pass.set_vertex_buffer(0, fb.slice(..));
+                for (slot, range) in &self.fall.ranges {
+                    let sheet = panes[*slot].geo.sheet;
+                    let x = (sheet.x0.max(0.0) as u32).min(win_w.saturating_sub(1));
+                    let y = (sheet.y0.max(0.0) as u32).min(win_h.saturating_sub(1));
+                    let w = (sheet.x1.ceil() as u32).min(win_w).saturating_sub(x).max(1);
+                    let h = (sheet.y1.ceil() as u32).min(win_h).saturating_sub(y).max(1);
+                    pass.set_scissor_rect(x, y, w, h);
+                    pass.draw(0..4, range.clone());
+                }
+                pass.set_scissor_rect(0, 0, win_w, win_h);
+                // The lamp fixture is drawn over the letters (they land behind it).
+                pass.set_pipeline(&self.pipe_fixture);
+                pass.set_bind_group(0, b, &[]);
+                pass.draw(0..3, 0..1);
+            }
             if n_chrome > 0
                 && let (Some(b), Some(c)) = (&self.bind_post, &self.bind_chrome)
             {

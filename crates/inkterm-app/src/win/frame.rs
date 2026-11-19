@@ -179,6 +179,11 @@ impl Win {
             self.pane.links = None;
             self.refresh_marks();
             cursor_changed = true;
+            // Full clears of this pane: the glyphs fall from this frame on (FR-FX-2, D146).
+            let clears = std::mem::take(&mut self.pane.snap.full_clears);
+            if !clears.is_empty() {
+                self.fall_apply(&clears, now);
+            }
             let pos = (cur.row, cur.col);
             if pos != self.pane.blink_pos {
                 // Output moved the cursor (echo, a program redrawing): steady for a moment.
@@ -436,6 +441,8 @@ impl Win {
             }
             p.snapshot_due = false;
             if p.term.snapshot_into(&mut p.snap) {
+                // A clear in a pane that is not drawn stays instant (FR-FX-9).
+                p.snap.full_clears.clear();
                 let rows = p.snap.rows;
                 let output = !convert::damaged_rows(&p.snap.damage, rows).is_empty();
                 if output && self.model.window.note_activity(id) {
@@ -505,6 +512,7 @@ impl Win {
             }
         }
         let map_us = t_map.elapsed().as_secs_f64() * 1e6;
+        let fall = self.fall_frame(now);
         let animating = self.pane_focus.animating()
             || visible
                 .iter()
@@ -528,6 +536,7 @@ impl Win {
             && !self.was_animating
             && !animating
             && !flicker_due
+            && !fall.draw
         {
             // Nothing to draw: a dropped (stale) map result is recomputed now rather than at
             // the next input.
@@ -559,6 +568,7 @@ impl Win {
                     // event (occlusion, focus, resize, output) brings the window back.
                     self.no_drawable = true;
                     self.was_animating = false;
+                    self.fall.end_all();
                     return;
                 }
                 None
@@ -616,7 +626,7 @@ impl Win {
         // submitting on frames that were not drawn would spin through the map thread.
         let eff = self.eff();
         self.submit_map_jobs(&visible, &eff, true, animating);
-        if animating {
+        if animating || fall.more {
             self.window.request_redraw();
         }
         if self.renderer.prepare_stats().atlas_overflow && !self.atlas_overflow_logged {
@@ -659,7 +669,9 @@ impl Win {
     }
 
     pub(crate) fn scale_changed(&mut self, scale: f32) {
-        // HiDPI change: re-rasterise at the new backing scale (SPEC 5.6).
+        // HiDPI change: re-rasterise at the new backing scale (SPEC 5.6). Falling glyphs would
+        // no longer match their atlas entries or sizes: the falls end (FR-FX-9).
+        self.fall.end_all();
         if let Err(e) = self.renderer.set_font_size(self.font_size, scale) {
             tracing::error!("font size: {e}");
         }

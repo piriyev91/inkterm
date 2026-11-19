@@ -16,6 +16,7 @@ use parking_lot::{FairMutex, Mutex};
 use polling::{Event, Events, PollMode, Poller};
 
 use crate::engine::{Engine, Output};
+use crate::fall::FallControl;
 use crate::types::TermEvent;
 
 /// Bytes parsed per lock acquisition (SPEC 5.5).
@@ -145,6 +146,8 @@ impl WriteQueue {
 /// State shared between the pane thread and the owner.
 pub(crate) struct Shared {
     pub(crate) engine: FairMutex<Engine>,
+    /// Clear-fall switches and arming, readable without the engine lock.
+    pub(crate) fall: Arc<FallControl>,
     pub(crate) writes: Mutex<WriteQueue>,
     pub(crate) events: Mutex<VecDeque<TermEvent>>,
     wake_pending: AtomicBool,
@@ -156,6 +159,7 @@ pub(crate) struct Shared {
 impl Shared {
     pub(crate) fn new(engine: Engine, wakeup: Box<dyn Fn() + Send + Sync>) -> Self {
         Self {
+            fall: engine.fall_control(),
             engine: FairMutex::new(engine),
             writes: Mutex::new(WriteQueue::default()),
             events: Mutex::new(VecDeque::new()),

@@ -188,6 +188,13 @@ fn show(x: f32) -> String {
     format!("{x}")
 }
 
+/// The warning for a number outside its range: the one text of the file loader and of the
+/// Settings window (FR-SET-5), so the two never word the same problem differently.
+#[must_use]
+pub fn out_of_range_message(path: &str, typed: &str, min: &str, max: &str, using: &str) -> String {
+    format!("`{path}` = {typed} is outside {min}..{max}; using {using}")
+}
+
 impl Cx<'_> {
     fn push(&mut self, severity: Severity, at: usize, message: String) {
         if severity == Severity::Warning {
@@ -264,7 +271,32 @@ impl Cx<'_> {
         }
         self.check_profile_ref(root, &config, "general", "default_profile");
         self.check_profile_ref(root, &config, "hotkey_window", "profile");
+        self.check_fade(root, &mut config);
         config
+    }
+
+    /// `effects.fade` larger than `effects.duration` is clamped to the duration (FR-FX, 7).
+    fn check_fade(&mut self, root: &Table<'_>, config: &mut Config) {
+        let e = &mut config.effects;
+        if e.fade <= e.duration {
+            return;
+        }
+        let at = match root.get("effects").map(Spanned::get_ref) {
+            Some(DeValue::Table(t)) => t.get("fade").map(Spanned::span),
+            _ => None,
+        };
+        if let Some(span) = at {
+            self.warn(
+                &span,
+                format!(
+                    "`effects.fade` = {} is longer than `effects.duration` {}; using {}",
+                    show(e.fade),
+                    show(e.duration),
+                    show(e.duration)
+                ),
+            );
+        }
+        e.fade = e.duration;
     }
 
     /// Warns when `section.key` names a profile that does not exist.
@@ -333,9 +365,12 @@ impl Cx<'_> {
                 if clamped != parsed {
                     self.warn(
                         &span,
-                        format!(
-                            "`{path}` = {} is outside {min}..{max}; using {clamped}",
-                            i.as_str()
+                        out_of_range_message(
+                            path,
+                            i.as_str(),
+                            &min.to_string(),
+                            &max.to_string(),
+                            &clamped.to_string(),
                         ),
                     );
                 }
@@ -361,12 +396,7 @@ impl Cx<'_> {
                     let clamped = if wide < f64::from(min) { min } else { max };
                     self.warn(
                         &span,
-                        format!(
-                            "`{path}` = {text} is outside {}..{}; using {}",
-                            show(min),
-                            show(max),
-                            show(clamped)
-                        ),
+                        out_of_range_message(path, text, &show(min), &show(max), &show(clamped)),
                     );
                     Some(Val::Float(clamped))
                 } else {
@@ -910,5 +940,111 @@ key = "Cmd+Shift+Space"
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn effects_defaults_and_values() {
+        let d = &parse("", None).unwrap().config.effects;
+        assert!(d.enabled && d.sound);
+        assert_eq!((d.gravity, d.restitution, d.jitter), (2400.0, 0.42, 0.20));
+        assert_eq!((d.friction, d.stagger, d.duration), (0.86, 0.24, 2.6));
+        assert_eq!((d.fade, d.max_glyphs), (0.6, 4000));
+        let l = parse(
+            "[effects]\nenabled = false\ngravity = 1000\nduration = 3.0\nfade = 1.0\n\
+             max_glyphs = 500\nsound = false\n",
+            None,
+        )
+        .unwrap();
+        let e = &l.config.effects;
+        assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+        assert!(!e.enabled && !e.sound);
+        assert_eq!(
+            (e.gravity, e.duration, e.fade, e.max_glyphs),
+            (1000.0, 3.0, 1.0, 500)
+        );
+    }
+
+    #[test]
+    fn effects_numbers_are_clamped_and_types_rejected() {
+        let l = parse(
+            "[effects]\ngravity = 1\nrestitution = 2.0\njitter = 9\nfriction = -1\n\
+             stagger = 5\nduration = 99\nmax_glyphs = 5\n",
+            None,
+        )
+        .unwrap();
+        let e = &l.config.effects;
+        assert_eq!((e.gravity, e.restitution, e.jitter), (200.0, 0.95, 0.5));
+        assert_eq!(
+            (e.friction, e.stagger, e.duration, e.max_glyphs),
+            (0.0, 1.0, 5.0, 100)
+        );
+        assert_eq!(l.warnings.len(), 7, "{:?}", l.warnings);
+        assert!(parse("[effects]\nenabled = 1\n", None).is_err());
+        assert!(parse("[effects]\ngravity = \"high\"\n", None).is_err());
+    }
+
+    #[test]
+    fn effects_fade_longer_than_duration_is_clamped_with_a_warning() {
+        let l = parse("[effects]\nduration = 1.0\nfade = 2.0\n", None).unwrap();
+        assert_eq!(l.config.effects.fade, 1.0);
+        assert_eq!(l.warnings.len(), 1, "{:?}", l.warnings);
+        assert_eq!(l.warnings[0].line, 3);
+        // A short duration with the default fade is clamped as well (fade not in the file).
+        let l = parse("[effects]\nduration = 0.5\n", None).unwrap();
+        assert_eq!(l.config.effects.fade, 0.5);
+    }
+
+    #[test]
+    fn effects_is_global_only() {
+        assert!(!crate::schema::PROFILE_SECTIONS.contains(&"effects"));
+        let l = parse(
+            "[profiles.work]\ncommand = [\"/bin/sh\"]\n[profiles.work.effects]\nenabled = false\n",
+            None,
+        );
+        let ok = match &l {
+            Ok(l) => !l.warnings.is_empty() && l.config.effects.enabled,
+            Err(d) => !d.is_empty(),
+        };
+        assert!(ok, "{l:?}");
+    }
+
+    #[test]
+    fn sound_pack_default_values_and_unknown_value() {
+        use crate::schema::SoundPack;
+        assert_eq!(
+            parse("", None).unwrap().config.sound.pack,
+            SoundPack::Mechanical,
+            "D178: default mechanical"
+        );
+        for (v, want) in [
+            ("mechanical", SoundPack::Mechanical),
+            ("typewriter", SoundPack::Typewriter),
+        ] {
+            let l = parse(&format!("[sound]\npack = \"{v}\"\n"), None).unwrap();
+            assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+            assert_eq!(l.config.sound.pack, want);
+        }
+        let d = err("[sound]\npack = \"clicky\"\n");
+        assert_eq!(
+            (d[0].line, d[0].message.as_str()),
+            (
+                2,
+                "`sound.pack`: invalid value \"clicky\" (expected one of: mechanical, typewriter)"
+            )
+        );
+        assert!(parse("[sound]\npack = 1\n", None).is_err());
+    }
+
+    #[test]
+    fn sound_pack_is_global_only_and_bad_value_keeps_last_good() {
+        use crate::schema::SoundPack;
+        assert!(!crate::schema::PROFILE_SECTIONS.contains(&"sound"));
+        let mut live = crate::LiveConfig::new(parse("[sound]\npack = \"typewriter\"\n", None));
+        assert_eq!(live.config().sound.pack, SoundPack::Typewriter);
+        assert!(!live.apply(parse("[sound]\npack = \"clicky\"\n", None)));
+        assert_eq!(live.config().sound.pack, SoundPack::Typewriter);
+        assert!(live.banner()[0].is_error());
+        assert!(live.apply(parse("[sound]\npack = \"mechanical\"\n", None)));
+        assert_eq!(live.config().sound.pack, SoundPack::Mechanical);
     }
 }

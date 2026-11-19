@@ -242,10 +242,38 @@ strength = "medium"
 [sound]
 # Typewriter sounds.
 enabled = false
+# Key sound pack. One of: mechanical | typewriter.
+pack = "mechanical"
 # Volume. Range 0..1.
 volume = 0.5
 # Silent while Secure Keyboard Entry is on.
 mute_on_secure_input = true
+
+# Clear-screen letter fall (FR-FX). Global only, not in profiles. `enabled` and `sound` apply
+# at once; the physics keys apply to the next clear.
+[effects]
+# Letters fall when the screen is cleared; off: clears are instant (also off while macOS
+# Reduce Motion is on).
+enabled = true
+# Gravity, pt/s^2. Range 200..10000.
+gravity = 2400.0
+# Bounce energy kept on the floor (speed factor). Range 0..0.95.
+restitution = 0.42
+# Plus or minus fraction applied to restitution per bounce. Range 0..0.5.
+jitter = 0.2
+# Horizontal speed kept per 1/60 s while resting on the floor. Range 0..1.
+friction = 0.86
+# Spread of start delays, s, bottom rows first (clamped to duration - fade at trigger time).
+# Range 0..1.
+stagger = 0.24
+# Whole effect, s; every glyph is gone at this time. Range 0.5..5.
+duration = 2.6
+# Linear fade at the end, s; larger than duration is clamped to duration. Range 0..5.
+fade = 0.6
+# Live falling glyphs per window; over the cap whole top rows do not fall. Range 100..20000.
+max_glyphs = 4000
+# Landing ticks; only while sound.enabled = true.
+sound = true
 
 # Shell integration (FR-SH).
 [shell_integration]

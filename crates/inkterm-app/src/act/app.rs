@@ -1,4 +1,4 @@
-//! Application actions: the config file in the default editor, and what the native menus run
+//! Application actions: the Settings window and the config file in the default editor, and what the native menus run
 //! in a window (menu items, the context menu at the pointer).
 
 use crate::carry::KeyKind;
@@ -13,13 +13,23 @@ use inkterm_config::keys::Action;
 use inkterm_term::LinkTarget;
 
 impl Win {
-    /// Settings (Cmd+,, FR-CFG-3): creates the commented default file when there is none, then
-    /// opens it in the default text editor (`open -t`; the path is an argument, never parsed).
+    /// Settings (Cmd+,, FR-SET-6): the Settings window, which the application owns, so the
+    /// request goes to the event loop.
+    #[allow(clippy::unused_self, reason = "one arm of the exhaustive action table")]
     pub(crate) fn open_settings(&mut self) {
+        if !menu_glue::post_app_action(Action::OpenSettings) {
+            tracing::warn!("settings: no event loop to open the window");
+        }
+    }
+
+    /// `open_config_file` (FR-CFG-3): creates the commented default file when there is none,
+    /// then opens it in the default text editor (`open -t`; the path is an argument, never
+    /// parsed).
+    pub(crate) fn open_config_file(&mut self) {
         match menu_glue::open_settings_file(self.opts_layout.config.as_deref()) {
-            Ok(path) => tracing::info!(path = %path.display(), "settings opened"),
+            Ok(path) => tracing::info!(path = %path.display(), "config file opened"),
             Err(e) => {
-                tracing::warn!(error = %e, "settings");
+                tracing::warn!(error = %e, "open config file");
                 self.show_notice(&format!(" {e} "));
             }
         }

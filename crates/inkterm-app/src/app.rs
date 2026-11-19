@@ -1178,8 +1178,9 @@ impl App {
             .as_ref()
             .and_then(selftest::SelfTest::deadline);
         let soak = self.soak_deadline();
+        let wanderer = self.wins.values().filter_map(Win::wan_deadline).min();
         [
-            shot, exit, paced, skin, session, relief, prewarm, selftest, soak,
+            shot, exit, paced, skin, session, relief, prewarm, selftest, soak, wanderer,
         ]
         .into_iter()
         .flatten()
@@ -1206,6 +1207,15 @@ impl App {
             }
             if r.skin_deadline().is_some_and(|t| now >= t) {
                 r.redraw();
+            }
+            if r.wan_deadline().is_some_and(|t| now >= t) {
+                // A skipped or deferred cycle has nothing to draw; frames of a running
+                // appearance (and the start) do.
+                let was = r.wan.running();
+                r.wan_tick(now);
+                if was || r.wan.running() {
+                    r.redraw();
+                }
             }
         }
         if let Some((d, path)) = self.opts.shot.clone()

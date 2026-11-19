@@ -66,6 +66,8 @@ pub struct Effects {
     pub enabled: bool,
     /// `effects.sound`: landing ticks (also needs `sound.enabled`).
     pub sound: bool,
+    /// `effects.wanderer`: the visitor in the dark corner (FR-WAN-7).
+    pub wanderer: bool,
     /// Physics, glyph cap and timing of the next trigger.
     pub params: inkterm_render::fall::Params,
 }
@@ -75,6 +77,7 @@ impl Default for Effects {
         Self {
             enabled: true,
             sound: true,
+            wanderer: true,
             params: inkterm_render::fall::Params::default(),
         }
     }

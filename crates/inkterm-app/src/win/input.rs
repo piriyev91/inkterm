@@ -240,6 +240,9 @@ impl Win {
         if self.pane.search.is_some() {
             return;
         }
+        if self.loaded == self.model.focused() {
+            self.wan_input.set(Some(std::time::Instant::now()));
+        }
         if self.pane.term.write_input(bytes).is_err() {
             tracing::warn!("input queue full; key dropped");
         }

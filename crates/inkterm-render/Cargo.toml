@@ -13,6 +13,7 @@ readme.workspace = true
 wgpu.workspace = true
 cosmic-text.workspace = true
 swash.workspace = true
+tiny-skia.workspace = true
 thiserror.workspace = true
 
 [features]
@@ -26,6 +27,7 @@ winit.workspace = true
 image = { workspace = true, features = ["png", "webp"] }
 insta.workspace = true
 proptest.workspace = true
+serde_json.workspace = true
 
 [[example]]
 name = "proto"

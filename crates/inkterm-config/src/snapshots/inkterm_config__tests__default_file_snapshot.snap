@@ -249,8 +249,8 @@ volume = 0.5
 # Silent while Secure Keyboard Entry is on.
 mute_on_secure_input = true
 
-# Clear-screen letter fall (FR-FX). Global only, not in profiles. `enabled` and `sound` apply
-# at once; the physics keys apply to the next clear.
+# Letter fall (FR-FX) and wanderer (FR-WAN). Global only, not in profiles. `enabled`, `sound`
+# and `wanderer` apply at once; the physics keys apply to the next clear.
 [effects]
 # Letters fall when the screen is cleared; off: clears are instant (also off while macOS
 # Reduce Motion is on).
@@ -274,6 +274,9 @@ fade = 0.6
 max_glyphs = 4000
 # Landing ticks; only while sound.enabled = true.
 sound = true
+# A figure sometimes walks into the dark corner; off while macOS Reduce Motion is on, in plain
+# mode and in the daylight theme.
+wanderer = true
 
 # Shell integration (FR-SH).
 [shell_integration]

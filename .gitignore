@@ -1,8 +1,11 @@
 docs/reference/
 target/
-/tools/
+/tools/*
+!/tools/sounds/
 fuzz/artifacts/
 fuzz/coverage/
 .DS_Store
+# Recorded sample sources (owner-downloaded, never committed; D171)
+assets/sounds-src/
 __pycache__/
 *.pyc

@@ -12,6 +12,8 @@ macro_rules! content {
 mod banner;
 mod config;
 mod events;
+mod fall;
+mod fall_e2e;
 mod frame;
 mod ime;
 mod input;
@@ -114,6 +116,7 @@ impl Drop for Win {
     fn drop(&mut self) {
         // The window is gone: its pressed-key set must not outlive it.
         ime::forget_window(self.window.id());
+        fall_e2e::finish(self);
         // The hotkey panel gets its original class back before winit releases the window.
         self.restore_class();
     }
@@ -282,6 +285,12 @@ pub(crate) struct Win {
     pub(crate) profile: Option<String>,
     /// `Some` for the hotkey window (FR-HK): its panel state (`hotkey_panel.rs`).
     pub(crate) hotkey: Option<crate::hotkey_panel::Panel>,
+    /// The clear-screen letter fall of this window (`win/fall.rs`).
+    pub(crate) fall: crate::fall::FallDriver,
+    /// Where Reduce Motion is read for the fall (FR-FX-7): the system setting in production.
+    pub(crate) motion: Box<dyn crate::fall::MotionPolicy>,
+    /// [`Renderer::glyph_rebuilds`] as of the last frame.
+    pub(crate) fall_rebuilds: u64,
 }
 
 /// Size of a window that is not sized by a grid: the hotkey window (full width of a screen,
@@ -617,7 +626,15 @@ impl Win {
         );
         let mut pane = pane;
         pane.fresh_layout = false;
-        Ok(Self {
+        let motion = Box::new(a11y::SystemMotion {
+            forced: opts.reduce_motion,
+        });
+        let fall = crate::fall::FallDriver::new(
+            opts.effects,
+            crate::fall::MotionPolicy::reduce_motion(&*motion),
+        );
+        let fall_rebuilds = renderer.glyph_rebuilds();
+        let mut win = Self {
             loaded: first,
             parked: HashMap::new(),
             model,
@@ -688,7 +705,12 @@ impl Win {
             paste_confirm: opts.paste_confirm,
             profile: None,
             hotkey: None,
-        })
+            fall,
+            motion,
+            fall_rebuilds,
+        };
+        win.fall_sync();
+        Ok(win)
     }
 
     /// The effective look (theme, plain mode and accessibility overrides resolved).
@@ -727,6 +749,8 @@ impl Win {
         let sys = a11y::read();
         let reduce = self.force_reduce_motion || sys.reduce_motion;
         let contrast = self.force_increase_contrast || sys.increase_contrast;
+        // The letter fall asks its own seam (it freezes mid-fall, FR-FX-7).
+        self.fall_motion_changed();
         if (reduce, contrast) != (self.look.reduce_motion, self.look.increase_contrast) {
             self.look.reduce_motion = reduce;
             self.look.increase_contrast = contrast;
@@ -827,6 +851,8 @@ impl Win {
         // a carry (SPEC 3.3 Carry "Ends immediately").
         if !focused {
             self.end_carry();
+            // A key released while another window has the keys is silent (FR-SND-7).
+            self.sounds.clear_pressed();
         }
         self.skin.set_focused(focused);
         for slot in self.parked.values_mut() {

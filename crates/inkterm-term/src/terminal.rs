@@ -175,14 +175,48 @@ impl Terminal {
         }
     }
 
-    /// Queues input bytes (keys, paste) for the PTY, ordered with the pane's replies.
+    /// Queues input bytes (keys, paste) for the PTY, ordered with the pane's replies. The
+    /// first call arms the pane for the clear-screen letter fall (D144); engine replies never
+    /// do.
     ///
     /// # Errors
     /// [`QueueFull`] when more than 16 MiB are waiting (the child does not read its input).
     pub fn write_input(&self, bytes: &[u8]) -> Result<(), QueueFull> {
+        self.write_input_at(bytes, Instant::now())
+    }
+
+    /// [`Terminal::write_input`] with the input time given (tests with a fake clock).
+    pub(crate) fn write_input_at(&self, bytes: &[u8], at: Instant) -> Result<(), QueueFull> {
+        // Arm before the bytes can reach the PTY: once queued, the child may answer with an
+        // ED 2 that the PTY thread parses before this thread would have armed the pane. A
+        // refused write (`QueueFull`) leaves the pane armed, which is harmless.
+        if !bytes.is_empty() {
+            self.shared.fall.note_input(at);
+        }
         self.shared.writes.lock().push_input(bytes)?;
         self.notify();
         Ok(())
+    }
+
+    /// Tells the pane whether the clear-screen letter fall is wanted (`effects.enabled` and
+    /// Reduce Motion off). While `false` (the initial value) the engine hook returns at the
+    /// first atomic load and builds nothing (FR-FX-2). Takes effect for the next ED 2.
+    pub fn set_fall_wanted(&self, wanted: bool) {
+        self.shared.fall.set_wanted(wanted);
+    }
+
+    /// Sets `effects.max_glyphs`, the most glyphs one clear snapshot may hold (FR-FX-8,
+    /// default [`crate::DEFAULT_MAX_GLYPHS`]). Whole top rows are dropped until the rest fits;
+    /// the engine reads it while building. The app passes the window's remaining room.
+    pub fn set_fall_max_glyphs(&self, max: usize) {
+        self.shared.fall.set_max_glyphs(max);
+    }
+
+    /// Drops the clear snapshots waiting for the next publish (a pane that was not drawn
+    /// while they arrived: the clear stays instant, FR-FX-9). Does not touch damage or the
+    /// snapshot itself.
+    pub fn discard_fall_pending(&self) {
+        self.shared.engine.lock().drain_clears(&mut Vec::new());
     }
 
     /// Resizes the grid and the PTY (rows, columns and pixel size, FR-PTY-3).
@@ -214,6 +248,7 @@ impl Terminal {
             return false;
         }
         engine.snapshot_into(out);
+        engine.drain_clears(&mut out.full_clears);
         true
     }
 

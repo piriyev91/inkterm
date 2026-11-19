@@ -13,6 +13,8 @@ pub const SAMPLE_RATE: u32 = 48_000;
 pub const TYPING_VARIANTS: usize = 5;
 /// Variants per bell strength.
 pub const BELL_VARIANTS: usize = 4;
+/// Variants of the clear-fall landing tick (FR-FX-6, FR-SND-10).
+pub const LAND_VARIANTS: usize = 5;
 
 /// One generated sound family. Each family has several variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,11 +33,13 @@ pub enum Family {
     BellMedium,
     /// Strong bell.
     BellStrong,
+    /// Soft paper tick of a falling glyph landing (typewriter pack, FR-FX-6).
+    Land,
 }
 
 impl Family {
     /// Every family, in file-listing order.
-    pub const ALL: [Family; 7] = [
+    pub const ALL: [Family; 8] = [
         Family::Key,
         Family::Space,
         Family::Return,
@@ -43,6 +47,7 @@ impl Family {
         Family::BellSoft,
         Family::BellMedium,
         Family::BellStrong,
+        Family::Land,
     ];
 
     /// File-name stem of the family (`key`, `bell_soft`, ...).
@@ -56,6 +61,7 @@ impl Family {
             Family::BellSoft => "bell_soft",
             Family::BellMedium => "bell_medium",
             Family::BellStrong => "bell_strong",
+            Family::Land => "land",
         }
     }
 
@@ -64,6 +70,7 @@ impl Family {
     pub fn variants(self) -> usize {
         match self {
             Family::BellSoft | Family::BellMedium | Family::BellStrong => BELL_VARIANTS,
+            Family::Land => LAND_VARIANTS,
             _ => TYPING_VARIANTS,
         }
     }
@@ -262,6 +269,20 @@ fn backspace(v: usize) -> Vec<i16> {
     t.finish(0.45, 0.015)
 }
 
+/// Soft, short paper tick: a faint dull thump, a quiet high ring and a rebound, much gentler
+/// than a key strike (the level is scaled down again when it plays).
+fn land(v: usize) -> Vec<i16> {
+    let sp = SPREAD[v];
+    let mut t = Track::new(0.04, 0x4C41 + v as u64);
+    t.burst(0.0, 0.0007, 0.5, Tone::Dull(0.35));
+    t.ring(0.0, 1500.0 * (1.0 + sp), 0.0030, 0.35);
+    t.ring(0.0, 620.0 * (1.0 + sp * 0.7), 0.0050, 0.30);
+    let d = 0.009 + 0.0015 * v as f32;
+    t.burst(d, 0.0005, 0.18, Tone::Dull(0.3));
+    t.ring(d, 2200.0 * (1.0 + sp), 0.0020, 0.10);
+    t.finish(0.5, 0.010)
+}
+
 /// Inharmonic partials of a small struck bell: (ratio, amplitude, decay seconds).
 const BELL_PARTIALS: [(f32, f32, f32); 5] = [
     (1.0, 1.0, 0.30),
@@ -305,6 +326,7 @@ pub fn render(family: Family, variant: usize) -> Vec<i16> {
         Family::Return => carriage_return(variant),
         Family::Backspace => backspace(variant),
         Family::BellSoft | Family::BellMedium | Family::BellStrong => bell(family, variant),
+        Family::Land => land(variant),
     }
 }
 
@@ -384,6 +406,7 @@ mod tests {
     fn durations_are_sane() {
         let secs = |f, v| render(f, v).len() as f32 / SAMPLE_RATE as f32;
         assert!(secs(Family::Key, 0) < 0.1);
+        assert!(secs(Family::Land, 0) < 0.05, "a tick, not a thump");
         assert!(secs(Family::Return, 0) > 0.4);
         assert!(secs(Family::BellSoft, 0) < secs(Family::BellStrong, 0));
     }

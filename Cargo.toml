@@ -37,6 +37,8 @@ rodio = { version = "=0.23.0", default-features = false }
 global-hotkey = "=0.10.0"
 serde = "=1.0.229"
 toml = "=1.2.1"
+# Settings window (D156): format-preserving edits of the config file; already in the lock file.
+toml_edit = { version = "=0.25.19", default-features = false, features = ["parse", "display"] }
 notify = "=8.2.2"
 image = { version = "=0.25.10", default-features = false }
 thiserror = "=2.0.21"

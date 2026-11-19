@@ -1124,6 +1124,7 @@ name = "inkterm-audio"
 version = "0.1.0"
 dependencies = [
  "rodio",
+ "toml",
  "tracing",
 ]
 
@@ -1135,6 +1136,7 @@ dependencies = [
  "libc",
  "notify",
  "toml",
+ "toml_edit",
 ]
 
 [[package]]
@@ -1148,6 +1150,8 @@ dependencies = [
  "cosmic-text",
  "image",
  "inkterm-render",
+ "insta",
+ "proptest",
  "swash",
  "thiserror 2.0.21",
  "wgpu",
@@ -2991,6 +2995,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

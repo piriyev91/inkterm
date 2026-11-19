@@ -34,7 +34,13 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-app/src/shortcuts.rs (813) - configured bindings looked up by chord; `Shortcut`, `Fixed`, `Route`, `chord_of`, `repeats`
 - crates/inkterm-app/src/keys.rs (608) - winit key/mouse events -> `inkterm-input` types (FR-IN-1/2/5); `press`, `release`, `modifiers_after`
 - crates/inkterm-app/src/act/mod.rs (139) - action dispatch, one exhaustive match over `keys::Action`; `run_shortcut`, `run_fixed`
-- crates/inkterm-app/src/act/app.rs (127) - app actions: open settings, menu actions, context menu; `menu_action`, `run_key_action`, `show_context_menu`
+- crates/inkterm-app/src/settings/mod.rs - the Settings window (SPEC 4.13, D154..D163): `SettingsWindow` (new, show, refresh, perform_close, step_section), `Deps` (path, reload sink, wrote, open_config, play_sample, suspend_hotkey, confirm_kitty), `Inner` (control handlers: `row_changed`, `drag` with 100 ms coalescing, `commit`, shortcut recorder with a window-scoped local `NSEvent` monitor), `is_settings_window`, `kitty_alert` / `kitty_sheet`, `color_hex` (sRGB)
+- crates/inkterm-app/src/settings/build.rs - the views from `inkterm_config::rows::ROWS`: `Ui`, `RowUi`, `Controls`, sidebar, banner, footer, fixed-size layout, Courier Prime from the bundled data (`mono_font`)
+- crates/inkterm-app/src/settings/classes.rs - `define_class!`: `Target` (one action target), `DrawnButton` (sidebar item, colour chip; `accessibilitySelected`), `FlippedView`
+- crates/inkterm-app/src/settings/logic.rs - no AppKit: `palette` + contrast, `Coalescer` (100 ms), `record` / `chord_key` (shortcut recorder rules), `Recording` (hotkey suspend/restore once)
+- crates/inkterm-app/src/settings/selftest.rs - debug-only `--settings-selftest DIR` (real offscreen `NSWindow`, `sendAction`) and `--render-settings DIR` (PNG per section at 1x and 2x, error banners, kitty sheet); nothing is shown
+- crates/inkterm-app/tests/settings_e2e.rs - runs the self-test binary on a temp config, `set_no_webkit`
+- crates/inkterm-app/src/act/app.rs (127) - app actions: `open_settings` (posts the app-level request), `open_config_file`, menu actions, context menu; `menu_action`, `run_key_action`, `show_context_menu`
 - crates/inkterm-app/src/act/edit.rs (245) - copy/paste/select all, clipboard, search overlay actions; `menu_edit`, `open_search`, `copy_selection`
 - crates/inkterm-app/src/act/scroll.rs (34) - scroll lines/pages/top/bottom, prompt jumps, clear scrollback; `scroll_view`, `jump_prompt`
 - crates/inkterm-app/src/act/shell.rs (296) - clear buffer, export text, print; select / copy command output (FR-SH-2, ends located by line id); `clear_buffer`, `export_text`, `print_buffer`, `select_output_at`, `copy_output_at`
@@ -55,8 +61,12 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-app/src/win/quickbar.rs - quick bar (SPEC 3.9) window state, icon state, click actions; `Overlays`, `quick_press`, `quick_hover`, `next_style` (P9)
 - crates/inkterm-app/src/win/banner.rs - banner / link tip from `pane.notice` and the per-pane search pill glue (press, hover); `banner_kind`, `link_tip`, `pill_press` (P9)
 - crates/inkterm-app/src/win/frame.rs (741) - frame production: snapshot -> rows, skin step, present; `update_content`, `refresh_marks`, `refresh_images`, `skin_deadline`
+- crates/inkterm-app/src/win/fall.rs - clear-fall glue of the window (FR-FX-3/4/6/7/9): `fall_sync` (per-pane `fall_wanted`/`max_glyphs`, drawn-pane gate), `fall_apply` (snapshots -> triggers, `t0` = frame time), `fall_frame` (step, renderer items, land ticks, `Step`), `set_occluded`, `fall_config_changed`, `fall_motion_changed`
+- crates/inkterm-app/src/win/fall_e2e.rs - debug-only hook `INKTERM_FALL_E2E` (arms the pane, reports start/end/frames to stderr) for `tests/fall_e2e.rs`
+- crates/inkterm-app/src/fall.rs - clear-fall driver without AppKit/winit/wgpu: `FallDriver` (apply, step, set_config, set_reduced, set_pane, end_pane, end_all), `MotionPolicy` seam, `PaneGeo`, `SoundGates`, `Step`; landing-tick gates (30/s, user-caused only); unit tests T-FALL app halves
+- crates/inkterm-app/tests/fall_e2e.rs - real binary hidden (`--bench-hidden`), real PTY `clear`: a fall ran, ended in ~2.6 s, 0 frames after (ignored; `just e2e-fall`)
 - crates/inkterm-app/src/win/input.rs (907) - keyboard, mouse, wheel, pointer icon, lamp carry follow; `update_link_hover`, `carry_follow`, `end_carry`
-- crates/inkterm-app/src/win/config.rs (193) - live config application to a running window; `apply_options`, `apply_look_options`
+- crates/inkterm-app/src/win/config.rs (193) - live config application to a running window; `apply_options`, `apply_look_options`; `runtime_overrides` / `clear_runtime_override` (Cmd+L and lamp-step overrides vs the file, FR-SET-4)
 - crates/inkterm-app/src/win/ime.rs (551) - input method preedit/commit; `ime_preedit_sel`, `ime_enabled`, `ime_commit`
 - crates/inkterm-app/src/pane.rs (128) - per-pane state: terminal, snapshot, selection, search, mouse, links, reusable `images` Vec of `RenderImage` (filled by `convert::images_into`); `Pane`, `Mouse`
 - crates/inkterm-app/src/convert.rs (962) - terminal snapshot -> render cell model (SPEC 5.6 Collect); `ColorPolicy`, `convert_cell`, `row_into`; `images_into(snap, cell, out)` (snapshot placements -> `RenderImage`, WP9; explicit spans re-measured with the live cell size, D97)
@@ -70,7 +80,7 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-app/src/close.rs (319) - close confirmations (FR-PTY-5): programs running per scope behind `ProcTable`, one dialog text, `general.confirm_close_running`; `Scope`, `running`, `aggregate`, `decide`, `confirm`, `texts`
 - crates/inkterm-app/src/session_glue.rs (514) - session save/restore glue (FR-WIN-2): debounced writer, snapshot of the windows, restored pane folder, frame clamping; `Saver`, `capture`, `load_restored`, `restore_cwd`, `clamp_frame`, `apply_frame`
 - crates/inkterm-app/src/macos.rs (184) - small AppKit calls: beep, press-and-hold, confirm dialogs, open link, process name and cwd; `beep`, `confirm_paste`, `open_link`
-- crates/inkterm-app/src/a11y.rs (65) - Reduce motion / Increase contrast observer; `DisplayOptions`, `Observer`
+- crates/inkterm-app/src/a11y.rs (80) - Reduce motion / Increase contrast observer; `DisplayOptions`, `Observer`, `SystemMotion` (the production `MotionPolicy` of the letter fall)
 - crates/inkterm-app/src/sound.rs (488) - sound wiring (FR-SND): `Sounds` (one lazily created engine per app, `configure` on start/reload, `set_secure` mute, `key`, `bell`), `Player` trait (fake in tests), `SoundConfig`, `kind_for_key` (user key -> `SoundKind`: Cmd/Ctrl/nav/F-keys silent); fed by `win/input.rs` (user key presses) and `Win::bell`
 - crates/inkterm-app/src/secure_input.rs (402) - Secure Keyboard Entry (FR-IN-7, SEC-9); `Backend`, `Carbon`, `system_enabled`
 - crates/inkterm-app/src/logging.rs (237) - file logging for `tracing`, `~/Library/Logs/Inkterm/`; `open_log`, `FileSubscriber`, `parse_level`
@@ -78,7 +88,7 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 
 ### inkterm-config (schema, parse, keys, live reload)
 
-- crates/inkterm-config/src/lib.rs (75) - crate root and default-file round-trip tests
+- crates/inkterm-config/src/lib.rs (82) - crate root and default-file round-trip tests
 - crates/inkterm-config/src/schema.rs (1400) - typed schema of SPEC 7, one struct per table, defaults; `Config`, `Color`, `ConfVal`, `Val`, `Kind`
 - crates/inkterm-config/src/parse.rs (914) - TOML -> validated `Config` with located warnings; `load_file`, `load_or_default`, `parse`, `Loaded`, `LoadResult`
 - crates/inkterm-config/src/keys.rs (580) - key chords, `Action` list (SPEC 6), default bindings; `Chord`, `Action` (L252), `default_bindings` (L363), `list_actions` (L458)
@@ -86,7 +96,11 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-config/src/diag.rs (209) - diagnostics with file/line/column; `Diagnostic`, `Severity`, `LineIndex`
 - crates/inkterm-config/src/path.rs (103) - config file location and default-file creation; `default_config_path`, `create_default_file`
 - crates/inkterm-config/src/template.rs (169) - commented default config generated from the schema; `default_config_toml`
-- crates/inkterm-config/src/watch.rs (252) - watcher thread, reload 200 ms after last change; `ConfigWatcher`, `Msg`
+- crates/inkterm-config/src/watch.rs (290) - watcher thread, reload 200 ms after last change; `ConfigWatcher` (`note_written` / `note()` -> `WatchNote`: the Settings window's own write is skipped), `Msg`
+- crates/inkterm-config/src/edit.rs - format-preserving edits of config text with `toml_edit` (FR-SET-3, D156): `set_key` (existing value spliced over its span; new key in the table's own form: header, inline, dotted; missing table appended as `[a.b]`), `remove_key` (own line only, doc comment stays), `has_key`, `value_text`; `EditError`
+- crates/inkterm-config/src/rows.rs - the Settings row table (FR-SET-2, D155): `ROWS` (key, label, hint, control, dims-with), `Section`, `Control`, `Slider`, `Dep`, `FILE_ONLY`, `rows_of`, `row_for`; the window and test `set_every_key_is_placed` read this one table
+- crates/inkterm-config/src/store.rs - safe write of the config file (FR-SET-3, D157): `check` (read-only, uchg/schg, non-regular, >1 MiB, nlink>1, foreign owner), `probe`, `resolve` (symlinks), `save` (re-read, temp file 0600 `O_EXCL` in the target's directory, fsync, `fstat` re-check x3, rename, dir fsync), `restore`; `Change`, `Refusal`, `SaveError`, `Hooks` (test injection), `Policy` (uid is a parameter: no unsafe)
+- crates/inkterm-config/src/settings.rs - the Settings model without AppKit (FR-SET-3..5): `Settings` (`apply` = one change to file and reload sink, `refresh`, `revert`, `row` -> `RowView`, `editable`), `Snapshot`, `Access` (Open / Refused / Syntax / Schema), `Banner`, `Notes` + `effective_note`, `typed_number`, `stepped`, `validate_schemes`, `hex_srgb`, `theme_default`
 
 ### inkterm-input (pure key/mouse encoders)
 
@@ -133,6 +147,8 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 File list below is a snapshot; another agent is doing multi-pane work here (window.rs, content.rs, gpu.rs, skin.rs) and it may not compile.
 
 - crates/inkterm-render/src/lib.rs (27) - crate root
+- crates/inkterm-render/src/fall.rs (841) - pure clear-fall physics (FR-FX-5/8/9, D149/D150/D152): `Fall` (add_trigger, advance, freeze, end_all, end_pane, resize, is_idle), `Trigger`, `GlyphIn`, `Params`, `Frame`, `Instance`, `Impact`, SplitMix64 `seed_for`
+- crates/inkterm-render/src/fall_gpu.rs - falling-glyph layer, CPU side (FR-FX-4): `FallGlyph` (registered once per glyph, quads from the shared glyph cache via `content::fall_quads`), `FallItem` (per frame), `FallState` (templates, per-pane instance words, atlas LRU touch, rebuild on epoch change); `Renderer::{fall_register, set_fall, fall_release, fall_live, take_fall_dropped, glyph_rebuilds}`
 - crates/inkterm-render/src/gpu.rs (2321) - wgpu renderer: pass A (washes + ink instances), pass B (post-process), chrome; `Gpu`, `RenderError`, `Strikes`, `Renderer::render_scene` (`FrameTiming.panes_dropped`)
 - crates/inkterm-render/src/images.rs (695) - inline images: `RenderImage` (viewport-positioned placement), texture cache keyed by (pane, id, generation) with per-frame upload budget and eviction, `quad` layout, image pipeline
 - crates/inkterm-render/src/chrome.rs (801) - chrome elements as `Chrome` items plus pure layout and hit testing: `tab_bar`/`TabBarSpec`, `search_pill`/`pill_layout`/`PillButton`/`SearchPill`, `quick_bar`/`quick_layout`/`QuickButton`/`QuickState`, `banner`, `tip`, `Metrics`, colour constants
@@ -159,19 +175,29 @@ File list below is a snapshot; another agent is doing multi-pane work here (wind
 
 ### inkterm-audio
 
-- crates/inkterm-audio/src/lib.rs (311) - `Audio` front end (non-blocking `play`, lazy open on a worker thread, 30 s idle close, `preopen`, volume, mute, bell strength), worker loop; `Audio`, `SoundKind`, `BellStrength`
-- crates/inkterm-audio/src/bank.rs (360) - embedded WAV bank, xorshift `Rng`, no-repeat `Chooser` with +-4% pitch and +-2 dB gain, 12/s `RateLimiter`; `Bank`, `Chooser`, `Variation`, `family`
-- crates/inkterm-audio/src/mixer.rs (201) - `VoiceMixer` (8 voices, oldest stolen, latency probe) and the `Output` / `Backend` traits tests fake; `Voice`, `MAX_VOICES`
+- crates/inkterm-audio/src/lib.rs (643) - `Audio` front end (non-blocking `play` / `play_with(kind, repeat)`, `play_land(impact)`, `key_down(code, class, repeat)` / `key_tap(class)` / `key_up(code)` / `clear_pressed`, `play_sample(pack, volume)`, `set_pack`, lazy open on a worker thread, 30 s idle close, `preopen`, volume, mute, bell strength), worker loop with the 32-entry pressed table and the scheduled sample phrase; `Audio`, `MAX_PRESSED`, `UP_GAIN`, `LAND_LEVEL`
+- crates/inkterm-audio/src/bank.rs (568) - embedded WAV bank (typewriter families and `mech_*` classes), xorshift `Rng`, no-repeat `Chooser` per `Slot` with +-4% pitch and +-2 dB gain, 12/s `RateLimiter` (auto-repeat downs only); `Bank`, `Slot`, `slot_for`, `SoundKind` (`Mech`, `Land`), `MechClass`, `Pack`, `Chooser`, `Variation`
+- crates/inkterm-audio/src/mixer.rs (334) - `VoiceMixer` (8 voices; a down or bell steals the oldest up or land voice first, ups and landing ticks never steal, at most 2 land voices; latency probe) and the `Output` / `Backend` traits tests fake; `Voice`, `VoiceClass`, `MAX_VOICES`, `MAX_LAND_VOICES`
 - crates/inkterm-audio/src/device.rs (142) - rodio output (`playback` feature only, 256-frame buffer, falls back to 512 then default); `DeviceOutput`, `DeviceBackend`
-- crates/inkterm-audio/src/synth.rs (414) - deterministic sound generators and the committed-files check; `Family`, `render`, `all_files`, `mismatches`
+- crates/inkterm-audio/src/synth.rs (437) - deterministic sound generators (typewriter bank, bells, `Land` paper tick) and the committed-files check; `Family`, `render`, `all_files`, `mismatches`
 - crates/inkterm-audio/src/wav.rs (179) - own mono 16-bit PCM WAV reader/writer; `encode`, `decode`, `Wav`
+- crates/inkterm-audio/src/trim.rs - tooling behind `trim-sounds`: cut-list parser (`parse_cuts`, `pitch` / `gain_db`), `trim_one` / `render_cuts` (expander, gated tail cut, resample, 5 ms fade, per-class -3 dBFS normalisation, caps and 768 KiB budget), stroke detection, features (spectral centroid, decay) and `propose` (D173, D176)
+- crates/inkterm-audio/src/dsp.rs (170) - offline DSP for `trim-sounds` (D176): windowed-sinc `resample` (pitch), downward `expand`er (1:4, 1 ms attack, 15 ms release, 1 ms look-ahead), `noise_floor_db`
+- crates/inkterm-audio/src/demo.rs (230) - offline listening demo through the real bank, chooser and mixer (`sentence`, `classes`, `render`, `limit`, `files`); no device
 - crates/inkterm-audio/src/bin/gen_sounds.rs (53) - `gen-sounds` writes `assets/sounds/*.wav`, `--check` compares decoded samples within 1 LSB
-- crates/inkterm-audio/tests/engine.rs (323) - engine against a fake output (lazy open, idle close, non-blocking, 12/s, mute, volume, strength) and the `#[ignore]` real-device latency test
-- assets/sounds/*.wav (32 files, 1.4 MB) - generated sound bank, provenance in `assets/ASSETS.md`
+- crates/inkterm-audio/src/bin/trim_sounds.rs (118) - `trim-sounds --demo <dir>` renders the listening demo; `--propose --source <wav>` writes a proposed cut list; `--source <wav> --cuts <toml> --out <dir>` writes `mech_*.wav` (driven by `tools/sounds/import-mechanical.sh`)
+- crates/inkterm-audio/tests/engine.rs (337) - engine against a fake output (lazy open, idle close, non-blocking, 12/s repeat limit, mute, volume, strength) and the `#[ignore]` real-device latency tests (typewriter and mechanical)
+- crates/inkterm-audio/tests/mech.rs (438) - mechanical-pack engine tests with a fake output: key-up pairing, up gain, repeat-only rate limit, landing ticks per pack, live pack switch, sample phrase
+- crates/inkterm-audio/tests/mech_assets.rs (442) - `mech_*.wav` format, size budget, onset, embedding and provenance (own SHA-256, ASSETS.md rows, licences, NOTICE)
+- tools/sounds/import-mechanical.sh (79) - hash-checked, temp-dir-only import of the S1 recording (`afconvert`) and cut run; prints the ASSETS.md rows (note: `/tools/` is git-ignored, see the WP3a report)
+- tools/sounds/mechanical-cuts.toml (82) - checked-in cut list (all five classes; derived classes with `pitch` / `gain_db`, D176)
+- assets/sounds/*.wav (87 files: 37 synthesised incl. `land_0..4`, 50 recorded `mech_*`) - sound bank, provenance in `assets/ASSETS.md`
 
 ## Shaders, build, assets
 
-- shaders/pass_a.wgsl (137) - pass A: washes (A1) and ink glyphs (A2) into offscreen linear target
+- shaders/pass_a.wgsl - pass A: washes (A1) and ink glyphs (A2) into offscreen linear target (ink model in ink_common.wgsl)
+- shaders/ink_common.wgsl - ink model shared by pass A and the fall (flags, `Globals`, hash noise, `ink_jitter`, `ink_alpha`); prepended to both modules at build time
+- shaders/fall.wgsl - falling glyphs (FR-FX-4): pass B after the content composite, before the chrome; appended to `ink_common.wgsl` + `pass_b.wgsl`; dark ink only, no dither, scissored per pane sheet; alpha fitted so the encoded blend equals the linear one
 - shaders/pass_b.wgsl (475) - pass B: paper, washes, lamp (`lamp_f_bottom`, `lamp_f`), tone, dither; mirrors `model/lamp.rs`
 - shaders/image.wgsl (56) - image layer of pass A: textured quads (sRGB premultiplied decode) into the window-sized image target, lit in pass B
 - shaders/chrome.wgsl (66) - chrome layer: rounded rects and text of tab bar / search pill (`vs_chrome`, `fs_chrome`)
@@ -193,6 +219,7 @@ File list below is a snapshot; another agent is doing multi-pane work here (wind
 - crates/inkterm-render/tests/model_vs_render.rs (389) - rendered paper luminance vs CPU model at cell centres; image pixel = source * lit(p)
 - crates/inkterm-render/tests/t_images.rs (100) - image cache: upload budget, generation keys, eviction (GPU)
 - crates/inkterm-render/tests/t_multipane.rs - multi-pane scene (incl. `image_is_clipped_by_the_split`, golden `image_split_clipped`): split goldens, 2x2 contrast, focus crossfade and dim, chrome, 4-pane frame time; chrome goldens `tabbar_paper`, `search_pill`, `banner` (P9)
+- crates/inkterm-render/tests/t_fall.rs - T-GOLD `fall_render_mid_frame` (goldens `fall_mid_frame`, `fall_t0`, `fall_split`; t = 0 frame against the frame before the clear); `fall_captures` (env `INKTERM_FALL_CAPTURES=<dir>`), `fall_frame_cost` (env `INKTERM_FALL_BENCH=1`, release)
 - crates/inkterm-render/tests/t_render_config.rs - config render APIs: paper/cursor/selection colour, spacing, ligatures, preedit
 - crates/inkterm-render/tests/t_lamp_shape.rs (256) - bottom lamp cone shape (3.3.2), CPU model only
 - crates/inkterm-config/tests/t_cfg.rs (211) - T-CFG: profiles, last-good config, live reload
@@ -209,7 +236,7 @@ File list below is a snapshot; another agent is doing multi-pane work here (wind
 - crates/inkterm-term/tests/t_img_core.rs (1549) - image core: kitty/iTerm2/sixel parsers, limits, zlib bomb, LRU, file-transfer refusal, proptest
 - crates/inkterm-term/tests/t_sh.rs (668) - shell integration: OSC 133/7 streams -> marks, jump, `command_output`, `CommandFinished`, cwd host rule, `prompt_marks=false`, reflow; PTY runs of the zsh/bash/fish scripts (skipped when the shell is missing)
 - crates/inkterm-term/tests/vttest.rs (122) - vttest sections 1, 2, 8 driven automatically (skips without vttest)
-- tests/golden/*.png (41) - golden images: default, default_2x, style_*, daylight, plain*, ref_preset, increase_contrast, colors_*, boxdraw, wide_emoji,
+- tests/golden/*.png (44; incl. `fall_*`) - golden images: default, default_2x, style_*, daylight, plain*, ref_preset, increase_contrast, colors_*, boxdraw, wide_emoji,
   reading_mode, cursor_*, fan_*, bottom_*, carried*, split_*, tabbar_paper, search_pill, banner, image_*, prompt_marks
 - tests/esctest/known-good.txt, known-fail.txt - T-ESC lists (`just esc`, `just esc-lists`); tests/README.md - test data overview
 
@@ -259,6 +286,7 @@ Live line numbers: `rg -n '^#{2,3} ' SPEC.md` (then `Read` with offset/limit).
 - Action dispatch: crates/inkterm-app/src/act/ (mod.rs exhaustive match, then app/edit/scroll/shell/view/workspace); chord lookup in shortcuts.rs.
 - Menus: menu.rs (data, accelerators, enabled state), menu_glue.rs (native install, dispatch, checks), responder.rs (Edit selectors).
 - Config wiring: config schema in inkterm-config/src/schema.rs, load in parse.rs, live reload in watch.rs; app side config_bridge.rs, win/config.rs, cli.rs (flag overrides).
+- Settings window: model and file writes in inkterm-config (rows.rs table, settings.rs model, store.rs atomic write, edit.rs `toml_edit`); AppKit window in inkterm-app/src/settings/; app glue in app.rs (`open_settings_window`, `refresh_settings`, `UserEvent::SettingsWrote` / `SettingsRecording`), config_bridge.rs (`reload_sink`, `given_keys`), win/config.rs (`runtime_overrides`, `clear_runtime_override`); SPEC 4.13.
 - IPC / open requests: instance.rs (intake, `OpenRequest`), ipc.rs (socket protocol), apple_events.rs (Launch Services); SPEC FR-CFG-6/7, SEC-7.
 - Lamp model: render model/lamp.rs (CPU) and shaders/pass_b.wgsl (GPU) must stay in step; look settings in model/look.rs; skin motion in skin.rs; carry in app carry.rs.
 - Goldens: crates/inkterm-render/tests/t_gold.rs and tests/golden/; update with `INKTERM_UPDATE_GOLDEN=1 cargo test -p inkterm-render --test t_gold`, review every changed PNG.

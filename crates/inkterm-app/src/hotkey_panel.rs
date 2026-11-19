@@ -947,15 +947,20 @@ impl Win {
             return;
         };
         let reduce = self.look.reduce_motion;
+        {
+            let Some(p) = self.hotkey.as_mut() else {
+                return;
+            };
+            if !p.visible {
+                return;
+            }
+            p.visible = false;
+            p.blur_check = None;
+        }
+        self.set_occluded(true);
         let Some(p) = self.hotkey.as_mut() else {
             return;
         };
-        if !p.visible {
-            return;
-        }
-        p.visible = false;
-        p.blur_check = None;
-        self.occluded = true;
         let (screens, rects, mouse) = screens_and_mouse(mtm);
         // The sheet leaves from the screen it is on (the one the window is on).
         let win = Rect::from_ns(p.ns.frame());
@@ -1077,7 +1082,7 @@ impl Win {
         if p.prewarm_until.is_some_and(|t| now >= t) {
             p.prewarm_until = None;
             if !p.visible {
-                self.occluded = true;
+                self.set_occluded(true);
                 self.was_animating = false;
             }
         }
@@ -1094,14 +1099,14 @@ impl Win {
 
     /// A show slide finished: rendering resumes (lamp, cursor, new output).
     pub(crate) fn hotkey_shown(&mut self) {
-        self.occluded = false;
+        self.set_occluded(false);
         self.force_frame = true;
         self.window.request_redraw();
     }
 
     /// A hide slide finished: the window is ordered out, rendering stops.
     pub(crate) fn hotkey_hidden(&mut self) {
-        self.occluded = true;
+        self.set_occluded(true);
         self.was_animating = false;
     }
 }

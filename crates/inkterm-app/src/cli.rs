@@ -59,6 +59,27 @@ pub struct Tuning {
     pub paper_texture: Option<f32>,
 }
 
+/// `[effects]` as the app needs it (FR-FX-7, section 3 of `docs/specs/clear-fall.md`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Effects {
+    /// `effects.enabled`.
+    pub enabled: bool,
+    /// `effects.sound`: landing ticks (also needs `sound.enabled`).
+    pub sound: bool,
+    /// Physics, glyph cap and timing of the next trigger.
+    pub params: inkterm_render::fall::Params,
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            sound: true,
+            params: inkterm_render::fall::Params::default(),
+        }
+    }
+}
+
 /// Parsed options.
 #[allow(
     clippy::struct_excessive_bools,
@@ -161,10 +182,14 @@ pub struct Options {
     pub bell_strength: inkterm_audio::BellStrength,
     /// `sound.enabled` (file only; typing sounds, off by default).
     pub sound_enabled: bool,
+    /// `sound.pack` (file only; mechanical by default, D178).
+    pub sound_pack: inkterm_audio::Pack,
     /// `sound.volume` 0..1 (file only).
     pub sound_volume: f32,
     /// `sound.mute_on_secure_input` (file only).
     pub sound_mute_on_secure: bool,
+    /// `[effects]` (file only): the clear-screen letter fall.
+    pub effects: Effects,
     /// `shell_integration.prompt_marks`: record OSC 133 marks (gutter marks, output selection).
     pub prompt_marks: bool,
     /// `shell_integration.notify_after_s`: notify when a command ran this long, s (0 = always).
@@ -264,8 +289,10 @@ impl Default for Options {
             bell_audio: true,
             bell_strength: inkterm_audio::BellStrength::Medium,
             sound_enabled: false,
+            sound_pack: inkterm_audio::Pack::Mechanical,
             sound_volume: 0.5,
             sound_mute_on_secure: true,
+            effects: Effects::default(),
             prompt_marks: true,
             notify_after_s: 30,
             images: inkterm_term::ImageConfig::default(),

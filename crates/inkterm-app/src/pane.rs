@@ -83,6 +83,9 @@ pub(crate) struct Pane {
     pub(crate) fresh_layout: bool,
     /// Not drawn (another tab, or hidden by zoom): its rows are converted again when shown.
     pub(crate) hidden: bool,
+    /// The engine hook of the clear-screen letter fall is on for this pane (the effect is
+    /// wanted and the pane is drawn, FR-FX-9; `win/fall.rs`).
+    pub(crate) fall_on: bool,
     /// Name of the child process (tab label fallback), looked up once.
     pub(crate) proc_name: std::cell::OnceCell<String>,
 }
@@ -117,6 +120,7 @@ impl Pane {
             title: None,
             fresh_layout: true,
             hidden: false,
+            fall_on: false,
             proc_name: std::cell::OnceCell::new(),
         }
     }

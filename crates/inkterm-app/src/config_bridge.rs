@@ -10,7 +10,7 @@
 //! the last good configuration and yields the located diagnostics as banner text.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -303,8 +303,13 @@ pub(crate) fn effective_options(cli: &Options, r: &Resolved, inherit_command: bo
         schema::BellStrength::Strong => inkterm_audio::BellStrength::Strong,
     };
     o.sound_enabled = c.sound.enabled;
+    o.sound_pack = match c.sound.pack {
+        schema::SoundPack::Mechanical => inkterm_audio::Pack::Mechanical,
+        schema::SoundPack::Typewriter => inkterm_audio::Pack::Typewriter,
+    };
     o.sound_volume = c.sound.volume.clamp(0.0, 1.0);
     o.sound_mute_on_secure = c.sound.mute_on_secure_input;
+    o.effects = effects_of(&c.effects);
     o.prompt_marks = c.shell_integration.prompt_marks;
     o.notify_after_s = c.shell_integration.notify_after_s;
     o.images = image_config(&c.images);
@@ -402,7 +407,9 @@ pub(crate) struct ConfigState {
     cli: Options,
     live: LiveConfig,
     path: Option<PathBuf>,
-    rx: Option<Receiver<LoadResult>>,
+    /// Reloads queued by the watcher and by the Settings window ([`ConfigState::reload_sink`]).
+    tx: Sender<LoadResult>,
+    rx: Receiver<LoadResult>,
     watcher: Option<ConfigWatcher>,
     names: ProfileNames,
 }
@@ -431,11 +438,13 @@ impl ConfigState {
                 warnings: Vec::new(),
             }),
         };
+        let (tx, rx) = mpsc::channel();
         let state = Self {
             cli: cli.clone(),
             live: LiveConfig::new(first),
             path,
-            rx: None,
+            tx,
+            rx,
             watcher: None,
             names: Arc::new(Mutex::new(Vec::new())),
         };
@@ -493,16 +502,13 @@ impl ConfigState {
         let Some(path) = self.path.clone() else {
             return;
         };
-        let (tx, rx) = mpsc::channel();
+        let tx = self.tx.clone();
         match ConfigWatcher::spawn(path, move |result| {
             if tx.send(result).is_ok() {
                 wake();
             }
         }) {
-            Ok(w) => {
-                self.watcher = Some(w);
-                self.rx = Some(rx);
-            }
+            Ok(w) => self.watcher = Some(w),
             Err(e) => tracing::warn!("config: cannot watch the file: {e}"),
         }
     }
@@ -520,7 +526,10 @@ impl ConfigState {
 
     /// Applies the reloads queued by the watcher; `None` when there are none.
     pub(crate) fn poll(&mut self) -> Option<Reloaded> {
-        let results: Vec<LoadResult> = self.rx.as_ref()?.try_iter().collect();
+        let results: Vec<LoadResult> = self.rx.try_iter().collect();
+        if results.is_empty() {
+            return None;
+        }
         let mut out: Option<Reloaded> = None;
         for result in results {
             let r = self.apply(result);
@@ -556,10 +565,99 @@ impl ConfigState {
         self.live.config().hotkey_window.clone()
     }
 
-    /// The configuration in force.
-    #[cfg(test)]
+    /// The configuration in force (the last good one).
     pub(crate) fn config(&self) -> &Config {
         self.live.config()
+    }
+
+    /// The config file in use (`--config`, else the default location).
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Where the Settings window hands the reload of a file it just wrote (FR-SET-4): the
+    /// watcher is told the bytes (so it skips that write's event), the result is queued for
+    /// [`ConfigState::poll`] and `wake` posts `UserEvent::ConfigReloaded` at once, without the
+    /// watcher's debounce.
+    pub(crate) fn reload_sink(
+        &self,
+        wake: impl Fn() + 'static,
+    ) -> inkterm_config::settings::ReloadSink {
+        let tx = self.tx.clone();
+        let note = self.watcher.as_ref().map(ConfigWatcher::note);
+        Box::new(move |result, bytes| {
+            if let Some(n) = &note {
+                n.written(bytes);
+            }
+            if tx.send(result).is_ok() {
+                wake();
+            }
+        })
+    }
+
+    /// The config keys the command line gave (FR-SET-4: "Overridden on the command line").
+    pub(crate) fn command_line_keys(&self) -> std::collections::BTreeSet<String> {
+        given_keys(&self.cli)
+    }
+}
+
+/// The config keys that command-line flags in `cli.given` pin (the flags `effective_options`
+/// lets win over the file).
+pub(crate) fn given_keys(cli: &Options) -> std::collections::BTreeSet<String> {
+    const FLAGS: &[(&str, &str)] = &[
+        ("--font", "font.family"),
+        ("--font-size", "font.size"),
+        ("--font-weight", "font.weight"),
+        ("--font-embolden", "font.embolden"),
+        ("--cols", "window.columns"),
+        ("--rows", "window.rows"),
+        ("--hold", "general.on_exit"),
+        ("--close", "general.on_exit"),
+        ("--desk-margin", "window.desk_margin"),
+        ("--theme", "appearance.theme"),
+        ("--follow-system", "appearance.follow_system"),
+        ("--plain", "appearance.plain"),
+        ("--vignette", "appearance.vignette"),
+        ("--ink-style", "ink.style"),
+        ("--colors", "colors.mode"),
+        ("--cursor-skin", "cursor.skin"),
+        ("--lamp", "lamp.enabled"),
+        ("--lamp-model", "lamp.model"),
+        ("--lamp-gates", "lamp.bottom.gates"),
+        ("--lamp-floor", "lamp.bottom.floor"),
+        ("--lamp-follow-ms", "lamp.follow_ms"),
+        ("--copy-on-select", "selection.copy_on_select"),
+        ("--bell-audio", "bell.audio"),
+        ("--cursor-blink", "cursor.blink"),
+        ("--cursor-blink-timeout", "cursor.blink_timeout_s"),
+    ];
+    FLAGS
+        .iter()
+        .filter(|(flag, _)| cli.given.contains(*flag))
+        .map(|(_, key)| (*key).to_owned())
+        .collect()
+}
+
+/// An `f32` of the file as the `f64` its decimal text names (0.42, not 0.41999998...).
+fn dec(x: f32) -> f64 {
+    x.to_string().parse().unwrap_or_else(|_| f64::from(x))
+}
+
+/// `[effects]` as the app's options (the file's numbers are `f32`, the physics works in `f64`).
+fn effects_of(e: &schema::Effects) -> crate::cli::Effects {
+    crate::cli::Effects {
+        enabled: e.enabled,
+        sound: e.sound,
+        params: inkterm_render::fall::Params {
+            gravity: dec(e.gravity),
+            restitution: dec(e.restitution),
+            jitter: dec(e.jitter),
+            friction: dec(e.friction),
+            stagger: dec(e.stagger),
+            duration: dec(e.duration),
+            fade: dec(e.fade).min(dec(e.duration)),
+            max_glyphs: e.max_glyphs as usize,
+        },
     }
 }
 
@@ -642,6 +740,18 @@ mod tests {
         // The default file gives the default limits.
         let (_, d) = ConfigState::load(&with_config(&[], &dir.file(""))).unwrap();
         assert_eq!(d.images, inkterm_term::ImageConfig::default());
+    }
+
+    #[test]
+    fn sound_pack_reaches_the_options() {
+        use inkterm_audio::Pack;
+        let dir = TempDir::new("pack");
+        let (_, d) = ConfigState::load(&with_config(&[], &dir.file(""))).unwrap();
+        assert_eq!(d.sound_pack, Pack::Mechanical, "D178");
+        let file = dir.file("[sound]\npack = \"typewriter\"\n");
+        let (_, o) = ConfigState::load(&with_config(&[], &file)).unwrap();
+        assert_eq!(o.sound_pack, Pack::Typewriter);
+        assert_eq!(crate::sound::SoundConfig::of(&o).pack, Pack::Typewriter);
     }
 
     #[test]
@@ -838,6 +948,59 @@ mod tests {
             "the file's value went back to the default"
         );
         assert!(eff.keybindings.is_empty());
+    }
+
+    #[test]
+    fn set_live_reload_once_through_the_sink_and_command_line_flags_still_win() {
+        use inkterm_config::schema::Val;
+        use inkterm_config::store::{self, Change, Policy};
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = TempDir::new("sink");
+        let file = dir.file("[font]\nsize = 18\n[cursor]\nblink = true\n");
+        let o = with_config(
+            &[
+                "--font-size",
+                "12",
+                "--cursor-blink",
+                "off",
+                "--theme",
+                "daylight",
+            ],
+            &file,
+        );
+        let (mut state, _) = ConfigState::load(&o).unwrap();
+        // The keys the command line pins are named for the Settings notes.
+        let given: Vec<String> = state.command_line_keys().into_iter().collect();
+        assert_eq!(given, ["appearance.theme", "cursor.blink", "font.size"]);
+        // The window's write: the file is replaced, loaded once and handed to the sink, which
+        // queues it for the event loop and wakes it at once (no watcher, no debounce).
+        let woken = Arc::new(Mutex::new(0_u32));
+        let w = woken.clone();
+        let sink = state.reload_sink(move || *w.lock().unwrap() += 1);
+        let mut sink = sink;
+        let policy = Policy {
+            uid: std::fs::metadata(&dir.0).unwrap().uid(),
+        };
+        let saved = store::save(
+            &file,
+            &Change::set("font.size", Val::Float(25.0)),
+            None,
+            policy,
+            &mut store::Real,
+        )
+        .unwrap();
+        sink(inkterm_config::load_file(&file), saved.new.as_bytes());
+        assert_eq!(*woken.lock().unwrap(), 1, "one ConfigReloaded per write");
+        let reloaded = state.poll().expect("the write is queued");
+        assert!(reloaded.changed && !reloaded.rejected, "{reloaded:?}");
+        assert!(state.poll().is_none(), "exactly one reload");
+        // The file value changed; the flag still wins in the options.
+        assert!((state.config().font.size - 25.0).abs() < f32::EPSILON);
+        let eff = state.options_for(None, true).unwrap();
+        assert!(
+            (eff.font_size - 12.0).abs() < f32::EPSILON,
+            "flag wins after the reload"
+        );
     }
 
     #[test]

@@ -1,0 +1,1192 @@
+//! The row table of the Settings window (FR-SET-2, D155): every key of the schema either has a
+//! row here or is listed as file only. The window builds its controls from [`ROWS`], and the
+//! test `set_every_key_is_placed` reads the same table, so a new config key cannot be forgotten.
+//!
+//! Pure data, no AppKit. Slider ranges lie inside the schema range of their key (checked by the
+//! test); a segment's written value is the schema's enum name, which may differ from its label
+//! ("Current folder" writes `"inherit"`).
+
+use crate::schema::{self, Field, Kind};
+
+/// A section of the window, in sidebar order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Section {
+    /// Windows, tabs and the clipboard.
+    General,
+    /// The sheet, the ink and the room light.
+    Appearance,
+    /// The light at the bottom edge.
+    Lamp,
+    /// Typeface, size and the cursor.
+    Text,
+    /// Key sounds and the bell.
+    Sound,
+    /// The drop-down hotkey window.
+    Hotkey,
+    /// Paste safety, clipboard access and memory.
+    Advanced,
+}
+
+impl Section {
+    /// Every section, in sidebar order.
+    pub const ALL: [Self; 7] = [
+        Self::General,
+        Self::Appearance,
+        Self::Lamp,
+        Self::Text,
+        Self::Sound,
+        Self::Hotkey,
+        Self::Advanced,
+    ];
+
+    /// Sidebar label and title of the content column.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Appearance => "Appearance",
+            Self::Lamp => "Lamp",
+            Self::Text => "Text",
+            Self::Sound => "Sound",
+            Self::Hotkey => "Hotkey window",
+            Self::Advanced => "Advanced",
+        }
+    }
+
+    /// The one-line lede under the title.
+    #[must_use]
+    pub const fn lede(self) -> &'static str {
+        match self {
+            Self::General => "Windows, tabs and the clipboard.",
+            Self::Appearance => "The sheet, the ink and the room light.",
+            Self::Lamp => "The light at the bottom edge that follows your cursor.",
+            Self::Text => "Typeface, size and the cursor.",
+            // D170: the artboard text named the typewriter as the only pack.
+            Self::Sound => "Key sounds while you type, and the bell.",
+            Self::Hotkey => "A sheet that slides down over any app.",
+            Self::Advanced => "Paste safety, clipboard access and memory.",
+        }
+    }
+}
+
+/// How a slider's number is shown next to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    /// A bare number.
+    Plain,
+    /// The value times 100, with `%`.
+    Percent,
+    /// Points.
+    Points,
+    /// Degrees.
+    Degrees,
+    /// Milliseconds.
+    Millis,
+}
+
+impl Unit {
+    /// Factor from the stored value to the shown one.
+    #[must_use]
+    pub const fn scale(self) -> f64 {
+        match self {
+            Self::Percent => 100.0,
+            _ => 1.0,
+        }
+    }
+
+    /// The text after the number.
+    #[must_use]
+    pub const fn suffix(self) -> &'static str {
+        match self {
+            Self::Plain => "",
+            Self::Percent => "%",
+            Self::Points => " pt",
+            Self::Degrees => "\u{b0}",
+            Self::Millis => " ms",
+        }
+    }
+}
+
+/// A slider: the range may be narrower than the schema's, never wider.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Slider {
+    /// Lowest knob position.
+    pub min: f32,
+    /// Highest knob position.
+    pub max: f32,
+    /// Step of the knob and of a typed value.
+    pub step: f32,
+    /// How the value is shown.
+    pub unit: Unit,
+}
+
+/// Where a pop-up gets its entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Options {
+    /// Fixed entries: (label, written value).
+    Fixed(&'static [(&'static str, &'static str)]),
+    /// `default`, then the names of `[profiles.*]`.
+    Profiles,
+    /// Installed fixed-pitch families plus the bundled one.
+    Fonts,
+}
+
+/// What a text row accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextKind {
+    /// Comma-separated URI schemes (`links.schemes`).
+    Schemes,
+    /// Any printable string without control characters (`selection.word_separators`).
+    Separators,
+}
+
+/// What a button does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonAction {
+    /// Plays the sound sample (D163, D170).
+    PlaySample,
+    /// Opens the file in the default editor (`open_config_file`).
+    OpenConfig,
+}
+
+/// The control of a row (FR-SET-2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Control {
+    /// A switch.
+    Toggle,
+    /// One segment per entry: (label, written value).
+    Segmented(&'static [(&'static str, &'static str)]),
+    /// A slider with an editable value field.
+    Slider(Slider),
+    /// An integer field with a stepper; the range is the schema's.
+    Number,
+    /// A pop-up button.
+    Select(Options),
+    /// Colour chips (name, `#RRGGBB`) and a Custom chip.
+    Swatches(&'static [(&'static str, &'static str)]),
+    /// A colour well.
+    Colour,
+    /// A text field.
+    Text(TextKind),
+    /// The key recorder.
+    Shortcut,
+    /// A button; writes no key.
+    Button(ButtonAction),
+}
+
+/// What dims a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dep {
+    /// The lamp is on (`lamp.enabled`, else the theme's default).
+    Lamp,
+    /// The lamp model is the fan.
+    Fan,
+    /// This boolean key is on.
+    Key(&'static str),
+}
+
+/// One row of the window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Row {
+    /// Section the row is in.
+    pub section: Section,
+    /// Sub-heading above the row ("" = the section's top).
+    pub group: &'static str,
+    /// Label.
+    pub label: &'static str,
+    /// Hint line under the label ("" = none).
+    pub hint: &'static str,
+    /// `section.key` it edits ("" for a button).
+    pub key: &'static str,
+    /// The control.
+    pub control: Control,
+    /// Shows a Default button that removes the key (optional keys whose absence means the
+    /// theme default).
+    pub default_button: bool,
+    /// Switches that must all be on for the row to be enabled.
+    pub deps: &'static [Dep],
+}
+
+impl Row {
+    /// The schema field of the row's key.
+    #[must_use]
+    pub fn field(&self) -> Option<&'static Field> {
+        let (section, key) = self.key.rsplit_once('.')?;
+        schema::field(section, key)
+    }
+
+    /// Whether the row exists in this build: its key must be in `schema::FIELDS` (the
+    /// `effects` rows exist only once the clear-fall keys are).
+    #[must_use]
+    pub fn present(&self) -> bool {
+        self.key.is_empty() || self.field().is_some()
+    }
+
+    const fn new(
+        section: Section,
+        group: &'static str,
+        label: &'static str,
+        key: &'static str,
+        control: Control,
+    ) -> Self {
+        Self {
+            section,
+            group,
+            label,
+            hint: "",
+            key,
+            control,
+            default_button: false,
+            deps: &[],
+        }
+    }
+
+    const fn hint(mut self, hint: &'static str) -> Self {
+        self.hint = hint;
+        self
+    }
+
+    const fn default(mut self) -> Self {
+        self.default_button = true;
+        self
+    }
+
+    const fn dep(mut self, deps: &'static [Dep]) -> Self {
+        self.deps = deps;
+        self
+    }
+}
+
+const fn slider(min: f32, max: f32, step: f32, unit: Unit) -> Control {
+    Control::Slider(Slider {
+        min,
+        max,
+        step,
+        unit,
+    })
+}
+
+use Control::{Button, Colour, Number, Segmented, Select, Shortcut, Swatches, Text, Toggle};
+use Section::{
+    Advanced, Appearance, General, Hotkey, Lamp as LampSection, Sound, Text as TextSection,
+};
+use Unit::{Degrees, Millis, Percent, Plain, Points};
+
+const LAMP: &[Dep] = &[Dep::Lamp];
+const FAN: &[Dep] = &[Dep::Lamp, Dep::Fan];
+const SOUND: &[Dep] = &[Dep::Key("sound.enabled")];
+const HOTKEY: &[Dep] = &[Dep::Key("hotkey_window.enabled")];
+const BLINK: &[Dep] = &[Dep::Key("cursor.blink")];
+const CLIP_WRITE: &[Dep] = &[Dep::Key("clipboard.osc52_write")];
+const IMAGES: &[Dep] = &[Dep::Key("images.enabled")];
+
+/// Swatches of `lamp.bottom.colour` (artboard).
+pub const LAMP_SWATCHES: &[(&str, &str)] = &[
+    ("Rose", "#F9E3DD"),
+    ("Amber", "#F7D6AE"),
+    ("Candle", "#FBF0DA"),
+    ("Moon", "#E9E6EF"),
+];
+
+/// Keys that have no row: the file is the editor. The window shows one "Open config file" row
+/// for them (the `[keybindings]` and `[profiles.*]` tables are not schema fields at all).
+pub const FILE_ONLY: &[&str] = &[
+    "colors.palette",
+    "effects.gravity",
+    "effects.restitution",
+    "effects.jitter",
+    "effects.friction",
+    "effects.stagger",
+    "effects.duration",
+    "effects.fade",
+    "effects.max_glyphs",
+];
+
+/// The label of the file-only row.
+pub const FILE_ONLY_LABEL: &str = "Keybindings, profiles, palette, clear-fall physics";
+
+/// Every row, in window order. Rows whose key is not in `schema::FIELDS` are skipped
+/// ([`Row::present`]).
+pub static ROWS: &[Row] = &[
+    // ---- General ----
+    Row::new(
+        General,
+        "",
+        "Tab bar",
+        "window.tab_bar",
+        Segmented(&[("Auto", "auto"), ("Always", "always"), ("Never", "never")]),
+    ),
+    Row::new(
+        General,
+        "",
+        "New tab opens in",
+        "window.new_tab_cwd",
+        Segmented(&[("Current folder", "inherit"), ("Home", "home")]),
+    ),
+    Row::new(
+        General,
+        "",
+        "Restore windows on launch",
+        "window.restore",
+        Toggle,
+    ),
+    Row::new(General, "", "Quick bar", "window.quick_bar", Toggle),
+    Row::new(
+        General,
+        "",
+        "Copy on select",
+        "selection.copy_on_select",
+        Toggle,
+    ),
+    Row::new(
+        General,
+        "Windows",
+        "Columns of a new window",
+        "window.columns",
+        Number,
+    ),
+    Row::new(
+        General,
+        "Windows",
+        "Rows of a new window",
+        "window.rows",
+        Number,
+    ),
+    Row::new(
+        General,
+        "Windows",
+        "Confirm closing running programs",
+        "general.confirm_close_running",
+        Toggle,
+    ),
+    Row::new(
+        General,
+        "Windows",
+        "When the shell exits",
+        "general.on_exit",
+        Segmented(&[("Close", "close"), ("Hold", "hold"), ("Auto", "auto")]),
+    ),
+    Row::new(
+        General,
+        "Windows",
+        "Default profile",
+        "general.default_profile",
+        Select(Options::Profiles),
+    ),
+    Row::new(
+        General,
+        "Scrolling",
+        "Wheel lines per step",
+        "scroll.multiplier",
+        slider(1.0, 100.0, 1.0, Plain),
+    ),
+    Row::new(
+        General,
+        "Scrolling",
+        "Arrow keys for the wheel in full-screen apps",
+        "scroll.alt_screen_arrows",
+        Toggle,
+    ),
+    // ---- Appearance ----
+    Row::new(
+        Appearance,
+        "",
+        "Theme",
+        "appearance.theme",
+        Segmented(&[("Lamp", "lamp"), ("Daylight", "daylight")]),
+    ),
+    Row::new(
+        Appearance,
+        "",
+        "Follow system appearance",
+        "appearance.follow_system",
+        Toggle,
+    ),
+    Row::new(Appearance, "", "Plain mode", "appearance.plain", Toggle),
+    Row::new(
+        Appearance,
+        "Paper and ink",
+        "Paper texture",
+        "paper.texture",
+        slider(0.0, 2.0, 0.1, Plain),
+    ),
+    Row::new(
+        Appearance,
+        "Paper and ink",
+        "Ink",
+        "ink.style",
+        Segmented(&[
+            ("Fresh", "fresh"),
+            ("Seasoned", "seasoned"),
+            ("Worn", "worn"),
+            ("Clean", "clean"),
+        ]),
+    ),
+    Row::new(
+        Appearance,
+        "Paper and ink",
+        "Ink darkness",
+        "ink.darkness",
+        slider(0.6, 1.2, 0.05, Plain),
+    ),
+    Row::new(
+        Appearance,
+        "Paper and ink",
+        "Paper colour",
+        "paper.color",
+        Colour,
+    )
+    .default(),
+    Row::new(
+        Appearance,
+        "Paper and ink",
+        "Vignette",
+        "appearance.vignette",
+        slider(0.0, 1.0, 0.05, Percent),
+    )
+    .default(),
+    Row::new(
+        Appearance,
+        "Paper and ink",
+        "Strike animation",
+        "ink.strike_animation",
+        Toggle,
+    ),
+    Row::new(
+        Appearance,
+        "Colours",
+        "Colour mode",
+        "colors.mode",
+        Segmented(&[("Ink", "ink"), ("Exact", "exact")]),
+    ),
+    Row::new(
+        Appearance,
+        "Colours",
+        "Foreground",
+        "colors.foreground",
+        Colour,
+    )
+    .default(),
+    Row::new(
+        Appearance,
+        "Colours",
+        "Background",
+        "colors.background",
+        Colour,
+    )
+    .default(),
+    Row::new(Appearance, "Colours", "Cursor", "colors.cursor", Colour).default(),
+    Row::new(
+        Appearance,
+        "Colours",
+        "Selection",
+        "colors.selection",
+        Colour,
+    )
+    .default(),
+    Row::new(
+        Appearance,
+        "Window",
+        "Sheet padding",
+        "window.padding",
+        slider(0.0, 100.0, 1.0, Points),
+    ),
+    Row::new(
+        Appearance,
+        "Window",
+        "Desk margin",
+        "window.desk_margin",
+        slider(0.0, 40.0, 1.0, Points),
+    ),
+    Row::new(
+        Appearance,
+        "Motion",
+        "Letters fall when the screen clears",
+        "effects.enabled",
+        Toggle,
+    )
+    .hint("Off while Reduce Motion is on"),
+    // ---- Lamp ----
+    Row::new(LampSection, "", "Lamp", "lamp.enabled", Toggle).default(),
+    Row::new(
+        LampSection,
+        "",
+        "Cone width",
+        "lamp.bottom.half_angle",
+        slider(20.0, 90.0, 1.0, Degrees),
+    )
+    .hint("Cmd+Option+[ and ]")
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "",
+        "Tilt",
+        "lamp.bottom.tilt",
+        slider(-30.0, 30.0, 1.0, Degrees),
+    )
+    .hint("Cmd+Option+, and .")
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "",
+        "Brightness",
+        "lamp.brightness",
+        slider(0.3, 1.6, 0.05, Percent),
+    )
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "",
+        "Light colour",
+        "lamp.bottom.colour",
+        Swatches(LAMP_SWATCHES),
+    )
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "",
+        "Light on unfocused panes",
+        "lamp.unfocused_dim",
+        slider(0.5, 1.0, 0.05, Percent),
+    )
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "",
+        "Carry the lamp with Option+click",
+        "lamp.carry",
+        Toggle,
+    )
+    .hint("Use Shift+Option+click in apps that use the mouse")
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "Fine tuning",
+        "Lamp model",
+        "lamp.model",
+        Segmented(&[("Bottom", "bottom"), ("Fan", "fan")]),
+    )
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "Fine tuning",
+        "Carry modifier",
+        "lamp.carry_modifier",
+        Segmented(&[("Option", "option"), ("None", "none")]),
+    )
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "Fine tuning",
+        "Reading light when scrolled back",
+        "lamp.reading_mode",
+        Toggle,
+    )
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "Fine tuning",
+        "Corner legibility",
+        "lamp.bottom.gates",
+        Segmented(&[("Mock", "mock"), ("Midway", "midway"), ("Strict", "strict")]),
+    )
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "Fine tuning",
+        "Light floor",
+        "lamp.bottom.floor",
+        slider(0.0, 1.0, 0.05, Plain),
+    )
+    .default()
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "Fine tuning",
+        "Cone edge softness",
+        "lamp.bottom.edge",
+        slider(2.0, 30.0, 1.0, Degrees),
+    )
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "Fine tuning",
+        "Coverage",
+        "lamp.coverage",
+        slider(0.0, 1.0, 0.01, Plain),
+    )
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "Fine tuning",
+        "Ambient",
+        "lamp.ambient",
+        slider(0.05, 0.6, 0.01, Plain),
+    )
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "Fine tuning",
+        "Core radius",
+        "lamp.core_radius",
+        slider(0.0, 8.0, 0.1, Plain),
+    )
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "Fine tuning",
+        "Spill",
+        "lamp.spill",
+        slider(0.0, 0.3, 0.01, Plain),
+    )
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "Fine tuning",
+        "Below ratio",
+        "lamp.below_ratio",
+        slider(0.05, 0.15, 0.01, Plain),
+    )
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "Fine tuning",
+        "Tail",
+        "lamp.tail",
+        slider(0.0, 1.0, 0.01, Plain),
+    )
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "Fine tuning",
+        "Flicker",
+        "lamp.flicker",
+        slider(0.0, 0.05, 0.005, Plain),
+    )
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "Fine tuning",
+        "Follow time",
+        "lamp.follow_ms",
+        slider(0.0, 400.0, 10.0, Millis),
+    )
+    .dep(LAMP),
+    Row::new(
+        LampSection,
+        "Fan model",
+        "Warmth",
+        "lamp.warmth",
+        slider(0.0, 1.0, 0.01, Plain),
+    )
+    .dep(FAN),
+    Row::new(
+        LampSection,
+        "Fan model",
+        "Drop",
+        "lamp.drop",
+        slider(0.0, 6.0, 0.1, Plain),
+    )
+    .dep(FAN),
+    Row::new(
+        LampSection,
+        "Fan model",
+        "Fan half angle",
+        "lamp.half_angle",
+        slider(40.0, 90.0, 1.0, Degrees),
+    )
+    .dep(FAN),
+    Row::new(
+        LampSection,
+        "Fan model",
+        "Fan edge",
+        "lamp.edge",
+        slider(2.0, 30.0, 1.0, Degrees),
+    )
+    .dep(FAN),
+    Row::new(
+        LampSection,
+        "Fan model",
+        "Band height",
+        "lamp.band_height",
+        slider(0.0, 3.0, 0.1, Plain),
+    )
+    .dep(FAN),
+    Row::new(
+        LampSection,
+        "Fan model",
+        "Glowing ink in shadow",
+        "ink.glow_in_shadow",
+        Toggle,
+    )
+    .dep(FAN),
+    Row::new(
+        LampSection,
+        "Fan model",
+        "Glow hysteresis",
+        "ink.glow_hysteresis",
+        slider(1.0, 1.25, 0.01, Plain),
+    )
+    .dep(FAN),
+    // ---- Text ----
+    Row::new(
+        TextSection,
+        "",
+        "Font",
+        "font.family",
+        Select(Options::Fonts),
+    ),
+    Row::new(
+        TextSection,
+        "",
+        "Size",
+        "font.size",
+        slider(8.0, 32.0, 0.5, Points),
+    ),
+    Row::new(
+        TextSection,
+        "",
+        "Line height",
+        "font.line_height",
+        slider(0.8, 2.0, 0.05, Plain),
+    ),
+    Row::new(
+        TextSection,
+        "",
+        "Weight",
+        "font.weight",
+        Segmented(&[
+            ("Regular", "regular"),
+            ("Medium", "medium"),
+            ("Semibold", "semibold"),
+            ("Bold", "bold"),
+        ]),
+    ),
+    Row::new(TextSection, "", "Blinking cursor", "cursor.blink", Toggle),
+    Row::new(
+        TextSection,
+        "Keyboard",
+        "Option key as Meta",
+        "input.option_as_meta",
+        Segmented(&[
+            ("Off", "none"),
+            ("Left", "left"),
+            ("Right", "right"),
+            ("Both", "both"),
+        ]),
+    ),
+    Row::new(
+        TextSection,
+        "Type details",
+        "Letter spacing",
+        "font.letter_spacing",
+        slider(-2.0, 10.0, 0.1, Points),
+    ),
+    Row::new(
+        TextSection,
+        "Type details",
+        "Ligatures",
+        "font.ligatures",
+        Toggle,
+    ),
+    Row::new(
+        TextSection,
+        "Type details",
+        "Embolden",
+        "font.embolden",
+        slider(0.0, 1.0, 0.05, Plain),
+    ),
+    Row::new(
+        TextSection,
+        "Type details",
+        "Bold text in bright colours",
+        "font.bold_is_bright",
+        Toggle,
+    ),
+    Row::new(
+        TextSection,
+        "Cursor",
+        "Cursor style",
+        "cursor.skin",
+        Segmented(&[("Guide", "guide"), ("Classic", "classic")]),
+    ),
+    Row::new(
+        TextSection,
+        "Cursor",
+        "Blink speed",
+        "cursor.blink_interval_ms",
+        slider(100.0, 5000.0, 50.0, Millis),
+    )
+    .dep(BLINK),
+    Row::new(
+        TextSection,
+        "Cursor",
+        "Stop blinking after",
+        "cursor.blink_timeout_s",
+        Number,
+    )
+    .hint("Seconds; 0 means never")
+    .dep(BLINK),
+    // ---- Sound ----
+    Row::new(Sound, "", "Typing sounds", "sound.enabled", Toggle),
+    Row::new(
+        Sound,
+        "",
+        "Sound pack",
+        "sound.pack",
+        Select(Options::Fixed(&[
+            ("Mechanical (soft tactile)", "mechanical"),
+            ("Typewriter", "typewriter"),
+        ])),
+    )
+    .dep(SOUND),
+    Row::new(
+        Sound,
+        "",
+        "Volume",
+        "sound.volume",
+        slider(0.0, 1.0, 0.05, Percent),
+    )
+    .dep(SOUND),
+    Row::new(
+        Sound,
+        "",
+        "Mute during Secure Keyboard Entry",
+        "sound.mute_on_secure_input",
+        Toggle,
+    )
+    .dep(SOUND),
+    Row::new(Sound, "", "Try it", "", Button(ButtonAction::PlaySample)).dep(SOUND),
+    Row::new(
+        Sound,
+        "",
+        "Landing ticks when letters fall",
+        "effects.sound",
+        Toggle,
+    )
+    .dep(SOUND),
+    Row::new(Sound, "Bell", "Bell sound", "bell.audio", Toggle),
+    Row::new(Sound, "Bell", "Flash the sheet", "bell.visual", Toggle),
+    Row::new(
+        Sound,
+        "Bell",
+        "Bell strength",
+        "bell.strength",
+        Segmented(&[("Soft", "soft"), ("Medium", "medium"), ("Strong", "strong")]),
+    ),
+    // ---- Hotkey window ----
+    Row::new(Hotkey, "", "Hotkey window", "hotkey_window.enabled", Toggle)
+        .hint("Off by default: the key may clash with other apps"),
+    Row::new(Hotkey, "", "Shortcut", "hotkey_window.key", Shortcut).dep(HOTKEY),
+    Row::new(
+        Hotkey,
+        "",
+        "Height",
+        "hotkey_window.height",
+        slider(0.1, 1.0, 0.05, Percent),
+    )
+    .dep(HOTKEY),
+    Row::new(
+        Hotkey,
+        "",
+        "Hide when another app is active",
+        "hotkey_window.hide_on_blur",
+        Toggle,
+    )
+    .dep(HOTKEY),
+    Row::new(
+        Hotkey,
+        "",
+        "Profile",
+        "hotkey_window.profile",
+        Select(Options::Profiles),
+    )
+    .dep(HOTKEY),
+    // ---- Advanced ----
+    Row::new(
+        Advanced,
+        "",
+        "Confirm multi-line paste",
+        "paste.confirm_multiline",
+        Toggle,
+    )
+    .hint("Off: pasted lines run at once"),
+    Row::new(
+        Advanced,
+        "",
+        "Confirm paste with control characters",
+        "paste.confirm_control_chars",
+        Toggle,
+    )
+    .hint("Off: hidden control characters paste without a warning"),
+    Row::new(
+        Advanced,
+        "Clipboard and images",
+        "Let programs copy to the clipboard",
+        "clipboard.osc52_write",
+        Toggle,
+    ),
+    Row::new(
+        Advanced,
+        "Clipboard and images",
+        "Let programs read the clipboard",
+        "clipboard.osc52_read",
+        Toggle,
+    )
+    .hint("Off is safer"),
+    Row::new(
+        Advanced,
+        "Clipboard and images",
+        "Inline images",
+        "images.enabled",
+        Toggle,
+    ),
+    Row::new(
+        Advanced,
+        "Clipboard and images",
+        "Scrollback",
+        "scrollback.lines",
+        slider(1000.0, 100_000.0, 1000.0, Plain),
+    )
+    .hint("Lines kept per pane"),
+    Row::new(
+        Advanced,
+        "Clipboard and images",
+        "Clipboard size limit",
+        "clipboard.osc52_max_bytes",
+        Number,
+    )
+    .hint("Bytes")
+    .dep(CLIP_WRITE),
+    Row::new(
+        Advanced,
+        "Clipboard and images",
+        "Kitty file transfer",
+        "images.kitty_file_transfer",
+        Toggle,
+    )
+    .hint("Lets programs ask Inkterm to read local files (SEC-5)")
+    .dep(IMAGES),
+    Row::new(
+        Advanced,
+        "Clipboard and images",
+        "Image pixels",
+        "images.max_pixels",
+        Number,
+    )
+    .dep(IMAGES),
+    Row::new(
+        Advanced,
+        "Clipboard and images",
+        "Image dimension",
+        "images.max_dimension",
+        Number,
+    )
+    .dep(IMAGES),
+    Row::new(
+        Advanced,
+        "Clipboard and images",
+        "Image memory",
+        "images.memory_limit_mb",
+        Number,
+    )
+    .hint("Megabytes per pane")
+    .dep(IMAGES),
+    Row::new(
+        Advanced,
+        "Clipboard and images",
+        "Sixel colours",
+        "images.sixel_color_registers",
+        Number,
+    )
+    .dep(IMAGES),
+    Row::new(
+        Advanced,
+        "Links and selection",
+        "Clickable link schemes",
+        "links.schemes",
+        Text(TextKind::Schemes),
+    )
+    .hint("Programs can make text open these kinds of links"),
+    Row::new(
+        Advanced,
+        "Links and selection",
+        "Detect URLs in text",
+        "links.detect_urls",
+        Toggle,
+    ),
+    Row::new(
+        Advanced,
+        "Links and selection",
+        "Word separators",
+        "selection.word_separators",
+        Text(TextKind::Separators),
+    ),
+    Row::new(
+        Advanced,
+        "Shell integration",
+        "Prompt marks",
+        "shell_integration.prompt_marks",
+        Toggle,
+    ),
+    Row::new(
+        Advanced,
+        "Shell integration",
+        "Notify when a command takes longer than",
+        "shell_integration.notify_after_s",
+        Number,
+    )
+    .hint("Seconds; 0 means never"),
+    Row::new(
+        Advanced,
+        "Config file",
+        FILE_ONLY_LABEL,
+        "",
+        Button(ButtonAction::OpenConfig),
+    ),
+];
+
+/// The rows of `section` that exist in this build, in window order.
+pub fn rows_of(section: Section) -> impl Iterator<Item = &'static Row> {
+    ROWS.iter()
+        .filter(move |r| r.section == section && r.present())
+}
+
+/// The row that edits `key` (`section.key`), if it has one.
+#[must_use]
+pub fn row_for(key: &str) -> Option<&'static Row> {
+    ROWS.iter().find(|r| r.key == key && r.present())
+}
+
+/// The range of a numeric key as `f64`s, from its schema kind.
+#[must_use]
+pub fn schema_range(kind: Kind) -> Option<(f64, f64)> {
+    match kind {
+        Kind::Int { min, max } => Some((min as f64, max as f64)),
+        Kind::Float { min, max } => Some((f64::from(min), f64::from(max))),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::FIELDS;
+
+    #[test]
+    fn set_every_key_is_placed() {
+        // Every schema key has a row or is listed file only; the effects keys exist now.
+        for f in FIELDS {
+            let path = f.path();
+            let placed = ROWS.iter().any(|r| r.key == path && r.present());
+            let file_only = FILE_ONLY.contains(&path.as_str());
+            assert!(
+                placed || file_only,
+                "{path} has neither a row nor a file-only entry"
+            );
+            assert!(!(placed && file_only), "{path} is both a row and file only");
+        }
+        // No row names a key the schema lacks, except the clear-fall rows (they exist only
+        // while the keys are in FIELDS) and sound.pack.
+        for r in ROWS {
+            if r.key.is_empty() {
+                continue;
+            }
+            let known = r.field().is_some();
+            assert!(
+                known || r.key.starts_with("effects.") || r.key == "sound.pack",
+                "row {:?} names the unknown key {}",
+                r.label,
+                r.key
+            );
+        }
+        // No key twice; no file-only entry names a key the schema lacks.
+        let mut seen = std::collections::BTreeSet::new();
+        for r in ROWS.iter().filter(|r| !r.key.is_empty()) {
+            assert!(seen.insert(r.key), "{} has two rows", r.key);
+        }
+        for k in FILE_ONLY {
+            let (s, key) = k.rsplit_once('.').unwrap();
+            assert!(
+                schema::field(s, key).is_some(),
+                "file-only {k} is not a key"
+            );
+        }
+        // Every dependency names a boolean key that has a row.
+        for r in ROWS {
+            for d in r.deps {
+                if let Dep::Key(k) = d {
+                    let dep = row_for(k).unwrap_or_else(|| panic!("{k}: no row"));
+                    assert_eq!(dep.field().unwrap().kind, Kind::Bool, "{k}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rows_agree_with_their_schema_kind() {
+        for r in ROWS.iter().filter(|r| r.present() && !r.key.is_empty()) {
+            let kind = r.field().unwrap().kind;
+            match (r.control, kind) {
+                (Control::Toggle, Kind::Bool)
+                | (Control::Colour | Control::Swatches(_), Kind::Color)
+                | (Control::Shortcut, Kind::Chord)
+                | (Control::Text(TextKind::Schemes), Kind::StrList)
+                | (
+                    Control::Text(TextKind::Separators)
+                    | Control::Select(Options::Fonts | Options::Profiles),
+                    Kind::Str,
+                )
+                | (Control::Number, Kind::Int { .. }) => {}
+                (Control::Slider(s), Kind::Int { .. } | Kind::Float { .. }) => {
+                    let (lo, hi) = schema_range(kind).unwrap();
+                    assert!(
+                        f64::from(s.min) >= lo && f64::from(s.max) <= hi,
+                        "{}: slider {}..{} leaves the schema range {lo}..{hi}",
+                        r.key,
+                        s.min,
+                        s.max
+                    );
+                    assert!(s.step > 0.0 && s.min < s.max, "{}", r.key);
+                }
+                (Control::Segmented(segs), Kind::Enum(names)) => {
+                    let written: Vec<&str> = segs.iter().map(|s| s.1).collect();
+                    assert_eq!(written, names, "{}: segments differ from the enum", r.key);
+                }
+                (Control::Select(Options::Fixed(opts)), Kind::Enum(names)) => {
+                    let written: Vec<&str> = opts.iter().map(|s| s.1).collect();
+                    assert_eq!(written, names, "{}", r.key);
+                }
+                (c, k) => panic!("{}: control {c:?} does not fit {k:?}", r.key),
+            }
+            // Optional keys (absence = theme default) are the ones with a Default button.
+            let optional = matches!(
+                r.key,
+                "appearance.vignette"
+                    | "lamp.enabled"
+                    | "paper.color"
+                    | "lamp.bottom.floor"
+                    | "colors.foreground"
+                    | "colors.background"
+                    | "colors.cursor"
+                    | "colors.selection"
+            );
+            assert_eq!(r.default_button, optional, "{}", r.key);
+        }
+    }
+
+    #[test]
+    fn labels_are_unique_within_a_section_and_sound_follows_d170() {
+        let mut seen = std::collections::BTreeSet::new();
+        for r in ROWS {
+            assert!(seen.insert((r.section, r.label)), "{:?} twice", r.label);
+        }
+        let sound: Vec<&str> = rows_of(Section::Sound).map(|r| r.label).collect();
+        assert_eq!(&sound[..3], ["Typing sounds", "Sound pack", "Volume"]);
+        assert_eq!(
+            Section::Sound.lede(),
+            "Key sounds while you type, and the bell."
+        );
+        assert_eq!(Section::Hotkey.title(), "Hotkey window");
+    }
+}

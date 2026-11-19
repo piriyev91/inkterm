@@ -13,6 +13,8 @@ readme.workspace = true
 # Spanned document tree (`toml::de::DeTable`): every key and value keeps its byte span, so
 # warnings and errors carry line and column (FR-CFG-1).
 toml = { workspace = true }
+# Format-preserving edits for the Settings window (D156): comments and layout survive.
+toml_edit = { workspace = true }
 # Live reload (FR-CFG-1); FSEvents backend on macOS.
 notify = { workspace = true }
 # O_NONBLOCK, so opening a FIFO as the config path cannot hang.

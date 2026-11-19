@@ -78,7 +78,7 @@ type ClipboardFormatter = Arc<dyn Fn(&str) -> String + Sync + Send + 'static>;
 
 /// Hyperlink interner: (id, uri) -> small number. Bounded; old numbers stop resolving.
 #[derive(Debug, Default)]
-struct Hyperlinks {
+pub(crate) struct Hyperlinks {
     by_key: HashMap<(String, String), u32>,
     /// Number -> (core id, URI).
     by_id: HashMap<u32, (String, String)>,
@@ -162,7 +162,6 @@ pub(crate) struct Engine {
     config: TerminalConfig,
     sync_since: Option<Instant>,
     clipboard_loads: VecDeque<(ClipboardKind, ClipboardFormatter)>,
-    hyperlinks: Hyperlinks,
     previous: Previous,
     search: Option<RegexSearch>,
     /// Focused match in absolute line ids (stable while new output scrolls).
@@ -235,7 +234,6 @@ impl Engine {
             config,
             sync_since: None,
             clipboard_loads: VecDeque::new(),
-            hyperlinks: Hyperlinks::default(),
             previous: Previous::default(),
             search: None,
             focused: None,
@@ -250,6 +248,7 @@ impl Engine {
     /// Parses `bytes`. Outputs (replies and events) are appended to `out` in stream order.
     pub(crate) fn advance(&mut self, bytes: &[u8], now: Instant, out: &mut Vec<Output>) {
         self.version = self.version.wrapping_add(1);
+        self.st.fall.now = now;
         self.st.tracker.begin_batch();
         {
             let Self {
@@ -281,6 +280,18 @@ impl Engine {
         late.append(out);
         *out = late;
         self.drain(out);
+    }
+
+    /// The pane's clear-fall switches and arming state (shared with `Terminal`).
+    pub(crate) fn fall_control(&self) -> std::sync::Arc<crate::fall::FallControl> {
+        std::sync::Arc::clone(&self.st.fall.ctl)
+    }
+
+    /// Moves the pending full-clear snapshots into `out` (replacing its content). Called on
+    /// publish only.
+    pub(crate) fn drain_clears(&mut self, out: &mut Vec<crate::fall::ClearSnapshot>) {
+        out.clear();
+        out.append(&mut self.st.fall.pending);
     }
 
     pub(crate) fn image_bytes(&self) -> usize {
@@ -982,11 +993,15 @@ impl Engine {
     }
 
     pub(crate) fn hyperlink(&self, id: u32) -> Option<String> {
-        self.hyperlinks.by_id.get(&id).map(|(_, uri)| uri.clone())
+        self.st
+            .hyperlinks
+            .by_id
+            .get(&id)
+            .map(|(_, uri)| uri.clone())
     }
 
     pub(crate) fn hyperlink_info(&self, number: u32) -> Option<HyperlinkInfo> {
-        self.hyperlinks.info(number)
+        self.st.hyperlinks.info(number)
     }
 
     /// Clickable links in the viewport (FR-LNK-1, SEC-4): OSC 8 hyperlinks whose URI the
@@ -1189,9 +1204,8 @@ impl Engine {
 
     /// Copies the viewport into `s` (SPEC 5.5: the only work done under the renderer's lock).
     pub(crate) fn snapshot_into(&mut self, s: &mut Snapshot) {
-        let Self {
-            term, hyperlinks, ..
-        } = self;
+        let Self { term, st, .. } = self;
+        let hyperlinks = &mut st.hyperlinks;
         let grid = term.grid();
         let rows = grid.screen_lines();
         let cols = grid.columns();
@@ -1501,7 +1515,7 @@ fn clipboard_kind(_kind: ClipboardType) -> ClipboardKind {
 }
 
 #[inline]
-fn convert_cell(
+pub(crate) fn convert_cell(
     cell: &CoreCell,
     zerowidth: &mut Vec<char>,
     links: &mut Hyperlinks,

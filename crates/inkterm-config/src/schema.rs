@@ -405,6 +405,16 @@ config_enum! {
     }
 }
 
+config_enum! {
+    /// `sound.pack` (FR-SND-5).
+    SoundPack default Mechanical {
+        /// Recorded soft tactile switches, with key-up sounds.
+        Mechanical = "mechanical",
+        /// The synthesised typewriter bank.
+        Typewriter = "typewriter",
+    }
+}
+
 /// `[general]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct General {
@@ -852,6 +862,8 @@ impl Default for Bell {
 pub struct Sound {
     /// Typewriter sounds.
     pub enabled: bool,
+    /// Sound pack (global, not in profiles).
+    pub pack: SoundPack,
     /// Volume.
     pub volume: f32,
     /// Silent while Secure Keyboard Entry is on.
@@ -862,8 +874,51 @@ impl Default for Sound {
     fn default() -> Self {
         Self {
             enabled: false,
+            pack: SoundPack::Mechanical,
             volume: 0.5,
             mute_on_secure_input: true,
+        }
+    }
+}
+
+/// `[effects]` (FR-FX, clear-screen letter fall). Global only: not a profile table (D153).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Effects {
+    /// The effect runs (also off while macOS Reduce Motion is on).
+    pub enabled: bool,
+    /// Gravity, pt/s^2.
+    pub gravity: f32,
+    /// Bounce energy kept on the floor (speed factor).
+    pub restitution: f32,
+    /// Plus or minus fraction applied to `restitution` per bounce.
+    pub jitter: f32,
+    /// Horizontal speed kept per 1/60 s while resting on the floor.
+    pub friction: f32,
+    /// Spread of start delays, s (bottom rows first).
+    pub stagger: f32,
+    /// Whole effect, s.
+    pub duration: f32,
+    /// Linear fade at the end, s (at most `duration`).
+    pub fade: f32,
+    /// Live falling glyphs per window.
+    pub max_glyphs: u32,
+    /// Landing ticks (only while `sound.enabled`).
+    pub sound: bool,
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            gravity: 2400.0,
+            restitution: 0.42,
+            jitter: 0.20,
+            friction: 0.86,
+            stagger: 0.24,
+            duration: 2.6,
+            fade: 0.6,
+            max_glyphs: 4000,
+            sound: true,
         }
     }
 }
@@ -988,6 +1043,8 @@ pub struct Config {
     pub bell: Bell,
     /// `[sound]`.
     pub sound: Sound,
+    /// `[effects]`.
+    pub effects: Effects,
     /// `[shell_integration]`.
     pub shell_integration: ShellIntegration,
     /// `[images]`.
@@ -1023,6 +1080,7 @@ impl Default for Config {
             links: Links::default(),
             bell: Bell::default(),
             sound: Sound::default(),
+            effects: Effects::default(),
             shell_integration: ShellIntegration::default(),
             images: Images::default(),
             hotkey_window: HotkeyWindow::default(),
@@ -1103,6 +1161,11 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("links", "Hyperlinks and URL detection (FR-LNK-1, SEC-4)."),
     ("bell", "Terminal bell."),
     ("sound", "Typewriter sounds (FR-SND)."),
+    (
+        "effects",
+        "Clear-screen letter fall (FR-FX). Global only, not in profiles. `enabled` and `sound` apply\n\
+         at once; the physics keys apply to the next clear.",
+    ),
     ("shell_integration", "Shell integration (FR-SH)."),
     ("images", "Inline images (FR-IMG, SEC-5)."),
     ("hotkey_window", "Drop-down hotkey window (FR-HK)."),
@@ -1302,9 +1365,30 @@ pub static FIELDS: &[Field] = &[
     field!("bell"."visual" => bell.visual: Kind::Bool, "Visual bell."),
     field!("bell"."strength" => bell.strength: Kind::Enum(BellStrength::NAMES), "Bell strength."),
     field!("sound"."enabled" => sound.enabled: Kind::Bool, "Typewriter sounds."),
+    field!("sound"."pack" => sound.pack: Kind::Enum(SoundPack::NAMES),
+        "Key sound pack."),
     field!("sound"."volume" => sound.volume: num(0.0, 1.0), "Volume."),
     field!("sound"."mute_on_secure_input" => sound.mute_on_secure_input: Kind::Bool,
         "Silent while Secure Keyboard Entry is on."),
+    field!("effects"."enabled" => effects.enabled: Kind::Bool,
+        "Letters fall when the screen is cleared; off: clears are instant (also off while macOS Reduce Motion is on)."),
+    field!("effects"."gravity" => effects.gravity: num(200.0, 10_000.0), "Gravity, pt/s^2."),
+    field!("effects"."restitution" => effects.restitution: num(0.0, 0.95),
+        "Bounce energy kept on the floor (speed factor)."),
+    field!("effects"."jitter" => effects.jitter: num(0.0, 0.5),
+        "Plus or minus fraction applied to restitution per bounce."),
+    field!("effects"."friction" => effects.friction: num(0.0, 1.0),
+        "Horizontal speed kept per 1/60 s while resting on the floor."),
+    field!("effects"."stagger" => effects.stagger: num(0.0, 1.0),
+        "Spread of start delays, s, bottom rows first (clamped to duration - fade at trigger time)."),
+    field!("effects"."duration" => effects.duration: num(0.5, 5.0),
+        "Whole effect, s; every glyph is gone at this time."),
+    field!("effects"."fade" => effects.fade: num(0.0, 5.0),
+        "Linear fade at the end, s; larger than duration is clamped to duration."),
+    field!("effects"."max_glyphs" => effects.max_glyphs: int(100, 20_000),
+        "Live falling glyphs per window; over the cap whole top rows do not fall."),
+    field!("effects"."sound" => effects.sound: Kind::Bool,
+        "Landing ticks; only while sound.enabled = true."),
     field!("shell_integration"."notify_after_s" => shell_integration.notify_after_s:
         int(0, 86_400),
         "Notify when a command in an unfocused pane ran longer than this, s; 0 = never."),

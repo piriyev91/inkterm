@@ -284,6 +284,13 @@ impl Registry {
         Ok(())
     }
 
+    /// Releases the registration without forgetting the manager: while the Settings shortcut
+    /// recorder runs, Carbon would consume the chord before the window sees it. A later
+    /// [`Registry::apply`] registers again.
+    pub(crate) fn suspend(&mut self) {
+        self.clear();
+    }
+
     fn clear(&mut self) {
         if let Some(manager) = &self.manager {
             for hk in self.active.drain(..) {

@@ -277,6 +277,8 @@ impl Win {
                 tracing::debug!(cols, rows, pane = id.0, "resize");
             }
         }
+        // Tab switch, zoom, split, close: hooks and live falls follow what is drawn.
+        self.fall_sync();
     }
 
     /// Lays every tab out from the window size and returns what changed (not yet applied).
@@ -333,6 +335,7 @@ impl Win {
 
     fn drop_pane(&mut self, id: PaneId) {
         self.parked.remove(&id);
+        self.fall.end_pane(rid(id).0);
         self.renderer.remove_pane(rid(id));
         self.model.forget(id);
         self.map_queue.retain(|p| *p != id);

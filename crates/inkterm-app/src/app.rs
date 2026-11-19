@@ -61,6 +61,12 @@ pub enum UserEvent {
     Hotkey { id: Option<u32>, at: Instant },
     /// A bell found the audio device unusable: ring the system beep instead (`sound.rs`).
     BellFallback,
+    /// The Settings window wrote this config key (after its `ConfigReloaded`): the run-time
+    /// override of a lamp or theme key goes in every window (FR-SET-4).
+    SettingsWrote(String),
+    /// The Settings shortcut recorder started (`true`) or stopped (`false`) recording: the
+    /// global hotkey is released while it records (FR-SET-2).
+    SettingsRecording(bool),
 }
 
 pub(crate) use crate::instance::OpenRequest;
@@ -138,6 +144,40 @@ impl Burst {
     }
 }
 
+/// What opening the Settings window does before it shows (FR-SET-1): the hotkey panel sits at
+/// the status window level, above a normal window, so a panel that is shown and key goes first;
+/// then the app is activated (the panel is non-activating, Inkterm may not be the active app)
+/// and the Settings window is made key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SettingsOpen {
+    /// Hide the hotkey panel first.
+    hide_panel: bool,
+}
+
+fn settings_open(panel_visible: bool, panel_is_key: bool) -> SettingsOpen {
+    SettingsOpen {
+        hide_panel: panel_visible && panel_is_key,
+    }
+}
+
+/// What a menu action does while the Settings window is key (FR-SET-1): Close and Close Window
+/// send `performClose:` to it, the pane steppers change its section; nothing reaches a terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsMenu {
+    Close,
+    Step(isize),
+}
+
+fn settings_menu_action(action: inkterm_config::keys::Action) -> Option<SettingsMenu> {
+    use inkterm_config::keys::Action as A;
+    match action {
+        A::ClosePane | A::CloseWindow => Some(SettingsMenu::Close),
+        A::NextPane => Some(SettingsMenu::Step(1)),
+        A::PreviousPane => Some(SettingsMenu::Step(-1)),
+        _ => None,
+    }
+}
+
 /// The winit application.
 pub struct App {
     opts: Options,
@@ -175,6 +215,8 @@ pub struct App {
     hotkey_win: Option<WindowId>,
     /// Automation hook of the hotkey window (debug builds, `INKTERM_HOTKEY_SELFTEST`).
     hotkey_selftest: Option<selftest::SelfTest>,
+    /// The Settings window: created on the first Cmd+, and kept (FR-SET-1).
+    settings: Option<crate::settings::SettingsWindow>,
     /// Slide timings collected for the self-test summary.
     slide_log: Vec<hotkey_panel::SlideStats>,
     /// A bulk output burst is running or just ended: when the PTYs have been quiet for
@@ -230,6 +272,7 @@ impl App {
             secure_noted: false,
             hotkey_win: None,
             hotkey_selftest: selftest::SelfTest::from_env(started),
+            settings: None,
             slide_log: Vec::new(),
             #[cfg(feature = "soak")]
             soak: crate::soak::Soak::from_env(),
@@ -490,6 +533,7 @@ impl App {
         }
         // Live reload of `hotkey_window.enabled` / `key` / `height` (FR-HK-1).
         self.apply_hotkey(el);
+        self.refresh_settings();
     }
 
     /// Whether the application stays open with no window (as Terminal.app, iTerm2 and
@@ -570,6 +614,10 @@ impl App {
     /// selection state and the check marks of the target window's look. A click flips a check item by itself,
     /// so `force` rewrites them after a menu choice.
     fn sync_menu(&self, force: bool) {
+        // The notes next to the Settings rows follow the window the shortcuts act on.
+        if let Some(sw) = &self.settings {
+            sw.set_notes(self.settings_notes());
+        }
         let Some(menu) = &self.menu else {
             return;
         };
@@ -641,6 +689,15 @@ impl App {
 
     /// Runs a chosen menu item (bar or context menu).
     fn menu_pick(&mut self, el: &ActiveEventLoop, pick: &MenuPick) {
+        // While the Settings window is key, Close sends `performClose:` to it and the pane
+        // steppers change its section (FR-SET-1); no terminal acts.
+        if let crate::menu::Command::Action(a) = &pick.command
+            && responder::key_window() == crate::menu::KeyWindow::Settings
+            && self.settings_menu(*a)
+        {
+            self.sync_menu(true);
+            return;
+        }
         let target = pick
             .context
             .as_ref()
@@ -658,14 +715,8 @@ impl App {
                 }
             }
             Dispatch::Quit => self.quit_all(el),
-            Dispatch::Settings => match target.and_then(|id| self.wins.get_mut(&id)) {
-                Some(w) => w.open_settings(),
-                None => {
-                    if let Err(e) = menu_glue::open_settings_file(self.opts.config.as_deref()) {
-                        tracing::warn!(error = %e, "settings");
-                    }
-                }
-            },
+            Dispatch::Settings => self.open_settings_window(),
+            Dispatch::ConfigFile => self.open_config_file(),
             Dispatch::SecureKeyboardEntry => {
                 if let Some(menu) = &self.menu {
                     menu.toggle_secure();
@@ -686,6 +737,138 @@ impl App {
             }
         }
         self.sync_menu(true);
+    }
+
+    /// A menu action for the Settings window; `false` when it is not one of its own.
+    fn settings_menu(&mut self, action: inkterm_config::keys::Action) -> bool {
+        let (Some(sw), Some(what)) = (&self.settings, settings_menu_action(action)) else {
+            return false;
+        };
+        match what {
+            SettingsMenu::Close => sw.perform_close(),
+            SettingsMenu::Step(delta) => sw.step_section(delta),
+        }
+        true
+    }
+
+    /// Open Config File (`open_config_file`): the file in the default editor.
+    fn open_config_file(&mut self) {
+        let path = self
+            .config
+            .as_ref()
+            .and_then(|c| c.path().map(std::path::Path::to_path_buf))
+            .or_else(|| self.opts.config.clone());
+        match menu_glue::open_settings_file(path.as_deref()) {
+            Ok(p) => tracing::info!(path = %p.display(), "config file opened"),
+            Err(e) => {
+                tracing::warn!(error = %e, "open config file");
+                if let Some(w) = self.focused_win().and_then(|i| self.wins.get_mut(&i)) {
+                    w.show_notice(&format!(" {e} "));
+                }
+            }
+        }
+    }
+
+    /// The facts the Settings window shows next to a row when the effective value differs from
+    /// the file's (FR-SET-4).
+    fn settings_notes(&self) -> inkterm_config::settings::Notes {
+        let win = self.target_win().and_then(|id| self.wins.get(&id));
+        inkterm_config::settings::Notes {
+            command_line: self
+                .config
+                .as_ref()
+                .map(ConfigState::command_line_keys)
+                .unwrap_or_default(),
+            changed_here: win
+                .map(|w| {
+                    w.runtime_overrides()
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            increase_contrast: win.is_some_and(|w| w.look.increase_contrast),
+        }
+    }
+
+    /// Cmd+, : brings the one Settings window to the front and makes it key (FR-SET-1). The
+    /// hotkey panel, a non-activating panel above normal windows, is hidden first (and the
+    /// app activated, as D121 does before its alert) so the window is not behind it.
+    fn open_settings_window(&mut self) {
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return;
+        };
+        if let Some(w) = self.hotkey_win.and_then(|i| self.wins.get_mut(&i))
+            && settings_open(w.hotkey_visible(), w.hotkey_is_key()).hide_panel
+        {
+            w.hotkey_hide(None);
+        }
+        crate::macos::activate_app();
+        let notes = self.settings_notes();
+        let Some(state) = self.config.as_ref() else {
+            return;
+        };
+        let last_good = state.config().clone();
+        if self.settings.is_none() {
+            let Some(path) = state.path().map(std::path::Path::to_path_buf) else {
+                tracing::warn!("settings: no config location (HOME is not set)");
+                if let Some(w) = self.focused_win().and_then(|i| self.wins.get_mut(&i)) {
+                    w.show_notice(" no config location (HOME is not set) ");
+                }
+                return;
+            };
+            let proxy = self.proxy.clone();
+            let reload = {
+                let proxy = proxy.clone();
+                state.reload_sink(move || {
+                    let _ = proxy.send_event(UserEvent::ConfigReloaded);
+                })
+            };
+            let wrote = {
+                let proxy = proxy.clone();
+                Box::new(move |key: &str| {
+                    let _ = proxy.send_event(UserEvent::SettingsWrote(key.to_owned()));
+                })
+            };
+            let suspend = {
+                let proxy = proxy.clone();
+                Box::new(move |on: bool| {
+                    let _ = proxy.send_event(UserEvent::SettingsRecording(on));
+                })
+            };
+            let config_path = path.clone();
+            let sounds = std::rc::Rc::clone(&self.sounds);
+            let deps = crate::settings::Deps {
+                path,
+                policy: inkterm_config::store::Policy {
+                    uid: crate::macos::effective_uid(),
+                },
+                last_good: last_good.clone(),
+                reload,
+                wrote,
+                open_config: Box::new(move || {
+                    if let Err(e) = menu_glue::open_settings_file(Some(&config_path)) {
+                        tracing::warn!(error = %e, "open config file");
+                    }
+                }),
+                play_sample: Box::new(move |pack, volume| sounds.play_sample(pack, volume)),
+                suspend_hotkey: suspend,
+                confirm_kitty: Box::new(move |w, done| crate::settings::kitty_sheet(mtm, w, done)),
+            };
+            self.settings = Some(crate::settings::SettingsWindow::new(mtm, deps));
+        }
+        if let Some(sw) = &self.settings {
+            sw.show(&last_good, notes);
+        }
+        self.sync_menu(true);
+    }
+
+    /// After a reload: the Settings window re-reads the file (an outside edit refreshes its
+    /// rows) and the facts next to the rows.
+    fn refresh_settings(&self) {
+        if let (Some(sw), Some(state)) = (&self.settings, &self.config) {
+            sw.refresh(state.config(), self.settings_notes());
+        }
     }
 
     /// Windows other than the hotkey window.
@@ -731,6 +914,10 @@ impl App {
         }
         self.register_hotkey();
         let settings = self.hotkey_settings();
+        if let Some(sw) = &self.settings {
+            // The recorder row shows the refusal too (FR-SET-4).
+            sw.set_message("hotkey_window.key", self.hotkey_error.clone());
+        }
         if let Some(msg) = self.hotkey_error.take() {
             for w in self.wins.values_mut() {
                 w.show_banner(&msg, config_bridge::BANNER_FOR, BannerKind::Error);
@@ -1223,6 +1410,22 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::BellFallback => crate::macos::beep(),
+            UserEvent::SettingsWrote(key) => {
+                // After the `ConfigReloaded` of the same write: the written value is what every
+                // window shows, even when the file value did not change (FR-SET-4).
+                for w in self.wins.values_mut() {
+                    w.clear_runtime_override(&key);
+                }
+                self.refresh_settings();
+                self.sync_menu(true);
+            }
+            UserEvent::SettingsRecording(on) => {
+                if on {
+                    self.hotkeys.suspend();
+                } else {
+                    self.apply_hotkey(el);
+                }
+            }
             UserEvent::Accessibility => {
                 for r in self.wins.values_mut() {
                     r.accessibility_changed();
@@ -1279,7 +1482,7 @@ impl ApplicationHandler<UserEvent> for App {
                 if o {
                     r.end_carry();
                 }
-                r.occluded = o;
+                r.set_occluded(o);
                 r.no_drawable = false;
                 if !o {
                     r.force_frame = true;
@@ -1369,6 +1572,64 @@ mod tests {
     fn setup_hook_is_off_without_the_automation_gate() {
         assert_eq!(setup_actions(false, Some("new_tab")), None);
         assert_eq!(setup_actions(true, None), None);
+    }
+
+    #[test]
+    fn set_menu_and_actions_settings_hides_the_hotkey_panel_first() {
+        use super::settings_open;
+        // Opened from the key hotkey panel: it goes first.
+        assert!(settings_open(true, true).hide_panel);
+        // A panel that is hidden, or visible without the keys, stays as it is.
+        assert!(!settings_open(false, false).hide_panel);
+        assert!(!settings_open(true, false).hide_panel);
+        // Cmd+, opens Settings; Open Config File has no default chord and is bindable.
+        let bindings = inkterm_config::keys::default_bindings();
+        assert!(bindings.contains(&("cmd+,", Action::OpenSettings)));
+        assert!(!bindings.iter().any(|(_, a)| *a == Action::OpenConfigFile));
+        assert_eq!(
+            Action::parse("open_config_file"),
+            Some(Action::OpenConfigFile)
+        );
+        assert_eq!(
+            Action::OpenSettings.description(),
+            "Open the Settings window"
+        );
+        assert_eq!(
+            Action::OpenConfigFile.description(),
+            "Open the config file in the default editor"
+        );
+    }
+
+    #[test]
+    fn set_menu_and_actions_settings_key_window_routes_close_and_steppers() {
+        use super::{SettingsMenu, settings_menu_action};
+        assert_eq!(
+            settings_menu_action(Action::ClosePane),
+            Some(SettingsMenu::Close)
+        );
+        assert_eq!(
+            settings_menu_action(Action::CloseWindow),
+            Some(SettingsMenu::Close)
+        );
+        assert_eq!(
+            settings_menu_action(Action::NextPane),
+            Some(SettingsMenu::Step(1))
+        );
+        assert_eq!(
+            settings_menu_action(Action::PreviousPane),
+            Some(SettingsMenu::Step(-1))
+        );
+        // Everything else is not Settings' business and never reaches a terminal from there.
+        assert_eq!(settings_menu_action(Action::Paste), None);
+        // The routed actions are the ones the menu enables for the Settings window.
+        for &a in Action::ALL {
+            assert_eq!(
+                settings_menu_action(a).is_some(),
+                crate::menu::SETTINGS_ACTIONS.contains(&a),
+                "{}",
+                a.name()
+            );
+        }
     }
 
     #[test]

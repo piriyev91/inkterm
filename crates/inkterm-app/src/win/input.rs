@@ -257,6 +257,13 @@ impl Win {
             event.logical_key,
             WKey::Named(WNamed::Shift | WNamed::Control | WNamed::Alt | WNamed::Super)
         );
+        // Mechanical pack (FR-SND-6): every keyboard event sounds, before any filter below.
+        self.sounds.mech_event(
+            event.physical_key,
+            &event.logical_key,
+            event.state,
+            event.repeat,
+        );
         // A release whose press never reached us (the input method consumed it) is dropped.
         if !modifier_only
             && !super::ime::track_key(
@@ -388,7 +395,7 @@ impl Win {
                 if let Some(kind) =
                     crate::sound::kind_for_key(&event.logical_key, mods.super_key(), mods.ctrl())
                 {
-                    self.sounds.key(kind);
+                    self.sounds.key(kind, event.repeat);
                 }
             }
             if self.pane.snap.display_offset > 0 {

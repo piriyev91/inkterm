@@ -13,22 +13,28 @@
 #![forbid(unsafe_code)]
 
 pub mod diag;
+pub mod edit;
 pub mod keys;
 mod parse;
 mod path;
 pub mod profile;
+pub mod rows;
 pub mod schema;
+pub mod settings;
+pub mod store;
 mod template;
 mod watch;
 
 pub use diag::{Diagnostic, Severity};
 pub use keys::{Action, Binding, Chord, list_actions};
-pub use parse::{LoadResult, Loaded, load_file, load_or_default, parse};
+pub use parse::{
+    LoadResult, Loaded, MAX_CONFIG_BYTES, load_file, load_or_default, out_of_range_message, parse,
+};
 pub use path::{config_path_from, create_default_file, default_config_path};
 pub use profile::{Profile, Resolved, UnknownProfile};
 pub use schema::Config;
 pub use template::default_config_toml;
-pub use watch::{ConfigWatcher, DEBOUNCE, LiveConfig};
+pub use watch::{ConfigWatcher, DEBOUNCE, LiveConfig, WatchNote};
 
 /// Crate version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

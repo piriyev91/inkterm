@@ -332,7 +332,8 @@ actions! {
     ZoomOut = "zoom_out", "Smaller font (this window)";
     ZoomReset = "zoom_reset", "Configured font size (this window)";
     Fullscreen = "fullscreen", "Toggle full screen";
-    OpenSettings = "open_settings", "Open the config file in the default editor";
+    OpenSettings = "open_settings", "Open the Settings window";
+    OpenConfigFile = "open_config_file", "Open the config file in the default editor";
     SecureKeyboardEntry = "secure_keyboard_entry", "Secure Keyboard Entry on / off (no default chord)";
     ToggleLamp = "toggle_lamp", "Lamp on / off";
     ToggleTheme = "toggle_theme", "Theme lamp / daylight";
@@ -542,10 +543,14 @@ mod tests {
             assert!(seen.insert(parsed), "duplicate default {chord}");
         }
         // Every action has a default chord except the global hotkey (its key is
-        // `hotkey_window.key`) and Secure Keyboard Entry (a menu toggle, bound by choice).
+        // `hotkey_window.key`), Secure Keyboard Entry (a menu toggle, bound by choice) and
+        // Open Config File (no default chord, D160).
         for a in Action::ALL {
             let bound = default_bindings().iter().any(|(_, d)| d == a);
-            let unbound = matches!(a, Action::ToggleHotkeyWindow | Action::SecureKeyboardEntry);
+            let unbound = matches!(
+                a,
+                Action::ToggleHotkeyWindow | Action::SecureKeyboardEntry | Action::OpenConfigFile
+            );
             assert_eq!(bound, !unbound, "{}", a.name());
             assert_eq!(Action::parse(a.name()), Some(*a));
         }

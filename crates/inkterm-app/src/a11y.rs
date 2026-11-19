@@ -32,6 +32,20 @@ pub fn read() -> DisplayOptions {
     }
 }
 
+/// The production [`crate::fall::MotionPolicy`]: the system "Reduce motion" setting (read
+/// fresh, the workspace observer only says when to ask again) or `--reduce-motion`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemMotion {
+    /// `--reduce-motion`: forces reduced motion on.
+    pub forced: bool,
+}
+
+impl crate::fall::MotionPolicy for SystemMotion {
+    fn reduce_motion(&self) -> bool {
+        self.forced || read().reduce_motion
+    }
+}
+
 /// Keeps the notification observer registered; dropping it removes the observer.
 #[derive(Debug)]
 pub struct Observer {

@@ -65,6 +65,7 @@ Licences are the SPDX strings published on crates.io for that exact version.
 | image | 0.25.10 | MIT OR Apache-2.0 | 1.88 | `default-features = false`, features `png`, `jpeg`, `gif`, `webp`, `bmp` |
 | gif | 0.14.2 | MIT OR Apache-2.0 | 1.62 | M5, transitive via `image` feature `gif`; pulls `weezl` 0.1.12 (MIT OR Apache-2.0) and `color_quant` 1.1.0 (MIT) |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 | 1.67 | M5, direct in `inkterm-term`: kitty `o=z` inflate with a hard output cap (zlib-bomb guard, `images/kitty.rs` `inflate`); `default-features = false`, feature `rust_backend` (miniz_oxide, no C zlib) |
+| tiny-skia | 0.11.4 | BSD-3-Clause | 1.63 | M8 wanderer (D190, `docs/specs/wanderer.md` FR-WAN-6): CPU stroking of the figure in `inkterm-render` (`wanderer/raster.rs`); `default-features = false`, features `std`, `simd`; was locked only via `sctk-adwaita` (Linux), now also compiled on macOS; pulls `tiny-skia-path` 0.11.4, `strict-num`, `arrayref`, `arrayvec`, `bytemuck`, `cfg-if`, `log` (all already locked) |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | 1.77 | |
 | anyhow | 1.0.104 | MIT OR Apache-2.0 | 1.68 | binary crate only |
 | tracing | 0.1.44 | MIT | 1.65 | |

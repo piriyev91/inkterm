@@ -45,6 +45,7 @@ mod soak;
 mod sound;
 #[cfg(test)]
 mod t_sec_app;
+mod wanderer;
 mod win;
 
 use std::process::ExitCode;

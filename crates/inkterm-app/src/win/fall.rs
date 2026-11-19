@@ -20,6 +20,11 @@ impl Win {
     /// the window ends at once and no clear is captured while it is not drawn (FR-FX-9).
     pub(crate) fn set_occluded(&mut self, occluded: bool) {
         self.occluded = occluded;
+        if occluded {
+            self.wan_hide();
+        } else {
+            self.wan_resume();
+        }
         self.fall_sync();
     }
 

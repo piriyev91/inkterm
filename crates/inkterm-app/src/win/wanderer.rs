@@ -1,0 +1,330 @@
+//! The visitor in the dark corner in the window (FR-WAN-3..6, 8): the sources of the
+//! scheduler (key status, occlusion, hotkey window, input and output stamps), the unlit check
+//! with the lamp's pose of the moment, the 24 fps frame that rasterises him and hands the bitmap
+//! to the renderer, and the lifecycle table. The logic is in
+//! [`crate::wanderer::WandererDriver`]; this is the glue to the window's panes, renderer and
+//! clock.
+
+use super::{Win, rid};
+use crate::wanderer::{Ctx, Out, Switches, WandererDriver};
+use inkterm_render::model::lamp::LampField;
+use inkterm_render::model::look::ThemeKind;
+use inkterm_render::wanderer::sched::{Action, Conditions};
+use inkterm_render::wanderer::unlit_ok;
+use std::time::{Duration, Instant};
+
+/// What a frame step asks of the window (as the fall's `Step`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct WanStep {
+    /// A frame must be rendered (a new figure, a fade step, or he just left).
+    pub draw: bool,
+}
+
+/// A fresh seed for the gap generator of a window.
+pub(crate) fn seed() -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    nanos ^ u64::from(std::process::id()).rotate_left(32)
+}
+
+impl Win {
+    /// The wanderer's clock: seconds since the window's clock origin (the fall's clock).
+    fn wan_time(&self, now: Instant) -> f64 {
+        self.fall_time(now)
+    }
+
+    /// The window is the key window, visible, not minimised, not occluded (FR-WAN-4). The
+    /// hook of the real-path test forces it (its window is hidden).
+    fn wan_visible(&self) -> bool {
+        wan_e2e::forced() || (self.focused && !self.occluded && !self.no_drawable)
+    }
+
+    /// The scene he depends on, for pane `id` (`None` when it is not drawn).
+    fn wan_ctx(&self, id: crate::layout::tree::PaneId) -> Option<Ctx> {
+        if !self.visible_panes().contains(&id) {
+            return None;
+        }
+        let (geo, _) = self.slot_geo(id)?;
+        let s = geo.sheet;
+        Some(Ctx {
+            tab: self.model.active().id,
+            pane: rid(id).0,
+            scale: geo.scale,
+            cell: (geo.cell_w.round() as u32, geo.cell_h.round() as u32),
+            focused: rid(self.model.focused()).0,
+            sheet: [s.x0, s.y0, s.x1, s.y1],
+            window: (geo.window_w, geo.window_h),
+        })
+    }
+
+    /// Hands the driver the switches that gate him: `effects.wanderer`, Reduce Motion (the
+    /// policy seam), plain mode and the daylight theme. Turning one off fades a running
+    /// appearance out; turning it back on starts a new gap.
+    pub(crate) fn wan_sync(&mut self) {
+        let now = self.wan_time(Instant::now());
+        let (plain, daylight) = (self.look.plain, self.look.theme == ThemeKind::Daylight);
+        let sw = Switches {
+            cfg: self.opts_layout.effects.wanderer,
+            reduced: self.motion.reduce_motion(),
+            plain,
+            daylight,
+        };
+        self.wan.set_switches(now, sw);
+        self.window.request_redraw();
+    }
+
+    /// The window lost key status, was occluded, minimised or hidden (or the hotkey window hid):
+    /// he ends at once and no frame follows (FR-WAN-5).
+    pub(crate) fn wan_hide(&mut self) {
+        self.wan_end(Instant::now());
+    }
+
+    /// The window is drawn again after being occluded: a start that came due meanwhile does not
+    /// fire at once, a new gap is drawn (FR-WAN-4).
+    pub(crate) fn wan_resume(&mut self) {
+        let t = self.wan_time(Instant::now());
+        self.wan.resume(t);
+    }
+
+    /// Ends the appearance at once and releases the bitmap and texture.
+    pub(crate) fn wan_end(&mut self, now: Instant) {
+        let t = self.wan_time(now);
+        if self.wan.end_now(t) {
+            self.wan_pane = None;
+            self.renderer.wanderer_release();
+            wan_e2e::ended(self);
+            self.force_frame = true;
+        }
+    }
+
+    /// The next instant a wanderer step is due: the scheduler's one-shot, or the next 24 fps
+    /// frame during an appearance (`App::next_deadline`).
+    pub(crate) fn wan_deadline(&self) -> Option<Instant> {
+        if self.occluded && !self.render_occluded {
+            return None;
+        }
+        let t = self.wan.deadline()?;
+        Some(self.clock0 + Duration::from_secs_f64(t.max(0.0)))
+    }
+
+    /// The deadline passed: runs the scheduler (hard and soft conditions, the unlit check at
+    /// the lamp's pose of this moment) and starts the appearance when it is time.
+    pub(crate) fn wan_tick(&mut self, now: Instant) -> bool {
+        // Stamps of the focused pane (input: `write`, output: content-changing snapshot).
+        if let Some(at) = self.wan_input.take() {
+            self.wan.note_input(self.wan_time(at));
+        }
+        if let Some(at) = self.wan_output.take() {
+            self.wan.note_output(self.wan_time(at));
+        }
+        if self.wan.running() {
+            return false;
+        }
+        let t = self.wan_time(now);
+        let focused = self.model.focused();
+        let ctx = self.wan_ctx(focused);
+        if !self.wan.due(t) {
+            return false;
+        }
+        let cond = self.wan_conditions();
+        let action = self.wan.tick(t, ctx, || cond);
+        match action {
+            Action::Start => {
+                self.wan_pane = Some(focused);
+                wan_e2e::started(self);
+                self.force_frame = true;
+                self.window.request_redraw();
+                true
+            }
+            Action::Skipped(why) => {
+                tracing::debug!(?why, "wanderer: cycle skipped");
+                false
+            }
+            Action::Deferred | Action::Idle => false,
+        }
+    }
+
+    /// The conditions at the due time (FR-WAN-4); the lamp check is FR-WAN-3 for the focused
+    /// pane at the lamp's current pose, `light * vignette` before the bottom-model floor.
+    fn wan_conditions(&self) -> Conditions {
+        let forced = wan_e2e::forced();
+        let eff = self.eff();
+        let geo = self
+            .slot_geo(self.model.focused())
+            .map_or(self.geo, |g| g.0);
+        let field = LampField::new(&geo, &eff);
+        let state = self.window_light();
+        let scale = f64::from(geo.scale.max(f32::EPSILON));
+        let s = geo.sheet;
+        let unlit = forced
+            || unlit_ok(
+                field.on,
+                f64::from(s.w()) / scale,
+                f64::from(s.x1) / scale,
+                f64::from(s.y1) / scale,
+                scale,
+                |p| field.light(&state, p) * field.vignette(p),
+            );
+        Conditions {
+            enabled: self.opts_layout.effects.wanderer,
+            plain: self.look.plain,
+            daylight: self.look.theme == ThemeKind::Daylight,
+            reduce_motion: self.motion.reduce_motion(),
+            visible: self.wan_visible(),
+            hotkey_window: self.is_hotkey(),
+            unlit,
+            app_until: None,
+        }
+    }
+
+    /// One frame step of the appearance: applies the lifecycle rules, rasterises the latest due
+    /// 24 fps frame and uploads it, or releases the texture when he is gone. The caller renders
+    /// when [`WanStep::draw`]; the next frame is a deadline, never a redraw loop (SPEC 9).
+    pub(crate) fn wan_frame(&mut self, now: Instant) -> WanStep {
+        let Some(id) = self.wan_pane.filter(|_| self.wan.running()) else {
+            return WanStep::default();
+        };
+        if !self.wan_visible() {
+            self.wan_end(now);
+            return WanStep { draw: true };
+        }
+        let t = self.wan_time(now);
+        let ctx = self.wan_ctx(id);
+        let Some((geo, _)) = self.slot_geo(id) else {
+            self.wan_end(now);
+            return WanStep { draw: true };
+        };
+        let scale = f64::from(geo.scale.max(f32::EPSILON));
+        let (right, bottom) = (
+            f64::from(geo.sheet.x1) / scale,
+            f64::from(geo.sheet.y1) / scale,
+        );
+        let renderer = &mut self.renderer;
+        match self.wan.frame(t, ctx.as_ref(), right, bottom) {
+            Out::Idle => WanStep::default(),
+            Out::Draw {
+                pane,
+                origin,
+                size,
+                rgba,
+                dirty,
+            } => {
+                renderer.set_wanderer(
+                    inkterm_render::window::PaneId(pane),
+                    origin,
+                    size,
+                    rgba,
+                    dirty,
+                );
+                WanStep { draw: true }
+            }
+            Out::End => {
+                renderer.wanderer_release();
+                self.wan_pane = None;
+                wan_e2e::ended(self);
+                WanStep { draw: true }
+            }
+        }
+    }
+
+    /// The hook of the real-path test: the first appearance is due one second after start.
+    #[cfg(feature = "e2e-hooks")]
+    pub(crate) fn wan_force_due(&mut self) {
+        if wan_e2e::forced() {
+            let t = self.wan_time(Instant::now());
+            self.wan.force_due(t + 1.0);
+        }
+    }
+
+    #[cfg(not(feature = "e2e-hooks"))]
+    #[allow(clippy::unused_self, reason = "e2e-hooks hook")]
+    pub(crate) fn wan_force_due(&mut self) {}
+}
+
+/// Hook `INKTERM_WANDERER_E2E` for `tests/wanderer_e2e.rs`: forces the next
+/// appearance due one second after start and treats the (hidden) window as visible with an unlit
+/// corner; reports start, end and the frames rendered to stderr. Everything else is the
+/// production path (scheduler deadline, 24 fps frames, release).
+#[cfg(feature = "e2e-hooks")]
+mod wan_e2e {
+    use super::Win;
+    use std::cell::RefCell;
+    use std::time::Instant;
+
+    const ENV: &str = "INKTERM_WANDERER_E2E";
+
+    #[derive(Default)]
+    struct State {
+        enabled: Option<bool>,
+        started: Option<(Instant, u64)>,
+        ended_frames: Option<u64>,
+    }
+
+    thread_local! {
+        static STATE: RefCell<State> = RefCell::new(State::default());
+    }
+
+    fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
+        STATE.with(|s| f(&mut s.borrow_mut()))
+    }
+
+    pub(super) fn forced() -> bool {
+        with(|s| {
+            *s.enabled
+                .get_or_insert_with(|| std::env::var_os(ENV).is_some())
+        })
+    }
+
+    pub(super) fn started(win: &Win) {
+        if forced() {
+            with(|s| s.started = Some((Instant::now(), win.frames)));
+            eprintln!("wanderer e2e: started");
+        }
+    }
+
+    pub(super) fn ended(win: &Win) {
+        if !forced() {
+            return;
+        }
+        with(|s| {
+            if let (Some((at, frames)), None) = (s.started, s.ended_frames) {
+                s.ended_frames = Some(win.frames);
+                eprintln!(
+                    "wanderer e2e: ended frames={} ms={} wanderer_frames={}",
+                    win.frames - frames,
+                    at.elapsed().as_millis(),
+                    win.wan.frames
+                );
+            }
+        });
+    }
+
+    /// Called when the window finishes: reports the frames rendered after the end.
+    pub(crate) fn finish(win: &Win) {
+        if !forced() {
+            return;
+        }
+        if let Some(f) = with(|s| s.ended_frames) {
+            eprintln!("wanderer e2e: frames_after_end={}", win.frames - f);
+        }
+    }
+}
+
+#[cfg(not(feature = "e2e-hooks"))]
+mod wan_e2e {
+    use super::Win;
+    pub(super) fn forced() -> bool {
+        false
+    }
+    pub(super) fn started(_: &Win) {}
+    pub(super) fn ended(_: &Win) {}
+    pub(crate) fn finish(_: &Win) {}
+}
+
+pub(super) use wan_e2e::finish as e2e_finish;
+
+/// Builds a driver for a new window.
+pub(crate) fn driver(cfg: bool, now: f64, epoch: Instant) -> WandererDriver {
+    WandererDriver::new(cfg, seed(), now, epoch)
+}

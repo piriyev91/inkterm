@@ -130,6 +130,9 @@ impl Win {
             let cols = self.geo.cols as usize;
             let mut damage = convert::damaged_rows(&self.pane.snap.damage, self.geo.rows as usize);
             self.note_snapshot(!damage.is_empty());
+            if !damage.is_empty() && self.loaded == self.model.focused() {
+                self.wan_output.set(Some(now));
+            }
             if std::mem::take(&mut self.pane.reconvert)
                 || self.pane.snap.modes.reverse_video != self.pane.reverse_video
             {
@@ -513,6 +516,7 @@ impl Win {
         }
         let map_us = t_map.elapsed().as_secs_f64() * 1e6;
         let fall = self.fall_frame(now);
+        let wan = self.wan_frame(now);
         let animating = self.pane_focus.animating()
             || visible
                 .iter()
@@ -537,6 +541,7 @@ impl Win {
             && !animating
             && !flicker_due
             && !fall.draw
+            && !wan.draw
         {
             // Nothing to draw: a dropped (stale) map result is recomputed now rather than at
             // the next input.
@@ -569,6 +574,7 @@ impl Win {
                     self.no_drawable = true;
                     self.was_animating = false;
                     self.fall.end_all();
+                    self.wan_end(now);
                     return;
                 }
                 None
@@ -672,6 +678,7 @@ impl Win {
         // HiDPI change: re-rasterise at the new backing scale (SPEC 5.6). Falling glyphs would
         // no longer match their atlas entries or sizes: the falls end (FR-FX-9).
         self.fall.end_all();
+        self.wan_end(Instant::now());
         if let Err(e) = self.renderer.set_font_size(self.font_size, scale) {
             tracing::error!("font size: {e}");
         }

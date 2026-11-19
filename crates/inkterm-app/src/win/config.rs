@@ -133,6 +133,7 @@ impl Win {
         }
         if old.effects != new.effects {
             self.fall_config_changed();
+            self.wan_sync();
         }
         self.copy_on_select = new.copy_on_select;
         self.bell_audio = new.bell_audio;

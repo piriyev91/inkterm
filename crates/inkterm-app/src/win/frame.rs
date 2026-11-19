@@ -17,8 +17,6 @@ use std::time::{Duration, Instant};
 
 /// Frame interval of the `--render-occluded` fallback (a 60 Hz display).
 const FALLBACK_FRAME: Duration = Duration::from_micros(16_667);
-/// A hidden cursor turns reading mode on after this long (SPEC 3.3 trigger b).
-const HIDDEN_CURSOR_READING: Duration = Duration::from_millis(500);
 /// Cells on each side of the cursor whose printing starts a strike animation (SPEC 3.5).
 const STRIKE_REACH: usize = 1;
 
@@ -51,9 +49,22 @@ fn flicker_interval() -> Duration {
     Duration::from_secs_f32(1.0 / FLICKER_FPS)
 }
 
+/// Whether the lamp reads (SPEC 3.3): the reading-mode setting is on, no carry is in progress
+/// and the viewport is scrolled back past the cursor or a search is open. The snapshot's
+/// cursor visibility (DECTCEM) is deliberately not an input (D139).
+fn reading_decision(
+    snap: &inkterm_term::Snapshot,
+    held: bool,
+    enabled: bool,
+    searching: bool,
+) -> bool {
+    let scrolled_away = snap.display_offset > 0 && snap.cursor.row.is_none();
+    !held && enabled && (scrolled_away || searching)
+}
+
 impl Win {
     /// When the skin needs a frame without other input: flicker (30 fps), the end of the
-    /// hidden-cursor delay, the next blink phase (none while steady, so an idle window with
+    /// next blink phase (none while steady, so an idle window with
     /// a steady cursor renders no frames).
     pub(crate) fn skin_deadline(&self) -> Option<Instant> {
         if (self.occluded || self.no_drawable) && !self.render_occluded {
@@ -66,14 +77,9 @@ impl Win {
             best = [best, t].into_iter().flatten().min();
         };
         for id in self.visible_panes() {
-            let Some((pane, skin)) = self.slot_view(id) else {
+            let Some((pane, _)) = self.slot_view(id) else {
                 continue;
             };
-            take(
-                pane.cursor_hidden_since
-                    .filter(|_| self.look.lamp.reading_mode && !skin.reading())
-                    .map(|t| t + HIDDEN_CURSOR_READING),
-            );
             take(pane.blink.deadline());
             take(pane.notice.as_ref().map(|(_, until, _)| *until));
             take(pane.mouse.autoscroll_at);
@@ -180,7 +186,7 @@ impl Win {
                 self.pane.blink.activity(now);
             }
         }
-        self.update_lamp(now);
+        self.update_lamp();
         // Blink: the application's choice (DECSCUSR, mode 12), else `cursor.blink`.
         let inputs = convert::blink_inputs(
             &self.pane.snap,
@@ -299,26 +305,19 @@ impl Win {
     }
 
     /// Lamp target and reading mode (SPEC 3.3): the lamp follows the visible cursor; it reads
-    /// when the viewport is scrolled back past the cursor or the cursor has been hidden for
-    /// more than 500 ms.
-    fn update_lamp(&mut self, now: Instant) {
+    /// when the viewport is scrolled back past the cursor or a search is open. DECTCEM (a
+    /// hidden cursor) never triggers it (D139).
+    fn update_lamp(&mut self) {
         let c = self.pane.snap.cursor;
-        if c.visible {
-            self.pane.cursor_hidden_since = None;
-        } else if self.pane.cursor_hidden_since.is_none() {
-            self.pane.cursor_hidden_since = Some(now);
-        }
-        let hidden_long = self
-            .pane
-            .cursor_hidden_since
-            .is_some_and(|t| now >= t + HIDDEN_CURSOR_READING);
-        let scrolled_away = self.pane.snap.display_offset > 0 && c.row.is_none();
         // While carried the reading-mode triggers are suspended and the lamp stays with the
         // pointer (SPEC 3.3 Carry).
         let held = self.pane.carry.held();
-        let reading = !held
-            && self.look.lamp.reading_mode
-            && (scrolled_away || hidden_long || self.pane.search.is_some());
+        let reading = reading_decision(
+            &self.pane.snap,
+            held,
+            self.look.lamp.reading_mode,
+            self.pane.search.is_some(),
+        );
         self.skin.set_reading(reading);
         if !held
             && c.visible
@@ -766,5 +765,74 @@ mod tests {
             ]
         );
         assert!(gutter_marks(&[]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod reading_tests {
+    use super::reading_decision;
+    use inkterm_term::{PtyOptions, TermSize, Terminal, TerminalConfig};
+    use std::time::{Duration, Instant};
+
+    /// Child output on a real PTY: the snapshot shows a hidden cursor and, after longer than
+    /// the old 500 ms trigger, the decision still is "not reading" (D139).
+    fn hidden_cursor_never_reads(script: &str) {
+        let options = PtyOptions {
+            command: Some(vec![
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                script.to_owned(),
+            ]),
+            pane_id: 13,
+            ..PtyOptions::default()
+        };
+        let t = Terminal::spawn(
+            TermSize::new(4, 20),
+            TerminalConfig::default(),
+            &options,
+            || {},
+        )
+        .expect("spawn");
+        let start = Instant::now();
+        while t.snapshot().cursor.visible {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "cursor never hidden"
+            );
+            let _ = t.take_events();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let hidden_at = Instant::now();
+        while hidden_at.elapsed() < Duration::from_millis(900) {
+            let snap = t.snapshot();
+            assert!(!snap.cursor.visible);
+            assert!(!reading_decision(&snap, false, true, false));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn hidden_cursor_on_the_alt_screen_does_not_read() {
+        hidden_cursor_never_reads(r"printf '\033[?1049h\033[?25l'; sleep 1.5");
+    }
+
+    #[test]
+    fn hidden_cursor_on_the_primary_screen_does_not_read() {
+        hidden_cursor_never_reads(r"printf '\033[?25l'; sleep 1.5");
+    }
+
+    #[test]
+    fn the_other_reading_triggers_still_read() {
+        let mut away = inkterm_term::Snapshot {
+            display_offset: 5,
+            ..Default::default()
+        };
+        away.cursor.row = None;
+        let home = inkterm_term::Snapshot::default();
+        assert!(reading_decision(&away, false, true, false));
+        assert!(reading_decision(&home, false, true, true));
+        assert!(!reading_decision(&away, true, true, true), "carry suspends");
+        assert!(!reading_decision(&away, false, false, true), "setting off");
+        assert!(!reading_decision(&home, false, true, false));
     }
 }

@@ -27,6 +27,31 @@ use winit::keyboard::{Key as WKey, NamedKey as WNamed};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 use winit::window::CursorIcon;
 
+/// Hide-while-typing (KEY-5) is always on: there is no config switch for it.
+const HIDE_POINTER_WHILE_TYPING: bool = true;
+
+/// The OS pointer, behind a seam so the typing rule is testable without a window server.
+trait PointerHider {
+    /// Hides the pointer until the mouse moves (window-wide, OS-owned state, D140).
+    fn hide_until_moved(&mut self);
+}
+
+/// The real pointer: `NSCursor setHiddenUntilMouseMoves:`.
+struct OsPointer;
+
+impl PointerHider for OsPointer {
+    fn hide_until_moved(&mut self) {
+        macos::hide_pointer_until_moved();
+    }
+}
+
+/// One request per typed keystroke batch, none when the feature is off.
+fn hide_pointer_on_typing(enabled: bool, hider: &mut dyn PointerHider) {
+    if enabled {
+        hider.hide_until_moved();
+    }
+}
+
 impl Win {
     /// Cmd-hover over links (FR-LNK-1): underline and show the target; nothing opens.
     pub(crate) fn update_link_hover(&mut self) {
@@ -78,14 +103,6 @@ impl Win {
         };
         macos::open_link(&link.target);
         true
-    }
-
-    /// Shows the pointer again after typing hid it.
-    pub(crate) fn show_pointer(&mut self) {
-        if self.pane.mouse.hidden {
-            self.pane.mouse.hidden = false;
-            self.window.set_cursor_visible(true);
-        }
     }
 
     /// I-beam over the text, arrow while an application has the mouse and Shift is up.
@@ -214,10 +231,7 @@ impl Win {
             self.pane.term.clear_selection();
             self.selection_changed();
         }
-        if !self.pane.mouse.hidden {
-            self.pane.mouse.hidden = true;
-            self.window.set_cursor_visible(false);
-        }
+        hide_pointer_on_typing(HIDE_POINTER_WHILE_TYPING, &mut OsPointer);
     }
 
     pub(crate) fn write(&self, bytes: &[u8]) {
@@ -496,7 +510,6 @@ impl Win {
             winit::event::MouseButton::Forward => MouseButton::Forward,
             winit::event::MouseButton::Other(_) => return,
         };
-        self.show_pointer();
         let was_held = self.pane.mouse.held == Some(b);
         let kind = match state {
             ElementState::Pressed => {
@@ -629,7 +642,6 @@ impl Win {
 
     fn mouse_moved_in(&mut self, pos: PhysicalPosition<f64>) {
         self.pane.mouse.pos = pos;
-        self.show_pointer();
         self.update_pointer_icon();
         self.update_link_hover();
         if self.pane.carry.held() {
@@ -673,7 +685,6 @@ impl Win {
     }
 
     fn wheel_in(&mut self, delta: MouseScrollDelta) {
-        self.show_pointer();
         // Positive = towards history (wheel away from the user).
         let lines = match delta {
             MouseScrollDelta::LineDelta(_, y) => y * 3.0,
@@ -911,5 +922,59 @@ impl Win {
         if let Some(t) = target {
             self.in_pane(t, |w| w.wheel_in(delta));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Spy(u32);
+
+    impl PointerHider for Spy {
+        fn hide_until_moved(&mut self) {
+            self.0 += 1;
+        }
+    }
+
+    #[test]
+    fn typing_requests_hide_until_moved_once_per_batch_when_enabled() {
+        let mut spy = Spy::default();
+        hide_pointer_on_typing(true, &mut spy);
+        assert_eq!(spy.0, 1);
+        hide_pointer_on_typing(true, &mut spy);
+        assert_eq!(spy.0, 2);
+    }
+
+    #[test]
+    fn typing_never_hides_the_pointer_when_disabled() {
+        let mut spy = Spy::default();
+        hide_pointer_on_typing(false, &mut spy);
+        assert_eq!(spy.0, 0);
+    }
+
+    #[test]
+    fn no_window_level_cursor_visibility_calls_remain() {
+        // D140: hiding is the OS's `setHiddenUntilMouseMoves`; winit's counted cursor
+        // visibility call must not come back (it fights the OS state). The name is built so
+        // this file does not contain it.
+        fn walk(dir: &std::path::Path, needle: &str, hits: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    walk(&p, needle, hits);
+                } else if p.extension().is_some_and(|x| x == "rs")
+                    && std::fs::read_to_string(&p).unwrap().contains(needle)
+                {
+                    hits.push(p.display().to_string());
+                }
+            }
+        }
+        let needle = ["set_cursor", "_visible"].concat();
+        let mut hits = Vec::new();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        walk(&src, &needle, &mut hits);
+        assert!(hits.is_empty(), "{needle} left in {hits:?}");
     }
 }

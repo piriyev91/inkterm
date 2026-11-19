@@ -46,6 +46,7 @@ fmt-check:
 clippy:
     cargo clippy --workspace --all-targets --locked --offline -- -D warnings
     cargo clippy -p inkterm-app --all-targets --features soak --locked --offline -- -D warnings
+    cargo clippy -p inkterm-app --all-targets --features e2e-hooks --locked --offline -- -D warnings
 
 test:
     cargo test --workspace --locked --offline
@@ -127,6 +128,21 @@ e2e-hotkey:
 # clearing its screen: a fall ran, ended, and nothing rendered afterwards (needs a GUI session).
 e2e-fall:
     cargo test --locked --offline -p inkterm-app --test fall_e2e -- --ignored --test-threads=1
+
+# T-WAN real path: the real binary, hidden (--bench-hidden, never a visible window), a debug hook
+# forcing the next appearance due: ~24 fps for 8.4 s, then no frame for 5 s (needs a GUI session).
+e2e-wanderer:
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test wanderer_e2e -- --ignored --test-threads=1
+
+# T-BENCH wan_cpu (FR-WAN-8): CPU of one appearance (5 rounds, median, hidden RELEASE binary with the
+# e2e hook minus a no-hook baseline) against the D192 budgets (12% over the appearance, 1.5% over 60 s hard); needs a GUI session.
+bench-wanderer:
+    cargo test --release --locked --offline -p inkterm-app --features e2e-hooks --test wanderer_cpu -- --ignored --nocapture --test-threads=1
+
+# A default RELEASE build carries no trace of the e2e hook (the same test runs in `just test`
+# against the debug build).
+wanderer-hook-guard:
+    cargo test --release --locked --offline -p inkterm-app --test hook_guard
 
 # T-SET real path: the real Settings window in an offscreen NSWindow (never shown) on a temp
 # config file, driven with sendAction (needs a window-server connection).

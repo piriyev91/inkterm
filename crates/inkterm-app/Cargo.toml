@@ -13,6 +13,10 @@ readme.workspace = true
 # T-SOAK driver (D112): scripts the soak workload inside the running app and samples RSS,
 # threads and descriptors into a CSV. Off by default; never enabled by `just dist` or `bundle`.
 soak = []
+# Test hooks of the real-path tests (T-WAN `wan_e2e`, the release CPU measurement): the debug hook
+# `INKTERM_WANDERER_E2E`. Off by default; never enabled by `just dist` or `bundle`; a default
+# build contains no trace of it (tests/hook_guard.rs).
+e2e-hooks = []
 
 [[bin]]
 name = "inkterm"

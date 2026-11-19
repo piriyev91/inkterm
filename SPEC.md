@@ -124,6 +124,10 @@ Changelog:
   `open_config_file`, T-SET, Q1; D154..D163, `docs/specs/settings-window.md`); mechanical
   keyboard sound pack (FR-SND-5..10, `sound.pack`, T-SND, Q3; D164..D171,
   `docs/specs/sound-pack.md`). The three drafts are the detailed annexes.
+- 1.1 update (2026-11-19, M8, confirmed by the coordinator): the wanderer, a line-art figure
+  that about once a minute walks into the unlit corner of the focused pane (4.12 Wanderer,
+  FR-WAN-1..8; 3.11; 5.1 `tiny-skia`; 5.6 pass B composite and binding 6; `effects.wanderer` in
+  7; section 9 rows; T-WAN; M8; D183..D193, `docs/specs/wanderer.md`, the detailed annex).
 - 1.0 (2026-11-16): first version.
 
 Inkterm is a native macOS terminal emulator with the functional scope of Terminal.app / iTerm2
@@ -1008,6 +1012,8 @@ Palette entries, default fg/bg, cursor and selection colours are overridable per
   hotkey window slide replaced by a cross-fade of about 150 ms (FR-HK-1).
 - Reduce motion: the clear-screen letter fall is off (FR-FX-7); clears are instant, and a fall
   already running freezes and fades out in place over 150 ms (D152).
+- Reduce motion and plain mode: the wanderer is off (FR-WAN-4); no appearance starts, and one
+  in progress fades out over 150 ms (FR-WAN-5, D188).
 - macOS "Increase contrast": ink style forced to Clean, vignette 0, and `ambient` raised until
   `light >= 0.40` everywhere, which gives dark ink at least 4.5:1 on the whole sheet (emissive
   ink then never triggers).
@@ -1477,6 +1483,54 @@ frame and take input at once. Full detail (physics table, delivery, lifecycle):
   occlusion, minimise, pane close, font zoom and scale change end falls at once; a clear in a
   pane that is not drawn is instant; falls are never session state and never terminal content.
 
+**Wanderer.** About once a minute a white line-art man (side profile, about 120 pt tall) walks
+into the unlit bottom-right corner of the focused pane's sheet, stops, thinks (hand on chin,
+"..." dots), blinks, turns and walks out to the right. Purely decorative. Full detail (timeline
+table, geometry port, tests): `docs/specs/wanderer.md`. Decisions D183..D193.
+
+- **FR-WAN-1** Figure and timeline (D183, D184): a faithful port of the owner-approved
+  prototype's `drawMan()` with `head/cap/shoe/hand/pt/ease` (`drawStick()` not ported), scale
+  `S = 0.625`, 1 prototype unit = 1 pt, height 112..128 pt; white strokes alpha 0.94, round caps
+  and joins, line widths in figure units under the full transform. Anchored to the sheet's right
+  edge `R` and bottom edge `B`: walk in from `R + 70` to `R - 180` (0..2.6 s, ease-out), stand and
+  think (2.6..5.8 s; up to 3 thought dots in pt, unscaled), blink 3.9..4.0 s, turn 5.8..6.0 s,
+  walk out to `R + 90` (6.0..8.3 s, ease-in), over at 8.4 s; floor at `B - 24`; clipped to the
+  pane sheet.
+- **FR-WAN-2** Frames (D185): 24 fps, `T = n / 24`, `n = 0 ..= 201`; the wall clock selects the
+  latest due `n`, frames are skipped under load, never interpolated; no line boil, so the same
+  `n` always gives the same stroke list; blink on frames 94 and 95 only.
+- **FR-WAN-3** Where (D186): only the focused pane of the key window's active tab, and only if
+  the box `[R - 215, R - 140] x [B - 165, B - 20]` has `LampField::light * vignette`
+  (unflickered, before the bottom-model floor) `<= 0.25` on a 6 x 6 grid at that moment's lamp
+  pose; lamp off fails; panes narrower than 300 pt never qualify; a failed check skips the cycle.
+- **FR-WAN-4** Scheduler (D187): gap `U(45, 60)` s after enable (launch included) and after each
+  appearance ends or is skipped; app-wide, starts are at least 60 s apart, an earlier start is
+  deferred to the minute's end (D195). Hard conditions skip the cycle: `effects.wanderer` on, not plain
+  mode, theme not `daylight`, Reduce Motion off (`MotionPolicy` seam of FR-FX-7), key window
+  visible, not minimised or occluded, not the hotkey window, FR-WAN-3 passes. Soft conditions
+  defer the start to `max(last_input, last_output) + 3 s` (input or content-changing output in
+  the focused pane within 3 s), at most 60 s, then skip. One one-shot deadline through
+  `App::next_deadline`, no polling; app-level `WandererDriver` beside `FallDriver`.
+- **FR-WAN-5** During an appearance (D188): typing, output and a clear fall in the same pane do
+  not stop him (falling letters draw above him); pane focus change in the visible tab, pane,
+  window or split resize, and switching him off (config, plain mode, daylight, Reduce Motion)
+  fade him out over 150 ms; tab switch, pane or window close, font zoom, scale change, loss of
+  key status, occlusion, minimise, hide end him at once; lamp moves do not affect him; he is
+  never terminal content (selection, search, Export Text, Print ignore him).
+- **FR-WAN-6** Rendering (D189, D190): pass B composite above the paper and below the ink
+  (`paper = paper * (1 - w.a) + w.rgb`, premultiplied, unlit; 5.6), from `@binding(6)
+  wanderer_tex` and a `Post.wan` box plus `wan_pane`; pass A is never re-rendered. The figure is
+  stroked on the CPU with `tiny-skia` 0.11.4 into a premultiplied bitmap of a fixed box per
+  appearance (at least 80 x 150 pt plus a 6 pt glow margin, device scale) that follows his x;
+  glow = 3-pass box blur, radius 2 pt, alpha 0.4 under the strokes; scissored to the pane sheet.
+- **FR-WAN-7** Configuration (D191): `effects.wanderer = true` (7), global, live, independent of
+  `effects.enabled`; Settings Appearance > Motion toggle "A visitor in the dark corner" below the
+  letter-fall row; no accessibility element.
+- **FR-WAN-8** Cost (D192): 0 frames and only the one scheduler deadline while idle; during an
+  appearance 24 fps, CPU <= 12% of one core averaged over 8.4 s and <= 1.5% over any 60 s window (hard gate), rasterise + upload <= 1.0 ms
+  per frame at 2x; back to 0 frames within one frame of `T = 8.4`; one bitmap and texture per
+  window, released at the end (9).
+
 ### 4.13 Settings window
 
 A native Settings window that **edits the same TOML file**; the file stays the single source of
@@ -1546,6 +1600,7 @@ crates' current docs, then pin exactly in `Cargo.lock` and record in `docs/STACK
 | Config | `serde`, `toml`, `notify` | latest | |
 | Config editing (Settings window, 4.13) | `toml_edit` | =0.25.19 | via `[workspace.dependencies]`, `default-features = false` + `parse`, `display`; MIT OR Apache-2.0; format-preserving edits (D156) |
 | Images | `image` (PNG, JPEG, GIF, WebP, BMP only), own sixel decoder | latest | decode limits, section 8 |
+| 2D vector stroking (wanderer, FR-WAN-6) | `tiny-skia` | =0.11.4 | direct workspace dependency, `default-features = false` + `std`, `simd`; BSD-3-Clause; already in the lock file via `sctk-adwaita` on Linux (D190) |
 | Errors, logs | `thiserror`, `anyhow` (binary only), `tracing` | latest | logs to `~/Library/Logs/Inkterm/`, never terminal content at info level |
 | Tests | `insta` (snapshots), `proptest`, `cargo-fuzz`, `criterion` | latest | |
 
@@ -1751,7 +1806,10 @@ Per frame, per window:
    small separable blur baked per glyph-style into the atlas at rasterisation time (preferred,
    cheaper) or a shader-side blur - builder picks after measuring.
 3. **Pass B - post-process (to the swapchain):** paper albedo + texture, composite washes and
-   ink, lamp, vignette, flicker, per-cell lit dark ink or emissive ink read from the ink-state map
+   ink, lamp, vignette, flicker, the wanderer between the lit paper and the ink (FR-WAN-6, D189:
+   `paper = paper * (1 - w.a) + w.rgb` after `paper = albedo * lit` and before the ink load,
+   `w` from `@binding(6) wanderer_tex`, a 1x1 transparent stand-in while no appearance runs,
+   read only inside the `Post.wan` box of pane `wan_pane`; unlit), per-cell lit dark ink or emissive ink read from the ink-state map
    (3.5; a small per-pane texture updated on the CPU, so a lamp move never forces pass A to
    re-render), desk outside sheets, the falling glyphs of the clear-screen letter fall
    (FR-FX-4, D148: after the content composite, before the chrome, scissored to each pane's
@@ -1963,7 +2021,7 @@ pack = "mechanical"              # mechanical | typewriter (FR-SND-5); global, n
 volume = 0.5
 mute_on_secure_input = true
 
-[effects]                        # clear-screen letter fall (FR-FX-*); global only, not in profiles (D153)
+[effects]                        # letter fall and wanderer (FR-FX-*, FR-WAN-*); global only, not in profiles (D153)
 enabled = true                   # off: clears are instant; also off while macOS Reduce Motion is on
 gravity = 2400.0                 # pt/s^2, 200..10000
 restitution = 0.42               # 0..0.95, bounce energy kept on the floor (speed factor)
@@ -1974,8 +2032,11 @@ duration = 2.6                   # s, 0.5..5, whole effect; every glyph is gone 
 fade = 0.6                       # s, 0..duration, linear fade at the end; larger values clamped to duration
 max_glyphs = 4000                # 100..20000, live falling glyphs per window (FR-FX-8)
 sound = true                     # landing ticks; only while sound.enabled = true (FR-FX-6)
+wanderer = true                  # a figure sometimes walks into the dark corner; off under
+                                 # Reduce Motion, in plain mode and in the daylight theme (FR-WAN-*)
 # enabled and sound apply at once; the physics keys apply to the next trigger (FR-FX-7).
-# Settings window: enabled (Appearance) and sound (Sound) have rows; the physics keys are file only.
+# wanderer applies at once and is independent of enabled (FR-WAN-7, D191).
+# Settings window: enabled and wanderer (Appearance) and sound (Sound) have rows; the physics keys are file only.
 
 [shell_integration]
 notify_after_s = 30              # 0..86400
@@ -2105,6 +2166,9 @@ one window, 200x60 grid unless stated. Measured by `just bench` and recorded in
 | Clear fall: average CPU over the whole effect | <= 15% of one core at 60 Hz, <= 30% at 120 Hz |
 | Clear fall hook: effect off or pane disarmed / snapshot build (200x60, PTY thread) | one atomic load per ED 2, no allocation / <= 0.3 ms |
 | After the last falling glyph is gone | the idle rows apply from the next frame (0 frames, no timer, fall buffers released) |
+| Wanderer idle (no appearance) | 0 frames; no timer except the one scheduler one-shot; the idle rows above unchanged (FR-WAN-8, D192) |
+| Wanderer during an appearance | 24 frames per second; CPU <= 12% of one core averaged over the 8.4 s and <= 1.5% averaged over any 60 s window (hard gate); rasterise + upload <= 1.0 ms per frame at 2x (D192) |
+| After an appearance | 0 frames within one frame of `T = 8.4`; the figure bitmap and texture released |
 
 Clear-fall rows: method and details in `docs/specs/clear-fall.md` section 4. Binary size: the
 mechanical sound pack adds at most 768 KiB of samples (D171).
@@ -2146,6 +2210,7 @@ to run it and how to update snapshots.
 | T-FALL | Clear-screen letter fall: trigger rules (real PTY ED 2, `clear` as one trigger, alt screen, partial clears, ED 3, RIS, arming, storm guard, scrolled back), snapshot content, 2026 hold delivery, deterministic and analytic physics, bounds, cap, lifecycle, Reduce Motion seam, sound gating and user-caused ticks, a T-GOLD mid-fall frame, idle after the end; list in `docs/specs/clear-fall.md` section 5 | 4.12 |
 | T-SET | Settings window: every key placed, format-preserving edits, value format, atomic write, symlink kept, refusal of unsafe or unparseable files, external-edit rebase, one reload per write, drag coalescing, effective-value notes, shortcut recorder, kitty transfer confirmation, validation, profile read-only, menu and actions, no WebKit, offscreen window writes, offscreen section renders; list in `docs/specs/settings-window.md` section 2 | 4.13 |
 | T-SND | Sound packs (additions): typewriter unchanged, mechanical class mapping and call site, key-up pairing, repeat-only rate limit, up gain, voice priority, live pack switch, `Land` uses the pack, asset format, size and provenance, latency with the mechanical pack (T-BENCH), Settings sound-pack row; list in `docs/specs/sound-pack.md` section 5 | 4.10 |
+| T-WAN | Wanderer: timeline values, deterministic frames (`insta`), geometry port against vectors recorded from the prototype (`scripts/wanderer-vectors.mjs`, within 1e-3 pt; height 112..128 pt), T-GOLD frames (walk, think, leave; below-ink check; split clip), scheduler gap and suppression (fake clock, one timer, no idle frames), unlit-area check, lifecycle, idle after the end, per-frame cost (T-BENCH), a hidden real-path e2e (`just e2e-wanderer`), Settings row; list in `docs/specs/wanderer.md` section 3 | 4.12 Wanderer |
 
 `just check` = `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace`, T-ESC, `cargo deny check licenses bans sources`. It MUST pass fully
@@ -2344,6 +2409,13 @@ performed and recorded, `docs/PERF.md` updated, and an owner review before the n
   stays `typewriter`, D171). Files also include the stale comment at `crates/inkterm-audio/src/mixer.rs:11` ("starting another steals the oldest"), updated with the voice classes.
 - Order: WP1 before WP2 (Settings has the `effects.*` rows); WP3's Settings row lands with or
   after WP2.
+
+### M8 - Wanderer
+
+- **WP1 Wanderer** (4.12 Wanderer, FR-WAN-1..8, `effects.wanderer`, `tiny-skia`, D183..D193,
+  `docs/specs/wanderer.md`). Acceptance: T-WAN green, the wanderer rows of section 9 met, and
+  the offscreen captures listed in the annex (section 3) checked by the coordinator before the
+  owner sees them.
 
 ---
 

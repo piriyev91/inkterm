@@ -11,6 +11,7 @@
 //! - [`images`]: inline image placements, texture cache and quad layout (FR-IMG-4).
 //! - [`gpu`]: the wgpu (Metal) renderer with pass A and pass B.
 //! - [`skin`]: lamp follow, crossfades, reading mode, focus dim, strikes, ink-state map.
+//! - [`wanderer`]: pure geometry, unlit-area check and scheduler of the wanderer (FR-WAN-1..4).
 //! - [`window`]: the window scene (N pane sheets, one lamp), chrome layer, pane ids.
 #![deny(unsafe_code)]
 
@@ -28,4 +29,5 @@ pub mod model;
 pub mod scene;
 pub mod skin;
 pub mod text;
+pub mod wanderer;
 pub mod window;

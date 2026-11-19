@@ -36,10 +36,12 @@ const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Image layers: 8-bit sRGB (hardware encodes the linear premultiplied output and decodes it
 /// again in pass B), a quarter of the memory of the wash and ink targets.
 const IMG_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// The wanderer bitmap: premultiplied linear white line art, 8 bit (no sRGB decode).
+const WAN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Amber of the type-guide dots (SPEC 3.8).
 const AMBER: u32 = 0xF2_A3_3A;
 /// Parameter rows of the pass B uniforms before the pane table.
-const POST_PARAM_VEC4S: usize = 20;
+const POST_PARAM_VEC4S: usize = 22;
 /// Rows of the pane table (5 `vec4`s per pane).
 const POST_PANE_VEC4S: usize = MAX_PANES * 6;
 /// `vec4`s in pass B's uniform block: parameters, pane table, strike cells.
@@ -262,6 +264,16 @@ struct Targets {
     /// Image layers below (`z < 0`) and above (`z >= 0`) the text; each present only while
     /// some drawn pane holds placements of that kind (4 bytes per window pixel).
     img: [Option<wgpu::TextureView>; 2],
+}
+
+/// The wanderer's texture and where it sits.
+struct WanGpu {
+    pane: PaneId,
+    /// Box origin in window device px.
+    origin: [i32; 2],
+    size: [u32; 2],
+    tex: wgpu::Texture,
+    view: wgpu::TextureView,
 }
 
 struct Timestamps {
@@ -601,6 +613,10 @@ pub struct Renderer {
     images: ImageCache,
     /// Bound as the image layer while there is none.
     img_dummy: wgpu::TextureView,
+    /// Bound as the wanderer layer while none runs (1 x 1, transparent).
+    wan_dummy: wgpu::TextureView,
+    /// The wanderer's bitmap texture, alive only during an appearance (FR-WAN-8).
+    wan: Option<WanGpu>,
     chrome_buf: wgpu::Buffer,
     chrome_cap: usize,
     chrome_words: Vec<f32>,
@@ -789,6 +805,7 @@ impl Renderer {
                 tex_entry(3),
                 tex_entry(4),
                 tex_entry(5),
+                tex_entry(6),
             ],
         });
 
@@ -1073,6 +1090,22 @@ impl Renderer {
                 view_formats: &[],
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
+        let wan_dummy = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("wanderer_none"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: WAN_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         Self {
             device,
             queue,
@@ -1112,6 +1145,8 @@ impl Renderer {
             bind_post: None,
             images,
             img_dummy,
+            wan_dummy,
+            wan: None,
             chrome_buf,
             chrome_cap,
             chrome_words: Vec::new(),
@@ -1224,6 +1259,96 @@ impl Renderer {
     #[must_use]
     pub fn output_format(&self) -> wgpu::TextureFormat {
         self.output_format
+    }
+
+    // ---- wanderer (FR-WAN-6) -------------------------------------------------------------
+
+    /// Uploads the wanderer's bitmap (premultiplied RGBA8, `size` px, row-major) for `pane`, its
+    /// box origin in window device px. Only `dirty` (`[x0, y0, x1, y1)` in bitmap px, the part
+    /// that changed since the last call; `None`: nothing) is copied to the texture, which is
+    /// created on the first call of an appearance (then uploaded whole) and when the size
+    /// changes, and lives until [`Renderer::wanderer_release`].
+    pub fn set_wanderer(
+        &mut self,
+        pane: PaneId,
+        origin: [i32; 2],
+        size: [u32; 2],
+        rgba: &[u8],
+        dirty: Option<[u32; 4]>,
+    ) {
+        if size[0] == 0 || size[1] == 0 || rgba.len() != (size[0] * size[1] * 4) as usize {
+            return;
+        }
+        let mut dirty = dirty;
+        if self.wan.as_ref().is_none_or(|w| w.size != size) {
+            dirty = Some([0, 0, size[0], size[1]]);
+            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("wanderer"),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: WAN_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            self.wan = Some(WanGpu {
+                pane,
+                origin,
+                size,
+                tex,
+                view,
+            });
+            self.bind_post = None;
+        }
+        if let Some(w) = &mut self.wan {
+            w.pane = pane;
+            w.origin = origin;
+            let Some([x0, y0, x1, y1]) = dirty else {
+                return;
+            };
+            let (x1, y1) = (x1.min(size[0]), y1.min(size[1]));
+            if x0 >= x1 || y0 >= y1 {
+                return;
+            }
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &w.tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: u64::from((y0 * size[0] + x0) * 4),
+                    bytes_per_row: Some(size[0] * 4),
+                    rows_per_image: Some(y1 - y0),
+                },
+                wgpu::Extent3d {
+                    width: x1 - x0,
+                    height: y1 - y0,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+
+    /// Drops the wanderer's texture (the appearance ended): pass B reads the 1 x 1 stand-in.
+    pub fn wanderer_release(&mut self) {
+        if self.wan.take().is_some() {
+            self.bind_post = None;
+        }
+    }
+
+    /// The wanderer's texture exists.
+    #[must_use]
+    pub fn wanderer_live(&self) -> bool {
+        self.wan.is_some()
     }
 
     // ---- clear-screen letter fall (FR-FX-4) -------------------------------------------
@@ -2132,6 +2257,21 @@ impl Renderer {
             if n_fall > 0 { 1.0 } else { 0.0 },
             0.0,
         ];
+        // Wanderer (FR-WAN-6): box origin and size in px; the pane slot it is drawn in (-1: none).
+        let wan = self.wan.as_ref().and_then(|w| {
+            let slot = panes.iter().position(|p| p.id == w.pane)?;
+            Some([
+                w.origin[0] as f32,
+                w.origin[1] as f32,
+                w.size[0] as f32,
+                w.size[1] as f32,
+                slot as f32,
+            ])
+        });
+        match wan {
+            Some(w) => u.extend_from_slice(&[w[0], w[1], w[2], w[3], w[4], 1.0, 0.0, 0.0]),
+            None => u.extend_from_slice(&[0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0]),
+        }
         let radius = CORNER_RADIUS_PT * geo.scale;
         for i in 0..MAX_PANES {
             let Some(p) = panes.get(i) else {
@@ -2346,6 +2486,12 @@ impl Renderer {
                         binding: 5,
                         resource: wgpu::BindingResource::TextureView(
                             targets.img[1].as_ref().unwrap_or(&self.img_dummy),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(
+                            self.wan.as_ref().map_or(&self.wan_dummy, |w| &w.view),
                         ),
                     },
                 ],

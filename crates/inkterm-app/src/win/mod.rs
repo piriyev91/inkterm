@@ -21,6 +21,7 @@ mod latency;
 mod panes;
 mod quickbar;
 mod tabbar;
+mod wanderer;
 
 pub(crate) use events::Outcome;
 pub(crate) use panes::{Slot, rid};
@@ -117,6 +118,7 @@ impl Drop for Win {
         // The window is gone: its pressed-key set must not outlive it.
         ime::forget_window(self.window.id());
         fall_e2e::finish(self);
+        wanderer::e2e_finish(self);
         // The hotkey panel gets its original class back before winit releases the window.
         self.restore_class();
     }
@@ -291,6 +293,14 @@ pub(crate) struct Win {
     pub(crate) motion: Box<dyn crate::fall::MotionPolicy>,
     /// [`Renderer::glyph_rebuilds`] as of the last frame.
     pub(crate) fall_rebuilds: u64,
+    /// The visitor in the dark corner of this window (`win/wanderer.rs`).
+    pub(crate) wan: crate::wanderer::WandererDriver,
+    /// The pane the appearance in progress is in.
+    pub(crate) wan_pane: Option<PaneId>,
+    /// Last write to the loaded pane and last content-changing snapshot of it while it was the
+    /// focused pane (the scheduler's soft conditions, FR-WAN-4); drained by `wan_tick`.
+    pub(crate) wan_input: std::cell::Cell<Option<Instant>>,
+    pub(crate) wan_output: std::cell::Cell<Option<Instant>>,
 }
 
 /// Size of a window that is not sized by a grid: the hotkey window (full width of a screen,
@@ -634,6 +644,7 @@ impl Win {
             crate::fall::MotionPolicy::reduce_motion(&*motion),
         );
         let fall_rebuilds = renderer.glyph_rebuilds();
+        let clock0 = Instant::now();
         let mut win = Self {
             loaded: first,
             parked: HashMap::new(),
@@ -669,7 +680,7 @@ impl Win {
             pinned_focus: opts.focus,
             skin,
             map_worker: MapWorker::spawn(proxy.clone())?,
-            clock0: Instant::now(),
+            clock0,
             last_step: Instant::now(),
             was_animating: false,
             last_flicker: 1.0,
@@ -708,8 +719,14 @@ impl Win {
             fall,
             motion,
             fall_rebuilds,
+            wan: wanderer::driver(opts.effects.wanderer, 0.0, clock0),
+            wan_pane: None,
+            wan_input: std::cell::Cell::new(None),
+            wan_output: std::cell::Cell::new(None),
         };
         win.fall_sync();
+        win.wan_sync();
+        win.wan_force_due();
         Ok(win)
     }
 
@@ -722,6 +739,8 @@ impl Win {
     /// map is recomputed, a frame is drawn.
     pub(crate) fn apply_look(&mut self) {
         self.sync_palette();
+        // Plain mode or the daylight theme switch the visitor off (FR-WAN-4/5).
+        self.wan_sync();
         // Lamp off or plain mode ends a carry (SPEC 3.3 Carry "Ends immediately").
         if !self.carry_enabled() {
             self.end_carry();
@@ -751,6 +770,7 @@ impl Win {
         let contrast = self.force_increase_contrast || sys.increase_contrast;
         // The letter fall asks its own seam (it freezes mid-fall, FR-FX-7).
         self.fall_motion_changed();
+        self.wan_sync();
         if (reduce, contrast) != (self.look.reduce_motion, self.look.increase_contrast) {
             self.look.reduce_motion = reduce;
             self.look.increase_contrast = contrast;
@@ -850,6 +870,7 @@ impl Win {
         // Losing key status dims the scene to 70% over 200 ms and stops the flicker; it ends
         // a carry (SPEC 3.3 Carry "Ends immediately").
         if !focused {
+            self.wan_hide();
             self.end_carry();
             // A key released while another window has the keys is silent (FR-SND-7).
             self.sounds.clear_pressed();

@@ -904,6 +904,8 @@ pub struct Effects {
     pub max_glyphs: u32,
     /// Landing ticks (only while `sound.enabled`).
     pub sound: bool,
+    /// A figure sometimes walks into the dark corner (FR-WAN-7); independent of `enabled`.
+    pub wanderer: bool,
 }
 
 impl Default for Effects {
@@ -919,6 +921,7 @@ impl Default for Effects {
             fade: 0.6,
             max_glyphs: 4000,
             sound: true,
+            wanderer: true,
         }
     }
 }
@@ -1163,8 +1166,8 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("sound", "Typewriter sounds (FR-SND)."),
     (
         "effects",
-        "Clear-screen letter fall (FR-FX). Global only, not in profiles. `enabled` and `sound` apply\n\
-         at once; the physics keys apply to the next clear.",
+        "Letter fall (FR-FX) and wanderer (FR-WAN). Global only, not in profiles. `enabled`, `sound`\n\
+         and `wanderer` apply at once; the physics keys apply to the next clear.",
     ),
     ("shell_integration", "Shell integration (FR-SH)."),
     ("images", "Inline images (FR-IMG, SEC-5)."),
@@ -1389,6 +1392,8 @@ pub static FIELDS: &[Field] = &[
         "Live falling glyphs per window; over the cap whole top rows do not fall."),
     field!("effects"."sound" => effects.sound: Kind::Bool,
         "Landing ticks; only while sound.enabled = true."),
+    field!("effects"."wanderer" => effects.wanderer: Kind::Bool,
+        "A figure sometimes walks into the dark corner; off while macOS Reduce Motion is on, in plain mode and in the daylight theme."),
     field!("shell_integration"."notify_after_s" => shell_integration.notify_after_s:
         int(0, 86_400),
         "Notify when a command in an unfocused pane ran longer than this, s; 0 = never."),

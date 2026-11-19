@@ -159,6 +159,7 @@ rows follow them under sub-headings in the artboard's style ("Paper and ink", "K
 | Desk margin | `window.desk_margin` | Slider 0..40 pt | |
 | *Sub-heading "Motion"* | | | |
 | Letters fall when the screen clears | `effects.enabled` | Toggle, hint "Off while Reduce Motion is on" (row exists only while `effects.enabled` is in `schema::FIELDS`, i.e. once the clear-fall spec is merged) | |
+| A visitor in the dark corner | `effects.wanderer` | Toggle, hint "Off while Reduce Motion is on" (directly below "Letters fall when the screen clears"; row exists only while `effects.wanderer` is in `schema::FIELDS`; wanderer annex FR-WAN-7) | |
 
 **Lamp** - lede "The light at the bottom edge that follows your cursor."
 

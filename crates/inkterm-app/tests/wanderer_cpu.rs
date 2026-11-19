@@ -1,0 +1,124 @@
+//! T-BENCH `wan_cpu` (FR-WAN-8): the CPU the wanderer costs over one appearance. The real
+//! RELEASE binary runs hidden (`--bench-hidden`, no window is ever shown) with the e2e hook, once
+//! per round, and once more without the hook as the baseline (same run length, no appearance).
+//! The difference of user + sys CPU (the children's `getrusage`) over the appearance's 8.4 s is
+//! the cost; five rounds, every round plus the median and the mean reported, the MEDIAN checked
+//! against the two budgets of D192: at most 12% of one core averaged over the appearance, and the
+//! appearance's CPU seconds divided by 60 s (the app-wide minimum between starts, D195) at most
+//! 1.5% of one core. The 60 s row is the HARD gate (energy); it binds first (0.9 s = 10.7%).
+//!
+//! Run it ALONE (`just bench-wanderer`, release, `--features e2e-hooks`, needs a GUI session for
+//! the hidden window): no parallel builds or tests, they distort the CPU times. Temporary HOME /
+//! XDG / TMPDIR; no installed Inkterm is touched.
+
+#![cfg(feature = "e2e-hooks")]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::process::Command;
+
+/// Budget: share of one core averaged over the appearance (D192).
+const BUDGET: f64 = 0.12;
+/// Budget: the appearance's CPU seconds over a 60 s window, share of one core (D192, D195).
+const BUDGET_60: f64 = 0.015;
+const ROUNDS: usize = 5;
+
+fn cpu_children() -> f64 {
+    // SAFETY: `getrusage` fills the zeroed struct it is given; no other memory is touched.
+    let ru = unsafe {
+        let mut ru: libc::rusage = std::mem::zeroed();
+        assert_eq!(
+            libc::getrusage(libc::RUSAGE_CHILDREN, std::ptr::addr_of_mut!(ru)),
+            0
+        );
+        ru
+    };
+    let secs = |t: libc::timeval| t.tv_sec as f64 + f64::from(t.tv_usec) / 1e6;
+    secs(ru.ru_utime) + secs(ru.ru_stime)
+}
+
+/// CPU seconds of one hidden run of 16 s, with or without the hook.
+fn run(hook: bool, tag: &str) -> f64 {
+    let dir = std::env::temp_dir().join(format!("ik-wan-cpu-{}-{tag}", std::process::id()));
+    for sub in ["home", "config", "state", "tmp"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let before = cpu_children();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_inkterm"));
+    cmd.env("HOME", dir.join("home"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("TMPDIR", dir.join("tmp"))
+        .args([
+            "--bench-hidden",
+            "--exit-after",
+            "16000",
+            "--no-flicker",
+            "--cursor-blink",
+            "off",
+            "-e",
+            "/bin/sh",
+            "-c",
+            "printf 'hello world\\n'; sleep 20",
+        ]);
+    if hook {
+        cmd.env("INKTERM_WANDERER_E2E", "1");
+    }
+    let out = cmd.output().expect("start inkterm");
+    let _ = std::fs::remove_dir_all(&dir);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(0), "inkterm failed\n{stderr}");
+    if hook {
+        assert!(
+            stderr.contains("wanderer e2e: ended"),
+            "no appearance ran\n{stderr}"
+        );
+    }
+    cpu_children() - before
+}
+
+#[test]
+#[ignore = "release measurement, needs a GUI session: just bench-wanderer"]
+fn wan_cpu() {
+    if cfg!(debug_assertions) {
+        eprintln!("skipped: measure the release build (just bench-wanderer)");
+        return;
+    }
+    let mut costs = Vec::new();
+    for round in 0..ROUNDS {
+        let base = run(false, &format!("b{round}"));
+        let with = run(true, &format!("h{round}"));
+        let cost = with - base;
+        eprintln!(
+            "wan cpu round {round}: baseline {base:.3} s, with appearance {with:.3} s, \
+             cost {cost:.3} s = {:.2}% of one core over 8.4 s, {:.2}% over 60 s",
+            cost / 8.4 * 100.0,
+            cost / 60.0 * 100.0
+        );
+        costs.push(cost);
+    }
+    let mean = costs.iter().sum::<f64>() / costs.len() as f64;
+    let mut sorted = costs.clone();
+    sorted.sort_by(f64::total_cmp);
+    let median = sorted[sorted.len() / 2];
+    let (share, share_60) = (median / 8.4, median / 60.0);
+    eprintln!(
+        "wan cpu over {ROUNDS} rounds: median {median:.3} s = {:.2}% of one core over the \
+         appearance, {:.2}% over a 60 s window; mean {mean:.3} s = {:.2}% / {:.2}%",
+        share * 100.0,
+        share_60 * 100.0,
+        mean / 8.4 * 100.0,
+        mean / 60.0 * 100.0
+    );
+    assert!(
+        share <= BUDGET,
+        "median {:.2}% of one core over the appearance > {:.0}%",
+        share * 100.0,
+        BUDGET * 100.0
+    );
+    assert!(
+        share_60 <= BUDGET_60,
+        "median {:.2}% of one core over 60 s > {:.1}%",
+        share_60 * 100.0,
+        BUDGET_60 * 100.0
+    );
+}

@@ -10,6 +10,23 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString, NSUserDefaults};
 
+/// Makes this the active application (the cooperative `activate()` does nothing while another
+/// app stays in front, and the hotkey panel is non-activating), as D121 does before its alert.
+pub fn activate_app() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    #[allow(deprecated)]
+    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+}
+
+/// The effective user id of the process (the Settings window's ownership checks).
+#[must_use]
+pub fn effective_uid() -> u32 {
+    // SAFETY: `geteuid` takes no arguments and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
 /// The system alert sound (interim audible bell until the M5 bell sample; the
 /// `SystemBeep` bell of `WezTerm`).
 pub fn beep() {

@@ -23,6 +23,8 @@ use alacritty_terminal::vte::ansi::{
 };
 use parking_lot::Mutex;
 
+use crate::engine::Hyperlinks;
+use crate::fall::{ClearGlyph, ClearSnapshot, FallState};
 use crate::image_engine::ImageState;
 use crate::lines::LineTracker;
 use crate::listener::{Listener, Pending};
@@ -97,6 +99,10 @@ pub(crate) struct CoreState {
     /// Cursor blink chosen by the application (DECSCUSR 1..6, mode 12); `None` = the
     /// terminal's configured default (DECSCUSR 0, RIS, mode 12 reset on the default cursor).
     pub(crate) cursor_blink: Option<bool>,
+    /// OSC 8 hyperlink numbers handed out in snapshots.
+    pub(crate) hyperlinks: Hyperlinks,
+    /// Clear-screen letter fall: switches, storm guard, pending snapshots (FR-FX-2).
+    pub(crate) fall: FallState,
 }
 
 impl CoreState {
@@ -118,6 +124,8 @@ impl CoreState {
             queue: listener.queue(),
             cursor_style_set: false,
             cursor_blink: None,
+            hyperlinks: Hyperlinks::default(),
+            fall: FallState::new(),
         }
     }
 
@@ -293,6 +301,85 @@ impl Wrapper<'_> {
             line: line_index(cursor.line.0),
             col: cursor.column.0,
         }
+    }
+
+    /// Clear-screen letter fall (FR-FX-1..3, FR-FX-8): on an armed ED 2 of the primary screen
+    /// at display offset 0, queues the glyphs on screen before the erase. `hist` is the
+    /// history size before the call. The first check is one atomic load (the effect is off).
+    fn fall_capture(&mut self, hist: usize) {
+        use alacritty_terminal::index::Line;
+        use alacritty_terminal::term::cell::Flags;
+
+        // Off path: exactly one atomic load, no Arc clone.
+        if !self.st.fall.ctl.wanted() || !self.st.fall.ctl.armed() {
+            return;
+        }
+        let grid = self.term.grid();
+        if grid.display_offset() != 0 || !self.st.fall.storm_open() {
+            return;
+        }
+        let (Ok(cols), Ok(lines)) = (
+            u16::try_from(grid.columns()),
+            u16::try_from(grid.screen_lines()),
+        ) else {
+            return;
+        };
+        let rows = |r: u16| &grid[Line(i32::from(r))][..];
+        let is_glyph = |c: &alacritty_terminal::term::cell::Cell| {
+            !c.flags.intersects(
+                Flags::HIDDEN | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER,
+            ) && (!matches!(c.c, ' ' | '\0' | '\t') || c.zerowidth().is_some_and(|z| !z.is_empty()))
+        };
+        // Whole rows are dropped from the top until the rest fits the cap.
+        let cap = self.st.fall.ctl.max_glyphs();
+        let (mut kept, mut first) = (0, lines);
+        for r in (0..lines).rev() {
+            let n = rows(r).iter().filter(|c| is_glyph(c)).count();
+            if kept + n > cap {
+                break;
+            }
+            kept += n;
+            first = r;
+        }
+        if kept == 0 {
+            return;
+        }
+        let mut snap = ClearSnapshot {
+            cols,
+            lines,
+            glyphs: Vec::with_capacity(kept),
+            ..ClearSnapshot::default()
+        };
+        let mut last_link = None;
+        for r in first..lines {
+            let meta = self
+                .st
+                .tracker
+                .get(hist + usize::from(r))
+                .map_or(u64::MAX, |m| m.id);
+            let line_id = LineId {
+                screen: Screen::Primary,
+                value: meta,
+            };
+            for (c, cell) in rows(r).iter().enumerate() {
+                if !is_glyph(cell) {
+                    continue;
+                }
+                let Ok(col) = u16::try_from(c) else { break };
+                snap.glyphs.push(ClearGlyph {
+                    line: r,
+                    col,
+                    line_id,
+                    cell: crate::engine::convert_cell(
+                        cell,
+                        &mut snap.zerowidth,
+                        &mut self.st.hyperlinks,
+                        &mut last_link,
+                    ),
+                });
+            }
+        }
+        self.st.fall.push(snap);
     }
 
     /// The cell the next zero-width mark would join (the core's rule: the cell before the
@@ -964,6 +1051,9 @@ impl Handler for Wrapper<'_> {
             ClearMode::All => 2,
             ClearMode::Saved => 3,
         };
+        if kind == 2 && !b.alt {
+            self.fall_capture(b.hist);
+        }
         self.term.clear_screen(mode);
         let lines = self.lines();
         if !b.alt {

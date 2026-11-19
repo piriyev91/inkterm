@@ -13,6 +13,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,31 @@ enum Msg {
 pub struct ConfigWatcher {
     tx: Sender<Msg>,
     thread: Option<JoinHandle<()>>,
+    last: Delivered,
+}
+
+/// The bytes of the file the watcher last delivered (shared with its thread).
+type Delivered = Arc<Mutex<Option<Vec<u8>>>>;
+
+/// A handle that tells the watcher the Settings window wrote the file ([`ConfigWatcher::note`]).
+#[derive(Clone)]
+pub struct WatchNote(Delivered);
+
+impl std::fmt::Debug for WatchNote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WatchNote")
+    }
+}
+
+impl WatchNote {
+    /// The window wrote `bytes` and reloads at once: the watcher's event for that write finds
+    /// the same bytes as already delivered and skips it (FR-SET-4), so the file is loaded once
+    /// per write.
+    pub fn written(&self, bytes: &[u8]) {
+        if let Ok(mut last) = self.0.lock() {
+            *last = Some(bytes.to_vec());
+        }
+    }
 }
 
 impl std::fmt::Debug for ConfigWatcher {
@@ -63,12 +89,12 @@ impl ConfigWatcher {
             let _ = fs_tx.send(Msg::Changed);
         })
         .map_err(std::io::Error::other)?;
-        let last = read_capped(&path).ok().map(|(bytes, _)| bytes);
+        let last: Delivered = Arc::new(Mutex::new(read_capped(&path).ok().map(|(bytes, _)| bytes)));
         let mut worker = Worker {
             path,
             watcher,
             watched: Vec::new(),
-            last,
+            last: Arc::clone(&last),
             on_reload,
         };
         worker.rewatch();
@@ -78,7 +104,19 @@ impl ConfigWatcher {
         Ok(Self {
             tx,
             thread: Some(thread),
+            last,
         })
+    }
+
+    /// A handle for [`WatchNote::written`] that can move to another thread.
+    #[must_use]
+    pub fn note(&self) -> WatchNote {
+        WatchNote(Arc::clone(&self.last))
+    }
+
+    /// The Settings window wrote `bytes` and reloads at once (see [`WatchNote::written`]).
+    pub fn note_written(&self, bytes: &[u8]) {
+        self.note().written(bytes);
     }
 }
 
@@ -95,7 +133,7 @@ struct Worker<F> {
     path: PathBuf,
     watcher: RecommendedWatcher,
     watched: Vec<PathBuf>,
-    last: Option<Vec<u8>>,
+    last: Delivered,
     on_reload: F,
 }
 
@@ -182,17 +220,24 @@ impl<F: FnMut(LoadResult)> Worker<F> {
     fn check(&mut self) {
         match read_capped(&self.path) {
             Ok((bytes, size)) => {
-                if self.last.as_deref() == Some(bytes.as_slice()) {
-                    return;
+                {
+                    let Ok(mut last) = self.last.lock() else {
+                        return;
+                    };
+                    if last.as_deref() == Some(bytes.as_slice()) {
+                        return;
+                    }
+                    *last = Some(bytes.clone());
                 }
                 let result = parse_sized(&bytes, size, Some(&self.path));
-                self.last = Some(bytes);
                 (self.on_reload)(result);
             }
             // Deleted (or not created yet): keep the current configuration.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                self.last = None;
+                if let Ok(mut last) = self.last.lock() {
+                    *last = None;
+                }
                 (self.on_reload)(Err(vec![Diagnostic::unplaced(
                     Some(&self.path),
                     format!("cannot read: {e}"),

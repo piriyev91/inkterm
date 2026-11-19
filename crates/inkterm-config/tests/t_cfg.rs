@@ -190,6 +190,52 @@ fn reload_through_the_watcher() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// FR-SET-4: the window's own write is noted, so the watcher skips its event (the file is loaded
+/// once per write); an outside write still arrives.
+#[test]
+fn set_live_reload_once_watcher_skips_own_write() {
+    use inkterm_config::schema::Val;
+    use inkterm_config::store::{self, Change, Policy};
+    use std::os::unix::fs::MetadataExt as _;
+    let dir = temp_dir("note");
+    let path = dir.join("inkterm.toml");
+    std::fs::write(&path, "[font]\nsize = 16\n").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let watcher = ConfigWatcher::spawn(path.clone(), move |r| {
+        let _ = tx.send(r);
+    })
+    .unwrap();
+    let policy = Policy {
+        uid: std::fs::metadata(&dir).unwrap().uid(),
+    };
+    // Without a note the write is delivered once, after the debounce.
+    store::save(
+        &path,
+        &Change::set("font.size", Val::Float(17.0)),
+        None,
+        policy,
+        &mut store::Real,
+    )
+    .unwrap();
+    assert_eq!(next(&rx).unwrap().config.font.size, 17.0);
+    // With the note (as the window does right after its write) nothing is delivered.
+    let saved = store::save(
+        &path,
+        &Change::set("font.size", Val::Float(18.0)),
+        None,
+        policy,
+        &mut store::Real,
+    )
+    .unwrap();
+    watcher.note_written(saved.new.as_bytes());
+    assert_quiet(&rx);
+    // An outside edit still arrives.
+    std::fs::write(&path, "[font]\nsize = 20\n").unwrap();
+    assert_eq!(next(&rx).unwrap().config.font.size, 20.0);
+    drop(watcher);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn file_created_later_in_a_missing_directory() {
     let dir = temp_dir("later");

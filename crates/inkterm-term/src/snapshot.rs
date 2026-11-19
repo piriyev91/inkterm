@@ -1,5 +1,6 @@
 //! Renderable copy of a pane (SPEC 5.3 "Public surface", 5.5 snapshot budget).
 
+use crate::fall::ClearSnapshot;
 use crate::types::{
     Cell, CursorState, Damage, HyperlinkInfo, ImagePlacement, InputModes, LineInfo, PromptMark,
     PromptRowMark, Rgb, SearchMatch, SelectionRange,
@@ -50,6 +51,10 @@ pub struct Snapshot {
     /// OSC 8 hyperlinks referenced by [`Cell::hyperlink`] in this snapshot (id and URI,
     /// SEC-6 limits applied), in order of first appearance.
     pub hyperlinks: Vec<HyperlinkInfo>,
+    /// Full clears of the primary screen since the previous publish, oldest first (FR-FX-2).
+    /// Filled by [`crate::Terminal::snapshot_into`] on every publish (replaced, empty when
+    /// there is none); [`crate::Terminal::snapshot`] never fills it.
+    pub full_clears: Vec<ClearSnapshot>,
 }
 
 impl Snapshot {

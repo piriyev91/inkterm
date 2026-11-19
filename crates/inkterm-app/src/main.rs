@@ -12,6 +12,7 @@ mod close;
 mod config_bridge;
 mod convert;
 mod export;
+mod fall;
 mod hotkey;
 mod hotkey_panel;
 #[cfg(test)]
@@ -37,6 +38,7 @@ mod search;
 mod secure_input;
 mod select;
 mod session_glue;
+mod settings;
 mod shortcuts;
 #[cfg(feature = "soak")]
 mod soak;
@@ -78,6 +80,12 @@ fn main() -> ExitCode {
     let started = std::time::Instant::now();
     #[cfg(debug_assertions)]
     if let Some(code) = render_ipc_dialog_flag() {
+        return code;
+    }
+    // Debug builds: `--settings-selftest DIR` and `--render-settings DIR` run the Settings
+    // window offscreen (never shown).
+    #[cfg(debug_assertions)]
+    if let Some(code) = settings::selftest::flag() {
         return code;
     }
     let opts = match cli::parse(std::env::args().skip(1)) {

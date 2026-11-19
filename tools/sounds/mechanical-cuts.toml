@@ -1,0 +1,464 @@
+# Cut list for the recorded mechanical pack (SPEC sound-pack 4, D173, D176), source S1 in
+# assets/ASSETS.md. Ranges are sample indices of the converted source (mono 16-bit 48 kHz, as
+# written by tools/sounds/import-mechanical.sh). Produced by `trim-sounds --propose` and
+# reviewed; the comment on each cut gives the measured features of its stroke.
+#
+# alpha: the 5 most typical clean strokes that survive the expander (D173), pitch 1.0.
+# space / enter / backspace (D176): the 15 lowest-centroid, longest-decay clean strokes alpha does
+#   not use (peak at least -30 dBFS, surviving the expander), 5 per class, resampled down
+#   x0.84 / x0.88 / x0.92.
+# modifier (D176): the 5 quietest unused downs (same guards), -3 dB. For the derived classes the
+#   up is the stroke's own paired up when it is free, else the quietest unused up.
+# Every cut passes the downward expander and the gated tail cut (D176) in trim-sounds.
+
+source = "400167__majod__mechanical-keyboard-cherry-mx-brown.flac"
+
+[[cut]] # peak -9.3 dB, centroid 2750 Hz, low 0.14, decay 16 ms
+class = "alpha"
+dir = "down"
+n = 0
+start = 2423424
+end = 2428416
+pitch = 1.00
+gain_db = 0.0
+
+[[cut]] # peak -18.3 dB, centroid 2312 Hz, low 0.14, decay 21 ms
+class = "alpha"
+dir = "up"
+n = 0
+start = 2428464
+end = 2432303
+pitch = 1.00
+gain_db = 0.0
+
+[[cut]] # peak -9.9 dB, centroid 2256 Hz, low 0.54, decay 13 ms
+class = "alpha"
+dir = "down"
+n = 1
+start = 2905824
+end = 2908992
+pitch = 1.00
+gain_db = 0.0
+
+[[cut]] # peak -15.6 dB, centroid 2267 Hz, low 0.43, decay 19 ms
+class = "alpha"
+dir = "up"
+n = 1
+start = 2909040
+end = 2912879
+pitch = 1.00
+gain_db = 0.0
+
+[[cut]] # peak -10.9 dB, centroid 3074 Hz, low 0.10, decay 19 ms
+class = "alpha"
+dir = "down"
+n = 2
+start = 2748912
+end = 2754671
+pitch = 1.00
+gain_db = 0.0
+
+[[cut]] # peak -17.5 dB, centroid 2416 Hz, low 0.17, decay 33 ms
+class = "alpha"
+dir = "up"
+n = 2
+start = 2755248
+end = 2759040
+pitch = 1.00
+gain_db = 0.0
+
+[[cut]] # peak -9.8 dB, centroid 2086 Hz, low 0.32, decay 14 ms
+class = "alpha"
+dir = "down"
+n = 3
+start = 2913360
+end = 2918448
+pitch = 1.00
+gain_db = 0.0
+
+[[cut]] # peak -15.1 dB, centroid 2787 Hz, low 0.27, decay 16 ms
+class = "alpha"
+dir = "up"
+n = 3
+start = 2918496
+end = 2922335
+pitch = 1.00
+gain_db = 0.0
+
+[[cut]] # peak -12.5 dB, centroid 3023 Hz, low 0.16, decay 18 ms
+class = "alpha"
+dir = "down"
+n = 4
+start = 1567152
+end = 1571184
+pitch = 1.00
+gain_db = 0.0
+
+[[cut]] # peak -16.8 dB, centroid 2209 Hz, low 0.09, decay 29 ms
+class = "alpha"
+dir = "up"
+n = 4
+start = 1571232
+end = 1573296
+pitch = 1.00
+gain_db = 0.0
+
+[[cut]] # peak -20.5 dB, centroid 1816 Hz, low 0.35, decay 25 ms
+class = "space"
+dir = "down"
+n = 0
+start = 2066208
+end = 2070960
+pitch = 0.84
+gain_db = 0.0
+
+[[cut]] # peak -22.6 dB, centroid 2154 Hz, low 0.32, decay 22 ms
+class = "space"
+dir = "up"
+n = 0
+start = 1593648
+end = 1596432
+pitch = 0.84
+gain_db = 0.0
+
+[[cut]] # peak -18.2 dB, centroid 2024 Hz, low 0.17, decay 28 ms
+class = "space"
+dir = "down"
+n = 1
+start = 353424
+end = 356976
+pitch = 0.84
+gain_db = 0.0
+
+[[cut]] # peak -22.5 dB, centroid 2639 Hz, low 0.31, decay 51 ms
+class = "space"
+dir = "up"
+n = 1
+start = 487488
+end = 490416
+pitch = 0.84
+gain_db = 0.0
+
+[[cut]] # peak -21.1 dB, centroid 2004 Hz, low 0.26, decay 28 ms
+class = "space"
+dir = "down"
+n = 2
+start = 2759088
+end = 2763840
+pitch = 0.84
+gain_db = 0.0
+
+[[cut]] # peak -22.3 dB, centroid 1830 Hz, low 0.22, decay 29 ms
+class = "space"
+dir = "up"
+n = 2
+start = 1577184
+end = 1581888
+pitch = 0.84
+gain_db = 0.0
+
+[[cut]] # peak -11.3 dB, centroid 2077 Hz, low 0.16, decay 26 ms
+class = "space"
+dir = "down"
+n = 3
+start = 1404960
+end = 1411104
+pitch = 0.84
+gain_db = 0.0
+
+[[cut]] # peak -21.8 dB, centroid 2057 Hz, low 0.41, decay 47 ms
+class = "space"
+dir = "up"
+n = 3
+start = 1261248
+end = 1264896
+pitch = 0.84
+gain_db = 0.0
+
+[[cut]] # peak -14.7 dB, centroid 2037 Hz, low 0.25, decay 24 ms
+class = "space"
+dir = "down"
+n = 4
+start = 544368
+end = 549264
+pitch = 0.84
+gain_db = 0.0
+
+[[cut]] # peak -21.5 dB, centroid 1960 Hz, low 0.29, decay 19 ms
+class = "space"
+dir = "up"
+n = 4
+start = 1438656
+end = 1442880
+pitch = 0.84
+gain_db = 0.0
+
+[[cut]] # peak -16.8 dB, centroid 2299 Hz, low 0.39, decay 33 ms
+class = "enter"
+dir = "down"
+n = 0
+start = 217296
+end = 219504
+pitch = 0.88
+gain_db = 0.0
+
+[[cut]] # peak -21.5 dB, centroid 2791 Hz, low 0.33, decay 60 ms
+class = "enter"
+dir = "up"
+n = 0
+start = 349632
+end = 353376
+pitch = 0.88
+gain_db = 0.0
+
+[[cut]] # peak -18.9 dB, centroid 2362 Hz, low 0.50, decay 34 ms
+class = "enter"
+dir = "down"
+n = 1
+start = 2580432
+end = 2587296
+pitch = 0.88
+gain_db = 0.0
+
+[[cut]] # peak -21.5 dB, centroid 1831 Hz, low 0.19, decay 19 ms
+class = "enter"
+dir = "up"
+n = 1
+start = 2168880
+end = 2170944
+pitch = 0.88
+gain_db = 0.0
+
+[[cut]] # peak -14.0 dB, centroid 1777 Hz, low 0.39, decay 20 ms
+class = "enter"
+dir = "down"
+n = 2
+start = 1536768
+end = 1540752
+pitch = 0.88
+gain_db = 0.0
+
+[[cut]] # peak -21.5 dB, centroid 2554 Hz, low 0.28, decay 36 ms
+class = "enter"
+dir = "up"
+n = 2
+start = 332400
+end = 336240
+pitch = 0.88
+gain_db = 0.0
+
+[[cut]] # peak -17.5 dB, centroid 2060 Hz, low 0.09, decay 23 ms
+class = "enter"
+dir = "down"
+n = 3
+start = 471648
+end = 476112
+pitch = 0.88
+gain_db = 0.0
+
+[[cut]] # peak -21.4 dB, centroid 2560 Hz, low 0.43, decay 17 ms
+class = "enter"
+dir = "up"
+n = 3
+start = 379824
+end = 383808
+pitch = 0.88
+gain_db = 0.0
+
+[[cut]] # peak -12.0 dB, centroid 2135 Hz, low 0.19, decay 24 ms
+class = "enter"
+dir = "down"
+n = 4
+start = 675408
+end = 678960
+pitch = 0.88
+gain_db = 0.0
+
+[[cut]] # peak -20.8 dB, centroid 3547 Hz, low 0.23, decay 66 ms
+class = "enter"
+dir = "up"
+n = 4
+start = 679008
+end = 684047
+pitch = 0.88
+gain_db = 0.0
+
+[[cut]] # peak -12.4 dB, centroid 2124 Hz, low 0.21, decay 24 ms
+class = "backspace"
+dir = "down"
+n = 0
+start = 1371984
+end = 1375680
+pitch = 0.92
+gain_db = 0.0
+
+[[cut]] # peak -21.0 dB, centroid 1984 Hz, low 0.34, decay 41 ms
+class = "backspace"
+dir = "up"
+n = 0
+start = 269616
+end = 271872
+pitch = 0.92
+gain_db = 0.0
+
+[[cut]] # peak -14.9 dB, centroid 2121 Hz, low 0.39, decay 24 ms
+class = "backspace"
+dir = "down"
+n = 1
+start = 1448544
+end = 1452096
+pitch = 0.92
+gain_db = 0.0
+
+[[cut]] # peak -20.8 dB, centroid 2103 Hz, low 0.17, decay 31 ms
+class = "backspace"
+dir = "up"
+n = 1
+start = 2380032
+end = 2385311
+pitch = 0.92
+gain_db = 0.0
+
+[[cut]] # peak -17.0 dB, centroid 1946 Hz, low 0.34, decay 21 ms
+class = "backspace"
+dir = "down"
+n = 2
+start = 2763888
+end = 2766528
+pitch = 0.92
+gain_db = 0.0
+
+[[cut]] # peak -20.7 dB, centroid 2138 Hz, low 0.30, decay 21 ms
+class = "backspace"
+dir = "up"
+n = 2
+start = 1299072
+end = 1303056
+pitch = 0.92
+gain_db = 0.0
+
+[[cut]] # peak -12.0 dB, centroid 1894 Hz, low 0.63, decay 19 ms
+class = "backspace"
+dir = "down"
+n = 3
+start = 1134096
+end = 1137648
+pitch = 0.92
+gain_db = 0.0
+
+[[cut]] # peak -20.5 dB, centroid 2105 Hz, low 0.53, decay 15 ms
+class = "backspace"
+dir = "up"
+n = 3
+start = 2115888
+end = 2121167
+pitch = 0.92
+gain_db = 0.0
+
+[[cut]] # peak -13.3 dB, centroid 1928 Hz, low 0.13, decay 19 ms
+class = "backspace"
+dir = "down"
+n = 4
+start = 1010016
+end = 1014336
+pitch = 0.92
+gain_db = 0.0
+
+[[cut]] # peak -20.4 dB, centroid 4073 Hz, low 0.17, decay 25 ms
+class = "backspace"
+dir = "up"
+n = 4
+start = 1919760
+end = 1921440
+pitch = 0.92
+gain_db = 0.0
+
+[[cut]] # peak -25.8 dB, centroid 1700 Hz, low 0.96, decay 7 ms
+class = "modifier"
+dir = "down"
+n = 0
+start = 3031872
+end = 3037631
+pitch = 1.00
+gain_db = -3.0
+
+[[cut]] # peak -20.3 dB, centroid 1865 Hz, low 0.16, decay 16 ms
+class = "modifier"
+dir = "up"
+n = 0
+start = 2291376
+end = 2295215
+pitch = 1.00
+gain_db = -3.0
+
+[[cut]] # peak -23.5 dB, centroid 2180 Hz, low 0.49, decay 23 ms
+class = "modifier"
+dir = "down"
+n = 1
+start = 490464
+end = 494496
+pitch = 1.00
+gain_db = -3.0
+
+[[cut]] # peak -20.3 dB, centroid 3529 Hz, low 0.31, decay 0 ms
+class = "modifier"
+dir = "up"
+n = 1
+start = 413712
+end = 415344
+pitch = 1.00
+gain_db = -3.0
+
+[[cut]] # peak -21.4 dB, centroid 3892 Hz, low 0.14, decay 41 ms
+class = "modifier"
+dir = "down"
+n = 2
+start = 1495824
+end = 1501583
+pitch = 1.00
+gain_db = -3.0
+
+[[cut]] # peak -20.1 dB, centroid 2304 Hz, low 0.47, decay 16 ms
+class = "modifier"
+dir = "up"
+n = 2
+start = 2127600
+end = 2130480
+pitch = 1.00
+gain_db = -3.0
+
+[[cut]] # peak -21.2 dB, centroid 2708 Hz, low 0.30, decay 25 ms
+class = "modifier"
+dir = "down"
+n = 3
+start = 336288
+end = 339888
+pitch = 1.00
+gain_db = -3.0
+
+[[cut]] # peak -20.0 dB, centroid 2193 Hz, low 0.28, decay 0 ms
+class = "modifier"
+dir = "up"
+n = 3
+start = 322416
+end = 324288
+pitch = 1.00
+gain_db = -3.0
+
+[[cut]] # peak -19.8 dB, centroid 3454 Hz, low 0.10, decay 33 ms
+class = "modifier"
+dir = "down"
+n = 4
+start = 1269696
+end = 1272624
+pitch = 1.00
+gain_db = -3.0
+
+[[cut]] # peak -20.0 dB, centroid 2184 Hz, low 0.14, decay 21 ms
+class = "modifier"
+dir = "up"
+n = 4
+start = 1141296
+end = 1145135
+pitch = 1.00
+gain_db = -3.0

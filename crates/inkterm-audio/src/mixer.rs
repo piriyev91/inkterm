@@ -8,8 +8,24 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-/// Maximum simultaneous voices; starting another steals the oldest.
+/// Maximum simultaneous voices. With all busy, a down or bell steals the oldest up or landing
+/// tick (else the oldest voice); an up or landing tick is dropped (FR-SND-9).
 pub const MAX_VOICES: usize = 8;
+/// Maximum simultaneous landing-tick voices inside [`MAX_VOICES`] (FR-FX-6).
+pub const MAX_LAND_VOICES: usize = 2;
+
+/// What a voice is for; decides who may steal whom when all voices are busy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoiceClass {
+    /// Key-down (every typewriter sound counts as one).
+    Down,
+    /// Key-up.
+    Up,
+    /// Clear-fall landing tick.
+    Land,
+    /// Terminal bell.
+    Bell,
+}
 
 /// One sound to play: shared mono samples read with a pitch step and a gain.
 #[derive(Debug, Clone)]
@@ -22,6 +38,8 @@ pub struct Voice {
     pub gain: f32,
     /// When playback was requested, for latency measurement.
     pub enqueued: Option<Instant>,
+    /// Stealing class.
+    pub class: VoiceClass,
 }
 
 struct Active {
@@ -58,10 +76,31 @@ impl VoiceMixer {
         self.latency_us = Some(cell);
     }
 
-    /// Start a voice. With [`MAX_VOICES`] already playing, the oldest one is cut off.
+    /// Start a voice. With [`MAX_VOICES`] already playing, a down or bell cuts off the oldest
+    /// up or landing voice (else the oldest voice); an up or landing voice is dropped. A third
+    /// simultaneous landing voice is dropped ([`MAX_LAND_VOICES`]).
     pub fn start(&mut self, voice: Voice) {
+        if voice.class == VoiceClass::Land
+            && self
+                .voices
+                .iter()
+                .filter(|a| a.voice.class == VoiceClass::Land)
+                .count()
+                >= MAX_LAND_VOICES
+        {
+            return;
+        }
         if self.voices.len() >= MAX_VOICES {
-            self.voices.remove(0);
+            match voice.class {
+                VoiceClass::Up | VoiceClass::Land => return,
+                VoiceClass::Down | VoiceClass::Bell => {
+                    let soft = self
+                        .voices
+                        .iter()
+                        .position(|a| matches!(a.voice.class, VoiceClass::Up | VoiceClass::Land));
+                    self.voices.remove(soft.unwrap_or(0));
+                }
+            }
         }
         self.voices.push(Active {
             voice,
@@ -134,6 +173,7 @@ mod tests {
             step: 1.0,
             gain: 1.0,
             enqueued: None,
+            class: VoiceClass::Down,
         }
     }
 
@@ -197,5 +237,98 @@ mod tests {
         assert_eq!(cell.load(Ordering::Relaxed), 0);
         m.render(&mut [0.0; 8]);
         assert!(cell.load(Ordering::Relaxed) >= 1);
+    }
+
+    fn classed(class: VoiceClass, v: f32) -> Voice {
+        Voice {
+            class,
+            ..voice(1000, v)
+        }
+    }
+
+    /// First output sample of the mix of all voices.
+    fn first_samples(m: &mut VoiceMixer) -> f32 {
+        let mut out = [0.0; 1];
+        m.render(&mut out);
+        out[0]
+    }
+
+    #[test]
+    fn mech_voice_priority_down_steals_oldest_up_or_land() {
+        let mut m = VoiceMixer::new();
+        m.start(classed(VoiceClass::Down, 0.01)); // oldest overall, must survive
+        m.start(classed(VoiceClass::Up, 0.02)); // oldest up: stolen
+        for _ in 0..6 {
+            m.start(classed(VoiceClass::Up, 0.0));
+        }
+        assert_eq!(m.active(), MAX_VOICES);
+        m.start(classed(VoiceClass::Down, 0.04));
+        assert_eq!(m.active(), MAX_VOICES);
+        let sum = first_samples(&mut m);
+        assert!((sum - 0.05).abs() < 1e-6, "0.01 + 0.04 remain, got {sum}");
+        // A landing voice counts as soft too.
+        let mut m = VoiceMixer::new();
+        m.start(classed(VoiceClass::Down, 0.01));
+        m.start(classed(VoiceClass::Land, 0.02));
+        for _ in 0..6 {
+            m.start(classed(VoiceClass::Down, 0.0));
+        }
+        m.start(classed(VoiceClass::Bell, 0.04));
+        let sum = first_samples(&mut m);
+        assert!((sum - 0.05).abs() < 1e-6, "got {sum}");
+    }
+
+    #[test]
+    fn mech_voice_priority_down_steals_oldest_down_otherwise() {
+        let mut m = VoiceMixer::new();
+        m.start(classed(VoiceClass::Down, 0.5));
+        for _ in 0..7 {
+            m.start(classed(VoiceClass::Down, 0.0));
+        }
+        m.start(classed(VoiceClass::Down, 0.0));
+        assert_eq!(m.active(), MAX_VOICES);
+        assert!(first_samples(&mut m).abs() < 1e-6, "oldest down was stolen");
+    }
+
+    #[test]
+    fn mech_voice_priority_up_and_land_never_steal() {
+        let mut m = VoiceMixer::new();
+        for _ in 0..MAX_VOICES {
+            m.start(classed(VoiceClass::Down, 0.01));
+        }
+        m.start(classed(VoiceClass::Up, 0.5));
+        m.start(classed(VoiceClass::Land, 0.5));
+        assert_eq!(m.active(), MAX_VOICES);
+        let sum = first_samples(&mut m);
+        assert!((sum - 0.08).abs() < 1e-6, "only downs remain, got {sum}");
+        // Same with ups busy: an up and a landing tick are dropped too.
+        let mut m = VoiceMixer::new();
+        for _ in 0..MAX_VOICES {
+            m.start(classed(VoiceClass::Up, 0.01));
+        }
+        m.start(classed(VoiceClass::Land, 0.5));
+        m.start(classed(VoiceClass::Up, 0.5));
+        let sum = first_samples(&mut m);
+        assert!((sum - 0.08).abs() < 1e-6, "got {sum}");
+    }
+
+    #[test]
+    fn mech_voice_priority_at_most_two_land_voices() {
+        let mut m = VoiceMixer::new();
+        for _ in 0..5 {
+            m.start(classed(VoiceClass::Land, 0.1));
+        }
+        assert_eq!(m.active(), MAX_LAND_VOICES);
+        m.start(classed(VoiceClass::Down, 0.1));
+        assert_eq!(m.active(), MAX_LAND_VOICES + 1);
+        // Finished landing voices free their slots.
+        let mut short = classed(VoiceClass::Land, 0.1);
+        short.samples = vec![0.1; 4].into();
+        let mut m = VoiceMixer::new();
+        m.start(short.clone());
+        m.start(short.clone());
+        m.render(&mut [0.0; 8]);
+        m.start(short);
+        assert_eq!(m.active(), 1);
     }
 }

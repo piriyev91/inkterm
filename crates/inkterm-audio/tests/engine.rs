@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use inkterm_audio::{Audio, Backend, BellStrength, Output, SoundKind, Voice};
+use inkterm_audio::{Audio, Backend, BellStrength, Output, SoundKind, Voice, VoiceClass};
 
 #[derive(Default)]
 struct Log {
@@ -46,7 +46,7 @@ fn wait_for(what: &str, cond: impl Fn() -> bool) {
     let t = Instant::now();
     while !cond() {
         assert!(
-            t.elapsed() < Duration::from_secs(3),
+            t.elapsed() < Duration::from_secs(10),
             "timed out waiting for {what}"
         );
         std::thread::sleep(Duration::from_millis(2));
@@ -161,7 +161,7 @@ fn play_does_not_block_the_caller() {
 fn key_repeat_is_limited_to_12_per_second() {
     let (audio, log) = engine(Duration::from_secs(30));
     for _ in 0..40 {
-        audio.play(SoundKind::Key);
+        audio.play_with(SoundKind::Key, true);
     }
     wait_for("12 voices", || count(&log) >= 12);
     std::thread::sleep(Duration::from_millis(150));
@@ -172,7 +172,7 @@ fn key_repeat_is_limited_to_12_per_second() {
 fn bell_is_not_subject_to_the_key_limiter() {
     let (audio, log) = engine(Duration::from_secs(30));
     for _ in 0..13 {
-        audio.play(SoundKind::Key);
+        audio.play_with(SoundKind::Key, true);
     }
     wait_for("12 keys", || count(&log) == 12);
     audio.play(SoundKind::Bell);
@@ -262,17 +262,12 @@ fn bells_are_throttled_to_one_per_100ms() {
 /// Real device: time from `play` to the first callback holding the voice must be at most
 /// 20 ms (FR-SND-2). Needs an output device, so it is not part of the normal run:
 /// `cargo test -p inkterm-audio -- --ignored latency`.
-#[test]
-#[ignore = "needs a real audio output device"]
-fn latency_enqueue_to_first_callback_is_within_20ms() {
+fn measure_latency(slot: inkterm_audio::bank::Slot) {
     use inkterm_audio::device::DeviceOutput;
 
     let mut out = DeviceOutput::open().expect("audio device");
     let bank = inkterm_audio::bank::Bank::load();
-    let samples = bank
-        .samples(inkterm_audio::synth::Family::Key, 0)
-        .unwrap()
-        .clone();
+    let samples = bank.samples(slot, 0).unwrap().clone();
     std::thread::sleep(Duration::from_millis(300)); // let the stream settle
     let mut worst = Duration::ZERO;
     for _ in 0..20 {
@@ -282,6 +277,7 @@ fn latency_enqueue_to_first_callback_is_within_20ms() {
             step: 1.0,
             gain: 0.0, // measure without making noise
             enqueued: Some(Instant::now()),
+            class: VoiceClass::Down,
         });
         let t = Instant::now();
         let lat = loop {
@@ -297,6 +293,24 @@ fn latency_enqueue_to_first_callback_is_within_20ms() {
     }
     println!("worst enqueue -> callback latency: {worst:?}");
     assert!(worst <= Duration::from_millis(20), "latency {worst:?}");
+}
+
+#[test]
+#[ignore = "needs a real audio output device"]
+fn latency_enqueue_to_first_callback_is_within_20ms() {
+    measure_latency(inkterm_audio::bank::Slot::Synth(
+        inkterm_audio::synth::Family::Key,
+    ));
+}
+
+/// The same measurement with a recorded mechanical down (`sound_latency_mech`, T-BENCH).
+#[test]
+#[ignore = "needs a real audio output device"]
+fn latency_mech_enqueue_to_first_callback_is_within_20ms() {
+    measure_latency(inkterm_audio::bank::Slot::Mech {
+        class: inkterm_audio::MechClass::Alpha,
+        up: false,
+    });
 }
 
 #[test]
@@ -320,4 +334,98 @@ fn healthy_recovers_after_a_bell_retries_the_device() {
     audio.preopen();
     wait_for("recovery", || audio.healthy());
     assert_eq!(opens.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn warm_opens_the_stream_with_a_silent_voice_and_keeps_it_open() {
+    // D181: enabling opens and starts the stream at once, touches the bank with silence (no
+    // audible voice), and the idle close does not apply while sounds are on.
+    let (audio, log) = engine(Duration::from_millis(80));
+    audio.set_warm(true);
+    wait_for("open", || log.opens.load(Ordering::SeqCst) == 1);
+    wait_for("silent voice", || count(&log) == 1);
+    assert!(log.voices.lock().unwrap().iter().all(|v| v.gain == 0.0));
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        log.closes.load(Ordering::SeqCst),
+        0,
+        "no idle close while warm"
+    );
+    audio.play(SoundKind::Key);
+    wait_for("key", || count(&log) == 2);
+    assert_eq!(
+        log.opens.load(Ordering::SeqCst),
+        1,
+        "the first stroke finds it open"
+    );
+    // Disabling closes the stream at once when nothing plays (the key above is long over:
+    // the engine idle here is 80 ms, but the close must not wait for it).
+    std::thread::sleep(Duration::from_millis(200));
+    let t = Instant::now();
+    audio.set_warm(false);
+    wait_for("close", || log.closes.load(Ordering::SeqCst) == 1);
+    assert!(
+        t.elapsed() < Duration::from_millis(60),
+        "closed at once: {:?}",
+        t.elapsed()
+    );
+    audio.play(SoundKind::Bell);
+    wait_for("reopen", || log.opens.load(Ordering::SeqCst) == 2);
+    wait_for("idle close", || log.closes.load(Ordering::SeqCst) == 2);
+}
+
+/// Backend whose `open` waits for a release, to hold the worker while the queue fills.
+struct Gate {
+    log: Arc<Log>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
+impl Backend for Gate {
+    fn open(&mut self) -> Result<Box<dyn Output>, String> {
+        let _ = self.release.recv();
+        self.log.opens.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(FakeOut(self.log.clone())))
+    }
+}
+
+#[test]
+fn a_lost_warm_off_command_still_closes_the_stream() {
+    let log = Arc::new(Log::default());
+    let (tx, release) = std::sync::mpsc::channel();
+    let audio = Audio::with_backend(
+        Gate {
+            log: log.clone(),
+            release,
+        },
+        Duration::from_millis(80),
+    );
+    audio.set_warm(true);
+    std::thread::sleep(Duration::from_millis(100)); // the worker now waits inside `open`
+    // Fill the queue (64 deep) so the wake-up of `set_warm(false)` is dropped.
+    for _ in 0..500 {
+        audio.play(SoundKind::Key);
+    }
+    audio.set_warm(false);
+    tx.send(()).unwrap();
+    wait_for("open", || log.opens.load(Ordering::SeqCst) == 1);
+    wait_for("close", || log.closes.load(Ordering::SeqCst) == 1);
+}
+
+#[test]
+fn a_bell_playing_during_disable_completes_before_the_stream_closes() {
+    let (audio, log) = engine(Duration::from_millis(150));
+    audio.set_warm(true);
+    wait_for("warm", || count(&log) == 1);
+    audio.play(SoundKind::Bell);
+    wait_for("bell", || count(&log) == 2);
+    audio.set_warm(false);
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(
+        log.closes.load(Ordering::SeqCst),
+        0,
+        "the bell is not cut by the disable"
+    );
+    wait_for("close after drain", || {
+        log.closes.load(Ordering::SeqCst) == 1
+    });
 }

@@ -25,6 +25,7 @@ impl Win {
             // The key handler returns to the event loop, which asks to close and quits.
             Action::Quit => {}
             Action::OpenSettings => self.open_settings(),
+            Action::OpenConfigFile => self.open_config_file(),
 
             Action::Copy => self.copy_selection(),
             Action::Paste => self.paste_clipboard(),

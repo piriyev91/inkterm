@@ -1363,11 +1363,11 @@ images are an own layer (5.4).
 - **FR-SND-4** Assets are original: synthesised by a build-time tool in the repo (the
   `typewriter` pack, Q3), or CC0 / public-domain recordings (the `mechanical` pack, D171), with
   provenance in `assets/ASSETS.md`. The audio device is
-  opened lazily on first use and closed after 30 s of silence.
+  opened lazily on first use and closed after 30 s of silence; while typing sounds are enabled the output stream is pre-warmed and kept running (D181).
 
 Mechanical keyboard sound pack (D164..D171). Full detail: `docs/specs/sound-pack.md`.
 
-- **FR-SND-5** Packs (D164): `sound.pack = "mechanical" | "typewriter"`, default `"mechanical"` (the default becomes mechanical only when WP3 ships the samples; until then `"typewriter"`, D171)
+- **FR-SND-5** Packs (D164): `sound.pack = "mechanical" | "typewriter"`, default `"mechanical"` (owner approved the listening test 2026-11-19, D178)
   (sounds stay off by default, FR-SND-1). `typewriter` is today's synthesised bank and call site,
   unchanged except the FR-SND-9 rate-limit fix; it has no key-up and no modifier sounds. The bell
   is not part of a pack. A pack change applies to the next sound (live reload, no device reopen).
@@ -1396,7 +1396,7 @@ Mechanical keyboard sound pack (D164..D171). Full detail: `docs/specs/sound-pack
   48 kHz WAV (D95, compiled in); all `mech_*.wav` together <= 768 KiB; provenance (source,
   licence, SHA-256) in `assets/ASSETS.md` and `NOTICE`, size and provenance test-enforced. If no
   source passes the owner's listening test, the pack is not shipped and the default stays
-  `typewriter`.
+  `typewriter` (passed 2026-11-19: D178).
 
 ### 4.11 Menus and standard behaviour
 
@@ -1959,7 +1959,7 @@ strength = "medium"              # soft | medium | strong
 
 [sound]
 enabled = false
-pack = "mechanical"              # mechanical | typewriter (FR-SND-5); global, not in profiles; default becomes mechanical only when M7 WP3 ships the samples, until then typewriter (D171)
+pack = "mechanical"              # mechanical | typewriter (FR-SND-5); global, not in profiles; default mechanical (D178)
 volume = 0.5
 mute_on_secure_input = true
 

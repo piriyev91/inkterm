@@ -16,7 +16,14 @@ workspace = true
 # Playback only: no microphone capture, no symphonia decoders (sounds are embedded PCM).
 rodio = { workspace = true, default-features = false, features = ["playback"] }
 tracing = { workspace = true }
+# `trim` (the `trim-sounds` tooling and the provenance tests) reads tools/sounds/mechanical-cuts.toml,
+# a table of cut ranges; already in the workspace through inkterm-config.
+toml = { workspace = true }
 
 [[bin]]
 name = "gen-sounds"
 path = "src/bin/gen_sounds.rs"
+
+[[bin]]
+name = "trim-sounds"
+path = "src/bin/trim_sounds.rs"

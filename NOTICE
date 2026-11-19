@@ -41,6 +41,14 @@ its own licence, and `cargo deny check licenses` enforces the allow-list in deny
     no recording, sample library or third-party material is involved, and
     `gen-sounds --check` verifies that the committed files match the generator.
 
+1.3 Recorded sounds (mechanical keyboard pack)
+
+    assets/sounds/mech_*.wav are cut and trimmed from "Mechanical Keyboard Cherry MX
+    Brown" by majod, https://freesound.org/people/majod/sounds/400167/, released under
+    CC0 1.0 (public domain dedication, https://creativecommons.org/publicdomain/zero/1.0/).
+    No attribution is required; it is given here anyway. Provenance and SHA-256 values
+    are in assets/ASSETS.md.
+
 
 ==========================================================================================
 2. In the repository only (development and test fixtures, not shipped)

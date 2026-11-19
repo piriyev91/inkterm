@@ -276,12 +276,13 @@ pub fn key_window() -> KeyWindow {
         Some(w) if TERMINALS.with(|t| t.borrow().contains_key(&window_key(&w))) => {
             KeyWindow::Terminal
         }
+        Some(w) if crate::settings::is_settings_window(&w) => KeyWindow::Settings,
         Some(_) => KeyWindow::Other,
     }
 }
 
 /// The US character and named key of a macOS virtual key code (ANSI keyboard positions).
-fn key_for_code(code: u16) -> Option<ChordKey> {
+pub(crate) fn key_for_code(code: u16) -> Option<ChordKey> {
     use NamedKey as N;
     let named = |n| Some(ChordKey::Named(n));
     let ch = |c| Some(ChordKey::Char(c));

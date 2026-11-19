@@ -24,6 +24,8 @@ single-pane = []
 inkterm-render = { path = ".", features = ["single-pane"] }
 winit.workspace = true
 image = { workspace = true, features = ["png", "webp"] }
+insta.workspace = true
+proptest.workspace = true
 
 [[example]]
 name = "proto"

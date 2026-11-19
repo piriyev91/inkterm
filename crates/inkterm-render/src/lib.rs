@@ -6,6 +6,8 @@
 //!   rasterisation into our own atlases.
 //! - [`grid`]: the render-side cell model the application fills from its terminal snapshot.
 //! - [`content`]: pass A instance lists, rebuilt per damaged row.
+//! - [`fall`]: pure clear-screen letter-fall physics (FR-FX-5, no GPU types).
+//! - [`fall_gpu`]: glyph templates and instance words of the falling-glyph layer (FR-FX-4).
 //! - [`images`]: inline image placements, texture cache and quad layout (FR-IMG-4).
 //! - [`gpu`]: the wgpu (Metal) renderer with pass A and pass B.
 //! - [`skin`]: lamp follow, crossfades, reading mode, focus dim, strikes, ink-state map.
@@ -16,6 +18,8 @@ pub mod atlas;
 pub mod boxdraw;
 pub mod chrome;
 pub mod content;
+pub mod fall;
+pub mod fall_gpu;
 pub mod fxhash;
 pub mod gpu;
 pub mod grid;

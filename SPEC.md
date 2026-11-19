@@ -114,6 +114,16 @@ Changelog:
   `just check`, fails on a network or TLS crate in the macOS dependency graph; builder decision).
 - 1.1 update (2026-11-18, M6 WP13): DEVIATIONS closeout (statuses, WP links, superseded
   entries) and the owner sign-off pack `docs/m6/SIGNOFF.md`; no normative text changed.
+- 1.1 update (2026-11-19): D139 reading mode no longer turns on for a hidden terminal cursor
+  (3.3 triggers, M2 demo line, Q5; alt screen per owner choice, primary screen builder decision);
+  D140 hide-while-typing uses `NSCursor setHiddenUntilMouseMoves` (KEY-5; builder decision);
+  D141 `MouseCursorDirty` refreshes the pointer icon (builder decision).
+- 1.1 update (2026-11-19, next milestone, awaiting owner approval): clear-screen letter fall
+  (4.12, FR-FX-1..9, `[effects]`, T-FALL; D142..D153, `docs/specs/clear-fall.md`); native
+  Settings window editing the same TOML file (4.13, FR-SET-1..7, FR-CFG-3 reworded,
+  `open_config_file`, T-SET, Q1; D154..D163, `docs/specs/settings-window.md`); mechanical
+  keyboard sound pack (FR-SND-5..10, `sound.pack`, T-SND, Q3; D164..D171,
+  `docs/specs/sound-pack.md`). The three drafts are the detailed annexes.
 - 1.0 (2026-11-16): first version.
 
 Inkterm is a native macOS terminal emulator with the functional scope of Terminal.app / iTerm2
@@ -369,9 +379,9 @@ model", which take precedence there):
   so the whole sheet is readable: origin = centre of the focused sheet, `shape = 1`,
   `below_ratio = 1`, `rx`/`ry` x 2.5 (bottom model: origin = the fixture eased to the sheet's
   horizontal centre in the bottom padding, floor applies; 3.3.2). Triggers:
-  (a) the viewport is scrolled back so the cursor is off-screen; (b) the cursor has been hidden
-  (DECTCEM reset) for more than 500 ms; (c) the search overlay is open. Leaving reading mode
-  eases back over 200 ms.
+  (a) the viewport is scrolled back so the cursor is off-screen; (b) the search overlay is
+  open. A hidden terminal cursor (DECTCEM reset) is not a trigger, on any screen (D139: TUIs
+  such as herdr mirror `?25l` continuously). Leaving reading mode eases back over 200 ms.
 - **Focus:** when the window loses key status the scene dims to 70% over 200 ms.
 - **Dimming is a final multiplier, not part of the light.** Window-blur dim and the
   visual-bell pulse are applied as one scalar at the very end of pass B, equally to paper,
@@ -966,7 +976,7 @@ Palette entries, default fg/bg, cursor and selection colours are overridable per
 - Quick bar (optional, bottom centre, 34 pt pill, `#1E1815`, toggled by shortcut): original
   icons for lamp (click toggles; scroll or drag adjusts brightness; alt-drag coverage;
   shift-drag warmth), ink style cycle, theme toggle, sound toggle, plain mode toggle, open
-  config. Icons MUST be drawn by the builder (simple vector shapes), not derived from the
+  settings (opens the Settings window, FR-SET-6, D160). Icons MUST be drawn by the builder (simple vector shapes), not derived from the
   reference.
 - Search overlay: pill at the top-right of the focused sheet, same styling.
 - Selection: translucent warm highlighter `#E8B45A` at 38% over paper; text keeps its ink.
@@ -996,6 +1006,8 @@ Palette entries, default fg/bg, cursor and selection colours are overridable per
 - macOS "Reduce motion": flicker off, lamp follow becomes a 100 ms crossfade (a carried lamp:
   see 3.3 Carry), strike animation and visual-bell pulse off, cursor steady (no blink, 3.8),
   hotkey window slide replaced by a cross-fade of about 150 ms (FR-HK-1).
+- Reduce motion: the clear-screen letter fall is off (FR-FX-7); clears are instant, and a fall
+  already running freezes and fades out in place over 150 ms (D152).
 - macOS "Increase contrast": ink style forced to Clean, vignette 0, and `ambient` raised until
   `light >= 0.40` everywhere, which gives dark ink at least 4.5:1 on the whole sheet (emissive
   ink then never triggers).
@@ -1191,8 +1203,10 @@ Each requirement is testable; the test plan (section 10) references these IDs.
   an in-window banner shows file, line and message.
 - **FR-CFG-2** Profiles: named override sets (font, colours, theme, lamp, ink, command, env,
   cwd, scrollback). "New tab/window with profile" menu; a default profile.
-- **FR-CFG-3** Menu "Settings..." (Cmd+,) opens the config file in the default editor, creating
-  a fully commented default file if none exists. `inkterm --print-default-config` prints it.
+- **FR-CFG-3** Menu Settings... (Cmd+,) opens the Settings window
+  (`docs/specs/settings-window.md`, 4.13); Open config file opens the file in the default editor,
+  creating a fully commented default file if none exists. `inkterm --print-default-config`
+  prints it.
 - **FR-CFG-4** Font zoom Cmd+= / Cmd+- / Cmd+0 per window, not persisted.
 - **FR-CFG-5** CLI: `inkterm [--config PATH] [--profile NAME] [--working-directory DIR]
   [-e CMD ARGS...]`, `--version`, `--help`.
@@ -1331,21 +1345,63 @@ images are an own layer (5.4).
 ### 4.10 Sounds
 
 - **FR-SND-1** Off by default (`sound.enabled = false`). When on, **user key input** (not
-  program output) plays: `key` for printable keys, `space`, `return` (carriage), `backspace`;
-  BEL plays `bell` when `bell.audio = true` regardless of `sound.enabled`.
-- **FR-SND-2** Each action has at least 4 variants chosen at random without immediate repeat,
-  with +-4% pitch and +-2 dB gain variation; polyphony limit 8 voices; key-to-sound latency
+  program output) plays; the active pack (FR-SND-5) decides the sound: with `typewriter`,
+  `key` for printable keys, `space`, `return` (carriage), `backspace`; with `mechanical`, the
+  key classes of FR-SND-6. BEL plays `bell` when `bell.audio = true` regardless of
+  `sound.enabled`. Clear-fall landing ticks: FR-FX-6.
+- **FR-SND-2** Each action has at least 4 variants chosen at random without immediate repeat
+  (the mechanical pack: at least 3, FR-SND-8, D167),
+  with +-4% pitch and +-2 dB gain variation; polyphony limit 8 voices, with voice classes
+  (FR-SND-9, D168): when all are busy a Down or Bell sound steals the oldest Up or `Land` voice,
+  else the oldest voice; an Up or `Land` request never steals and is dropped (the mixer gains a
+  start-without-stealing method; FR-FX-6, D151); key-to-sound latency
   at most 20 ms; `sound.volume` 0..1 (default 0.5); bell strength `soft | medium | strong`.
-  Key repeat plays at most 12 sounds per second.
+  Key repeat plays at most 12 sounds per second; the limiter counts only auto-repeat downs,
+  in both packs (first-press downs, ups and `Land` are not rate-limited; FR-SND-9, D168).
 - **FR-SND-3** Sounds are muted while Secure Keyboard Entry is on only if
   `sound.mute_on_secure_input = true` (default true: typing rhythm of secrets is not audible).
-- **FR-SND-4** Assets are original: synthesised by a build-time tool in the repo or CC0
-  recordings with provenance in `assets/ASSETS.md` (open question Q3). The audio device is
+- **FR-SND-4** Assets are original: synthesised by a build-time tool in the repo (the
+  `typewriter` pack, Q3), or CC0 / public-domain recordings (the `mechanical` pack, D171), with
+  provenance in `assets/ASSETS.md`. The audio device is
   opened lazily on first use and closed after 30 s of silence.
+
+Mechanical keyboard sound pack (D164..D171). Full detail: `docs/specs/sound-pack.md`.
+
+- **FR-SND-5** Packs (D164): `sound.pack = "mechanical" | "typewriter"`, default `"mechanical"` (the default becomes mechanical only when WP3 ships the samples; until then `"typewriter"`, D171)
+  (sounds stay off by default, FR-SND-1). `typewriter` is today's synthesised bank and call site,
+  unchanged except the FR-SND-9 rate-limit fix; it has no key-up and no modifier sounds. The bell
+  is not part of a pack. A pack change applies to the next sound (live reload, no device reopen).
+- **FR-SND-6** Key classes of the mechanical pack (D165): `alpha` (every key `kind_for_key` maps to
+  `Key`, plus Tab, Escape, forward Delete, arrows, Home, End, Page Up / Down, F1-F20, dead keys),
+  `space`, `enter` (incl. keypad Enter), `backspace`, `modifier` (Shift, Control, Option, Command;
+  Caps Lock plays one down per event and never an up). One call at the top of `Win::key`, before
+  every filter, `KeyboardInput` events only, so shortcuts, find-bar keys, IME keys and swallowed
+  releases sound; keys in the Settings window and dialogs are silent.
+- **FR-SND-7** Key-down and key-up (D166): the audio worker owns the pressed table (one per app,
+  at most 32 entries) and plays an up only for a code whose down it actually started; repeats add
+  no up; ups at a fixed -6 dB; `clear_pressed()` on key-window loss, Secure Input start and
+  `sound.enabled` off.
+- **FR-SND-8** Variants and jitter (D167): 3 to 5 down and 3 to 5 up variants per class, chosen
+  without immediate repeat, with the FR-SND-2 pitch and gain jitter.
+- **FR-SND-9** Engine limits (D168): latency <= 20 ms, every committed sample starts within 2 ms of
+  its first audible sample; repeat-only rate limit and voice classes as in FR-SND-2; Secure Input
+  mute (FR-SND-3) covers downs, ups and `Land`; stale drop (50 ms) and the 30 s idle close
+  unchanged.
+- **FR-SND-10** Clear-fall landing ticks (D169, amends FR-FX-6 / D151): `Land` uses the active
+  pack: `typewriter` the synthesised paper tick, `mechanical` the `alpha` up set (3-5 variants),
+  at the FR-FX-6 level; all other FR-FX-6 gates unchanged.
+- Assets (D171): CC0 1.0 or public domain per file only, from owner-approved source URLs
+  (the owner downloads them into the git-ignored `assets/sounds-src/`; nothing is downloaded
+  before that approval); scripted reproducible import; committed as uncompressed mono 16-bit
+  48 kHz WAV (D95, compiled in); all `mech_*.wav` together <= 768 KiB; provenance (source,
+  licence, SHA-256) in `assets/ASSETS.md` and `NOTICE`, size and provenance test-enforced. If no
+  source passes the owner's listening test, the pack is not shipped and the default stays
+  `typewriter`.
 
 ### 4.11 Menus and standard behaviour
 
-- **FR-MENU-1** Native menu bar: Inkterm (About, Settings, Secure Keyboard Entry, Hide, Quit),
+- **FR-MENU-1** Native menu bar: Inkterm (About, Settings... (opens the Settings window, 4.13),
+  Secure Keyboard Entry, Hide, Quit),
   Shell (New Window, New Tab, New ... with Profile, Split Right, Split Down, Export Text As...,
   Print..., Close), Edit (Copy,
   Paste, Paste Escaped, Select All, Find..., Clear Buffer, Clear Scrollback), View (theme,
@@ -1369,6 +1425,104 @@ images are an own layer (5.4).
   the lamp, paper and ink effects are not printed. Colours print only when `colors.mode =
   "exact"` is chosen in the print accessory option (SHOULD).
 
+### 4.12 Effects
+
+Clear-screen letter fall: when the primary screen of a pane is fully cleared, the glyphs visible
+just before the clear drop under gravity, bounce off the pane's sheet edges and fade out (2.6 s
+by default), while the cleared screen and the new prompt are drawn underneath from the first
+frame and take input at once. Full detail (physics table, delivery, lifecycle):
+`docs/specs/clear-fall.md`. Decisions D142..D153.
+
+- **FR-FX-1** Trigger (D142..D145): an ED 2 (`CSI 2 J`) on the **primary screen** of an
+  **armed** pane, viewport at the bottom, with at least one glyph in the snapshot. Never: the
+  alternate screen, partial clears (ED 0/1, EL, DECSEL, ECH, DL, scrolling), DECSED, ED 3 alone,
+  RIS / `reset`, Clear Scrollback. Ctrl+L, `clear` and Cmd+K (through the ED 2 the shell writes
+  in answer to its `^L`) share one path; `clear` is one trigger. A pane arms at its first user
+  input through `Terminal::write_input` (PTY replies do not arm it). Once armed, full clears
+  written by programs on their own trigger too (OQ-FX-1). Storm guard: at most 2 triggers per
+  pane in any rolling 2 s; further clears are instant.
+- **FR-FX-2** Engine hook and delivery (D142, D146): hook in the handler wrapper's
+  `clear_screen` before the erase, on the PTY thread under the engine lock; the `ClearSnapshot`
+  (plain `inkterm-term` data: glyph cells, zero-width marks, `serial`, `user_caused`) goes to a
+  per-pane pending list that `snapshot_into` moves into `Snapshot.full_clears` on publish (not a
+  `TermEvent`), so the first frame showing the cleared screen already shows the glyphs. Inside a
+  2026 hold it is taken at the ED 2's stream position and delivered with the hold's publish.
+  When the effect is off, the hook costs one atomic load (`fall_wanted`).
+- **FR-FX-3** Snapshot content (D147): one entry per visible glyph (atlas glyphs, colour emoji,
+  procedural box/block glyphs; wide characters once) in its effective colour (the snapshot carries raw cells; the app resolves colours with the function pass A uses in `convert.rs`, clear-fall.md FR-FX-3). Washes,
+  decorations, cursor, marks, preedit, images, spacers, hidden and blank cells vanish at once.
+- **FR-FX-4** Rendering (D148): drawn in pass B after the content composite and before chrome
+  (5.6), one instance per glyph from the existing atlas, lit with the shared WGSL lighting on
+  the dark-ink path only, no dither, scissored to the pane sheet; no extra render target; pass A
+  is never re-rendered for the effect. The layer is non-interactive (hit testing, selection,
+  links, pointer shape and lamp carry ignore it).
+- **FR-FX-5** Physics (D149): points and seconds, fixed 1/240 s step counted from `t0`, no
+  glyph-glyph collision, unrotated collision boxes, SplitMix64 seeded per trigger. Defaults:
+  gravity 2400 pt/s^2, restitution 0.42 (+-20% jitter, capped at 0.95), friction 0.86 per 1/60 s,
+  stagger 0.24 s (bottom rows first), duration 2.6 s, fade 0.6 s.
+- **FR-FX-6** Sound (D151, amended by FR-SND-10 / D169): a `Land` tick on a bouncing floor
+  impact, from the active sound pack; only while `sound.enabled` and `effects.sound` are on, in
+  the key window, not muted by Secure Input, and only for a user-caused trigger (user input in
+  that pane at most 1 s before the ED 2; OQ-FX-2). Level `sound.volume` x 0.25 x impact factor;
+  at most 2 `Land` voices and 30 per second per window; never steals a voice.
+- **FR-FX-7** Switches (D152): runs when `effects.enabled = true` and macOS "Reduce motion" is
+  off (read through a `MotionPolicy` seam; `--reduce-motion` forces it); otherwise the clear is
+  instant and the hook does not run. Turned off mid-fall: glyphs freeze and fade over 150 ms.
+  Physics keys apply to the next trigger; `enabled` and `sound` at once.
+- **FR-FX-8** Limits (D150): `effects.max_glyphs` (default 4000) live glyphs per window; over the
+  cap whole rows are dropped from the top while the snapshot is built; a merge evicts the oldest
+  glyphs first; about 150 B per glyph, buffers released after the last glyph.
+- **FR-FX-9** Panes, windows and events (D145, D152): glyphs stay in their pane's sheet; a repeated
+  clear merges (old glyphs continue); resize keeps glyphs inside the new box; tab switch,
+  occlusion, minimise, pane close, font zoom and scale change end falls at once; a clear in a
+  pane that is not drawn is instant; falls are never session state and never terminal content.
+
+### 4.13 Settings window
+
+A native Settings window that **edits the same TOML file**; the file stays the single source of
+truth (answers Q1). Full detail (full row map per section, write rules, tests):
+`docs/specs/settings-window.md`. Decisions D154..D163.
+
+- **FR-SET-1** Window (D154): native AppKit (`objc2-app-kit`), no web view, no winit window; one
+  per app, 920 x 660 pt, not resizable, frame autosaved; sections General, Appearance, Lamp, Text,
+  Sound, Hotkey window, Advanced; the artboard's paper look in both appearances (window appearance
+  Aqua; text and controls of enabled rows >= 4.5:1, dimmed rows >= 3:1); footer shows the actual
+  config path and an Open config file button. New `KeyWindow::Settings`: Cmd+W closes it,
+  Cmd+[ / Cmd+] change its section. Opening it from the hotkey panel hides the panel first.
+  No custom animations.
+- **FR-SET-2** Rows and controls (D155, D163, D170): every config key has a row or is file only
+  (keybindings, profiles, palette, clear-fall physics), enforced by a test over
+  `schema::FIELDS`; each row shows its label, hint and config key. Slider ranges are the schema
+  ranges unless the artboard's range is narrower and inside them. Optional theme-default keys get
+  a Default button that removes the key. Sound section: "Typing sounds" (`sound.enabled`),
+  "Sound pack" (`sound.pack`), volume, Secure Input mute, landing ticks (`effects.sound`), and a
+  Play sample button that plays a short phrase with the pack and volume shown in the window,
+  disabled while Typing sounds is off. Appearance has the `effects.enabled` toggle. The
+  shortcut recorder suspends the Carbon hotkey while recording and uses the shared physical-key
+  table.
+- **FR-SET-3** Writing the file (D156, D157): edits through `toml_edit` keep comments, layout and
+  value decor; new keys in the table's existing form. Atomic write (temporary file in the target's
+  directory, `O_EXCL`, mode 0600, `fsync`, rename, directory `fsync`); symlinks resolved; no write
+  to a file that is foreign-owned, lacks the owner write bit, has `uchg` / `schg`, is not regular,
+  exceeds `MAX_CONFIG_BYTES` or has `st_nlink > 1`; a TOML syntax error is never overwritten;
+  external edits are re-based per key with an `fstat` re-check before rename (3 tries). Keys set
+  in `[profiles.default]` or the default profile are read-only (D159).
+- **FR-SET-4** Live apply (D158): every change is written and applied at once through the existing
+  reload path (`ConfigState::apply`, `UserEvent::ConfigReloaded`) without the 200 ms debounce
+  (`ConfigWatcher::note_written` skips the watcher event of that write); slider drags coalesced
+  to one write per 100 ms; rows show the file value with a note when the effective value differs;
+  a Settings write to a lamp or theme key clears that key's per-window run-time override in every
+  window.
+- **FR-SET-5** Validation (D161): the schema rules and existing `Diagnostic` texts; typed numbers
+  clamped with an inline warning; a Revert button after an error.
+- **FR-SET-6** Menu and shortcuts (D160): Settings... (Cmd+, , `open_settings`) opens the window;
+  new bindable action `open_config_file` (no default chord) opens the file in the default editor
+  (the old FR-CFG-3 behaviour); the quick bar's config icon opens the window.
+- **FR-SET-7** Security (D162): no new privileges or entitlements; the recorder uses a
+  window-local key monitor; no WebKit and no URL loading (net-guard grep and `otool -L` check,
+  8); values written only through `toml_edit` escaping; logs carry key names, never values;
+  turning `images.kitty_file_transfer` on needs a confirmation sheet (SEC-5).
+
 ---
 
 ## 5. Architecture
@@ -1390,6 +1544,7 @@ crates' current docs, then pin exactly in `Cargo.lock` and record in `docs/STACK
 | Audio | `rodio` | 0.23.x | |
 | Global hotkey | `global-hotkey` | latest | unverified - builder must check that it needs no Accessibility permission |
 | Config | `serde`, `toml`, `notify` | latest | |
+| Config editing (Settings window, 4.13) | `toml_edit` | =0.25.19 | via `[workspace.dependencies]`, `default-features = false` + `parse`, `display`; MIT OR Apache-2.0; format-preserving edits (D156) |
 | Images | `image` (PNG, JPEG, GIF, WebP, BMP only), own sixel decoder | latest | decode limits, section 8 |
 | Errors, logs | `thiserror`, `anyhow` (binary only), `tracing` | latest | logs to `~/Library/Logs/Inkterm/`, never terminal content at info level |
 | Tests | `insta` (snapshots), `proptest`, `cargo-fuzz`, `criterion` | latest | |
@@ -1419,7 +1574,9 @@ inkterm/
 ```
 
 `inkterm-term`, `inkterm-input` and `inkterm-config` MUST NOT depend on winit, wgpu or AppKit,
-so they are testable headless.
+so they are testable headless. Settings window (4.13): the window code lives in `inkterm-app`
+(AppKit glue, `unsafe` only per SEC-13); the edit and write logic lives in `inkterm-config` (no
+AppKit, `forbid(unsafe_code)` kept).
 
 ### 5.3 Terminal core wrapper
 
@@ -1491,7 +1648,9 @@ visibility), modes relevant to input (mouse mode and encoding, bracketed paste, 
 kitty keyboard flags, alt screen), damage (changed line ranges), selection range, search
 matches, image placements, prompt marks; scroll viewport; selection operations; search
 operations; event stream (title, bell, clipboard store/load request, cwd, child exit, wakeup,
-PTY write-back for reports).
+PTY write-back for reports). The snapshot also carries `full_clears: Vec<ClearSnapshot>` for the
+clear-screen letter fall (FR-FX-2, D146): filled by `snapshot_into` from the per-pane pending
+list on publish, not a `TermEvent`.
 
 ### 5.4 Pre-parser (protocol layer above the VT core)
 
@@ -1567,12 +1726,14 @@ duplicated.
 | Main | AppKit / winit event loop, menus, IME, input encoding, layout, rendering submission |
 | PTY I/O, one per pane (our own loop, 5.3) | read PTY -> pre-parser -> ANSI processor -> VT core under a fair mutex; write queue to PTY; synchronized-output snapshot hold and its 150 ms timeout; posts a coalesced wakeup to the main thread |
 | Image decode pool (2 threads) | decode with limits and a 2 s timeout; results posted back |
-| Audio | owned by rodio; main thread only enqueues |
+| Audio | owned by rodio; main thread only enqueues; the audio worker owns the key pressed table (FR-SND-7) and the mixer tracks `Voice.class` (Down, Up, Land, Bell; FR-SND-9) |
 | Config watcher | file events -> parsed config -> main thread |
 
 Rules: the renderer holds a pane's lock only to copy a snapshot (target under 0.3 ms for a
 200x60 grid); no blocking I/O or decoding on the main thread; a PTY flood must not starve
-input: the PTY thread yields the lock at least every 64 KiB parsed or 2 ms.
+input: the PTY thread yields the lock at least every 64 KiB parsed or 2 ms. Clear-screen letter
+fall (FR-FX-2): the hook runs on the PTY thread under the engine lock; physics, instance build
+and the `Land` sound run on the main thread at frame time.
 
 ### 5.6 Render pipeline
 
@@ -1592,7 +1753,9 @@ Per frame, per window:
 3. **Pass B - post-process (to the swapchain):** paper albedo + texture, composite washes and
    ink, lamp, vignette, flicker, per-cell lit dark ink or emissive ink read from the ink-state map
    (3.5; a small per-pane texture updated on the CPU, so a lamp move never forces pass A to
-   re-render), desk outside sheets, chrome
+   re-render), desk outside sheets, the falling glyphs of the clear-screen letter fall
+   (FR-FX-4, D148: after the content composite, before the chrome, scissored to each pane's
+   sheet, no dither on them), chrome
    overlays (tab bar, quick bar, search, banners, scrollbar), dither.
 4. **Present** with vsync; ProMotion displays run at their native rate when frames are needed.
 
@@ -1655,7 +1818,8 @@ Ad-hoc code signature only (`codesign -s -`), needed for Apple Silicon to run it
 | Select last command output | Cmd+Shift+A |
 | Zoom in / out / reset | Cmd+= / Cmd+- / Cmd+0 |
 | Fullscreen | Cmd+Ctrl+F |
-| Settings (open config) | Cmd+, |
+| Settings window (`open_settings`, FR-SET-6) | Cmd+, |
+| Open the config file in the default editor (`open_config_file`, FR-SET-6) | none (bindable) |
 | Toggle lamp | Cmd+L |
 | Toggle theme lamp/daylight | Cmd+Shift+L |
 | Toggle plain mode | Cmd+Shift+P |
@@ -1795,8 +1959,23 @@ strength = "medium"              # soft | medium | strong
 
 [sound]
 enabled = false
+pack = "mechanical"              # mechanical | typewriter (FR-SND-5); global, not in profiles; default becomes mechanical only when M7 WP3 ships the samples, until then typewriter (D171)
 volume = 0.5
 mute_on_secure_input = true
+
+[effects]                        # clear-screen letter fall (FR-FX-*); global only, not in profiles (D153)
+enabled = true                   # off: clears are instant; also off while macOS Reduce Motion is on
+gravity = 2400.0                 # pt/s^2, 200..10000
+restitution = 0.42               # 0..0.95, bounce energy kept on the floor (speed factor)
+jitter = 0.20                    # 0..0.5, +- fraction applied to restitution per bounce
+friction = 0.86                  # 0..1, horizontal speed kept per 1/60 s while resting on the floor
+stagger = 0.24                   # s, 0..1, spread of start delays, bottom rows first; clamped to duration - fade at trigger time
+duration = 2.6                   # s, 0.5..5, whole effect; every glyph is gone at this time
+fade = 0.6                       # s, 0..duration, linear fade at the end; larger values clamped to duration
+max_glyphs = 4000                # 100..20000, live falling glyphs per window (FR-FX-8)
+sound = true                     # landing ticks; only while sound.enabled = true (FR-FX-6)
+# enabled and sound apply at once; the physics keys apply to the next trigger (FR-FX-7).
+# Settings window: enabled (Appearance) and sound (Sound) have rows; the physics keys are file only.
 
 [shell_integration]
 notify_after_s = 30              # 0..86400
@@ -1810,7 +1989,8 @@ max_dimension = 16384            # 1..65535
 memory_limit_mb = 320            # per pane, LRU eviction, 0..4096
 sixel_color_registers = 256      # 2..1024 (FR-IMG-3, D85)
 # `enabled` switches kitty, iTerm2 and sixel together (no per-protocol keys). The limits and
-# `kitty_file_transfer` are set in the config file only; there is no CLI flag for them.
+# `kitty_file_transfer` are not settable on the command line; config file or Settings window
+# only (turning `kitty_file_transfer` on in the window asks for confirmation, FR-SET-7).
 
 [hotkey_window]
 enabled = false                  # off by default: the default key collides with other apps' shortcuts
@@ -1861,7 +2041,9 @@ Terminal output is untrusted input. Each item is a MUST with a test.
   to the listed formats; sixel bounded by the same pixel limits. Kitty `t=s` is always
   refused (`ENOTSUP`, FR-IMG-1); kitty `t=f/t` disabled by default;
   when enabled: regular files only, no symlinks outside `$TMPDIR` for `t=t`, never device
-  files, size limit applied, and deletion of `t=t` files only inside `$TMPDIR`.
+  files, size limit applied, and deletion of `t=t` files only inside `$TMPDIR`. Turning
+  `images.kitty_file_transfer` on in the Settings window shows a confirmation sheet first
+  (Cancel the default; FR-SET-7, D162).
 - **SEC-6 Sequence limits.** OSC payload max 1 MiB (images: streamed to the decoder with the
   image limits), DCS/APC max per the image limits (a kitty APC is buffered up to the base64
   length of the payload limit plus 4 KiB; iTerm2 and sixel data stream to the decoders without
@@ -1872,12 +2054,17 @@ Terminal output is untrusted input. Each item is a MUST with a test.
 - **SEC-7 No network.** The app opens no network sockets (no `AF_INET` / `AF_INET6`, no DNS).
   The only socket is the local IPC Unix socket of FR-CFG-6, restricted to the same uid. No
   updater, telemetry, remote fonts or crash upload. A test runs the app under a sandbox
-  profile that denies network access and asserts normal operation.
+  profile that denies network access and asserts normal operation. No web content either: no
+  WebKit (`WKWebView`, `WebView`) and no URL loading; `just net-guard` (D138) also greps
+  `WKWebView|NSURLRequest|NSURLSession` and lists `objc2-web-kit` in `net_crates`, and the dist
+  check asserts that `otool -L` of the binary lists no `WebKit.framework` (FR-SET-7, D162).
 - **SEC-8 Notifications and titles** are plain text, length-capped, control characters removed.
 - **SEC-9 Secure Keyboard Entry** as FR-IN-7.
 - **SEC-10 Files.** Session and log files are created with mode 0600 in user-only directories.
   Logs never contain terminal content, pasted text or clipboard data unless
-  `INKTERM_LOG=trace` is set explicitly.
+  `INKTERM_LOG=trace` is set explicitly. The Settings window writes only the config file
+  (mode 0600, atomic rename, FR-SET-3) and its temporary file, and logs writes by outcome and key
+  name only, never the value (FR-SET-7).
 - **SEC-11 Environment hygiene.** The child gets no Inkterm-internal file descriptors (all
   CLOEXEC) and no build-machine paths.
 - **SEC-12 Supply chain.** `cargo deny check licenses bans sources` (offline) runs in
@@ -1912,6 +2099,15 @@ one window, 200x60 grid unless stated. Measured by `just bench` and recorded in
 | Cold start: process launch to first frame containing the first output of `echo-loop` (D113) used as the profile command (the user's shell and rc files are excluded) | <= 400 ms |
 | Resize (live drag) | reflow + redraw within one frame for 10 000 lines; no blank frames |
 | Sound latency | <= 20 ms |
+| Clear fall at the cap (4000 glyphs; scripted full clear of a full 200x60 screen): frame CPU added (physics + instance build + upload + its pass B encode) | <= 1.0 ms (physics alone <= 0.4 ms per 1/60 s simulated) |
+| Clear fall at the cap plus full-screen damage / with no other change (pass B only) | <= 5 ms / <= 2 ms frame CPU |
+| Clear fall at the cap: GPU time at 2x, key latency p99 during the fall | the rows above hold (<= 4 ms, <= 8 ms) |
+| Clear fall: average CPU over the whole effect | <= 15% of one core at 60 Hz, <= 30% at 120 Hz |
+| Clear fall hook: effect off or pane disarmed / snapshot build (200x60, PTY thread) | one atomic load per ED 2, no allocation / <= 0.3 ms |
+| After the last falling glyph is gone | the idle rows apply from the next frame (0 frames, no timer, fall buffers released) |
+
+Clear-fall rows: method and details in `docs/specs/clear-fall.md` section 4. Binary size: the
+mechanical sound pack adds at most 768 KiB of samples (D171).
 
 The two memory rows are measured without images: image memory is excluded from them and bounded
 separately by `images.memory_limit_mb` (default 320 MB per pane, LRU) and the renderer's
@@ -1947,6 +2143,9 @@ to run it and how to update snapshots.
 | T-IME (manual matrix) | Japanese (Hiragana -> Kanji), Pinyin, Korean 2-Set, US-International dead keys, Option-as-Meta left/right (and Option+click carry with either Option key), emoji picker (Ctrl+Cmd+Space), dictation text; type Korean, click another window or app, return: one syllable, no duplicate; switch pane / tab during a composition: committed once, no leftover marked text (D78). Unit tests of the IME reducer in `crates/inkterm-app/src/win/ime.rs` (preedit never reaches the PTY, Enter commits without CR, Korean syllable kept by a key or a flush, preedit cleared on pane switch, window blur commits once, IME cursor area follows the focused pane) | FR-IN-2, FR-IN-3 |
 | T-MULTIPANE | `crates/inkterm-render/tests/t_multipane.rs`: the multi-pane goldens of T-GOLD, sheets reach the window edges with desk dividers, chrome drawn after the sheets, fixture clamped to the focused pane, pane-focus crossfade, unfocused sheets dimmed on the lamp term with equal ambient (D77), T-CONTRAST `bottom_2x2_split`, four-pane frame time | 3.2, 3.3, 4.5, 5.6 |
 | T-SOAK | 8-hour run: 4 panes with continuous output, periodic resize, tab open/close; no crash, RSS growth < 5% after the first hour (gate on phys_footprint: D134) | section 9 |
+| T-FALL | Clear-screen letter fall: trigger rules (real PTY ED 2, `clear` as one trigger, alt screen, partial clears, ED 3, RIS, arming, storm guard, scrolled back), snapshot content, 2026 hold delivery, deterministic and analytic physics, bounds, cap, lifecycle, Reduce Motion seam, sound gating and user-caused ticks, a T-GOLD mid-fall frame, idle after the end; list in `docs/specs/clear-fall.md` section 5 | 4.12 |
+| T-SET | Settings window: every key placed, format-preserving edits, value format, atomic write, symlink kept, refusal of unsafe or unparseable files, external-edit rebase, one reload per write, drag coalescing, effective-value notes, shortcut recorder, kitty transfer confirmation, validation, profile read-only, menu and actions, no WebKit, offscreen window writes, offscreen section renders; list in `docs/specs/settings-window.md` section 2 | 4.13 |
+| T-SND | Sound packs (additions): typewriter unchanged, mechanical class mapping and call site, key-up pairing, repeat-only rate limit, up gain, voice priority, live pack switch, `Land` uses the pack, asset format, size and provenance, latency with the mechanical pack (T-BENCH), Settings sound-pack row; list in `docs/specs/sound-pack.md` section 5 | 4.10 |
 
 `just check` = `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace`, T-ESC, `cargo deny check licenses bans sources`. It MUST pass fully
@@ -2022,8 +2221,8 @@ performed and recorded, `docs/PERF.md` updated, and an owner review before the n
   fan, heavier type) are prepared as switchable variants with T-CONTRAST results for each.
 - **Acceptance:** golden suite green; contrast requirements met; frame budgets met with
   flicker on; no shimmer of static text (T-SEED); box drawing in `tmux`/`mc` tiles with no gaps.
-- **Demo:** typing at a prompt; `vim` with a colour scheme; `htop` (hidden cursor -> reading
-  mode); scrollback reading; theme and plain toggles; the owner compares `half_angle` 76 / 45
+- **Demo:** typing at a prompt; `vim` with a colour scheme; `htop` (hidden cursor, the look stays
+  unchanged); scrollback reading; theme and plain toggles; the owner compares `half_angle` 76 / 45
   (with the matched `drop` / `core_radius` / `band_height`), the gate variants of 3.11 and the
   font weights of 3.7, and confirms the defaults (Q8, Q10, Q11). Outcome recorded in the 1.1
   update: soft lamp, `half_angle` 56, `edge` 18, `band_height` 2.0, `follow_ms` 60 (Q10
@@ -2130,6 +2329,22 @@ performed and recorded, `docs/PERF.md` updated, and an owner review before the n
 - **Demo:** owner uses Inkterm as the only terminal for one working day; defects found are
   fixed with regression tests before sign-off.
 
+### M7 - Next milestone (proposed, after the M6 sign-off; awaiting owner approval)
+
+- **WP1 Clear-screen letter fall** (4.12, `[effects]`, D142..D153,
+  `docs/specs/clear-fall.md`). Acceptance: T-FALL green, the clear-fall rows of section 9 met.
+- **WP2 Settings window** (4.13, FR-CFG-3, `open_config_file`, `toml_edit`, D154..D163,
+  `docs/specs/settings-window.md`). Acceptance: T-SET green; the section renders compared with
+  the approved artboard before the owner sees them.
+- **WP3 Mechanical keyboard sound pack** (FR-SND-5..10, `sound.pack`, D164..D171,
+  `docs/specs/sound-pack.md`). **Blocked** until the owner approves the exact sample source URLs
+  and downloads them (nothing is downloaded before that); the code paths that need no samples
+  (rate-limit fix, voice classes, key-up pairing) may start earlier. Acceptance: T-SND additions
+  green, the owner's listening test passed (otherwise the pack does not ship and the default
+  stays `typewriter`, D171). Files also include the stale comment at `crates/inkterm-audio/src/mixer.rs:11` ("starting another steals the oldest"), updated with the voice classes.
+- Order: WP1 before WP2 (Settings has the `effects.*` rows); WP3's Settings row lands with or
+  after WP2.
+
 ---
 
 ## 12. Risks and mitigations
@@ -2137,7 +2352,7 @@ performed and recorded, `docs/PERF.md` updated, and an owner review before the n
 | # | Risk | Mitigation |
 |---|---|---|
 | 1 | IME, dead keys, Option-as-Meta and marked text through winit are incomplete or buggy on macOS | Verify in M0; budget direct `NSTextInputClient` implementation on the view via `objc2` in M4; T-IME matrix is a hard gate |
-| 2 | Native feel: tabs, splits, menus, fullscreen and settings are all own code | Keep chrome minimal and custom-drawn; use `muda` for menus; settings = TOML + quick bar; manual UX checklist per milestone |
+| 2 | Native feel: tabs, splits, menus, fullscreen and settings are all own code | Keep chrome minimal and custom-drawn; use `muda` for menus; settings = TOML + quick bar + a native Settings window editing the same file (4.13); manual UX checklist per milestone |
 | 3 | Key and mouse encoders are reimplemented (they live in the Alacritty binary, not the crate - unverified) | Pure crate `inkterm-input` with exhaustive table tests against the specs; cross-check outputs against Alacritty/kitty in T-APP |
 | 4 | `alacritty_terminal` API churn; missing graphics / OSC 133 | Exact version pin; wrapper trait; pre-parser layer; audit in M0 recorded in `docs/STACK.md`; upgrade only as a planned task with T-REF + T-ESC as the safety net |
 | 5 | Image placement tracking against a grid we do not own (reflow, erase, scroll) | Anchor by absolute line id + generation counters; conservative rule: when unsure, drop the placement rather than draw a stale image; T-IMG property tests |
@@ -2192,11 +2407,11 @@ Defaults below are what the builder does if no answer is given before the releva
 
 | # | Question | Default | Needed by |
 |---|---|---|---|
-| Q1 | Is TOML + quick bar enough, or is a full graphical Preferences window required? | TOML + quick bar | M4 |
+| Q1 | Is TOML + quick bar enough, or is a full graphical Preferences window required? | **Answered (2026-11-19):** TOML + quick bar, plus a native Settings window that edits the same TOML file (4.13, D154; owner approved the design) | - |
 | Q2 | Global hotkey for the drop-down window, and whether it should be on by default | Ctrl+grave, feature off by default | M5 |
-| Q3 | Sounds: synthesised by a tool in the repo, or CC0 recordings (needs downloading samples)? | Synthesised | M5 |
+| Q3 | Sounds: synthesised by a tool in the repo, or CC0 recordings (needs downloading samples)? | Synthesised (the `typewriter` pack). 2026-11-19 note: the mechanical pack uses CC0 recordings (D171), downloaded only after the owner approves the sources | M5 |
 | Q4 | Minimum macOS version | macOS 14 | M0 |
-| Q5 | Reading mode (3.3) was added by the spec author, not requested: keep the wide reading light when the cursor is hidden, scrolled away or search is open? | Keep, on by default (`lamp.reading_mode`) | M2 |
+| Q5 | Reading mode (3.3) was added by the spec author, not requested: keep the wide reading light when the viewport is scrolled away from the cursor or search is open (a hidden cursor no longer triggers it, D139)? | Keep, on by default (`lamp.reading_mode`) | M2 |
 | Q6 | Should scrollback text be restored after relaunch (privacy and disk trade-off)? | No, layout and cwd only | M4 |
 | Q7 | Is VoiceOver support needed in v1? | No | M4 |
 | Q8 | Font: clean Courier Prime, or a heavier/more distressed face if M0 finds a truly monospace one? 1.1: the owner finds the type too thin; proposal `font.weight = "medium"` (3.7). 1.1 update: the chosen bottom-lamp mock uses regular 400 with SGR bold 700 | **Decided (1.1 update, mock match):** `medium` (synthesised on Courier Prime, bold 700), from the owner's "font bolder" request and his approval of the mock-match look (3.7, 7) | - |
@@ -2210,3 +2425,5 @@ Defaults below are what the builder does if no answer is given before the releva
 | Q16 | Tab bar without the dark frame: drawn in the paper tone on the sheet with slightly darker paper tabs and ink labels (3.9), or keep the 1.0 dark tab bar? This is an assumption derived from the owner's "remove the black frame" request, not his decision | Paper-tone tab bar (3.9 ASSUMPTION); owner confirms in the M4 demo | M4 |
 | Q17 | Corner darkness of the bottom lamp: the mock's corners (L* 33-39, about 2.5:1) are darker than the bottom gates allow. (a) strict: keep G1 >= 7:1 / G2 >= 4.5:1 everywhere, corners at the gate minimum (L* about 66); (b) midway: lower the bottom gates to 4.5:1 / 3.0:1; (c) mock-exact: `lamp.bottom.floor = 0` (the mock's formula, darkest dark-ink cell 1.82:1) | **Decided (1.1 update): (c) mock-exact as the default** (owner: "Maketin eyni"), knowing the darkest text gets faint: `lamp.bottom.gates = "mock"`, floor off, dark ink everywhere (no emissive ink in the bottom model), paper not lightened; the gate is a measured regression floor recorded in `docs/STACK.md` by M2. (a) `"strict"` and (b) `"midway"` stay selectable; plain mode and "Increase contrast" give full legibility (3.3.2, 3.5, 3.11, 7) | M2 |
 | Q18 | M4 behaviour assumptions (the owner may change any of them at the M4 demo): (a) close confirmation only when a pane's foreground program is not the shell, with one aggregate dialog on Quit; (b) restore brings back layout and folders only, no scrollback (owner chose; Q6); (c) tab bar merged into the transparent title bar and hidden with one tab (owner chose; refines Q16); (d) unfocused panes dimmed by `lamp.unfocused_dim` on the lamp term only (D77); (e) a new tab or split inherits the focused pane's folder (OSC 7); (f) a folder from the Dock or `open` makes a new window; (g) a per-pane search pill at the top right; (h) Secure Keyboard Entry stored in the user defaults and applied only while Inkterm is active (D68, assumption, not owner-approved); (i) plain PageUp / PageDown go to the program, Shift+PageUp / Shift+PageDown scroll (section 6, D76); (j) the app keeps running after its last window (D73); (k) Cmd+Option+K Clear Scrollback and Cmd+? Help (D72); (l) at most 16 panes per window, splits and new tabs refused with a notice, session restore skips the tabs that would exceed it (D79); (m) Dock Quit, logout or AppleScript `quit` with running programs cancels the quit and shows the aggregate dialog; a logout must be started again after confirming (D80). The IME event routing in `app.rs` (preedit with selection, enabled, disabled) is wired. The P9 app-side chrome (search pill, quick bar, rendered banner) is implemented; the lamp icon scroll / drag and the AX labels are deferred (D82, D83) | As listed (implemented in M4) | M4 demo |
+| OQ-FX-1 | Do full clears that programs write on their own (not right after a user action) also trigger the letter fall? | **Answered (2026-11-19, "Beli, tokulsun"):** yes, every armed full clear triggers (FR-FX-1, D144) | - |
+| OQ-FX-2 | Do landing ticks play for every fall, or only for user-caused clears (FR-SND-1)? | **Answered (2026-11-19, "Beli, yalniz menim silmemde"):** only a clear within 1 s of user input in that pane ticks; the fall always shows (FR-FX-6, D151) | - |

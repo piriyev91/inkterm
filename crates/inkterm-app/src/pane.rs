@@ -15,7 +15,7 @@ use winit::window::CursorIcon;
 
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "independent pointer states (selection drag, hidden, icon)"
+    reason = "independent pointer states (selection drag, icon)"
 )]
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct Mouse {
@@ -31,8 +31,6 @@ pub(crate) struct Mouse {
     pub(crate) autoscroll_at: Option<Instant>,
     /// Press point of an undecided Option gesture (rectangular selection start).
     pub(crate) rect_start: Option<(ViewportPoint, inkterm_term::Side)>,
-    /// Pointer hidden while typing (KEY-5).
-    pub(crate) hidden: bool,
     /// Pointer shape last set (I-beam, arrow in a mouse mode, open / closed hand for carry).
     pub(crate) icon: Option<CursorIcon>,
 }
@@ -45,8 +43,6 @@ pub(crate) struct Mouse {
 pub(crate) struct Pane {
     /// The pane may have changed (wakeup, input, resize): take a snapshot on the next redraw.
     pub(crate) snapshot_due: bool,
-    /// Since when DECTCEM has hidden the cursor.
-    pub(crate) cursor_hidden_since: Option<Instant>,
     /// Cursor blink phase (SPEC 3.8; docs/STACK.md "Cursor blink").
     pub(crate) blink: CursorBlink,
     /// Cursor position of the last snapshot (a move counts as activity for the blink).
@@ -116,7 +112,6 @@ impl Pane {
             hold: None,
             notice: None,
             link_tip: None,
-            cursor_hidden_since: None,
             reverse_video: false,
             reconvert: false,
             title: None,

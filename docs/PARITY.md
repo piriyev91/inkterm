@@ -157,8 +157,9 @@ another agent and are not repeated.
 9. **KEY-4 key repeat.** First test by holding `e` in the running app. If the accent chooser
    appears, register `ApplePressAndHoldEnabled = false` through `NSUserDefaults` at start-up
    (Ghostty `AppDelegate.swift`); needs the `NSUserDefaults` feature of `objc2-foundation`.
-10. **KEY-5 hide pointer while typing.** `set_cursor_visible(false)` when a key sends bytes,
-    `true` on `CursorMoved` / button (Alacritty `event.rs`, WezTerm `hide_mouse_cursor_when_typing`).
+10. **KEY-5 hide pointer while typing.** `NSCursor setHiddenUntilMouseMoves(true)` when a key sends bytes
+    (D140; the OS shows the pointer again on mouse movement; was winit `set_cursor_visible`
+    per pane, Alacritty `event.rs`, WezTerm `hide_mouse_cursor_when_typing`).
 11. **KEY-6 I-beam pointer.** `window.set_cursor(CursorIcon::Text)` at init, `Default` while a
     mouse mode is active and Shift is not held (Alacritty `cursor_state`).
 12. **WIN-1 default size.** Change the CLI default from 80x24 to the spec's 100x30, or confirm

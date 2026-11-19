@@ -109,6 +109,12 @@ impl Win {
                     }
                 }
                 TermEvent::ClipboardLoadRequest(_) => self.clipboard_load_request(),
+                // The app switched mouse modes: the I-beam / arrow follows at once (D141).
+                TermEvent::MouseCursorDirty => {
+                    if in_active_tab && self.hover_pane == Some(id) {
+                        self.update_pointer_icon();
+                    }
+                }
                 // OSC 133 D: a long command that ended out of sight notifies (FR-SH-2).
                 TermEvent::CommandFinished { status, duration } => {
                     self.command_finished(status, duration, in_active_tab);
@@ -116,7 +122,6 @@ impl Win {
                 TermEvent::Cwd { .. }
                 | TermEvent::PromptMark(_)
                 | TermEvent::CursorBlinkingChange
-                | TermEvent::MouseCursorDirty
                 | TermEvent::ImageDiscarded(_) => {}
             }
         }

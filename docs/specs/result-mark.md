@@ -380,7 +380,7 @@ result_mark = true               # a small mark at the top-right of a pane when 
 |---|---|
 | Idle (no mark, no wanderer) | 0 frames, no timer, no buffer or atlas write; SPEC 9 idle rows unchanged |
 | Frames per mark | 30 drawn frames per second for both clips (FR-MARK-6): at most 61 per mark (2.0 s), never above the display rate; Reduce Motion: 1 frame plus the fade frames (at most 10 at 30 fps) |
-| GPU | <= 0.15 ms per mark frame at 2x (fill + stroke passes + composite), 0 ms on frames without a figure; timestamp queries |
+| GPU | <= 0.15 ms per mark frame at 2x (fill + stroke passes + composite), 0 ms on frames without a figure; gated by the GPU-time bench (per-process AGX counter, D262); timestamp queries stay a separate signal |
 | CPU | the mark's own code (velato evaluate + flatten + buffer writes + encode) <= 0.30 ms per frame in a tight loop at 2x; the whole-window cost per mark (median of 5 rounds alone, release, hidden, minus a no-mark baseline; pass A/B and present included) target **<= 150 ms per OK mark**, about 2.5 ms per drawn frame over 61 frames (the own code at the in-app factor of 4-5 seen for the wanderer, D195, is about 1.2-1.5 ms of it). The gate value is set from the WP1d measurement and re-measured after WP1d; the target is raised only by a new decision, never by the builder |
 | Memory | the M9 buffers per window, kept: instances and fans 208 KiB plus the fixed parameter buffer 224 KiB (D247), 432 KiB in all, never reallocated; the atlas and scratch targets per window, created at the first figure, released when the last figure ends; parsed clips kept for the process life |
 
@@ -604,7 +604,7 @@ result mark and the stroke layer).
 | Appearance CPU | **median <= 3% of one core** over the 8.4 s (5 rounds alone, release, hidden, minus baseline) |
 | Any 60 s window | **<= 0.5%** of one core (hard gate; the appearance's CPU seconds / 60 s, valid by D195's 60 s start-to-start minimum) |
 | CPU per frame (own code: flatten, instance write, encode) | <= 0.15 ms at 2x, tight loop, release (`wan_cost` updated) |
-| GPU per frame | <= **0.30 ms** at 2x for coverage + glow, wgpu timestamp queries, headless Metal |
+| GPU per frame | <= **0.30 ms** at 2x for coverage + glow, headless Metal; gated by the GPU-time bench (per-process AGX counter, D262, built in step 0 with the spike); wgpu timestamp queries stay a separate signal |
 | Memory | the stroke layer's scratch targets (4x MSAA + stencil + resolve + two `R16Float` blur textures of the box) and the atlas, created at the first figure and released when the last figure ends, as in M8 (the buffers of FR-MARK-5 stay) |
 
 - D192's CPU rows (12% / 1.5%) and D195's measured figures are superseded by D213; D195's
@@ -626,7 +626,7 @@ result mark and the stroke layer).
 | `wgpu_counts` | Max instances, fan vertices, draws and passes over all 202 frames at scale 2 stay at least 1.25x below the FR-WGPU-2 instance, fan-vertex and draw caps, passes exactly 8; marks plus wanderer never overflow their buffer ranges. |
 | `wan_lifecycle`, `wan_idle_after_end`, `e2e-wanderer` | Unchanged M8 tests, run against the GPU path. |
 | T-BENCH `wan_cost` | CPU per frame of the GPU path <= 0.15 ms. |
-| T-BENCH `wan_gpu` | GPU time per frame <= 0.30 ms (timestamp queries). |
+| T-BENCH `wan_gpu` | GPU time per frame <= 0.30 ms, from the per-process AGX counter (D262); timestamp queries as a separate signal. |
 | T-BENCH `wan_cpu` | Median of 5 rounds <= 3%, and median CPU seconds / 60 <= 0.5% (hard), armed after the step 0 spike (FR-WGPU-5); until then D192's gates. |
 | `deps_tiny_skia_gone` | After step 3: `cargo tree -i tiny-skia --target aarch64-apple-darwin` and `x86_64-apple-darwin` print nothing (part of `just check`'s dependency audit). |
 

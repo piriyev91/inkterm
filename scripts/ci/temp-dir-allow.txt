@@ -1,0 +1,7 @@
+# `temp_dir()` calls in crates/ that are not test code (D257). Format: <path>: <reason>.
+# ci-meta fails on any other file that calls std::env::temp_dir() / env::temp_dir(): test code
+# takes its directories from `tempfile` (TempDir, NamedTempFile) so they are removed on drop.
+crates/inkterm-app/src/ipc.rs: default_dir, the live single-instance socket directory (production)
+crates/inkterm-term/src/images/kitty.rs: Assembler::new, the kitty t=t staging directory (production; its tests use with_temp_dir)
+crates/inkterm-term/src/bin/esctest_harness.rs: the T-ESC run log (a bin cannot use a dev-dependency; it removes the log on every path)
+crates/inkterm-app/src/settings/selftest.rs: render_all of the debug-only --render-settings hook (not test code; a dev-dependency is not available; removes its scratch at the end of a successful run)

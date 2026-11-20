@@ -474,11 +474,11 @@ fn register(mtm: MainThreadMarker, handler: &Handler) {
 mod tests {
     use super::*;
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("inkterm-ae-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(name: &str) -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix(&format!("inkterm-ae-{name}-"))
+            .tempdir()
+            .unwrap()
     }
 
     #[test]
@@ -524,7 +524,8 @@ mod tests {
 
     #[test]
     fn folders_open_themselves_and_files_their_parent() {
-        let dir = temp_dir("folders");
+        let tmp = temp_dir("folders");
+        let dir = tmp.path().to_path_buf();
         let sub = dir.join("a b");
         std::fs::create_dir(&sub).unwrap();
         let file = sub.join("run.sh");
@@ -548,7 +549,6 @@ mod tests {
         let link = dir.join("link");
         std::os::unix::fs::symlink(&sub, &link).unwrap();
         assert_eq!(folder_for(&link), Some(link.clone()));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -583,7 +583,8 @@ mod tests {
 
     #[test]
     fn requests_are_one_per_distinct_folder() {
-        let dir = temp_dir("requests");
+        let tmp = temp_dir("requests");
+        let dir = tmp.path().to_path_buf();
         let a = dir.join("a.txt");
         let b = dir.join("b.txt");
         std::fs::write(&a, "").unwrap();
@@ -596,7 +597,6 @@ mod tests {
                 target: Target::Tab
             }]
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

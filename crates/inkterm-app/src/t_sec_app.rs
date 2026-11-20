@@ -197,16 +197,18 @@ fn sec4_open_link_reveals_files_and_never_executes() {
 
 // ---------- SEC-7 / D121 ----------
 
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ik-sa-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
+fn temp_dir(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("ik-sa-{name}-"))
+        .tempdir()
+        .unwrap()
 }
 
 /// Sends `req` through a real socket and returns what the app side receives as an
 /// `OpenRequest` (as `instance::serve` builds it).
 fn through_socket(name: &str, req: &NewWindow) -> OpenRequest {
-    let dir = temp_dir(name);
+    let tmp = temp_dir(name);
+    let dir = tmp.path().to_path_buf();
     let Claim::Primary(server) = ipc::claim(&dir).unwrap() else {
         panic!("lock already held");
     };
@@ -218,9 +220,7 @@ fn through_socket(name: &str, req: &NewWindow) -> OpenRequest {
         )
         .unwrap();
     ipc::send(&dir, req).unwrap();
-    let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-    got
+    rx.recv_timeout(Duration::from_secs(5)).unwrap()
 }
 
 /// SEC-7 / D121: an IPC `new_window` that names a `command` shows the exact command, the

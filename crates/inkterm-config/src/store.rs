@@ -513,15 +513,17 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
-    /// A scratch directory removed at the end.
-    struct Dir(PathBuf);
+    /// A scratch directory removed at the end: the path, and the guard that removes it (its
+    /// `Drop` below first undoes any flags and modes a test set).
+    struct Dir(PathBuf, tempfile::TempDir);
 
     impl Dir {
         fn new(name: &str) -> Self {
-            let p = std::env::temp_dir().join(format!("ik-store-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&p);
-            std::fs::create_dir_all(&p).unwrap();
-            Self(p)
+            let guard = tempfile::Builder::new()
+                .prefix(&format!("ik-store-{name}-"))
+                .tempdir()
+                .unwrap();
+            Self(guard.path().to_path_buf(), guard)
         }
         fn file(&self, name: &str, text: &str, mode: u32) -> PathBuf {
             let p = self.0.join(name);
@@ -538,7 +540,9 @@ mod tests {
                 .arg(&self.0)
                 .status();
             let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
-            let _ = std::fs::remove_dir_all(&self.0);
+            // The guard removes the directory when the struct's fields drop; do it here first so
+            // a failure of the chflags / chmod steps above cannot leave it behind.
+            let _ = std::fs::remove_dir_all(self.1.path());
         }
     }
 

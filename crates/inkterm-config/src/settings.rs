@@ -684,7 +684,8 @@ mod tests {
     type Seen = Vec<(LoadResult, Vec<u8>)>;
 
     struct Rig {
-        dir: PathBuf,
+        /// Removed on drop, also on panic.
+        _tmp: tempfile::TempDir,
         file: PathBuf,
         seen: Rc<RefCell<Seen>>,
         s: Settings,
@@ -692,10 +693,11 @@ mod tests {
 
     impl Rig {
         fn new(name: &str, text: Option<&str>) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("ik-settings-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
+            let tmp = tempfile::Builder::new()
+                .prefix(&format!("ik-settings-{name}-"))
+                .tempdir()
+                .unwrap();
+            let dir = tmp.path().to_path_buf();
             let file = dir.join("inkterm.toml");
             if let Some(t) = text {
                 std::fs::write(&file, t).unwrap();
@@ -710,13 +712,12 @@ mod tests {
                 Config::default(),
                 Box::new(move |r, b| sink.borrow_mut().push((r, b.to_vec()))),
             );
-            Self { dir, file, seen, s }
-        }
-    }
-
-    impl Drop for Rig {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
+            Self {
+                _tmp: tmp,
+                file,
+                seen,
+                s,
+            }
         }
     }
 

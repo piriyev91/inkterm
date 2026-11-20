@@ -46,6 +46,8 @@ thiserror = "=2.0.21"
 anyhow = "=1.0.104"
 tracing = "=0.1.44"
 insta = "=1.49.0"
+# Test-only temp directories (D257); already in the lock file through insta.
+tempfile = "=3.27.0"
 proptest = "=1.12.0"
 criterion = "=0.8.2"
 # Terminal core (inkterm-term, M1); all already in the graph through alacritty_terminal.

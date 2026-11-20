@@ -1,0 +1,46 @@
+#!/bin/bash
+# Inkterm pre-commit hook (docs/specs/ci.md 6, D255): `just ci fast` on the working tree unless
+# the commit is docs-only. Emergency bypass (owner only): `git commit --no-verify`.
+# Agents never bypass this hook (D259).
+set -u
+
+PATH="${INKTERM_HOOK_PATH:-/opt/homebrew/bin:/usr/bin:/bin}"
+export PATH
+top="$(git rev-parse --show-toplevel)" || exit 1
+cd "$top" || exit 1
+
+# Reads NUL-separated paths on stdin; succeeds when there is at least one and every one is under
+# docs/ or is a top-level *.md. A path under assets/, crates/, tests/ or fuzz/ never qualifies.
+docs_only() {
+    local n=0 p
+    while IFS= read -r -d '' p; do
+        n=$((n + 1))
+        case "$p" in
+            docs/*) ;;
+            */*) return 1 ;;
+            *.md) ;;
+            *) return 1 ;;
+        esac
+    done
+    [ "$n" -gt 0 ]
+}
+
+if git diff --cached --no-renames --name-only -z | docs_only || [ -z "$(git diff --cached --no-renames --name-only)" ]; then
+    echo "pre-commit: docs only, ci skipped"
+    exit 0
+fi
+
+if ! git diff --quiet; then
+    echo "pre-commit: note: unstaged changes exist; the working tree is checked, not the index" >&2
+fi
+
+just ci fast
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    # Exit 2 is a driver error (for example another run holds the lock): its message is above.
+    if [ "$rc" -ne 2 ] && [ -f target/ci/last.txt ]; then cat target/ci/last.txt >&2; fi
+    echo "pre-commit: blocked (just ci fast exited $rc)" >&2
+    exit 1
+fi
+head -n 1 target/ci/last.txt
+exit 0

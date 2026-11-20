@@ -1,0 +1,39 @@
+ci fixtures FAIL run=RUN sha=SHA dirty=D t=Ns pass=4 fail=12 skip=4
+stage fixture-pass PASS t=Ns passed=1 failed=0 ignored=0
+stage fixture-fail FAIL t=Ns passed=1 failed=1 ignored=0
+stage fixture-skip SKIP t=Ns reason=recipe
+stage fixture-skip-unlisted PASS t=Ns
+stage fixture-silent FAIL t=Ns reason=unexpected-skip passed=1 failed=0 ignored=0
+stage fixture-silent-tsq FAIL t=Ns reason=unexpected-skip passed=1 failed=0 ignored=0
+stage fixture-timestamps SKIP t=Ns reason=timestamps passed=1 failed=0 ignored=0 proxy=0.110
+stage fixture-crash FAIL t=Ns reason=crash
+stage fixture-declared SKIP t=Ns reason=declared
+stage fixture-timeout FAIL t=Ns reason=timeout
+stage fixture-leak FAIL t=Ns reason=leak leaks=1
+stage fixture-env PASS t=Ns
+stage fixture-many FAIL t=Ns passed=0 failed=30 ignored=0
+stage fixture-many-b FAIL t=Ns passed=0 failed=30 ignored=0
+stage fixture-many-c FAIL t=Ns passed=0 failed=30 ignored=0
+stage fixture-notests FAIL t=Ns reason=no-tests passed=0 failed=0 ignored=0
+stage fixture-silent-bare FAIL t=Ns reason=unexpected-skip passed=1 failed=0 ignored=0
+stage fixture-timestamps-bare SKIP t=Ns reason=timestamps passed=1 failed=0 ignored=0 proxy=0.110
+stage fixture-bench-high PASS t=Ns pass=2 fail=0 info=1 loadavg=6.12,7.40 cores=10 provisional=max-frame-gap
+stage fixture-bench-low FAIL t=Ns pass=2 fail=1 info=1 loadavg=0.80,1.10 cores=10
+fail fixture-fail test fx::fx::fails LOGS/fixture-fail.log:4
+fail fixture-silent skip skipped: LOGS/fixture-silent.log:3
+fail fixture-silent-tsq skip stroke_gpu: LOGS/fixture-silent-tsq.log:1
+fail fixture-crash crash signal=SIGSEGV LOGS/fixture-crash.log:2
+fail fixture-timeout timeout 2s LOGS/fixture-timeout.log:2
+fail fixture-leak leak ik-leak-probe LOGS/fixture-leak.log:2
+fail fixture-many test many::m::t1 LOGS/fixture-many.log:2
+fail fixture-many test many::m::t2 LOGS/fixture-many.log:3
+fail fixture-many test many::m::t3 LOGS/fixture-many.log:4
+fail fixture-many test many::m::t4 LOGS/fixture-many.log:5
+fail fixture-many test many::m::t5 LOGS/fixture-many.log:6
+fail fixture-many more 25 LOGS/fixture-many.log
+fail fixture-many-b test many-b::m::t1 LOGS/fixture-many-b.log:2
+fail fixture-many-b test many-b::m::t2 LOGS/fixture-many-b.log:3
+fail fixture-many-b test many-b::m::t3 LOGS/fixture-many-b.log:4
+fail fixture-many-b test many-b::m::t4 LOGS/fixture-many-b.log:5
+fail all more 59
+logs LOGS/

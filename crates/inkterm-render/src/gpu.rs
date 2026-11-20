@@ -1064,6 +1064,8 @@ impl Renderer {
             period_ns: queue.get_timestamp_period(),
         });
 
+        // Pane 0 always exists (single-pane API). A multi-pane window (the app) draws panes of
+        // its own ids, so this one is never drawn there and stays dirty: see `needs_frame_in`.
         let primary = Pane::new(&device, PaneId::PRIMARY);
         let images = ImageCache::new(&device, IMG_FORMAT, &globals_a, IMAGE_WGSL);
         let img_dummy = device
@@ -1493,13 +1495,24 @@ impl Renderer {
     /// True when content changed since the last frame (a frame must be rendered).
     #[must_use]
     pub fn needs_frame(&self) -> bool {
-        self.panes.iter().any(|p| {
-            p.a_dirty
-                || p.upload
-                || p.overlay_upload
-                || p.patch.is_some()
-                || p.content.needs_prepare_with(&self.glyphs)
-        })
+        self.needs_frame_in(None)
+    }
+
+    /// [`needs_frame`](Self::needs_frame) for the panes of `only` (`None`: every pane). A pane
+    /// that is not drawn (another tab, hidden by zoom) is never prepared or painted, so its
+    /// dirty flags stay set; counting it would make every idle flicker tick draw a frame.
+    #[must_use]
+    pub fn needs_frame_in(&self, only: Option<&[PaneId]>) -> bool {
+        self.panes
+            .iter()
+            .filter(|p| only.is_none_or(|ids| ids.contains(&p.id)))
+            .any(|p| {
+                p.a_dirty
+                    || p.upload
+                    || p.overlay_upload
+                    || p.patch.is_some()
+                    || p.content.needs_prepare_with(&self.glyphs)
+            })
     }
 
     /// Caps the bytes of image textures kept (default [`crate::images::CACHE_CAP_BYTES`]);

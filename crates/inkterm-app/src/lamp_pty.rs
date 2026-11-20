@@ -144,8 +144,11 @@ fn lamp_pty_real() {
         eprintln!("lamp_pty_real: skipped (no /bin/sh or tput)");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("inkterm-lamp-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::Builder::new()
+        .prefix("inkterm-lamp-")
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path().to_path_buf();
     let mut r = Rig::new(&dir);
     let (slide, fade) = (Transition::Sweep, Transition::Crossfade);
 
@@ -228,5 +231,4 @@ fn lamp_pty_real() {
 
     r.t.write_input(b"exit\n").unwrap();
     drop(r);
-    let _ = std::fs::remove_dir_all(&dir);
 }

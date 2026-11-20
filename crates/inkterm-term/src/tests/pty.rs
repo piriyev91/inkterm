@@ -73,8 +73,11 @@ fn child_output_and_exit_status() {
 #[test]
 fn profile_command_argv0_with_dash_or_equals_runs() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("inkterm-argv0-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
+    let tmp = tempfile::Builder::new()
+        .prefix("inkterm-argv0-")
+        .tempdir()
+        .expect("temp dir");
+    let dir = tmp.path().to_path_buf();
     for name in ["a=b", "-dash"] {
         let path = dir.join(name);
         std::fs::write(&path, "#!/bin/sh\necho \"ran:$1\"\n").expect("script");
@@ -102,7 +105,6 @@ fn profile_command_argv0_with_dash_or_equals_runs() {
         assert_eq!(exit_code(&events), Exit::Exited(Some(0)), "{}", text(&t));
         assert!(text(&t).contains(expected), "{}", text(&t));
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

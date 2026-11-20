@@ -1,0 +1,84 @@
+#!/bin/bash
+# Inkterm pre-push hook (docs/specs/ci.md 6, D255): `just ci` (full) unless the pushed commits are
+# docs-only; refuses a tree that differs from what is pushed. Emergency bypass (owner only):
+# `git push --no-verify`. Agents never bypass this hook (D259).
+set -u
+
+PATH="${INKTERM_HOOK_PATH:-/opt/homebrew/bin:/usr/bin:/bin}"
+export PATH
+top="$(git rev-parse --show-toplevel)" || exit 1
+cd "$top" || exit 1
+
+# The inputs of `just ci`: changes outside them do not change what it tests.
+BUILD_INPUTS=(crates tests fuzz scripts shaders assets justfile Cargo.toml Cargo.lock deny.toml clippy.toml rustfmt.toml)
+
+docs_only() {
+    local n=0 p
+    while IFS= read -r -d '' p; do
+        n=$((n + 1))
+        case "$p" in
+            docs/*) ;;
+            */*) return 1 ;;
+            *.md) ;;
+            *) return 1 ;;
+        esac
+    done
+    [ "$n" -gt 0 ]
+}
+
+ZERO='^0+$'
+commits=()   # commit of each pushed ref
+remotes=()   # remote sha of each pushed ref
+while read -r lref lsha rref rsha; do
+    [ -z "${lsha:-}" ] && continue
+    if [[ "$lsha" =~ $ZERO ]]; then continue; fi # a deletion
+    commit="$(git rev-parse "$lsha^{commit}" 2>/dev/null)" || {
+        echo "pre-push: cannot resolve $lref ($lsha) to a commit" >&2
+        exit 1
+    }
+    if [ "$commit" != "$(git rev-parse HEAD)" ]; then
+        echo "pre-push: $lref is not the checked-out commit; check out the branch you push" >&2
+        exit 1
+    fi
+    commits+=("$commit")
+    remotes+=("${rsha:-}")
+done
+[ ${#commits[@]} -eq 0 ] && exit 0
+
+if ! git diff --quiet HEAD -- "${BUILD_INPUTS[@]}"; then
+    echo "pre-push: tracked files under the build inputs differ from HEAD; commit or stash them" >&2
+    exit 1
+fi
+if [ -n "$(git ls-files --others --exclude-standard -- "${BUILD_INPUTS[@]}")" ]; then
+    echo "pre-push: untracked files exist under the build inputs; commit or remove them" >&2
+    exit 1
+fi
+
+# The commits of the push that are on no remote (and not on the remote ref), and their paths.
+paths="$(
+    i=0
+    while [ "$i" -lt ${#commits[@]} ]; do
+        excl=()
+        r="${remotes[$i]}"
+        if [ -n "$r" ] && ! [[ "$r" =~ $ZERO ]] && git cat-file -e "$r^{commit}" 2>/dev/null; then excl=("^$r"); fi
+        for c in $(git rev-list "${commits[$i]}" ${excl[@]+"${excl[@]}"} --not --remotes); do
+            git diff-tree --no-commit-id --no-renames --name-only -r -m --root -z "$c" | tr '\0' '\1'
+        done
+        i=$((i + 1))
+    done
+)"
+if [ -z "$paths" ] || printf '%s' "$paths" | tr '\1' '\0' | docs_only; then
+    echo "pre-push: docs only, ci skipped"
+    exit 0
+fi
+
+just ci
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    if [ "$rc" -ne 2 ] && [ -f target/ci/last.txt ]; then cat target/ci/last.txt >&2; fi
+    echo "pre-push: blocked (just ci exited $rc)" >&2
+    exit 1
+fi
+# The header plus every stage that passed with a PROVISIONAL row (D261): never silent.
+{ head -n 1 target/ci/last.txt; grep -E '^stage .* provisional=' target/ci/last.txt; } || true
+exit 0

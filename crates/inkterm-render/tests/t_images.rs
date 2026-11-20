@@ -98,3 +98,34 @@ fn uploads_are_budgeted_keyed_and_evicted() {
     let (n, bytes) = draw(&mut r);
     assert_eq!((n, bytes), (1, 4 << 20));
 }
+
+/// A pane that is not drawn (another tab, hidden by zoom) keeps its dirty flags forever; it
+/// must not make the app draw a frame on every idle flicker tick (30 fps instead of ~10).
+#[test]
+fn undrawn_pane_does_not_request_frames() {
+    let Ok(gpu) = Gpu::new(Gpu::instance(), None) else {
+        eprintln!("skipped: no Metal adapter");
+        return;
+    };
+    let text = TextSystem::with_chain(&bundled_family(), None, 15.0, 1.0).expect("fonts");
+    let mut r = Renderer::with_text(&gpu, FORMAT, text);
+    let m = r.cell_metrics();
+    let (w, h) = Geometry::window_for_grid(40, 12, 1.0, m.cell_w, m.cell_h);
+    let geo = Geometry::fit(w, h, 1.0, m.cell_w, m.cell_h);
+    let eff = Look::default().effective();
+    let mut screen = Screen::new(geo.cols, geo.rows);
+    screen.cursor.visible = false;
+    r.set_content(&screen, &geo, &eff, ColorMode::Ink);
+    let other = PaneId(7);
+    r.add_pane(other);
+    let frame = FrameParams::clean(&geo, &eff);
+    let off = Offscreen::new(r.device(), geo.window_w, geo.window_h, FORMAT);
+    r.render(&off.view, &frame);
+    let drawn = [PaneId::PRIMARY];
+    assert!(!r.needs_frame_in(Some(&drawn)), "the drawn pane is settled");
+    assert!(r.needs_frame(), "the never-drawn pane stays dirty");
+    assert!(
+        r.needs_frame_in(Some(&[other])),
+        "and counts once it is shown"
+    );
+}

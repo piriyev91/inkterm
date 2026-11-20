@@ -271,13 +271,16 @@ mod tests {
 
     #[test]
     fn write_atomic_writes_and_replaces() {
-        let dir = std::env::temp_dir().join(format!("inkterm-export-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let tmp = tempfile::Builder::new()
+            .prefix("inkterm-export-")
+            .tempdir()
+            .expect("temp dir");
+        let dir = tmp.path();
         let path = dir.join("out.txt");
         write_atomic(&path, "one\n").expect("first write");
         write_atomic(&path, "two\n").expect("overwrite");
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "two\n");
-        let leftovers = std::fs::read_dir(&dir).expect("list").count();
+        let leftovers = std::fs::read_dir(dir).expect("list").count();
         assert_eq!(leftovers, 1, "no temp file left behind");
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -285,6 +288,5 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600, "exported scrollback is private");
         }
         assert!(write_atomic(Path::new("/"), "x").is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

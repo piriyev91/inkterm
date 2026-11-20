@@ -576,7 +576,8 @@ impl Win {
             flicker_due =
                 (self.skin.flicker_value(&eff, true) - self.last_flicker).abs() >= FLICKER_MIN_STEP;
         }
-        if !self.renderer.needs_frame()
+        let drawn: Vec<_> = visible.iter().map(|&id| super::rid(id)).collect();
+        if !self.renderer.needs_frame_in(Some(&drawn))
             && !self.force_frame
             && !map_changed
             && !self.was_animating

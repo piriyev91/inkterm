@@ -218,8 +218,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 The following animations come from LottieFiles and are used under the Lottie Simple License
 (https://lottiefiles.com/page/license); each page states "Free to use under the Lottie Simple
 License". Details, SHA-256 and derivations are in assets/ASSETS.md. Only
-assets/lottie/mark-fail.json is in the repository today; the shipped files of the other
-clips arrive with M9 WP1d (mark-ok.json) and M10 (loader-cat.json, love-cat.json,
+assets/lottie/mark-ok.json and assets/lottie/mark-fail.json are in the repository today; the
+shipped files of the other clips arrive with M10 (loader-cat.json, love-cat.json,
 ai-buddy.json).
 
     "Loader cat.json" by Diane Picchiottino (shipped as assets/lottie/loader-cat.json)

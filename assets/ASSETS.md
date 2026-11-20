@@ -181,7 +181,8 @@ page and licence were read by the coordinator from each public LottieFiles page 
 each page says "Free to use under the Lottie Simple License" (https://lottiefiles.com/page/license).
 The public `lottiefiles.com/free-animation` URL is the primary link; the `app.lottiefiles.com`
 download ID is kept as secondary provenance. Shipped copies under `assets/lottie/` get their
-own SHA-256 when they are added (today only `mark-fail.json`, see "Lottie (derived)").
+own SHA-256 when they are added (today `mark-ok.json`, byte-identical to `like button.json`, so the
+same SHA-256, and `mark-fail.json`, see "Lottie (derived)").
 
 | Original (`assets/lottie-src/`) | Shipped as (`assets/lottie/`) | Author | LottieFiles page (primary) | Download ID (secondary) | Licence | Modification | SHA-256 of the original |
 |---|---|---|---|---|---|---|---|

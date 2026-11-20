@@ -1,7 +1,7 @@
 # Lottie corner actors (M10) - specification draft
 
 Status: **draft, Opus-reviewed three times (2026-11-20), findings applied.** Separate annex, merged into
-`SPEC.md` as M10 after review. Decisions D216..D233 (and D242..D244, D249; D246 in the result-mark annex). Spec only: no code until
+`SPEC.md` as M10 after review. Decisions D216..D233 (and D242..D244, D249, D265; D246 in the result-mark annex). Spec only: no code until
 the coordinator confirms.
 
 **Amendment (2026-11-20, owner):** the result marks of M9 are now Lottie clips, so the **Lottie
@@ -54,6 +54,18 @@ expressions, baked away by D246.) Sizes 27.9 KB, 151.7 KB, 49.6 KB.
     stays the documented fallback if the flattening sink cannot meet FR-LOT-8.
   - *Our own Lottie parser:* velato already parses and evaluates the model (easing, parenting,
     precomps, groups) and is maintained by the Linebender project.
+- **Missing rotation and parser panics (D265).** velato 0.12.0 panics with
+  `todo!("split rotation")` (`src/import/converters.rs:235`, verified in the registry source) on
+  every layer whose transform `ks` has no `r`; `like button.json` (`mark-ok.json`) has 7 such
+  layers. At load, in memory, the loader inserts `"r":{"a":0,"k":0}` into every layer `ks` that
+  lacks `r`, on a `serde_json::Value`, before `Composition::from_json`; the r-insertion is skipped for 3D
+  layers (`rx`, `ry` or `rz` present); such a layer fails to load with `LottieError::Parse` or
+  `LottieError::Unsupported` (a caught velato panic is possible); its rotation is never silently
+  dropped (verified: `crates/inkterm-render/src/lottie.rs:173-176`). This applies to every clip; the
+  shipped files stay byte-identical (D234, D249). Only parsing (`Composition::from_json`) runs
+  inside `catch_unwind` (`lottie.rs:88`): a panic there returns `LottieError::Unsupported`
+  and never reaches the app. `serde_json` becomes a
+  normal dependency of `inkterm-render` (already locked; today a dev-dependency).
 - **Sink rules** (velato 0.12.0 behaviour, read from its source on docs.rs, 2026-11-20):
   - `draw(stroke, transform, brush, shape)`: velato has already multiplied layer and shape
     opacity into the brush. With `stroke: Some` -> capsules with the stroke width scaled by the
@@ -61,7 +73,9 @@ expressions, baked away by D246.) Sizes 27.9 KB, 151.7 KB, 49.6 KB.
     81 %); caps and joins are always drawn round (the files use butt caps and miter joins in
     places; round is accepted within the tolerance of the artboard check). With `stroke: None`
     -> a fill fan, **always non-zero** (velato does not pass the fill rule; all 137 fills in the
-    files are non-zero).
+    files are non-zero). A stroke subpath whose points are all equal (a round-capped dot) emits
+    one zero-length capsule (verified: doc comment at `crates/inkterm-render/src/lottie.rs:577`,
+    code at `:594` and `:613`).
   - `push_clip_layer`: `Renderer::append` always pushes the composition rectangle as a clip
     first; the sink **ignores that top-level clip** (the actor box scissor replaces it) and
     asserts that nothing else ever pushes a clip (none in the shipped files).
@@ -97,9 +111,12 @@ expressions, baked away by D246.) Sizes 27.9 KB, 151.7 KB, 49.6 KB.
   coordinator (no change by the builder).
 - Assets are embedded (`include_bytes!`) and parsed once on first use per process; nothing is
   loaded from disk or the network at run time; no user-supplied Lottie in M10.
-- New crates (D228; they arrive with **M9 WP1d**, D229): `velato 0.12.0`, `kurbo 0.13.1`, `peniko 0.6.1`, `color 0.3.3`,
-  `linebender_resource_handle 0.1`, `serde_repr 0.1` (all Apache-2.0 OR MIT; `serde`,
-  `serde_json`, `smallvec`, `arrayvec` already locked), exact pins, `cargo deny` and the
+- New crates (D228; they arrive with **M9 WP1d**, D229): `velato 0.12.0` (no default features), `kurbo 0.13.1`,
+  `peniko 0.6.1` (no default features), `color 0.3.3`, `linebender_resource_handle 0.1.1`,
+  `serde_repr 0.1.21`, with the transitive `polycool 0.4.0` (kurbo root finding) and `euclid 0.22.14`
+  (in `Cargo.lock` only, not in the build graph) (all Apache-2.0 OR MIT, verified versions in
+  `Cargo.lock`; `serde`, `serde_json`, `smallvec`, `arrayvec` already locked; `serde_json`
+  becomes a normal dependency of `inkterm-render`, D265), exact pins, `cargo deny` and the
   net-guard clean, STACK.md and NOTICE rows. **The `cargo fetch` of velato, kurbo, peniko and their
   dependencies is approved by the owner (2026-11-20)**, with the exact versions pinned in
   `Cargo.lock` and `cargo deny` kept clean.
@@ -126,7 +143,8 @@ expressions, baked away by D246.) Sizes 27.9 KB, 151.7 KB, 49.6 KB.
     (`lottie_normalise`, run by hand, output committed), described below. It is deliberately not
     merged with the bake script: it is a different, purely structural edit (3D to 2D transform)
     that needs no expression evaluation, and both paths are pinned by byte-equality tests.
-- **`loader-cat.json` is normalised once** because velato 0.12 does not implement split 3D
+- **`loader-cat.json` is normalised once** (the `lottie_normalise` implementation is deferred to
+  M10, when `loader-cat.json` ships) because velato 0.12 does not implement split 3D
   rotation (its converter has a `todo!()` for that transform form and ignores `ddd`): in layer 10
   "Queue Ombre", `ddd` becomes 0, `rz` becomes the 2D rotation `r`, `rx = 58` is baked into the
   layer's y-scale (multiplied by `cos 58 deg = 0.530`, the flattened tail shadow it produces),
@@ -148,19 +166,21 @@ expressions, baked away by D246.) Sizes 27.9 KB, 151.7 KB, 49.6 KB.
   feeling love ..." and "Live chatbot" by Abdul Latif. No `TODO(owner)` remains in ASSETS.md or
   NOTICE, so `just check-release` no longer blocks on the Lottie credits. The recipe (D232:
   runs `just check`, then fails on any `TODO(owner)` in ASSETS.md or NOTICE, on a missing
-  NOTICE entry for a shipped asset, and on `assets/lottie-src/` being tracked) stays the
+  NOTICE credit line `(shipped as assets/lottie/<name>)` for a shipped asset, and on
+  `assets/lottie-src/` being tracked; it fails closed when ROOT is not a git work tree or git is
+  missing, `scripts/release-guard.sh:30-42`) stays the
   pre-release gate; `just check` only warns.
 
 ### FR-LOT-3 Tones on the paper theme (D218)
 
 - The animations are drawn **monochrome in opaque grey tones**, like white line art on the dark
-  corner: each original colour (gradients: the mean of their stops) maps by relative luminance
+  corner: each original colour (gradients: the mean of their stops, taken in linear light) maps by relative luminance
   `Y` to a tone:
   - `Y >= 0.60` -> tone 0.94 (highlights);
   - `0.25 <= Y < 0.60` -> tone 0.62 (body);
   - `Y < 0.25` -> tone 0.30 (outlines, pupils, shadows).
 - Tones are **sRGB-encoded** values converted to linear before drawing (0.94 / 0.62 / 0.30 sRGB
-  = about 0.88 / 0.34 / 0.073 linear), so the tiers stay visibly apart on screen (D243).
+  = 0.869 / 0.343 / 0.073 linear), so the tiers stay visibly apart on screen (D243).
 - Within the actor, each draw (fills and strokes alike, strokes through the source-over capsule
   pipeline) is **opaque** at its tone (premultiplied grey `(v, v, v, 1)` times the brush
   opacity) with source-over in draw order, so later shapes **cover** earlier ones and
@@ -303,7 +323,7 @@ ai_processes = ["claude", "codex", "aider", "gemini"]
 
 | Test | What |
 |---|---|
-| `lottie_features` | Each shipped file (the three actors and the two M9 mark clips) parses with velato; the inventories above and in FR-MARK-4 hold, the shipped `mark-fail.json` with **0 expressions** (its 8 expressions belong to the uncommitted source only); **every stroke opaque** (paint, layer and group opacity 1, D248); no `ddd = 1` (layers or composition)/split rotation, images, masks, mattes, repeaters or non-Normal blends; **no `x` (expression) key and no `ef` (effects) array anywhere in any shipped file** (D246); the sink sees exactly one (top-level) clip and no `push_layer` while rendering every frame. |
+| `lottie_features` | Each shipped file (the three actors and the two M9 mark clips) parses with velato after the in-memory `r` insertion of D265, without a panic; the inventories above and in FR-MARK-4 hold, the shipped `mark-fail.json` with **0 expressions** (its 8 expressions belong to the uncommitted source only); **every stroke opaque** (paint, layer and group opacity 1, D248); no `ddd = 1` (layers or composition)/split rotation, images, masks, mattes, repeaters or non-Normal blends; **no `x` (expression) key and no `ef` (effects) array anywhere in any shipped file** (D246); the sink sees exactly one (top-level) clip and no `push_layer` while rendering every frame. |
 | `lottie_normalise` | Once `assets/lottie/love-cat.json` ships (M10): the committed file is byte-identical to its source, i.e. its sha256 equals the source sha256 recorded in ASSETS.md (`cbbe3475...`; it is never normalised); before M10 the file is absent and this check is skipped (reported as skipped), so the test is implementable today. When `assets/lottie-src/Loader cat.json` is present (it is never committed): the original's sha256 matches ASSETS.md and the normalised loader cat equals the committed file. Skipped, not failed, when the source is absent (reported as skipped). The fail mark's bake has the matching test `mark_fail_bake` (T-MARK, D246). |
 | `lottie_counts` | Max instances, fan vertices and draws over every frame of each actor at scale 2 stay 1.25x below the FR-LOT-1 caps. |
 | `lottie_bounds` | Recorded content bounds equal a fresh measurement. |
@@ -337,16 +357,17 @@ ai_processes = ["claude", "codex", "aider", "gemini"]
 | D225 | FR-WAN-4 | The wanderer's scheduler gains the hard condition `Skip::CornerBusy`; M8 behaviour is otherwise unchanged. | One corner actor at a time. | Coordinator (2026-11-20) |
 | D226 | FR-MARK-6 | The love cat replaces the OK mark of its own command; any reason it cannot show falls back to the OK mark. | Owner placement; a result is never lost. | Owner + coordinator (2026-11-20) |
 | D227 | T-LOT | `e2e-hooks` gains the Lottie hooks (lowered thresholds, forced unlit corner as for the wanderer); `just e2e-lottie`, `just bench-lottie`; `hook_guard` covers them. | Same real-path pattern. | Proposed: builder (2026-11-20) |
-| D228 | 5.1 | New dependencies velato 0.12.0, kurbo 0.13.1, peniko 0.6.1, color 0.3.3, linebender_resource_handle 0.1, serde_repr 0.1 (Apache-2.0 OR MIT), exact pins in `Cargo.lock`, `cargo deny` clean, STACK.md and NOTICE rows; arrive with M9 WP1d (D229). | Needed by D216. | Proposed: builder (2026-11-20); the `cargo fetch` approved by the owner (2026-11-20) |
+| D228 | 5.1 | New dependencies velato 0.12.0 (no default features), kurbo 0.13.1, peniko 0.6.1 (no default features), color 0.3.3, linebender_resource_handle 0.1.1, serde_repr 0.1.21, with the transitive polycool 0.4.0 (kurbo root finding) and euclid 0.22.14 (in `Cargo.lock` only, not in the build graph); all Apache-2.0 OR MIT; exact pins in `Cargo.lock`, `cargo deny` clean, STACK.md and NOTICE rows; arrive with M9 WP1d (D229). `serde_json` (already locked) becomes a normal dependency of `inkterm-render` (D265). | Needed by D216. | Proposed: builder (2026-11-20); the `cargo fetch` approved by the owner (2026-11-20); actual pins recorded by the coordinator (2026-11-20) |
 | D229 | 11 | The Lottie layer (FR-LOT-1, -2, -9, both colour modes) is built in M9 as WP1d after the fill layer WP1c; M10 (the corner actors) starts after M9 WP1e. | The result marks are its first consumer. | Owner + coordinator (2026-11-20) |
 | D230 | M9 FR-MARK-5, FR-WGPU-2 | M9 amendment: the FigBox composite uses the atlas colour (`c.rgb * t.rgb * c.a`, identical for white figures and the M8 upload); the fan buffer is 8192 vertices; Lottie figures (mark clips and corner actors) use a source-over capsule pipeline without glow (max-blend runs stay for the wanderer only); corner actors use region 0's ranges and may use up to 384 draws per frame; the range split is D238. | Grey tones and own colours need occlusion; the love cat's fill count. | Coordinator (2026-11-20) |
 | D231 | FR-WAN-3 | `unlit_ok` takes the box to test; the wanderer passes its M8 box unchanged. | Actors stand at a different place in the corner. | Coordinator (2026-11-20) |
-| D232 | FR-LOT-2 | New recipe `just check-release`: `just check`, then fail on `TODO(owner)` in ASSETS.md or NOTICE, a shipped asset without a NOTICE entry, or a tracked `assets/lottie-src/`. | Release blocker made mechanical. | Proposed: builder (2026-11-20) |
+| D232 | FR-LOT-2 | New recipe `just check-release`: `just check`, then fail on `TODO(owner)` in ASSETS.md or NOTICE, a shipped asset without its NOTICE credit line `(shipped as assets/lottie/<name>)`, or a tracked `assets/lottie-src/`; the guard (`scripts/release-guard.sh`) fails closed when ROOT is not a git work tree or git is missing. | Release blocker made mechanical. | Proposed: builder (2026-11-20); credit-line match and fail-closed git check as built (2026-11-20) |
 | D233 | FR-LOT-5 | No love cat for an AI CLI or an excluded program; the loader leaves the alternate screen and stops after `loader_max_s`. | Review: celebrations and loops where they make no sense. | Coordinator default (2026-11-20) |
 | D242 | FR-LOT-1 | Two colour modes in the Lottie sink: own colours for the M9 mark clips, tones for the M10 actors; strokes always through the source-over capsule pipeline. | Owner's mark clips keep their colours. | Owner + coordinator (2026-11-20) |
-| D243 | FR-LOT-3 | Tones are sRGB values converted to linear before drawing. | Review: linear tones bunch together on screen. | Coordinator (2026-11-20) |
+| D243 | FR-LOT-3 | Tones are sRGB values converted to linear before drawing (0.94 / 0.62 / 0.30 sRGB = 0.869 / 0.343 / 0.073 linear). The "mean of stops" of a gradient is taken in linear light. | Review: linear tones bunch together on screen. | Coordinator (2026-11-20); exact linear values and the linear-light mean (2026-11-20) |
 | D244 | FR-LOT-7 | Process matching also by the basename of `argv[0]` for every member, `Python` and flags-skipping for interpreters, the `KERN_PROCARGS2` buffer sized by `KERN_ARGMAX` and parsed only up to the names. | Review: the native Claude Code install shows its version as `proc_name`. | Coordinator (2026-11-20) |
 | D249 | FR-LOT-2 | The love-cat clip is kept and shipped unmodified (byte-identical to its source, D217); the question whether its author's page note ("not modified and re-published") forbids shipping it is closed. Owner's answer, verbatim: "Saxla, problem yoxdur (Recommended)". | The page note is addressed to animators re-publishing the clip in their portfolios; the Lottie Simple License permits in-app use; the credit names the author (ASSETS.md, NOTICE section 5); the byte-identical rule (D217) stays. | Owner (2026-11-20) |
+| D265 | FR-LOT-1, FR-MARK-4 | velato 0.12.0 panics with `todo!("split rotation")` (`velato` `src/import/converters.rs:235`) on every layer whose transform `ks` has no `r`; `like button.json` (`mark-ok.json`) has 7 such layers. At load, in memory, the loader inserts `"r":{"a":0,"k":0}` into every layer `ks` that lacks `r`, on a `serde_json::Value`, before `Composition::from_json`; the r-insertion is skipped for 3D layers (`rx`, `ry` or `rz` present); such a layer fails to load with `LottieError::Parse` or `LottieError::Unsupported` (a caught velato panic is possible); its rotation is never silently dropped; this applies to every clip, and the shipped files stay byte-identical (D234, D249). Only parsing is wrapped in `catch_unwind`, so a parser panic returns `LottieError::Unsupported` and never reaches the app. `serde_json` becomes a normal dependency of `inkterm-render` (already locked). The FR-MARK-4 statement "no other construct is unsupported" is corrected. | velato 0.12.0 has no default for a missing 2D rotation; an edit in memory keeps the owner's files unmodified, and a parser panic must never take the app down. | Coordinator (2026-11-20); layer count, 3D skip and the parse-only guard as built (2026-11-20) |
 
 ## 4. Merge map
 
@@ -359,4 +380,4 @@ ai_processes = ["claude", "codex", "aider", "gemini"]
 - 11: a new "M10 - Corner actors" heading, after M9.
 - `docs/specs/settings-window.md`: the Motion rows and the file-only rows.
 - `docs/specs/wanderer.md`: FR-WAN-3 (`unlit_ok` box, D231) and FR-WAN-4 (`Skip::CornerBusy`, D225).
-- `docs/DEVIATIONS.md`: D216..D233, D242..D244, D249 (D230 and D238 as amended for the buffer split; D246..D248 from the result-mark annex).
+- `docs/DEVIATIONS.md`: D216..D233, D242..D244, D249, D265 (D230 and D238 as amended for the buffer split; D246..D248 from the result-mark annex).

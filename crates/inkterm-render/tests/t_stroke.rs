@@ -1244,6 +1244,27 @@ fn fill_edge_is_four_level_msaa() {
     assert!(a(20, 30).abs_diff(64) <= 2, "quarter: {}", a(20, 30));
 }
 
+/// A zero-length capsule (a round-capped dot, `a == b`) draws a disc of radius `hw`: covered at
+/// about `hw / 2` from the centre, empty beyond `hw + 1.5`.
+#[test]
+fn zero_length_capsule_is_a_disc() {
+    let Some(gpu) = gpu() else { return };
+    let mut l = Layer::new(gpu);
+    let hw = 3.0;
+    let c = [36.5, 36.5];
+    let reg = render_draws(
+        &mut l,
+        1,
+        &[stroke(vec![seg(c, c, hw, 1.0)], [1.0; 3], 1.0)],
+    );
+    // Pixel centres are at +0.5: x = 38 is 2.0 from the dot, y = 36 is level with it.
+    let near_a = at(&reg, SLOT_W, 38, 36)[3];
+    assert!(near_a > 230, "covered at about hw/2: alpha {near_a}");
+    let far_a = at(&reg, SLOT_W, 42, 36)[3]; // 6.0 away, above hw + 1.5
+    assert_eq!(far_a, 0, "empty beyond hw + 1.5");
+    assert_eq!(at(&reg, SLOT_W, 36, 42)[3], 0);
+}
+
 /// Source-over capsules (D230): a dark stroke over a light fill stays dark where the `Max`
 /// pipeline would give the light value; the later shape covers the earlier one in either order;
 /// a translucent fill blends with what is below.

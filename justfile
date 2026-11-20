@@ -52,6 +52,11 @@ uninstall-hooks:
 # Full offline gate: format, clippy (pedantic, -D warnings), tests, T-ESC, licences/bans/sources.
 check: fmt-check clippy test esc deny single-pane-guard net-guard fuzz-check
 
+# Pre-release gate (D232): `just check`, then the asset credits (no `TODO(owner)` in ASSETS.md or
+# NOTICE, every shipped Lottie file has a NOTICE entry, assets/lottie-src/ is not tracked).
+check-release: check
+    scripts/release-guard.sh
+
 # inkterm-app must not see the renderer's single-pane shortcuts (they address PaneId::PRIMARY,
 # not the app's layout-id panes): it has to build without them and never enable the feature.
 single-pane-guard:

@@ -1,7 +1,7 @@
 #!/bin/bash
 # `just ci-selftest` (docs/specs/ci.md 11, T-CI, D260): the ci driver and the git hooks against
-# fixtures. Never runs cargo. Output of the nested driver goes to target/ci-selftest (removed
-# when every check passes); the scratch repository of the hook tests lives under $TMPDIR and is
+# fixtures. Never runs cargo. Output of the nested driver goes to target/ci-selftest.XXXXXX (removed
+# when every check passes; older leftovers are pruned at the start); the scratch repository of the hook tests lives under $TMPDIR and is
 # removed on exit. Prints one `T-CI: ok|FAIL <check>` line per check; exit 1 on any FAIL.
 
 set -u
@@ -9,7 +9,16 @@ set -u
 REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
 cd "$REPO" || exit 2
 RUN="$REPO/scripts/ci/run.sh"
-OUT="$REPO/target/ci-selftest"
+mkdir -p "$REPO/target"
+# Prune leftovers of failed runs: older than 24 h, always keeping the newest 3 (the age guard
+# protects a concurrent run).
+n=0
+for d in $(ls -dt "$REPO"/target/ci-selftest.* 2>/dev/null); do
+    n=$((n + 1))
+    [ "$n" -le 3 ] && continue
+    [ -d "$d" ] && [ ! -L "$d" ] && [ -n "$(find "$d" -maxdepth 0 -mmin +1440 2>/dev/null)" ] && rm -rf "$d"
+done
+OUT="$(mktemp -d "$REPO/target/ci-selftest.XXXXXX")" || exit 2
 GOLDEN="$REPO/scripts/ci/fixtures/last.golden"
 
 unset CI_SKIP CI_SKIP_REASON CI_STRICT CI_VISIBLE CI_FIXTURE_TIMEOUT CI_OUT INKTERM_CI_HOOK_PAUSE_DIR INKTERM_CI_FIXTURES
@@ -25,6 +34,7 @@ cleanup() {
     [ -n "$SCRATCH" ] && rm -rf "$SCRATCH"
 }
 trap cleanup EXIT
+trap 'cleanup; rm -rf "$OUT"; exit 130' INT TERM
 
 ok() { PASS_N=$((PASS_N + 1)); echo "T-CI: ok   $1"; }
 bad() { FAIL_N=$((FAIL_N + 1)); echo "T-CI: FAIL $1"; }
@@ -47,8 +57,6 @@ drv() {
 
 start_of() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
 
-rm -rf "$OUT"
-mkdir -p "$OUT"
 
 # ---------------------------------------------------------------------------------------------
 # T-CI-1: the whole fixture profile against the golden file
@@ -59,7 +67,7 @@ CI_SKIP=fixture-declared INKTERM_CI_FIXTURES=1 CI_OUT="$D1" "$RUN" fixtures >"$D
 RC=$?
 eq "T-CI-1 exit code 1" "$RC" 1
 normalise() {
-    sed -E 's/ run=[^ ]*/ run=RUN/; s/ sha=[^ ]*/ sha=SHA/; s/ dirty=[01]/ dirty=D/; s/ t=[0-9]+s/ t=Ns/g; s#target/ci-selftest/t1/[0-9]{8}T[0-9]{6}Z-[0-9]+#LOGS#g' "$1"
+    sed -E 's/ run=[^ ]*/ run=RUN/; s/ sha=[^ ]*/ sha=SHA/; s/ dirty=[01]/ dirty=D/; s/ t=[0-9]+s/ t=Ns/g; s#target/ci-selftest[^/]*/t1/[0-9]{8}T[0-9]{6}Z-[0-9]+#LOGS#g' "$1"
 }
 normalise "$D1/last.txt" >"$OUT/t1.last.norm"
 if diff -u "$GOLDEN" "$OUT/t1.last.norm" >"$OUT/t1.diff" 2>&1; then
@@ -121,6 +129,26 @@ mkdir -p "$D1S"
 CI_STRICT=1 drv "$D1S" fixture-bench-high
 eq "T-CI-1 D261 CI_STRICT=1: provisional row is a FAIL (exit 1)" "$RC" 1
 check "T-CI-1 D261 CI_STRICT=1: stage FAIL reason=provisional" grep -q '^stage fixture-bench-high FAIL t=[0-9]*s reason=provisional ' "$D1S/last.txt"
+# D264: the memory keys, a peak over 300 MB, and bench.sh's settle / footprint parsing.
+check "T-CI-1 D264 mem= peak= gpu= on the bench stage line" grep -q '^stage fixture-bench-mem PASS t=[0-9]*s pass=3 fail=0 info=1 mem=125.4MB peak=255.0MB gpu=68.1MB runs=5 unsettled=0$' "$D1/last.txt"
+check "T-CI-1 D264 peak over 300 MB is a FAIL stage" grep -q '^stage fixture-bench-peak FAIL t=[0-9]*s pass=2 fail=1 info=1 mem=126.0MB peak=312.5MB gpu=68.1MB runs=5 unsettled=2$' "$D1/last.txt"
+st() { INKTERM_BENCH_LIB=1 bash -c 'source "$1"; shift; settle_step "$@"' _ "$REPO/tests/tools/bench.sh" "$@"; }
+eq "T-CI-1 D264 settled: within 1 MB at 21 s" "$(st 21 125.0 125.8)" settled
+eq "T-CI-1 D264 pending: within 1 MB but at 20 s (not yet 20 full seconds)" "$(st 20 125.0 125.0)" pending
+eq "T-CI-1 D264 pending: past 21 s but still moving" "$(st 25 125.0 130.0)" pending
+eq "T-CI-1 D264 unsettled: still moving at the 30 s bound" "$(st 30 125.0 140.0)" unsettled
+eq "T-CI-1 D264 first sample at 30 s: unsettled" "$(st 30 '' 140.0)" unsettled
+md() { INKTERM_BENCH_LIB=1 bash -c 'source "$1"; shift; printf "%s\n" "$@" | median' _ "$REPO/tests/tools/bench.sh" "$@"; }
+eq "T-CI-1 D264 median of an odd count" "$(md 3 1 2)" 2
+eq "T-CI-1 D264 median of an even count is the mean of the two middle values" "$(md 4 1 2 3)" 2.5
+fpo="$(printf '%s\n' '  Dirty    Swapped      Clean  Reclaimable    Regions    Category' '  68 MB       0 B        0 B          0 B          3    Owned physical footprint (unmapped) (graphics)' '3568 KB       0 B        0 B          0 B        152    IOAccelerator (graphics)' '  40 MB     4096 KB      0 B          0 B          5    Malloc Small' '   3 MB       0 B        0 B          0 B          5    Malloc Tiny' 'Auxiliary data:' '    phys_footprint: 125 MB' '    phys_footprint_peak: 255 MB' | INKTERM_BENCH_LIB=1 bash -c 'source "$1"; footprint_parse' _ "$REPO/tests/tools/bench.sh")"
+eq "T-CI-1 D264 footprint_parse: footprint, peak, graphics, malloc" "$fpo" "125.0 255.0 68.0 47.0"
+fpp() { printf '%s\n' "$@" | INKTERM_BENCH_LIB=1 bash -c 'source "$1"; footprint_parse' _ "$REPO/tests/tools/bench.sh"; }
+eq "T-CI-1 D264 footprint_parse: no phys_footprint_peak drops the run" "$(fpp '  Dirty    Regions    Category' '  10 MB   3  Malloc Small' '    phys_footprint: 125 MB')" ""
+eq "T-CI-1 D264 footprint_parse: no phys_footprint drops the run" "$(fpp '    phys_footprint_peak: 255 MB')" ""
+eq "T-CI-1 D264 footprint_parse: missing graphics category gives n/a" "$(fpp '  Dirty    Clean  Reclaimable    Regions    Category' '  40 MB   0 B  0 B   5    Malloc Small' '    phys_footprint: 125 MB' '    phys_footprint_peak: 255 MB')" "125.0 255.0 n/a 40.0"
+check "T-CI-1 D264 gpu=n/a is accepted on the stage line" grep -q '^stage fixture-bench-nogpu PASS t=[0-9]*s pass=3 fail=0 info=1 mem=125.4MB peak=255.0MB gpu=n/a runs=5 unsettled=0$' "$D1/last.txt"
+check "T-CI-1 D264 fewer than 3 valid runs: FAIL reason=insufficient-runs" grep -q '^stage fixture-bench-fewruns FAIL t=[0-9]*s reason=insufficient-runs .*runs=2$' "$D1/last.txt"
 # D261 gating function of bench.sh.
 gs() { INKTERM_BENCH_LIB=1 bash -c 'source "$1"; shift; gap_status "$@"' _ "$REPO/tests/tools/bench.sh" "$@"; }
 eq "T-CI-1 D261 gap 105, L = min(6, 7) of 10 cores: PROVISIONAL" "$(gs 105 6 7 10)" PROVISIONAL
@@ -440,7 +468,7 @@ check "T-CI-14 placeholders are counted, not failed" grep -q '^ci-meta: placehol
 # ---------------------------------------------------------------------------------------------
 echo "T-CI: $PASS_N passed, $FAIL_N failed"
 if [ "$FAIL_N" -gt 0 ]; then
-    echo "T-CI: output kept in target/ci-selftest"
+    echo "T-CI: output kept in ${OUT#"$REPO"/}"
     exit 1
 fi
 rm -rf "$OUT"

@@ -30,7 +30,55 @@ gap_status() {
         if (c + 0 > 0 && l >= c / 2) print "PROVISIONAL"; else print "FAIL"
     }'
 }
-# The self-test sources this file for gap_status only.
+# settle_step ELAPSED-S PREV-MB CUR-MB: one step of a memory run, ELAPSED-S = wall-clock seconds
+# (whole-second SECONDS) since the fill marker (D264). Prints "settled" when ELAPSED >= 21 (so at
+# least 20 s truly passed) and CUR is within 1 MB of PREV,
+# else "unsettled" when ELAPSED >= 30 (the bound; the 30 s value is taken), else "pending".
+settle_step() {
+    awk -v e="$1" -v p="${2:-}" -v c="$3" 'BEGIN {
+        d = c - p; if (d < 0) d = -d
+        if (p != "" && e >= 21 && d <= 1) print "settled"
+        else if (e >= 30) print "unsettled"
+        else print "pending"
+    }'
+}
+# footprint_parse: `footprint -p` output on stdin -> "<footprint MB> <peak MB> <graphics MB> <malloc MB>"
+# (graphics = the "Owned physical footprint (unmapped) (graphics)" category, `n/a` when that
+# category is absent; malloc = the Malloc* categories; dirty + swapped columns); empty when the
+# output has no phys_footprint or no phys_footprint_peak (the run is dropped).
+footprint_parse() {
+    python3 -I -c '
+import re, sys
+t = sys.stdin.read()
+U = {"B": 1 / 1048576, "KB": 1 / 1024, "MB": 1.0, "GB": 1024.0}
+def mb(x):
+    m = re.match(r"([\d.]+)\s*([KMG]?B)", x)
+    return float(m.group(1)) * U[m.group(2)]
+fp = re.search(r"^\s*phys_footprint: (.+)$", t, re.M)
+pk = re.search(r"^\s*phys_footprint_peak: (.+)$", t, re.M)
+if not fp or not pk:
+    sys.exit(0)
+cols, gpu, mal, have_gpu = [], 0.0, 0.0, False
+for line in t.splitlines():
+    if re.search(r"\bRegions\s+Category\s*$", line):
+        cols = line.split()[:-2]
+        continue
+    m = re.match(r"^((?:\s*[\d.]+ [KMG]?B)+)\s+(\d+)\s+(\S.*?)\s*$", line)
+    if not m or not cols:
+        continue
+    vals = re.findall(r"[\d.]+ [KMG]?B", m.group(1))
+    v = sum(mb(x) for x, c in zip(vals, cols) if c in ("Dirty", "Swapped"))
+    name = m.group(3).lower()
+    if name.startswith("owned") and "unmapped" in name and name.endswith("(graphics)"):
+        gpu += v
+        have_gpu = True
+    elif name.startswith("malloc"):
+        mal += v
+print("%.1f %.1f %s %.1f" % (mb(fp.group(1)), mb(pk.group(1)), ("%.1f" % gpu) if have_gpu else "n/a", mal))'
+}
+# median of the numbers on stdin; the mean of the two middle values for an even count (D264).
+median() { sort -n | awk '{a[NR]=$1} END { if (NR % 2) print a[(NR+1)/2]; else if (NR) printf "%.1f\n", (a[NR/2] + a[NR/2+1]) / 2 }'; }
+# The self-test sources this file for the functions above only.
 if [[ "${INKTERM_BENCH_LIB:-}" == 1 ]]; then return 0 2>/dev/null || exit 0; fi
 
 # 1-minute load average (first value of `sysctl -n vm.loadavg`, "{ 1.23 4.56 7.89 }"); empty when unreadable.
@@ -62,7 +110,6 @@ ge() { awk -v v="$1" -v l="$2" 'BEGIN { exit !(v >= l) }'; }
 # judge_le NAME VALUE LIMIT UNIT BUDGET-TEXT
 judge_le() { if le "$2" "$3"; then s=PASS; else s=FAIL; fi; row "$1" "$2 $4" "$5" "$s"; }
 judge_ge() { if ge "$2" "$3"; then s=PASS; else s=FAIL; fi; row "$1" "$2 $4" "$5" "$s"; }
-median() { sort -n | awk '{a[NR]=$1} END { if (NR) print a[int((NR+1)/2)]; }'; }
 
 echo "== bench: $(date '+%Y-%m-%d %H:%M') | $(sysctl -n machdep.cpu.brand_string) | macOS $(sw_vers -productVersion) | $(rustc -V) | load $(uptime | sed 's/.*load averages*: //') =="
 [[ -n "$note" ]] && echo "!! a fuzz run is loading the machine: all rows are PROVISIONAL"
@@ -167,50 +214,109 @@ idle "idle CPU, flicker off, blink off" 0.3 1 --no-flicker --cursor-blink off
 idle "idle CPU, blink on, flicker off" 0.5 0 --no-flicker
 idle "idle CPU, flicker on (30 fps)" 3 0
 
-# ---- Memory: RSS after 20 000 lines into one pane with 10 000 lines of scrollback (D114, D136) ----
+# ---- Memory: phys_footprint after 20 000 lines into one pane with 10 000 lines of scrollback (D264) ----
 # D136: the budget is measured at the default grid (no --cols/--rows, 100x30); the 200x60 run is
-# information only. The shell touches a marker when the output is written; 3 s later five RSS
-# samples 1 s apart (macOS compresses and releases pages, so a single sample is noisy); the
-# largest counts.
-mem_run() { # NAME BUDGET(yes/info) GRID-FLAGS
-    local name="$1" kind="$2" grid_flags="$3"
+# information only. The shell touches a marker when the output is written; after it one
+# phys_footprint sample (`footprint -p`) per second until two consecutive samples are within 1 MB
+# at least 20 s after the marker (settle_pick), at most 30 s, then the value is taken and the run
+# is `unsettled`. Median of 5 runs at 100x30 against 150 MB; the largest transient peak of the 5
+# against 300 MB (2x). RSS is info (compressor-dependent), as is the graphics / malloc split.
+# mem_run GRID-FLAGS: sets MEM_OK (1 when the run counts), MEM_MB, MEM_PEAK, MEM_GPU, MEM_MALLOC,
+# MEM_RSS, MEM_STATE (settled / unsettled). Wall clock: the marker wait is at most 40 s, then
+# samples every second, settled at >= 21 s (SECONDS granularity), bound 30 s. A run whose app died after >= 21 s of
+# samples is kept as unsettled; an earlier death (or no readable sample) drops the run.
+mem_cleanup() {
+    [[ -n "${pid:-}" ]] && kill "$pid" 2>/dev/null
+    rm -rf "$work"
+}
+mem_run() {
+    local grid_flags="$1"
+    MEM_OK=0
+    trap 'mem_cleanup' EXIT
+    trap 'mem_cleanup; exit 130' INT TERM
     rm -f "$work/loaded"
-    # shellcheck disable=SC2086
     local home="$work/home-$RANDOM"
     mkdir -p "$home"
     log="$home/Library/Logs/Inkterm/inkterm.log"
-    HOME="$home" INKTERM_LOG=info "$bin" $gui_flags $grid_flags --exit-after 45000 --no-flicker --cursor-blink off \
-        -e /bin/sh -c "yes '0123456789 the quick brown fox jumps over the lazy dog 0123456789 0123456789' | head -n 20000; touch '$work/loaded'; sleep 60" >/dev/null 2>&1 &
+    # --exit-after: the marker wait (40 s) + the 30 s bound + 15 s of margin.
+    # shellcheck disable=SC2086
+    HOME="$home" INKTERM_LOG=info "$bin" $gui_flags $grid_flags --exit-after 85000 --no-flicker --cursor-blink off \
+        -e /bin/sh -c "yes '0123456789 the quick brown fox jumps over the lazy dog 0123456789 0123456789' | head -n 20000; touch '$work/loaded'; sleep 100" >/dev/null 2>&1 &
     pid=$!
     for _ in $(seq 1 40); do
         [[ -e "$work/loaded" ]] && break
         sleep 1
     done
-    sleep 3
-    local rss_max=0 r
-    for _ in 1 2 3 4 5; do
-        r="$(ps -o rss= -p "$pid" | tr -d ' ')"
-        [[ -n "$r" && "$r" -gt "$rss_max" ]] && rss_max="$r"
+    if [[ ! -e "$work/loaded" ]]; then
+        kill "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+        pid=""
+        return 0
+    fi
+    local t0=$SECONDS el prev="" cur="" parsed="" last="" step state=""
+    while :; do
         sleep 1
+        el=$((SECONDS - t0))
+        parsed="$(footprint -p "$pid" 2>/dev/null | footprint_parse)"
+        if [[ -z "$parsed" ]]; then
+            # The app died or footprint is unreadable: keep the last good sample after 20 s.
+            if [[ "$el" -ge 21 && -n "$last" ]]; then state=unsettled; fi
+            if [[ "$el" -ge 30 || -z "$(ps -o pid= -p "$pid" 2>/dev/null)" ]]; then break; fi
+            continue
+        fi
+        last="$parsed"
+        cur="${parsed%% *}"
+        step="$(settle_step "$el" "$prev" "$cur")"
+        prev="$cur"
+        if [[ "$step" != pending ]]; then state="$step"; break; fi
     done
-    fp="$(footprint -p "$pid" 2>/dev/null | grep -o 'Footprint: [0-9.]* [KMG]B' | head -1 | sed 's/Footprint: //')"
+    MEM_RSS="$(ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ')"
     kill "$pid" 2>/dev/null
     wait "$pid" 2>/dev/null
-    if [[ -e "$work/loaded" && "$rss_max" -gt 0 ]]; then
-        mb="$(awk -v a="$rss_max" 'BEGIN { printf "%.1f", a / 1024 }')"
-        if [[ "$kind" == yes ]]; then
-            judge_le "$name" "$mb" 150 "MB (footprint ${fp:-n/a}, info)" "<= 150 MB"
-        else
-            row "$name" "$mb MB (footprint ${fp:-n/a})" "none (D136)" INFO
-        fi
-    elif [[ "$kind" == yes ]]; then
-        row "$name" "no result" "<= 150 MB" FAIL
-    else
-        row "$name" "no result" "none (D136)" INFO
-    fi
+    pid=""
+    [[ -z "$last" || -z "$state" ]] && return 0
+    read -r MEM_MB MEM_PEAK MEM_GPU MEM_MALLOC <<<"$last"
+    MEM_STATE="$state"
+    MEM_RSS="$(awk -v a="${MEM_RSS:-0}" 'BEGIN { printf "%.1f", a / 1024 }')"
+    MEM_OK=1
 }
-mem_run "memory, one pane, 10 000 lines, 100x30 (RSS)" yes ""
-mem_run "memory, one pane, 10 000 lines, 200x60 (RSS)" info "$grid"
+mem_split() { echo "graphics ${MEM_GPU}$([[ "$MEM_GPU" == n/a ]] || echo ' MB'), malloc ${MEM_MALLOC} MB, RSS ${MEM_RSS} MB (compressor-dependent), peak ${MEM_PEAK} MB"; }
+mems=(); peaks=(); gpus=(); states=(); mallocs=(); rsss=()
+for r in 1 2 3 4 5; do
+    mem_run ""
+    if [[ "$MEM_OK" == 1 ]]; then
+        mems+=("$MEM_MB"); peaks+=("$MEM_PEAK"); gpus+=("$MEM_GPU"); states+=("$MEM_STATE"); mallocs+=("$MEM_MALLOC"); rsss+=("$MEM_RSS")
+    fi
+done
+if [[ "${#mems[@]}" -ge 3 ]]; then
+    mem_med="$(printf '%s\n' "${mems[@]}" | median)"
+    mal_med="$(printf '%s\n' "${mallocs[@]}" | median)"
+    rss_med="$(printf '%s\n' "${rsss[@]}" | median)"
+    peak_max="$(printf '%s\n' "${peaks[@]}" | sort -n | tail -1)"
+    gpu_med="$(printf '%s\n' "${gpus[@]}" | grep -v 'n/a' | median)"
+    if printf '%s\n' "${gpus[@]}" | grep -q 'n/a' || [[ -z "$gpu_med" ]]; then gpu_med="n/a"; fi
+    unsettled=0
+    for st in "${states[@]}"; do [[ "$st" == unsettled ]] && unsettled=$((unsettled + 1)); done
+    st_text="${#mems[@]} runs, $unsettled unsettled"
+    judge_le "memory, one pane, 10 000 lines, 100x30 (footprint)" "$mem_med" 150 "MB (median, $st_text)" "<= 150 MB"
+    judge_le "memory peak, 100x30 (footprint, max of ${#mems[@]})" "$peak_max" 300 "MB (phys_footprint_peak)" "<= 300 MB"
+    if [[ "$gpu_med" == n/a ]]; then
+        row "memory split, 100x30 (info)" "graphics n/a (category missing), malloc $mal_med MB" "none (D264)" INFO
+    else
+        row "memory split, 100x30 (info)" "graphics $gpu_med MB, malloc $mal_med MB" "none (D264)" INFO
+    fi
+    row "memory RSS, 100x30 (info)" "$rss_med MB (compressor-dependent)" "none (D264)" INFO
+    printf 'bench-mem: mem=%sMB peak=%sMB gpu=%s runs=%s unsettled=%s\n' "$mem_med" "$peak_max" "$([[ "$gpu_med" == n/a ]] && echo n/a || echo "${gpu_med}MB")" "${#mems[@]}" "$unsettled"
+else
+    row "memory, one pane, 10 000 lines, 100x30 (footprint)" "${#mems[@]} valid runs of 5 (need 3)" "<= 150 MB" FAIL
+    printf 'bench-mem: insufficient-runs runs=%s\n' "${#mems[@]}"
+fi
+mem_run "$grid"
+if [[ "$MEM_OK" == 1 ]]; then
+    row "memory, one pane, 10 000 lines, 200x60 (footprint)" "$MEM_MB MB ($MEM_STATE; $(mem_split))" "none (D136)" INFO
+else
+    row "memory, one pane, 10 000 lines, 200x60 (footprint)" "no result" "none (D136)" INFO
+fi
 row "memory per additional pane" "not automated" "<= 40 MB" INFO
 
 # ---- Sound latency: enqueue -> first output callback on the real device (gain 0, silent) ----

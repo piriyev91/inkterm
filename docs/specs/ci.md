@@ -1,8 +1,8 @@
 # Automated test runs (`just ci`, git hooks, T-CI) - specification draft
 
 Status: **draft for review** (2026-11-20; revised after the first Opus review, 16 findings). This file is the detailed annex; `SPEC.md` section 10
-("`just ci` and git hooks", suite T-CI) carries the summary. Decisions D250..D263 (D1..D249 are
-used; D261..D263 from Amendment 1, section 16); the rows in section 13 are byte-identical with
+("`just ci` and git hooks", suite T-CI) carries the summary. Decisions D250..D264 (D1..D249 are
+used; D261..D264 from Amendment 1, section 16); the rows in section 13 are byte-identical with
 `docs/DEVIATIONS.md`. Amendment 1 (2026-11-20) also brings sections 2..11 in line with the
 implementation (`scripts/ci/run.sh`, the ground truth) and its code review.
 
@@ -271,8 +271,11 @@ logs target/ci/<run>/
     (number of `error` diagnostics);
   - `esc`: `passed=`, `failed=`, `notrun=` from the harness line `T-ESC: N tests: ...`
     (`crates/inkterm-term/src/bin/esctest_harness.rs:229-234`, verified);
-  - `bench`: `pass=`, `fail=`, `info=` (rows of `bench.sh`), `loadavg=<start>,<end>` and
-    `cores=<n>` (D261), `provisional=<token>[,<token>...]` when a row is PROVISIONAL: `fuzz-load`
+  - `bench`: `pass=`, `fail=`, `info=` (rows of `bench.sh`), `loadavg=<before>,<after>` and
+    `cores=<n>` (D261), `mem=<median>MB peak=<max>MB gpu=<MB>|n/a runs=<n> unsettled=<k>` (D264: the
+    median steady phys_footprint of the 100x30 memory row, the largest transient peak, the
+    "Owned physical footprint (unmapped) (graphics)" category or `n/a` when it is missing, the
+    valid runs, the unsettled runs; verified: `scripts/ci/run.sh:580-588`), `provisional=<token>[,<token>...]` when a row is PROVISIONAL: `fuzz-load`
     when `bench.sh` marked its rows for a fuzz run (statuses kept), `max-frame-gap` for the
     load-gated row of D261 (replaces the former `provisional=1`); a row whose status is
     `PROVISIONAL` (D261) counts in none of `pass=`, `fail=`, `info=`, while a fuzz-load mark keeps
@@ -282,8 +285,9 @@ logs target/ci/<run>/
     `proxy=<ms>`), `no-agx` (the GPU-time bench of D262, once built);
   - FAIL also carries `reason=` when the cause is not the recipe's exit code alone: `timeout`,
     `interrupted` (the stage that was running when the driver got SIGINT / SIGTERM), `leak`,
-    `unexpected-skip`, `crash`, `no-tests` (section 5), `insufficient-runs` (D262, section 16), `provisional` (a
-    PROVISIONAL max frame gap row of D261 under `CI_STRICT=1`, `scripts/ci/run.sh:587-594`);
+    `unexpected-skip`, `crash`, `no-tests` (section 5), `insufficient-runs` (fewer than 3 valid runs: the memory rows of D264,
+    `scripts/ci/run.sh:584-588`, and the GPU-time bench of D262; section 16), `provisional` (a
+    PROVISIONAL max frame gap row of D261 under `CI_STRICT=1`, `scripts/ci/run.sh:596-601`);
   - `leaks=<n>` on any stage whose leak check found entries.
 - The fail block: only for FAIL stages, in stage order, at most 5 `fail` lines per stage and at
   most 15 in all. Overflow: only the first stage that overflows gets its own
@@ -361,8 +365,10 @@ After every run (PASS, FAIL, ABORTED; also ERROR once a run directory exists) th
 the newest 5 run directories and deletes the older ones, then stops. It deletes only entries of
 `target/ci/` that are directories (never following symlinks) and whose name matches
 `^[0-9]{8}T[0-9]{6}Z-[0-9]+$`; it never touches `.lock`, `.lock.stale.*` of a live driver,
-`last.txt` or anything else. `target/ci-selftest/` (T-CI) is removed by the self-test itself
-when it passes.
+`last.txt` or anything else. The T-CI output directory `target/ci-selftest.XXXXXX` (`mktemp -d`)
+is removed by the self-test when every check passes and on INT / TERM; at its start the
+self-test prunes `target/ci-selftest.*` directories older than 24 h, always keeping the newest 3
+(verified: `scripts/ci/selftest.sh:13-21, 37, 474`).
 
 ## 5. SKIP vs FAIL (D254)
 
@@ -716,8 +722,8 @@ Run by `just ci-selftest` (`scripts/ci/selftest.sh`), which is stage 2 of `full`
 one-off acceptance runs recorded in `docs/TESTING.md`.
 
 **Fixture profile.** `scripts/ci/run.sh fixtures` is accepted only with `INKTERM_CI_FIXTURES=1`;
-`selftest.sh` sets it for its own nested runs, with `CI_OUT=target/ci-selftest` (output directory
-override, its own lock) and short timeouts. Fixtures-only environment variables (refused with
+`selftest.sh` sets it for its own nested runs, with `CI_OUT` under `target/ci-selftest.XXXXXX` (output
+directory override, its own lock) and short timeouts. Fixtures-only environment variables (refused with
 exit 2 outside the fixtures profile): `CI_FIXTURE_PATH` (the `PATH` the fixture stages see) and
 `CI_FIXTURE_OUT` (where fixture stages write their markers); `INKTERM_CI_HOOK_PAUSE_DIR` (the
 T-CI-4 race hook: the driver pauses after its stale judgement until a file appears in that
@@ -836,10 +842,11 @@ it judges anything), then the IPC fix and temp-dir hygiene, then hooks, then the
 | D257 | 10 T-CI | Test temp-dir hygiene: every temporary path a test creates comes from `tempfile` (`TempDir` / `NamedTempFile`, workspace dev-dependency `tempfile = "=3.27.0"`, already in `Cargo.lock` through `insta`; the `Cargo.lock` change is dependency edges only, `git diff Cargo.lock` adds no `[[package]]`), declared before anything that uses it so it is removed last, also on panic; the prefixes stay recognisable (`inkterm-sh-<tag>-\u{e9}\u{20ac} d-` keeps the non-ASCII and space test of `t_sh.rs:599-606`). The inventory to convert is `docs/specs/ci.md` 8.1. `ci-meta` fails on any `temp_dir()` call (matching `std::env::temp_dir()` and `env::temp_dir()`) in `crates/` that is not on `scripts/ci/temp-dir-allow.txt` (non-test uses with a reason: `ipc::default_dir`, the kitty `Assembler::new`, the `esctest-harness` log). After every stage the driver lists the stage's own `TMPDIR`: an entry named `inkterm-*` or `ik-*` other than `inkterm-<uid>` is a leak and makes the stage FAIL (`fail <stage> leak ...`). | About 270 leaked directories were found in `$TMPDIR` (removed with the owner's approval on 2026-11-20); a leak check only works when every stage has its own empty `TMPDIR`. | Proposed: coordinator (2026-11-20); inventory, pattern and lock-file rule after the Opus review (2026-11-20) |
 | D258 | 10 T-CI, 11 M6 | `.github/workflows/ci.yml` stays inert until the repository is published: its only trigger is `workflow_dispatch` (the `push` and `pull_request` triggers are removed), so nothing runs unless someone starts it by hand on the published repository. Its `gate` job (`timeout-minutes: 90`) keeps setup (the only network step) and then runs `just ci` with `CI_SKIP=e2e-*,bench,bench-wanderer,bench-stroke-gpu`, `CI_SKIP_REASON=hosted-runner`, `CI_PATH` including the rustup and tool directories, and `INKTERM_SKIP_PIXEL_GOLDENS=1` (D111); it always appends `target/ci/last.txt` to the job summary and uploads `target/ci/` as an artifact for 7 days; `msrv` and `x86_64-smoke` are unchanged. Every `uses:` is a full 40-hex SHA or a `<SHA_...>` placeholder; `ci-meta` fails on a tag or branch ref. Activation (after publication): resolve the SHAs (network, owner approval), replace every placeholder, add the `push` / `pull_request` triggers, dispatch once by hand. | A hosted runner has no stable GPU and no audio device (D111); declared skips keep the hosted run honest and the same driver runs everywhere. | Proposed: coordinator (2026-11-20) |
 | D259 | 13 | Agent test rule, added verbatim to the build HANDOFF (`docs/specs/ci.md` section 10): agents judge a change only through `just ci` / `just ci fast`, read only `target/ci/last.txt`, open a stage log only for a `fail` line and then only a ranged read around the named line, never run the `e2e-*` or `bench*` recipes outside `just ci`, never delete the lock (the driver handles stale locks itself), and never bypass the hooks or loosen a stage. | Reading logs is where the tokens went; the summary carries everything needed to decide the next step. | Proposed: coordinator (2026-11-20) |
-| D260 | 10 T-CI | The ci tooling is itself tested (T-CI, `docs/specs/ci.md` section 11): a fixture profile `fixtures`, accepted only with `INKTERM_CI_FIXTURES=1` (otherwise exit 2 and no `last.txt`), runs fixture stages that pass, fail with libtest output, skip, skip themselves silently, time out, crash on a signal, leak a temp dir and dump their environment, in its own output directory `target/ci-selftest`; `just ci-selftest` (stage `ci-selftest`) checks the exit code, `last.txt` against a golden with run id, SHA and seconds normalised, the log line numbers, retention, the lock (live, stale, pid reuse), interrupt handling, the line cap and the hooks (in a scratch repository with a stub `just` on `INKTERM_HOOK_PATH` and `git -c user.name=ci -c user.email=ci@invalid`). | The driver decides what agents read; a wrong summary or exit code would hide failures. | Proposed: coordinator (2026-11-20); fixtures extended after the Opus review (2026-11-20) |
+| D260 | 10 T-CI | The ci tooling is itself tested (T-CI, `docs/specs/ci.md` section 11): a fixture profile `fixtures`, accepted only with `INKTERM_CI_FIXTURES=1` (otherwise exit 2 and no `last.txt`), runs fixture stages that pass, fail with libtest output, skip, skip themselves silently, time out, crash on a signal, leak a temp dir and dump their environment, in its own output directory `target/ci-selftest.XXXXXX` (`mktemp -d`; removed when every check passes and on INT / TERM; at start, leftovers older than 24 h are pruned, always keeping the newest 3); `just ci-selftest` (stage `ci-selftest`) checks the exit code, `last.txt` against a golden with run id, SHA and seconds normalised, the log line numbers, retention, the lock (live, stale, pid reuse), interrupt handling, the line cap and the hooks (in a scratch repository with a stub `just` on `INKTERM_HOOK_PATH` and `git -c user.name=ci -c user.email=ci@invalid`). | The driver decides what agents read; a wrong summary or exit code would hide failures. | Proposed: coordinator (2026-11-20); fixtures extended after the Opus review (2026-11-20); output directory and its retention as built (2026-11-20) |
 | D261 | 9 Throughput, 10 T-BENCH, T-CI | Max frame gap gating. The T-BENCH row `throughput: max frame gap (worst of 3)` (`tests/tools/bench.sh:114`, gap parsed at `:105`; budget <= 100 ms, SPEC 9; seen at 105 ms under heavy load) is judged against the machine load. Before the throughput loop `bench.sh` waits, at most 60 s and polling every 5 s, for the 1-minute load average (first value of `sysctl -n vm.loadavg`) to drop below cores / 2 (`sysctl -n hw.logicalcpu`), then samples it immediately before and immediately after the throughput loop (not at bench start and end: the bench's own builds raise the load) and prints both; the driver adds `loadavg=<before>,<after>` and `cores=<n>` to the `bench` stage line of `last.txt`. With L = min(before, after): L < cores / 2 -> a gap over 100 ms is FAIL; L >= cores / 2 -> a gap over 100 ms is PROVISIONAL (row status `PROVISIONAL`, never PASS) and the stage line shows `provisional=max-frame-gap`; a gap within 100 ms is PASS at any load. A load sample that cannot be read counts as low load (the FAIL rule applies). Stage verdict: when the only over-budget rows are PROVISIONAL, the `bench` stage is PASS and its stage line lists them in `provisional=`; any FAIL row makes the stage FAIL; `CI_STRICT=1` turns a PROVISIONAL row into FAIL. A PROVISIONAL row counts in none of `pass=`, `fail=`, `info=`. After a passing `just ci` the pre-push hook prints the `last.txt` header and every stage line carrying `provisional=`. Only this row is load-gated; every other row keeps D254's rule, and the fuzz-load mark of `bench.sh` (statuses kept) is shown as `provisional=fuzz-load`. | Owner and coordinator requirement: objective gating, never silent. A gap caused by an overloaded machine is not a code regression, but when the load was below half the cores at either end of the throughput loop an over-budget gap always fails. | Coordinator (2026-11-20); sampling points, bounded wait, min, `CI_STRICT` and pre-push output after the review (2026-11-20) |
 | D262 | 9 GPU rows, FR-MARK-9, FR-WGPU-5, 10 T-BENCH, T-CI | GPU-time bench gate. Source: the per-process GPU counter of the Apple GPU driver, IOKit class `AGXDeviceUserClient`, property `AppUsage` (array), field `accumulatedGPUTime` (ns, cumulative, monotonic, no drift at idle); an entry belongs to the process named by its `IOUserClientCreator` (`pid <N>, <name>`); a process's counter is the sum over all its entries; no sudo. The entries vanish when the process exits, so the bench reads its own counter in-process (IOKit `IORegistryEntryCreateCFProperties` on its own user clients) at the end of the warm-up (t0) and after the last frame (t1); t0 and t1 are read only after the GPU has finished the submitted work (`device.poll(Wait)` or a queue-idle wait). Metric `gpu_ms_per_1000_frames`: per run, (t1 - t0) in ms x 1000 / frames of a fixed headless scenario with the figure minus the same figure of the scenario without it, with the same frame count (the budgets are added cost); the gated value is the median of these per-run differences over 5 runs; fewer than 3 valid runs is FAIL `reason=insufficient-runs`. Gates at the budget, at 2x: the stroke layer of `stroke_gpu` <= 100 (0.10 ms per frame, `crates/inkterm-render/tests/t_stroke.rs:1735`), a result-mark frame (fill + stroke passes + composite) <= 150 (0.15 ms, FR-MARK-9, D241), a wanderer frame on the GPU (coverage + glow) <= 300 (0.30 ms, FR-WGPU-5, D213). One baseline file per machine type (`sysctl hw.model`; this M5 first) records the measured values; it is informational, never a gate. A process with no `AGXDeviceUserClient` entry of its own pid (e.g. the hosted runner) is SKIP `reason=no-agx`, never PASS. The recipe becomes a `full` stage (D251; `ci-meta` enforces it). This replaces the unverified status of the GPU budgets (the proxy-calibration follow-up of D254); the `stroke_gpu` timestamp SKIP (`reason=timestamps`) stays as a separate signal. Built in M9 WP2 step 0 together with the wanderer spike; the spec fixes only the interface (counter source, read points, metric, gates, SKIP). | wgpu timestamp queries on Apple GPUs often return unusable stamps, so the GPU budgets were never verified; a spike showed the counter readable without privileges, cumulative and flat at idle. | Proposed: coordinator (2026-11-20); feasibility from the spike (2026-11-20); GPU-idle read points, per-run differences and `insufficient-runs` after the review (2026-11-20) |
 | D263 | 3.3 "Flicker", 9 idle rows, T-LAMP | Idle redraw gate: the window's frame gate asks `Renderer::needs_frame_in(Some(&drawn))` with the panes drawn this frame (`crates/inkterm-app/src/win/frame.rs:580`, `crates/inkterm-render/src/gpu.rs:1505`) instead of `needs_frame()` over every renderer pane. Cause: the renderer's built-in `PaneId::PRIMARY` (id 0, `crates/inkterm-render/src/window.rs:22`, created at `gpu.rs:1069`) is never drawn by the multi-pane app (app pane ids start at 1, `crates/inkterm-app/src/layout/model.rs:23`); its dirty flags stayed set, so every 1/30 s flicker tick drew a frame (30 fps and 3.1-5.6% of one core at idle since M6). After the fix about 11 fps and 1.6% at idle, in line with D44's about 10 fps. The same gate covers panes of hidden tabs and panes hidden by zoom that were dirtied while hidden: they are neither prepared nor painted and no longer force frames. Regression gate: `idle_flicker_draws_only_gated_frames` (`crates/inkterm-app/tests/lamp_e2e.rs:252`, T-LAMP), run by the `e2e-lamp` stage: idle with the flicker on draws only the frames the flicker gate asks for, and an undrawn pane (pane 0, a hidden tab) does not keep the frame gate open. | A fixed bug recorded as a decision: the SPEC 9 idle row with flicker on (<= 3%) did not hold since M6. | Accepted: coordinator (2026-11-20); fix and regression test in the working tree; test name and stage after the review (2026-11-20) |
+| D264 | 9 memory rows, T-BENCH, D114 | SPEC 9 memory metric: phys_footprint, read with `footprint -p <pid>` (the "Memory" column of Activity Monitor), replaces RSS for the SPEC 9 memory rows; D114 is superseded there, D134 (T-SOAK) is unchanged. Protocol: the scenario is unchanged (`tests/tools/bench.sh` `mem_run`: 10 000 lines of scrollback at 100x30, D136; the app runs with `--exit-after 85000`); after the fill marker the footprint is sampled every 1 s on the wall clock (whole seconds); settled = two consecutive samples within 1 MB at an elapsed time >= 21 s (so at least 20 s); bound 30 s: if not settled, the 30 s value is taken and the run is marked `unsettled`. A run is dropped when `phys_footprint` or `phys_footprint_peak` is missing; an app that dies at >= 21 s is kept as `unsettled` with its last sample, an earlier death drops the run. The median of the valid runs (of 5; for an even count the mean of the two middle values) is judged against <= 150 MB (steady state, budget unchanged); fewer than 3 valid runs is FAIL `reason=insufficient-runs`. Reported as info: the graphics / malloc split from the categories of `footprint` (graphics = only the category "Owned physical footprint (unmapped) (graphics)"; when it is missing, `gpu=n/a` and the split row says "category missing"), RSS (labelled compressor-dependent) and the transient peak (`phys_footprint_peak`). Peak ceiling: the largest peak of the 5 runs <= 2x the steady budget = 300 MB, FAIL above (today peak 254-256 MB; footprint up to 232 MB at t = 1 s under load). The 200x60 row stays info, with the same metric. The `bench` stage line of `last.txt` gains `mem=<median>MB peak=<max>MB gpu=<MB>|n/a runs=<n> unsettled=<k>` (`gpu` = the graphics category; `runs` = valid runs, `unsettled` = runs not settled). The same metric and protocol are used for the later RAM comparison with other terminals. | An independently confirmed investigation (17 runs): RSS of 73-152 MB is an artefact of the memory compressor and of the release after the output burst; the steady footprint is 125-127 MB (68 MB GPU, 44-47 MB malloc, about 8 MB other). RSS is not a stable gate; phys_footprint is what the user sees. | Accepted: coordinator (2026-11-20); protocol details as built (2026-11-20) |
 
 ## 14. Merge map
 
@@ -847,8 +854,8 @@ it judges anything), then the IPC fix and temp-dir hygiene, then hooks, then the
   the `just check` paragraph (both added with this draft).
 - `SPEC.md` version history: one 1.1 update entry (added with this draft).
 - `docs/DEVIATIONS.md` "From M6 (fixes)": rows D250..D260 after D249; numbering note updated.
-- Amendment 1 (2026-11-20): rows D261..D263 after D260 in `docs/DEVIATIONS.md`, numbering note
-  updated; D250, D253, D254 amended in both files; the D195 status in `docs/specs/wanderer.md` and
+- Amendment 1 (2026-11-20): rows D261..D264 after D260 in `docs/DEVIATIONS.md`, numbering note
+  updated; the D114 status (D264); D250, D253, D254 amended in both files; the D195 status in `docs/specs/wanderer.md` and
   `docs/DEVIATIONS.md`; the GPU rows of `docs/specs/result-mark.md` cite D262; `SPEC.md` section 9
   rows, section 10 (T-BENCH, `just ci` paragraph) and one 1.1 update entry.
 - Build HANDOFF: the text of section 10 (coordinator).
@@ -959,3 +966,34 @@ Coordinator decision (2026-11-20), no new D: `bench-wanderer` (T-BENCH `wan_cpu`
 1.44-1.64% of one core over 60 s against the 1.5% hard gate (D192, D195). It stays an honest FAIL
 in `just ci` until the M9 WP2 GPU port (D213) moves the wanderer onto the GPU. There is no
 known-fail allowlist: a full `just ci` exits 1 until then, and the gate is not loosened.
+
+### 16.5 SPEC 9 memory metric (D264)
+
+The SPEC 9 memory rows are judged on phys_footprint (`footprint -p <pid>`, the "Memory" column of
+Activity Monitor) instead of RSS; D114 is superseded for these rows, D134 (T-SOAK) is unchanged.
+
+- Scenario unchanged: `tests/tools/bench.sh` `mem_run`, 10 000 lines of scrollback at the default
+  grid 100x30 (D136), the app started with `--exit-after 85000`; the 200x60 row stays info, with
+  the same metric.
+- After the fill marker: one sample per second on the wall clock (whole-second `SECONDS`);
+  `settle_step` says settled when the elapsed time is >= 21 s (so at least 20 s) and two
+  consecutive samples are within 1 MB; bound 30 s, then the 30 s value is taken and the run is
+  marked `unsettled` (verified: `tests/tools/bench.sh:33-44`).
+- `footprint_parse` (`tests/tools/bench.sh:45-78`): a run is dropped when `phys_footprint` or
+  `phys_footprint_peak` is missing. An app that dies at >= 21 s is kept as `unsettled` with its
+  last sample; an earlier death drops the run (`:258-266`).
+- Median of the valid runs (5 attempted) against <= 150 MB (steady state, budget unchanged); for
+  an even count the median is the mean of the two middle values (`median`, `:79-80`). Fewer than
+  3 valid runs: the row is FAIL and the stage FAIL `reason=insufficient-runs`.
+- Info: the graphics / malloc split from the categories of `footprint`: graphics is only the
+  category "Owned physical footprint (unmapped) (graphics)", malloc the Malloc categories; when
+  the graphics category is missing, `gpu=n/a` and the split row says "category missing". Also RSS
+  (labelled compressor-dependent) and the transient peak (`phys_footprint_peak`).
+- Peak ceiling: the largest peak of the 5 runs <= 300 MB (2x the steady budget), FAIL above;
+  today peak 254-256 MB; footprint up to 232 MB at t = 1 s under load (coordinator figures).
+- Stage line: `mem=<median>MB peak=<max>MB gpu=<MB>|n/a runs=<n> unsettled=<k>` (4.2), from the
+  `bench-mem:` line of `bench.sh` (`:309`, or `bench-mem: insufficient-runs runs=<n>`, `:312`).
+- Evidence (coordinator, an independently confirmed investigation of 17 runs; not re-measured for
+  this text): RSS 73-152 MB is an artefact of the compressor and the release after the burst; the
+  steady footprint is 125-127 MB (68 MB GPU, 44-47 MB malloc, about 8 MB other).
+- The same metric and protocol are used for the later RAM comparison with other terminals.

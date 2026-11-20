@@ -209,3 +209,45 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
+
+
+==========================================================================================
+5. Lottie animations (LottieFiles)
+==========================================================================================
+
+The following animations come from LottieFiles and are used under the Lottie Simple License
+(https://lottiefiles.com/page/license); each page states "Free to use under the Lottie Simple
+License". Details, SHA-256 and derivations are in assets/ASSETS.md. Only
+assets/lottie/mark-fail.json is in the repository today; the shipped files of the other
+clips arrive with M9 WP1d (mark-ok.json) and M10 (loader-cat.json, love-cat.json,
+ai-buddy.json).
+
+    "Loader cat.json" by Diane Picchiottino (shipped as assets/lottie/loader-cat.json)
+    https://lottiefiles.com/free-animation/loader-cat-dWUie0iIVk
+    Download ID: https://app.lottiefiles.com/animation/380e0535-52d1-4cfd-b81f-be6c87559eb8
+    Licence: Lottie Simple License, https://lottiefiles.com/page/license
+    Modified: normalised once for velato (3D layer 10 flattened to 2D, D217).
+
+    "Cat feeling love emotionsexpression. Emojisticker animation.json" by Abdul Latif (shipped as assets/lottie/love-cat.json)
+    https://lottiefiles.com/free-animation/cat-feeling-love-emotionsexpression-emojisticker-animation-lr3WdNpMuP
+    Download ID: https://app.lottiefiles.com/animation/9f3f2e69-3a0c-4915-aa29-1e7444ccbdbb
+    Licence: Lottie Simple License, https://lottiefiles.com/page/license
+    Unmodified (byte-identical). The author's page asks that it not be modified and re-published; it is never baked, normalised or altered.
+
+    "Live chatbot.json" by Abdul Latif (shipped as assets/lottie/ai-buddy.json)
+    https://lottiefiles.com/free-animation/live-chatbot-umPtBW5amb
+    Download ID: https://app.lottiefiles.com/animation/6717728c-5b63-4b07-ba46-3b0374dff0c4
+    Licence: Lottie Simple License, https://lottiefiles.com/page/license
+    Unmodified (byte-identical).
+
+    "like button.json" by Amanuel G (shipped as assets/lottie/mark-ok.json)
+    https://lottiefiles.com/free-animation/like-button-xR8uq6JUKq
+    Download ID: https://app.lottiefiles.com/animation/d510f079-3671-40e5-b199-658fd71d090e
+    Licence: Lottie Simple License, https://lottiefiles.com/page/license
+    Unmodified (byte-identical).
+
+    "Bouncy Fail.json" by Crimson Motion (shipped as assets/lottie/mark-fail.json)
+    https://lottiefiles.com/free-animation/bouncy-fail-pYm8M0IhXD
+    Download ID: https://app.lottiefiles.com/animation/c77c9d18-1553-4bd7-96d1-1c37e56f53ee
+    Licence: Lottie Simple License, https://lottiefiles.com/page/license
+    Modified: we ship a keyframe-baked derivative (expressions baked into keyframes, x and ef removed, D246).

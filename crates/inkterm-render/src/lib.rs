@@ -11,6 +11,8 @@
 //! - [`images`]: inline image placements, texture cache and quad layout (FR-IMG-4).
 //! - [`gpu`]: the wgpu (Metal) renderer with pass A and pass B.
 //! - [`skin`]: lamp follow, crossfades, reading mode, focus dim, strikes, ink-state map.
+//! - [`mark`], [`stroke`]: the command-result mark (geometry, layout, contrast) and the GPU stroke
+//!   layer with the figure atlas it shares with the wanderer (M9).
 //! - [`wanderer`]: pure geometry, unlit-area check and scheduler of the wanderer (FR-WAN-1..4).
 //! - [`window`]: the window scene (N pane sheets, one lamp), chrome layer, pane ids.
 #![deny(unsafe_code)]
@@ -25,9 +27,11 @@ pub mod fxhash;
 pub mod gpu;
 pub mod grid;
 pub mod images;
+pub mod mark;
 pub mod model;
 pub mod scene;
 pub mod skin;
+pub mod stroke;
 pub mod text;
 pub mod wanderer;
 pub mod window;

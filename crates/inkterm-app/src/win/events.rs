@@ -116,8 +116,13 @@ impl Win {
                     }
                 }
                 // OSC 133 D: a long command that ended out of sight notifies (FR-SH-2).
-                TermEvent::CommandFinished { status, duration } => {
+                TermEvent::CommandFinished {
+                    status,
+                    duration,
+                    ran,
+                } => {
                     self.command_finished(status, duration, in_active_tab);
+                    self.mark_finished(id, status, ran, in_active_tab);
                 }
                 TermEvent::Cwd { .. }
                 | TermEvent::PromptMark(_)

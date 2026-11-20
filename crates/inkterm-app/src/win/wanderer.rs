@@ -71,6 +71,7 @@ impl Win {
             daylight,
         };
         self.wan.set_switches(now, sw);
+        self.mark_sync();
         self.window.request_redraw();
     }
 

@@ -229,6 +229,7 @@ impl Win {
         let eff = self.eff();
         self.pane.term.focus_changed(self.focused);
         self.pane.snapshot_due = true;
+        self.pane.lamp_reset = true;
         self.pane.reconvert = true;
         self.set_drawn_cursor();
         self.pane_focus.set_focused(rid(new), Some(shown), &eff);
@@ -255,12 +256,15 @@ impl Win {
                 if std::mem::take(&mut w.pane.hidden) {
                     w.pane.reconvert = true;
                     w.pane.snapshot_due = true;
+                    w.pane.lamp_reset = true;
                 }
                 w.geo = geo;
                 w.renderer.add_pane(id).set_layout(&geo);
                 if changed {
                     w.skin.set_layout(&geo, &eff);
                     w.pane.snapshot_due = true;
+                    // The grid was reflowed: place the lamp from the fresh snapshot.
+                    w.pane.lamp_reset = true;
                     w.set_drawn_cursor();
                 }
             });
@@ -299,6 +303,7 @@ impl Win {
     pub(crate) fn relayout_panes(&mut self) {
         let r = self.layout_now();
         self.apply_relayout(&r);
+        self.mark_sync();
         self.force_frame = true;
         self.window.request_redraw();
     }
@@ -576,6 +581,7 @@ impl Win {
             if let Some(p) = self.pane_mut(id) {
                 p.reconvert = true;
                 p.snapshot_due = true;
+                p.lamp_reset = true;
             }
         }
         self.relayout_panes();

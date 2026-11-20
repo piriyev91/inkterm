@@ -844,8 +844,8 @@ so `just audit` currently fails:
 
 - **One skin state for app, tests and prototype.** `inkterm_render::skin::Skin` holds the
   time-dependent part of SPEC 3 for one pane: lamp follower (critically damped spring,
-  `follow_ms` as tau, D10/D40/D41), long-jump crossfade (150 ms beyond 40% of the window
-  diagonal), reduced-motion crossfade (100 ms for every move), reading-mode ease (200 ms),
+  `follow_ms` as tau, D10/D40/D41), far-jump crossfade (150 ms, D245; the 40% rule only
+  for the carry grab), reduced-motion crossfade (100 ms for every move), reading-mode ease (200 ms),
   window-blur dim (to 0.70 over 200 ms, a final multiplier apart from `light`), strike
   animations (D42), the flicker clock and the ink-state map. No GPU types; T-GOLD renders
   through it and its unit tests check the lamp path (monotone, continuous, no overshoot,

@@ -1047,6 +1047,14 @@ pub static ROWS: &[Row] = &[
     .hint("Seconds; 0 means never"),
     Row::new(
         Advanced,
+        "Shell integration",
+        "Show a mark when a command finishes",
+        "effects.result_mark",
+        Toggle,
+    )
+    .hint("Needs shell integration"),
+    Row::new(
+        Advanced,
         "Config file",
         FILE_ONLY_LABEL,
         "",

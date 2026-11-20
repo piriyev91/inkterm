@@ -883,6 +883,7 @@ impl Default for Sound {
 
 /// `[effects]` (FR-FX, clear-screen letter fall). Global only: not a profile table (D153).
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools, reason = "independent config switches")]
 pub struct Effects {
     /// The effect runs (also off while macOS Reduce Motion is on).
     pub enabled: bool,
@@ -906,6 +907,8 @@ pub struct Effects {
     pub sound: bool,
     /// A figure sometimes walks into the dark corner (FR-WAN-7); independent of `enabled`.
     pub wanderer: bool,
+    /// A small mark at the top-right of a pane when a command finishes (FR-MARK-7); needs OSC 133.
+    pub result_mark: bool,
 }
 
 impl Default for Effects {
@@ -922,6 +925,7 @@ impl Default for Effects {
             max_glyphs: 4000,
             sound: true,
             wanderer: true,
+            result_mark: true,
         }
     }
 }
@@ -1166,8 +1170,9 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("sound", "Typewriter sounds (FR-SND)."),
     (
         "effects",
-        "Letter fall (FR-FX) and wanderer (FR-WAN). Global only, not in profiles. `enabled`, `sound`\n\
-         and `wanderer` apply at once; the physics keys apply to the next clear.",
+        "Letter fall (FR-FX), wanderer (FR-WAN) and result mark (FR-MARK). Global only, not in\n\
+         profiles. `enabled`, `sound`, `wanderer` and `result_mark` apply at once; the physics\n\
+         keys apply to the next clear.",
     ),
     ("shell_integration", "Shell integration (FR-SH)."),
     ("images", "Inline images (FR-IMG, SEC-5)."),
@@ -1394,6 +1399,8 @@ pub static FIELDS: &[Field] = &[
         "Landing ticks; only while sound.enabled = true."),
     field!("effects"."wanderer" => effects.wanderer: Kind::Bool,
         "A figure sometimes walks into the dark corner; off while macOS Reduce Motion is on, in plain mode and in the daylight theme."),
+    field!("effects"."result_mark" => effects.result_mark: Kind::Bool,
+        "A small mark at the top-right of a pane when a command finishes (OSC 133 shell integration); off in plain mode."),
     field!("shell_integration"."notify_after_s" => shell_integration.notify_after_s:
         int(0, 86_400),
         "Notify when a command in an unfocused pane ran longer than this, s; 0 = never."),

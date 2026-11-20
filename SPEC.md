@@ -128,6 +128,20 @@ Changelog:
   that about once a minute walks into the unlit corner of the focused pane (4.12 Wanderer,
   FR-WAN-1..8; 3.11; 5.1 `tiny-skia`; 5.6 pass B composite and binding 6; `effects.wanderer` in
   7; section 9 rows; T-WAN; M8; D183..D193, `docs/specs/wanderer.md`, the detailed annex).
+- 1.1 update (2026-11-19, M9, spec only): command-result mark (originally an OK hand or a circled X at the
+  top-right of a pane after an OSC 133 command finishes; 4.12 Result mark, FR-MARK-1..9; 3.9;
+  3.11; FR-SH-1; 5.6 the GPU stroke layer and figure atlas at binding 6; `effects.result_mark`
+  in 7; section 9 rows; T-MARK; D197..D208, D215) and the wanderer moved onto that GPU stroke layer
+  (FR-WGPU-1..6, tiny-skia removed; D209..D214, resolving D196); `docs/specs/result-mark.md`,
+  the detailed annex. **Amendment 2 (2026-11-20, owner):** the marks are the owner's Lottie clips
+  ("like button" on success, "Bouncy Fail" on failure) in their own colours, drawn by a GPU Lottie
+  layer built in M9 (velato for evaluation, `docs/specs/lottie.md` FR-LOT-1, -2, -9); the
+  artboard geometry, glow and timing are dropped (D234..D241, D246; D200, D202..D204, D207, D215
+  superseded).
+- 1.1 update (2026-11-20, owner bug): the lamp always slides on Enter. The 40% distance rule
+  no longer decides between slide and crossfade for cursor moves; a crossfade is kept only for
+  far jumps (ED 2 / RIS, alternate-screen switch, cursor up by more than 2 rows, pane or tab
+  switch, carry grab) (3.3 "Follow", 3.3.2, 3.3.3, T-LAMP; D245).
 - 1.0 (2026-11-16): first version.
 
 Inkterm is a native macOS terminal emulator with the functional scope of Terminal.app / iTerm2
@@ -373,8 +387,62 @@ model", which take precedence there):
 - **Follow:** the lamp centre eases toward its target with a critically damped spring of time
   constant `follow_ms`, read as `tau = 1/omega`; no overshoot. With the default 60 ms a
   one-cell step reaches 95% after about 0.29 s and settles (0.3 px) after about 0.39 s (D40;
-  1.0 had 120 ms: 0.575 s / 0.73 s). A jump larger than 40% of the window diagonal crossfades
-  (150 ms) instead of sweeping.
+  1.0 had 120 ms: 0.575 s / 0.73 s).
+- **Slide or crossfade (D245, owner 2026-11-20: the lamp always slides on Enter).** Once per
+  frame, for each visible pane, the cursor position `(c1, r1)` is compared with the cell the
+  lamp last targeted in that pane, `(c0, r0)`. Rows are absolute lines, not viewport rows
+  (viewport row minus `display_offset`, or the grid line), so scrolling the viewport is not a
+  cursor move. Only these two end points count: a burst of output between two frames is one
+  move, and retargeting keeps the spring's velocity (the existing coalescing; no per-byte
+  history). The move **crossfades** (150 ms) only when it is a far jump:
+  (a) an ED 2 (erase the whole display: `clear`, Ctrl+L, the `^L` of Cmd+K) or a RIS was
+  parsed in that pane since the lamp last targeted a cell in that pane, on either screen;
+  (b) the pane entered or left the alternate screen since the lamp last targeted a cell in
+  that pane;
+  (c) the cursor moved up by more than `N = 2` rows on the same screen (`r1 < r0 - 2`).
+  A change of `display_offset` alone is never a far jump; (a) and (b) still apply in that
+  frame. Two further far jumps are not
+  cursor moves and keep their own rules: a pane or tab focus change (the pane-focus
+  crossfade, 3.3.2 "Follow", unchanged) and the carry grab (3.3 Carry; the grab is the only
+  place where the 40%-of-window-diagonal rule remains). When a pane becomes visible again
+  (tab switch, unzoom), takes the focus, or its layout changes (`apply_relayout` with a
+  change: resize, split, zoom), it is marked for a reset; the first lamp update after that
+  which reads a fresh snapshot of the pane consumes the reset, **whether or not the cursor is
+  visible**:
+  - **cursor visible:** the lamp is placed at the current cursor at once (no slide, no sweep,
+    no crossfade of its own; after a reflow it lands on the new cursor cell) and the stored
+    cell, screen and erase count are reset to the current values without classifying, so
+    output that arrived while the pane was hidden never sweeps across the sheet;
+  - **cursor hidden** (DECTCEM off) with its row known: only the stored values are set from
+    that row (and the current screen and erase count); the skin is untouched (D139);
+  - **cursor out of view** (scrolled away): only the stored cell is cleared, so the next
+    visible cell is a fresh placement.
+  **Without a pending reset**, a frame whose cursor is hidden or out of view changes nothing:
+  the stored values stay, and the next visible cell is classified against them by the rule
+  above (for example, scrolling the cursor out of view and back slides, since a
+  `display_offset` change suppresses (c); a hidden ED 2 followed by a reveal crossfades, since
+  the erase count changed). **Carry:** the stored values stay; the eased carry return updates
+  them and clears any pending reset, and the return is always eased (never an instant
+  placement).
+  Every other cursor move **slides** with the follow above, whatever its distance. This covers
+  every carriage-return-style move: the cursor to an earlier column of the same row (CR), or
+  down by any number of rows on the same screen (Enter after a short or a long line, the soft
+  wrap of a long line to `row + 1`, column 0, a prompt that prints a blank line first, command
+  output followed by the next prompt; also on the alternate screen, where tmux and screen run
+  the shell). Same-row moves to a later column (typing) and moves up by 1 or 2 rows (line
+  editing across a wrapped command line, a two-line prompt redraw) slide too. When the cursor
+  stays on the bottom row while the content scrolls, `r1 = r0` and the move slides. A
+  multi-line progress redraw on the primary screen (cursor up N rows and rewrite, e.g.
+  indicatif, docker compose) slides when a frame sees its end points and may crossfade when a
+  frame lands mid-redraw with the cursor more than 2 rows up; this follows the owner's rule
+  and is accepted (a hidden cursor or synchronized output, mode 2026, avoids it). A far jump
+  starts no crossfade when the lamp origin and the reading state are unchanged (the bottom
+  model's pose also carries the cursor row centre, which changes with every row, so pose
+  equality is not the test); a vertical-only jump in the bottom model is such a case. The
+  slide has no distance-dependent parameter: the same spring with `tau = follow_ms` covers 95%
+  of any distance in about 0.29 s at 60 ms; only the time to settle within 0.3 px grows with
+  the distance (about 0.62 s for 1000 px). Reduced motion (3.11) keeps the 100 ms crossfade
+  for every move, and a layout change (resize, split, zoom) still places the lamp at once.
 - **Flicker:** `flicker(t) = 1 + amp * n(t)`, where `n` is smooth noise in -1..1 with energy
   between 2 and 9 Hz (two incommensurate sines plus value noise). Flicker frames are capped at
   30 fps and stop entirely when the window is not visible or the app is inactive.
@@ -669,7 +737,10 @@ Behaviour rules for the bottom model (the 3.3 rules apply with these specifics):
 
 - **Follow:** only `x` eases (critically damped, `follow_ms` 60, no overshoot); `o.y` is fixed at
   the focused sheet's bottom padding, so typing down the page never moves the lamp vertically.
-  The 40% crossfade rule applies to `|dx|`. When the
+  Slide or crossfade follows the 3.3 rule (D245): a slide eases `x`, also from the end of a
+  long line back to the prompt column after Enter; a far jump crossfades the fixture and light
+  (150 ms); a vertical-only far jump (same column, same origin) starts no crossfade.
+  The distance `|dx|` no longer decides. When the
   focused pane changes, the fixture and light crossfade (150 ms) to the new sheet; they never
   sweep across the desk.
 - **Cursor at a wide character or in the last column:** `x_t` is the centre of the cursor cell
@@ -719,6 +790,9 @@ the font size `fs` (values in parentheses at `fs` = 15 pt, from the mock at 15 p
   rectangle while the fixture rests there.
 - **Placement:** centre `o` of 3.3.2, i.e. vertically centred in the bottom padding. The fixture
   never covers text while resting: it lies entirely inside the bottom padding.
+- **Motion:** the fixture moves with `o.x` of 3.3.2. It slides on Enter and on every other
+  cursor move, whatever the distance, and crossfades only on the far jumps of 3.3 "Slide or
+  crossfade" and on a pane or tab focus change (D245).
 - **Minimum bottom padding:** `pad_b = max(window.padding, 0.667 * fs + 2 * 0.133 * fs)`, i.e.
   fixture height plus 2 pt clearance above and below at 15 pt (14 pt total, which the default
   `window.padding` 14 meets exactly). If `window.padding` is smaller, only the bottom padding
@@ -987,7 +1061,10 @@ Palette entries, default fg/bg, cursor and selection colours are overridable per
 - Search matches: `#E8B45A` at 30%; current match at 60% with a 1 px ink outline.
 - Visual bell: whole-scene brightness pulse +25% for 120 ms through the final multiplier of
   3.3 (skipped under reduced motion).
-- Scrollbar: 4 pt overlay, cream at 35%, appears while scrolling, fades after 800 ms.
+- Scrollbar: 4 pt overlay, cream at 35%, appears while scrolling, fades after 800 ms; track 4 pt
+  wide, 2 pt inside the sheet's right edge, spanning the grid's height only (FR-MARK-3, D199).
+- Result mark: after a command finishes (OSC 133), a small Lottie clip in the band above the
+  pane's grid at its right end, its right edge 7 pt in (4.12 Result mark, FR-MARK-3, D237).
 
 ### 3.10 Themes
 
@@ -1014,6 +1091,8 @@ Palette entries, default fg/bg, cursor and selection colours are overridable per
   already running freezes and fades out in place over 150 ms (D152).
 - Reduce motion and plain mode: the wanderer is off (FR-WAN-4); no appearance starts, and one
   in progress fades out over 150 ms (FR-WAN-5, D188).
+- Reduce motion: the result mark shows the clip's final pose for 1.0 s (0.7 s, then a 0.3 s
+  fade); plain mode turns it off (FR-MARK-6, FR-MARK-7, D240, D205).
 - macOS "Increase contrast": ink style forced to Clean, vignette 0, and `ambient` raised until
   `light >= 0.40` everywhere, which gives dark ink at least 4.5:1 on the whole sheet (emissive
   ink then never triggers).
@@ -1231,7 +1310,8 @@ Each requirement is testable; the test plan (section 10) references these IDs.
 
 ### 4.7 Shell integration
 
-- **FR-SH-1** OSC 133 A/B/C/D marks are recorded per line: prompt start, command start, output
+- **FR-SH-1** OSC 133 A/B/C/D marks are recorded per line (`TermEvent::CommandFinished` also
+  carries `ran`: a `C` arrived since the latest `A`, D197): prompt start, command start, output
   start, command end with exit status. alacritty_terminal support for OSC 133 is unverified -
   builder must check; if absent it is handled in our pre-parser (5.4).
 - **FR-SH-2** With marks present: jump to previous / next prompt (Cmd+Up / Cmd+Down, section 6;
@@ -1529,7 +1609,57 @@ table, geometry port, tests): `docs/specs/wanderer.md`. Decisions D183..D193.
 - **FR-WAN-8** Cost (D192): 0 frames and only the one scheduler deadline while idle; during an
   appearance 24 fps, CPU <= 12% of one core averaged over 8.4 s and <= 1.5% over any 60 s window (hard gate), rasterise + upload <= 1.0 ms
   per frame at 2x; back to 0 frames within one frame of `T = 8.4`; one bitmap and texture per
-  window, released at the end (9).
+  window, released at the end (9). **M9 WP2** moves the drawing onto the GPU stroke layer
+  (FR-WGPU-1..6, D209..D214, `docs/specs/result-mark.md` Part B): rasterisation becomes CPU
+  flattening plus GPU capsule/fan drawing into atlas region 0, the tiny-skia path is removed in
+  a separate commit after the equivalence and capture checks, and the budget becomes a median
+  <= 3% of one core and <= 0.5% over any 60 s once armed after the step 0 spike (until then
+  the rows above).
+
+**Result mark (M9).** After a command finishes, a small Lottie clip plays once at the top-right
+of the pane's sheet: the owner's yellow thumbs-up "like" on success, a red disc with a white X on
+failure, in their own colours, for 2.0 s, fading at its end. Full detail:
+`docs/specs/result-mark.md` Part A (Amendment 2). Decisions D197..D199, D201, D205, D206, D208,
+D230, D234..D241, D246 (D200, D202..D204, D207, D215 superseded).
+
+- **FR-MARK-1** Source (D197): only a qualifying OSC 133 `D` (a `C` since the latest `A`, a
+  parsable status); never inferred; nested shells, ssh, tmux, multiplexers and alt-screen
+  programs give marks only when OSC 133 reaches the pane.
+- **FR-MARK-2** Result (D198): 0 the OK clip; 130 (Ctrl+C) and 146/148 (Ctrl+Z) none; everything
+  else the fail clip.
+- **FR-MARK-3** Placement (D199, D237): every visible pane, its own mark in the band above its
+  grid (top padding; strip plus padding for the top pane under the title bar). Framed by recorded
+  visible bounds (layers at >= 0.5 opacity at the final pose) inside a drawing box (all layers,
+  ratio `k`); band >= 18 pt: the box stays inside the band, `H = min(24, (band - 4) / k, 32 / k)`
+  pt; 12..18 pt band: `H = min(24, 32 / k)` pt, extending below the ink; none below a 12 pt band;
+  drawing box <= 32 pt; right edge 7 pt in, origin floored to whole px (clear of the scrollbar
+  track); above the paper and the wanderer, below the ink and overlays; unlit; ends while search
+  is open in that pane.
+- **FR-MARK-4** Clips (D234, D235, D246): `assets/lottie/mark-ok.json` (= `like button.json`) and
+  `assets/lottie/mark-fail.json` (`Bouncy Fail.json` with its expressions baked offline by
+  `scripts/lottie-bake-fail.mjs`, no `x`/`ef`); own colours, source-over, no glow. **No backing
+  plate** (D236, owner 2026-11-20): on lit paper and in daylight the OK clip reads at
+  1.05..2.12:1 and the fail disc at 2.44 / 3.23:1, an accepted trade-off; the mark never changes
+  the ink state (3.5, Q17 and T-CONTRAST unchanged).
+- **FR-MARK-5** GPU stroke layer (D201, D230, D238, D247, D248): CPU flattening into persistent
+  buffers allocated once and never reallocated (6144 instances, 8192 fan vertices; region 0 and
+  seven per-mark sub-ranges; a fixed 896-slot, 224 KiB parameter buffer), one `write_buffer`
+  per buffer spanning the used slots; opaque Lottie strokes only; instanced capsule
+  SDF (max-blend runs for the wanderer, source-over for Lottie figures), stencil fill fans, glow
+  for the wanderer only, a per-window figure atlas at binding 6 (mark slots of 36 pt) with
+  `Post.fig: array<FigBox, 8>`.
+- **FR-MARK-6** Lifecycle (D239, D240): each clip plays once (2.0 s), drawn at 30 fps at
+  fractional composition frames, its last 0.3 s fading; latest wins (at most one restart per
+  0.25 s per pane); never blocks typing; Reduce Motion: the final pose for 1.0 s; the M10 love cat
+  may replace the OK clip (D226).
+- **FR-MARK-7** Config (D205): `effects.result_mark = true` (7), global, live; off in plain
+  mode; on in the hotkey window and in daylight (own colours); Settings row under Advanced >
+  Shell integration.
+- **FR-MARK-8** Accessibility (D206): no VoiceOver announcement (Q7); Increase Contrast keeps the
+  own colours, no plate (D236).
+- **FR-MARK-9** Cost (D241): 0 idle frames and timers, at most 61 frames per mark, GPU <= 0.15
+  ms per mark frame at 2x, own CPU <= 0.30 ms per frame, whole-window CPU target <= 150 ms per OK
+  mark (gate set after WP1d) (9).
 
 ### 4.13 Settings window
 
@@ -1601,6 +1731,7 @@ crates' current docs, then pin exactly in `Cargo.lock` and record in `docs/STACK
 | Config editing (Settings window, 4.13) | `toml_edit` | =0.25.19 | via `[workspace.dependencies]`, `default-features = false` + `parse`, `display`; MIT OR Apache-2.0; format-preserving edits (D156) |
 | Images | `image` (PNG, JPEG, GIF, WebP, BMP only), own sixel decoder | latest | decode limits, section 8 |
 | 2D vector stroking (wanderer, FR-WAN-6) | `tiny-skia` | =0.11.4 | direct workspace dependency, `default-features = false` + `std`, `simd`; BSD-3-Clause; already in the lock file via `sctk-adwaita` on Linux (D190) |
+| Lottie parsing and evaluation (M9 WP1d result marks, M10 corner actors; FR-LOT-1) | `velato` (no default features) with `kurbo`, `peniko`, `color`, `linebender_resource_handle`, `serde_repr` | =0.12.0, =0.13.1, =0.6.1, =0.3.3, 0.1, 0.1 (exact pins) | Apache-2.0 OR MIT; drawing stays on the M9 GPU stroke layer, no vello; `cargo fetch` approved by the owner (2026-11-20), exact versions pinned in `Cargo.lock`, `cargo deny` clean; STACK.md and NOTICE rows (D216, D228, D229) |
 | Errors, logs | `thiserror`, `anyhow` (binary only), `tracing` | latest | logs to `~/Library/Logs/Inkterm/`, never terminal content at info level |
 | Tests | `insta` (snapshots), `proptest`, `cargo-fuzz`, `criterion` | latest | |
 
@@ -1809,7 +1940,12 @@ Per frame, per window:
    ink, lamp, vignette, flicker, the wanderer between the lit paper and the ink (FR-WAN-6, D189:
    `paper = paper * (1 - w.a) + w.rgb` after `paper = albedo * lit` and before the ink load,
    `w` from `@binding(6) wanderer_tex`, a 1x1 transparent stand-in while no appearance runs,
-   read only inside the `Post.wan` box of pane `wan_pane`; unlit), per-cell lit dark ink or emissive ink read from the ink-state map
+   read only inside the `Post.wan` box of pane `wan_pane`; unlit; **M9:** binding 6 becomes
+   `figure_tex`, the per-window figure atlas of the GPU stroke layer, and `Post.wan`/`wan_pane`
+   become `Post.fig: array<FigBox, 8>` + `fig_count`, applied in index order, wanderer then
+   result marks (FR-MARK-5, D201, D230; Lottie marks without glow); its coverage, glow (wanderer
+   only) and combine passes run in the same
+   encoder before pass B), per-cell lit dark ink or emissive ink read from the ink-state map
    (3.5; a small per-pane texture updated on the CPU, so a lamp move never forces pass A to
    re-render), desk outside sheets, the falling glyphs of the clear-screen letter fall
    (FR-FX-4, D148: after the content composite, before the chrome, scissored to each pane's
@@ -2021,7 +2157,7 @@ pack = "mechanical"              # mechanical | typewriter (FR-SND-5); global, n
 volume = 0.5
 mute_on_secure_input = true
 
-[effects]                        # letter fall and wanderer (FR-FX-*, FR-WAN-*); global only, not in profiles (D153)
+[effects]                        # letter fall, wanderer and result mark (FR-FX-*, FR-WAN-*, FR-MARK-7); global only, not in profiles (D153)
 enabled = true                   # off: clears are instant; also off while macOS Reduce Motion is on
 gravity = 2400.0                 # pt/s^2, 200..10000
 restitution = 0.42               # 0..0.95, bounce energy kept on the floor (speed factor)
@@ -2036,6 +2172,9 @@ wanderer = true                  # a figure sometimes walks into the dark corner
                                  # Reduce Motion, in plain mode and in the daylight theme (FR-WAN-*)
 # enabled and sound apply at once; the physics keys apply to the next trigger (FR-FX-7).
 # wanderer applies at once and is independent of enabled (FR-WAN-7, D191).
+result_mark = true               # a small mark at the top-right of a pane when a command
+                                 # finishes (OSC 133 shell integration); off in plain mode
+                                 # (FR-MARK-7, D205; live, global; the owner's Lottie clips)
 # Settings window: enabled and wanderer (Appearance) and sound (Sound) have rows; the physics keys are file only.
 
 [shell_integration]
@@ -2169,6 +2308,9 @@ one window, 200x60 grid unless stated. Measured by `just bench` and recorded in
 | Wanderer idle (no appearance) | 0 frames; no timer except the one scheduler one-shot; the idle rows above unchanged (FR-WAN-8, D192) |
 | Wanderer during an appearance | 24 frames per second; CPU <= 12% of one core averaged over the 8.4 s and <= 1.5% averaged over any 60 s window (hard gate); rasterise + upload <= 1.0 ms per frame at 2x (D192) |
 | After an appearance | 0 frames within one frame of `T = 8.4`; the figure bitmap and texture released |
+| Result mark idle | 0 frames, no timer, no buffer or atlas write (FR-MARK-9, D241) |
+| Result mark | at most 61 frames per mark (30 fps for both clips); GPU <= 0.15 ms per mark frame at 2x; own CPU <= 0.30 ms per frame (tight loop, 2x); whole-window CPU target <= 150 ms per OK mark, median of 5 rounds alone, gate value set from and re-measured after WP1d, raised only by a new decision (FR-MARK-9, D241) |
+| Wanderer on the GPU (M9 WP2) | median <= 3% of one core over the appearance and <= 0.5% over any 60 s (hard), armed after the step 0 spike; CPU per frame <= 0.15 ms and GPU <= 0.30 ms at 2x (FR-WGPU-5, D213) |
 
 Clear-fall rows: method and details in `docs/specs/clear-fall.md` section 4. Binary size: the
 mechanical sound pack adds at most 768 KiB of samples (D171).
@@ -2194,7 +2336,7 @@ to run it and how to update snapshots.
 | T-KEY | Table tests for the three key encoders: every key x modifier combination against expected bytes (legacy from xterm docs, kitty from the protocol spec tables); mouse encoders for all modes/encodings | FR-IN-1, FR-VT-7 |
 | T-GOLD | Golden-image render tests on the wgpu headless/Metal path with shader time, flicker and animation frozen: default scene, each ink style, both themes, plain mode, colour table, box drawing alignment, wide/emoji, selection, search, split spill, reading mode, cursor shapes, images, lamp carried (pointer at the top-left quarter, text cursor at the bottom row, after a sweep); **bottom lamp** (default model): the mock scene of `design-mock-9.webp` (the 22 lines of `ls -la`, `git status -sb`, `git log --oneline -3`, `cargo build --release` output with the cursor after the last prompt, bold prompt and directories), fixture in the bottom padding under the cursor column, plus the cursor in the first and last column (fixture clamped), reading mode (fixture centred), a 2-pane split, lamp off (no fixture), plain mode, and the carried fixture at the top-left quarter and after its eased return; every fan-model scene above is kept with `lamp.model = "fan"`; M4 multi-pane and chrome scenes (`crates/inkterm-render/tests/t_multipane.rs`): `bottom_split_2pane`, `split_spill`, `split_2x2`, `tabbar_paper`, `search_pill`, `banner` (33 goldens in `tests/golden/` in total). Tolerance: per-channel delta <= 2 on 99.9% of pixels | section 3 |
 | T-CONTRAST | Gates G1 and G2 of 3.11, computed per cell from the model for every ink style and both themes, static, after a cursor sweep and after a carried-lamp sweep; plus the model-vs-render paper check. For each `lamp.model`: fan with the fan gates; bottom with the bottom gates of the selected `lamp.bottom.gates` level (default `"mock"`: measured regression floor; `"midway"` 4.5:1 / 3.0:1; `"strict"` 7:1 / 4.5:1 / Worn 3.0:1; on every cell of every sheet, including first/last column and top/bottom row cursors, reading mode, a 2x2 split and a carried-fixture sweep), all three levels exercised, zero emissive cells in the bottom model, and the floor value, minima and their cells per level recorded in `docs/STACK.md` | 3.11, 3.5, 3.3.2 |
-| T-LAMP | Unit tests of the lamp target state machine (headless, pure): event sequences (Option down/up with and without movement past 4 pt, inside/outside the lit area, with/without mouse mode, Shift, Ctrl, Cmd, keys, modifier-only kitty events, Esc, paste, focus loss, pane switch, Cmd+F, lamp off, plain mode, reading-mode triggers, config reload) -> expected state, target and routing (carry / rectangular selection / forwarded to the application / consumed); return is eased, never a jump; reduced-motion crossfade; bottom model: x-only follow with fixed y, clamp at the first/last column, crossfade on pane focus change, 2D detach while carried (`o = m + (0, 1.5 ch)`) and 2D eased return to the bottom-edge anchor; fixture rectangle never intersects a grid cell while resting, for every font size and `window.padding` (minimum bottom padding of 3.3.3) | 3.3 Carry, 3.3.1, 3.3.2, 3.3.3 |
+| T-LAMP | Unit tests of the lamp target state machine (headless, pure): event sequences (Option down/up with and without movement past 4 pt, inside/outside the lit area, with/without mouse mode, Shift, Ctrl, Cmd, keys, modifier-only kitty events, Esc, paste, focus loss, pane switch, Cmd+F, lamp off, plain mode, reading-mode triggers, config reload) -> expected state, target and routing (carry / rectangular selection / forwarded to the application / consumed); return is eased, never a jump; reduced-motion crossfade; slide or crossfade of cursor moves (D245): Enter after a short and after a long line slides, a soft wrap, a blank-line prompt, output then prompt and a same-row CR slide, a move on the bottom row while scrolling slides, up by 1..2 rows slides, alternate screen with the cursor down 30 rows slides, scroll back 3 lines and return with the cursor visible slides, `tput smcup` while scrolled back crossfades, output in a hidden tab then a switch places the lamp with no sweep, focus a pane with a hidden cursor and show it later: no instant jump (the reveal is classified against the row stored while hidden), split: the old pane is placed after the reflow with no slide, a reset is consumed on the first fresh snapshot even with the cursor hidden, a cursor scrolled out of view then back slides (a fresh placement only when a reset was consumed while it was out of view), a hidden ED 2 then a reveal crossfades, a carry return clears a pending reset and stays eased, up by more than 2 rows, ED 2 / RIS and alternate-screen enter or exit crossfade, bottom model `clear` with the same column starts no crossfade, a burst is judged by its end points only (a cursor-up-5 progress redraw in one burst slides), reduced motion still crossfades every move; the same cases through a real PTY and the real engine (`lamp_pty_real`) and Enter / `clear` / pane switch / output in a hidden tab then a switch in the hidden real binary (`lamp_e2e`); bottom model: x-only follow with fixed y, clamp at the first/last column, crossfade on pane focus change, 2D detach while carried (`o = m + (0, 1.5 ch)`) and 2D eased return to the bottom-edge anchor; fixture rectangle never intersects a grid cell while resting, for every font size and `window.padding` (minimum bottom padding of 3.3.3) | 3.3 Carry, 3.3.1, 3.3.2, 3.3.3 |
 | T-BLINK | Unit tests of the cursor blink state machine (headless, pure, fake clock): config default on/off, DECSCUSR 0..6, mode 12 set/reset, RIS/DECSTR reset, focus loss (steady hollow), occluded/minimised/app inactive (no timer), Reduce motion (steady), key input / output / cursor move (solid, resume after ~0.5 s idle), `blink_timeout_s` expiry and restart -> expected visibility per tick and timer armed/disarmed; plus a T-GOLD frame of each phase | 3.8 |
 | T-SEED | Property test: redrawing, scrolling and resizing without reflow never change the seed of an unchanged cell | 3.5 |
 | T-CFG | Schema round-trip, defaults snapshot, clamping, invalid file keeps last good config, reload applies without restart; render side in `crates/inkterm-render/tests/t_render_config.rs` (paper, cursor and selection colours, spacing, ligatures, preedit drawn at its cell) | FR-CFG-* |
@@ -2211,6 +2353,7 @@ to run it and how to update snapshots.
 | T-SET | Settings window: every key placed, format-preserving edits, value format, atomic write, symlink kept, refusal of unsafe or unparseable files, external-edit rebase, one reload per write, drag coalescing, effective-value notes, shortcut recorder, kitty transfer confirmation, validation, profile read-only, menu and actions, no WebKit, offscreen window writes, offscreen section renders; list in `docs/specs/settings-window.md` section 2 | 4.13 |
 | T-SND | Sound packs (additions): typewriter unchanged, mechanical class mapping and call site, key-up pairing, repeat-only rate limit, up gain, voice priority, live pack switch, `Land` uses the pack, asset format, size and provenance, latency with the mechanical pack (T-BENCH), Settings sound-pack row; list in `docs/specs/sound-pack.md` section 5 | 4.10 |
 | T-WAN | Wanderer: timeline values, deterministic frames (`insta`), geometry port against vectors recorded from the prototype (`scripts/wanderer-vectors.mjs`, within 1e-3 pt; height 112..128 pt), T-GOLD frames (walk, think, leave; below-ink check; split clip), scheduler gap and suppression (fake clock, one timer, no idle frames), unlit-area check, lifecycle, idle after the end, per-frame cost (T-BENCH), a hidden real-path e2e (`just e2e-wanderer`), Settings row; list in `docs/specs/wanderer.md` section 3 | 4.12 Wanderer |
+| T-MARK | Result mark: OSC 133 cycle and `ran`, exit-status table, real PTY with zsh, bash 3.2 and (when installed) bash >= 4.4 and fish (exit 0 -> OK, 1 -> X, 130 -> none, empty Enter -> none), debounce, lifecycle, layout property test (visible bounds, drawing box, band >= 18 pt rule, 7 pt edge), clip checks (velato parse, no `x`/`ef`, bounds, per-slot buffer maxima, geometry hash), the fail-clip bake check (skipped without the uncommitted source), the contrast table, stroke-layer unit tests, T-GOLD marks, hidden real-path idle e2e (`just e2e-mark`), `mark_gpu` and `mark_cpu` benches; the wanderer GPU additions to T-WAN (equivalence, GPU goldens, ink-over, counts, `wan_gpu`, tiny-skia audit); list in `docs/specs/result-mark.md` sections 3 and 6 | 4.12 Result mark, FR-WGPU |
 
 `just check` = `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace`, T-ESC, `cargo deny check licenses bans sources`. It MUST pass fully
@@ -2416,6 +2559,23 @@ performed and recorded, `docs/PERF.md` updated, and an owner review before the n
   `docs/specs/wanderer.md`). Acceptance: T-WAN green, the wanderer rows of section 9 met, and
   the offscreen captures listed in the annex (section 3) checked by the coordinator before the
   owner sees them.
+
+### M9 - Result mark and GPU stroke layer (approved 2026-11-20 after the 4th review; WP1 in build)
+
+- **WP1 Result mark and stroke layer** (4.12 Result mark, FR-MARK-1..9, `effects.result_mark`,
+  D197..D208, D230, D234..D241, D246, `docs/specs/result-mark.md` Part A, Amendment 2), in five
+  steps: **WP1a** engine `ran` and the mark driver (done); **WP1b** stroke layer core (capsules,
+  atlas, `Post.fig`); **WP1c** fill layer (stencil fans); **WP1d** Lottie layer (velato 0.12.0
+  and the D228 crates, the flattening sink, own-colour and tone modes; `docs/specs/lottie.md`
+  FR-LOT-1, -2, -9, D229); **WP1e** the result mark clips (`mark-ok.json`, the baked
+  `mark-fail.json`). Acceptance: T-MARK green (and T-LOT `lottie_features`, `lottie_counts`,
+  `lottie_bounds`, `lottie_frames` for the mark clips), the result-mark rows of section 9 met
+  (the whole-window CPU gate set after WP1d), the offscreen captures (both clips mid and final
+  pose, lit paper, split) checked by the coordinator before the owner sees them.
+- **WP2 Wanderer on the GPU** (FR-WGPU-1..6, D209..D214, Part B; after WP1). Steps 0..3 of
+  FR-WGPU-4 (spike, GPU path, GPU default, removal of the CPU path and tiny-skia in a separate
+  commit). Acceptance: T-WAN with the GPU additions green, the wanderer GPU row of section 9
+  met (or the coordinator's decision after the spike), the capture check passed.
 
 ---
 

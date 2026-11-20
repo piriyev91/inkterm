@@ -25,6 +25,7 @@ impl Win {
         } else {
             self.wan_resume();
         }
+        self.mark_sync();
         self.fall_sync();
     }
 

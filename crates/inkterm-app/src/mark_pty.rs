@@ -32,10 +32,11 @@ fn script(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("inkterm-mark-{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp_dir(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("inkterm-mark-{tag}-"))
+        .tempdir()
+        .unwrap()
 }
 
 /// Types `inputs` into the shell and returns, per `Cmd` input, what the mark driver did for the
@@ -163,7 +164,8 @@ fn find(name: &str) -> Option<PathBuf> {
 fn mark_pty_real() {
     // zsh: an empty startup (no global rc files, as `-f`) plus the shipped script.
     if let Some(zsh) = find("zsh") {
-        let dir = temp_dir("zsh");
+        let tmp = temp_dir("zsh");
+        let dir = tmp.path().to_path_buf();
         std::fs::write(dir.join(".zshenv"), "setopt no_global_rcs\n").unwrap();
         std::fs::write(
             dir.join(".zshrc"),
@@ -176,7 +178,6 @@ fn mark_pty_real() {
         .unwrap();
         let env = vec![("ZDOTDIR".to_owned(), dir.to_string_lossy().into_owned())];
         check("zsh", &zsh, &["-i".to_owned()], env);
-        let _ = std::fs::remove_dir_all(&dir);
     } else {
         eprintln!("mark_pty_real: skipped zsh (not installed)");
     }
@@ -197,7 +198,8 @@ fn mark_pty_real() {
 
     // fish.
     if let Some(fish) = find("fish").filter(|p| !p.starts_with("/bin")) {
-        let dir = temp_dir("fish");
+        let tmp = temp_dir("fish");
+        let dir = tmp.path().to_path_buf();
         let cfg = dir.join("fish");
         std::fs::create_dir_all(&cfg).unwrap();
         std::fs::write(
@@ -214,14 +216,14 @@ fn mark_pty_real() {
             dir.to_string_lossy().into_owned(),
         )];
         check("fish", &fish, &["-i".to_owned()], env);
-        let _ = std::fs::remove_dir_all(&dir);
     } else {
         eprintln!("mark_pty_real: skipped fish (not installed)");
     }
 }
 
 fn bash_case(name: &str, bash: &Path) {
-    let dir = temp_dir("bash");
+    let tmp = temp_dir("bash");
+    let dir = tmp.path().to_path_buf();
     let rc = dir.join("rc");
     std::fs::write(
         &rc,
@@ -239,7 +241,6 @@ fn bash_case(name: &str, bash: &Path) {
         "-i".to_owned(),
     ];
     check(name, bash, &args, Vec::new());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A Homebrew bash of version 4.4 or newer, if one is installed.

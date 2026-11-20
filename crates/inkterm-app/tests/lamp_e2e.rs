@@ -17,8 +17,11 @@ use std::process::Command;
 
 /// Runs the real binary on `script` with the hook scenario `scenario`; returns its stderr.
 fn run(scenario: &str, script: &str, exit_after_ms: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("ik-lamp-e2e-{scenario}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::Builder::new()
+        .prefix(&format!("ik-lamp-e2e-{scenario}-"))
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path();
     for sub in ["home", "config", "state", "tmp"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }
@@ -43,7 +46,6 @@ fn run(scenario: &str, script: &str, exit_after_ms: &str) -> String {
         ])
         .output()
         .expect("start inkterm");
-    let _ = std::fs::remove_dir_all(&dir);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         out.status.signal().is_none() && out.status.code() == Some(0),
@@ -239,4 +241,59 @@ fn hidden_tab_output_then_switch_does_not_sweep() {
     );
     // The output of the hidden tab did arrive: the cursor is far below where it was.
     assert_ne!(back.get("line"), "0", "{stderr}");
+}
+
+/// Idle with the lamp flicker ON draws only the frames the flicker gate asks for (a visible
+/// brightness step, about 10 fps at the default amplitude), not one per 1/30 s tick. A pane the
+/// renderer holds but the window does not draw (its built-in pane 0, a hidden tab) must not
+/// keep the "needs a frame" gate open (`Renderer::needs_frame_in`, `Win::redraw`).
+#[test]
+#[ignore = "needs a GUI session (a hidden window): just e2e-lamp"]
+fn idle_flicker_draws_only_gated_frames() {
+    let tmp = tempfile::Builder::new()
+        .prefix("ik-lamp-e2e-flicker-")
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path();
+    for sub in ["home", "config", "state", "tmp"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_inkterm"))
+        .env("HOME", dir.join("home"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("TMPDIR", dir.join("tmp"))
+        .env("INKTERM_LOG", "debug")
+        .args([
+            "--bench-hidden",
+            "--focus",
+            "on",
+            "--exit-after",
+            "10000",
+            "--cursor-blink",
+            "off",
+            "-e",
+            "/bin/sh",
+            "-c",
+            "sleep 20",
+        ])
+        .output()
+        .expect("start inkterm");
+    assert_eq!(out.status.code(), Some(0));
+    let log = std::fs::read_to_string(dir.join("home/Library/Logs/Inkterm/inkterm.log")).unwrap();
+    // Frames after a 4 s warm-up, up to the exit at 10 s: `... +4.123s DEBUG ...: frame frame=N`.
+    let frames = log
+        .lines()
+        .filter(|l| l.contains(" frame="))
+        .filter_map(|l| {
+            let t = l.split_whitespace().nth(1)?;
+            t.strip_prefix('+')?.strip_suffix('s')?.parse::<f64>().ok()
+        })
+        .filter(|t| *t >= 4.0)
+        .count();
+    // Gate alone: about 11 fps (66 over 6 s); one frame per 30 Hz tick would be 180.
+    assert!(
+        (10..=110).contains(&frames),
+        "{frames} frames in 6 s of idle flicker (gated: ~66, ungated 30 fps: ~180)"
+    );
 }

@@ -422,6 +422,8 @@ pub struct Server {
     _lock: File,
     /// The uid allowed to connect (this process's; tests substitute another).
     allowed_uid: u32,
+    /// Read and write timeout of an accepted connection (`None` only in tests, D256).
+    io_timeout: Option<Duration>,
 }
 
 /// Outcome of [`claim`].
@@ -477,6 +479,7 @@ pub fn claim(dir: &Path) -> Result<Claim, Error> {
         path: sock,
         _lock: lock,
         allowed_uid: own_uid(),
+        io_timeout: Some(IO_TIMEOUT),
     }))
 }
 
@@ -547,8 +550,8 @@ impl Server {
                 return None;
             }
         }
-        if stream.set_read_timeout(Some(IO_TIMEOUT)).is_err()
-            || stream.set_write_timeout(Some(IO_TIMEOUT)).is_err()
+        if stream.set_read_timeout(self.io_timeout).is_err()
+            || stream.set_write_timeout(self.io_timeout).is_err()
         {
             return None;
         }
@@ -646,6 +649,12 @@ impl Drop for Server {
 /// [`Error::NoInstance`] when nothing answers, [`Error::Invalid`] when the request is refused,
 /// I/O and peer-uid failures.
 pub fn send(dir: &Path, req: &NewWindow) -> Result<(), Error> {
+    send_with(dir, req, Some(IO_TIMEOUT))
+}
+
+/// [`send`] with the read and write timeout of the connection as a parameter (tests pass
+/// `None`, so no wait depends on a clock, D256).
+fn send_with(dir: &Path, req: &NewWindow, io_timeout: Option<Duration>) -> Result<(), Error> {
     let body = serde_json::to_vec(&req.to_wire()?).map_err(|e| Error::Invalid(e.to_string()))?;
     if body.len() > MAX_REQUEST {
         return Err(Error::TooLarge(body.len()));
@@ -673,8 +682,8 @@ pub fn send(dir: &Path, req: &NewWindow) -> Result<(), Error> {
     if uid != own_uid() {
         return Err(Error::PeerUid(uid));
     }
-    stream.set_read_timeout(Some(IO_TIMEOUT))?;
-    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    stream.set_read_timeout(io_timeout)?;
+    stream.set_write_timeout(io_timeout)?;
     write_frame(&mut stream, &body)?;
     let reply = read_frame(&mut stream, 4096)?;
     let reply: Reply = serde_json::from_slice(&reply).map_err(|_| Error::BadReply)?;
@@ -690,11 +699,14 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    /// A short private directory (`sun_path` is 104 bytes on macOS).
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ik-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    /// A private directory removed on drop, also on panic (`sun_path` is 104 bytes on macOS, so
+    /// the prefix stays short). Declare it first in a test: it is dropped last, after the
+    /// `Server` whose `Drop` removes the socket file.
+    fn test_dir(name: &str) -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix(&format!("ik-{name}-"))
+            .tempdir()
+            .unwrap()
     }
 
     fn primary(dir: &Path) -> Server {
@@ -702,6 +714,13 @@ mod tests {
             Claim::Primary(s) => s,
             Claim::Running => panic!("lock already held"),
         }
+    }
+
+    /// A primary whose connections have no timeout: every wait ends on a protocol event.
+    fn blocking_primary(dir: &Path) -> Server {
+        let mut server = primary(dir);
+        server.io_timeout = None;
+        server
     }
 
     fn sample() -> NewWindow {
@@ -712,39 +731,46 @@ mod tests {
         }
     }
 
+    /// Sends `req` on a client thread without timeouts.
+    fn send_in_thread(dir: &Path, req: NewWindow) -> std::thread::JoinHandle<Result<(), Error>> {
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || send_with(&dir, &req, None))
+    }
+
     #[test]
     fn round_trip_through_a_real_socket() {
-        let dir = temp_dir("rt");
-        let server = primary(&dir);
+        let tmp = test_dir("rt");
+        let dir = tmp.path();
+        let server = blocking_primary(dir);
         // Directory 0700, socket 0600.
-        let dmode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        let dmode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(dmode, 0o700);
         let smode = std::fs::symlink_metadata(server.path()).unwrap().mode() & 0o777;
         assert_eq!(smode, 0o600);
         // A second claimant sees the running instance.
-        assert!(matches!(claim(&dir).unwrap(), Claim::Running));
-        let (tx, rx) = mpsc::channel();
-        let _h = server.spawn(move |r| tx.send(r).unwrap()).unwrap();
-        send(&dir, &sample()).unwrap();
-        assert_eq!(rx.recv_timeout(IO_TIMEOUT).unwrap(), sample());
-        // A refused request comes back as an error and reaches no sink.
+        assert!(matches!(claim(dir).unwrap(), Claim::Running));
+        let client = send_in_thread(dir, sample());
+        assert_eq!(server.accept_one().unwrap(), Some(sample()));
+        client.join().unwrap().unwrap();
+        // The client refuses an invalid request before it connects.
         let bad = NewWindow {
             cwd: Some(PathBuf::from("relative")),
             ..NewWindow::default()
         };
-        assert!(matches!(send(&dir, &bad), Err(Error::Invalid(_))));
+        assert!(matches!(send_with(dir, &bad, None), Err(Error::Invalid(_))));
+        // The server refuses an unknown verb and answers with the reason.
         let mut raw = UnixStream::connect(dir.join(SOCKET_NAME)).unwrap();
         write_frame(&mut raw, br#"{"verb":"run","command":["/bin/sh"]}"#).unwrap();
+        assert_eq!(server.accept_one().unwrap(), None);
         let reply: Reply = serde_json::from_slice(&read_frame(&mut raw, 4096).unwrap()).unwrap();
         assert!(!reply.ok);
-        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn stale_socket_is_replaced() {
-        let dir = temp_dir("stale");
-        ensure_dir(&dir).unwrap();
+        let tmp = test_dir("stale");
+        let dir = tmp.path();
+        ensure_dir(dir).unwrap();
         // A dead instance's socket: bound, never unlinked, nobody listening.
         drop(UnixListener::bind(dir.join(SOCKET_NAME)).unwrap());
         assert!(dir.join(SOCKET_NAME).exists());
@@ -752,22 +778,32 @@ mod tests {
             UnixStream::connect(dir.join(SOCKET_NAME)).map_err(|e| e.kind()),
             Err(io::ErrorKind::ConnectionRefused)
         ));
-        let server = primary(&dir);
+        let server = blocking_primary(dir);
+        let client = send_in_thread(dir, NewWindow::default());
+        assert_eq!(server.accept_one().unwrap(), Some(NewWindow::default()));
+        client.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn spawn_delivers_to_the_sink() {
+        let tmp = test_dir("spawn");
+        let dir = tmp.path();
+        let server = blocking_primary(dir);
         let (tx, rx) = mpsc::channel();
         let _h = server.spawn(move |r| tx.send(r).unwrap()).unwrap();
-        send(&dir, &NewWindow::default()).unwrap();
-        assert_eq!(rx.recv_timeout(IO_TIMEOUT).unwrap(), NewWindow::default());
-        let _ = std::fs::remove_dir_all(&dir);
+        send_with(dir, &sample(), None).unwrap();
+        // The server thread calls the sink right after it wrote the reply.
+        assert_eq!(rx.recv().unwrap(), sample());
     }
 
     #[test]
     fn no_instance_is_reported() {
-        let dir = temp_dir("none");
-        ensure_dir(&dir).unwrap();
+        let tmp = test_dir("none");
+        let dir = tmp.path();
+        ensure_dir(dir).unwrap();
         let t = Instant::now();
-        assert!(matches!(send(&dir, &sample()), Err(Error::NoInstance)));
+        assert!(matches!(send(dir, &sample()), Err(Error::NoInstance)));
         assert!(t.elapsed() >= CONNECT_PATIENCE);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -795,23 +831,24 @@ mod tests {
         short.extend_from_slice(b"{}");
         assert!(read_frame(&mut short.as_slice(), MAX_REQUEST).is_err());
         // Through the server: an oversized request is answered with an error.
-        let dir = temp_dir("size");
-        let server = primary(&dir);
-        let (tx, rx) = mpsc::channel();
-        let _h = server.spawn(move |r| tx.send(r).unwrap()).unwrap();
+        let tmp = test_dir("size");
+        let dir = tmp.path();
+        let server = blocking_primary(dir);
         let mut raw = UnixStream::connect(dir.join(SOCKET_NAME)).unwrap();
         raw.write_all(&u32::try_from(MAX_REQUEST + 1).unwrap().to_be_bytes())
             .unwrap();
+        assert_eq!(server.accept_one().unwrap(), None);
         let reply: Reply = serde_json::from_slice(&read_frame(&mut raw, 4096).unwrap()).unwrap();
         assert!(!reply.ok && reply.error.unwrap().contains("exceeds"));
-        // The client refuses to build an oversized request.
+        // The client refuses to build an oversized request, before it connects.
         let huge = NewWindow {
             command: Some(vec!["x".repeat(MAX_REQUEST)]),
             ..NewWindow::default()
         };
-        assert!(matches!(send(&dir, &huge), Err(Error::TooLarge(_))));
-        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(
+            send_with(dir, &huge, None),
+            Err(Error::TooLarge(_))
+        ));
     }
 
     #[test]
@@ -819,19 +856,16 @@ mod tests {
         let (a, _b) = UnixStream::pair().unwrap();
         assert_eq!(peer_uid(&a).unwrap(), own_uid());
         // A server that only admits another uid closes without a reply and without a request.
-        let dir = temp_dir("uid");
-        let mut server = primary(&dir);
+        let tmp = test_dir("uid");
+        let dir = tmp.path();
+        let mut server = blocking_primary(dir);
         server.allowed_uid = own_uid().wrapping_add(1);
-        let (tx, rx) = mpsc::channel();
-        let _h = server.spawn(move |r| tx.send(r).unwrap()).unwrap();
         let mut raw = UnixStream::connect(dir.join(SOCKET_NAME)).unwrap();
         // macOS answers EINVAL when the server already closed its end.
-        let _ = raw.set_read_timeout(Some(IO_TIMEOUT));
         let _ = write_frame(&mut raw, br#"{"verb":"new_window"}"#);
+        assert_eq!(server.accept_one().unwrap(), None);
         let mut buf = Vec::new();
         assert_eq!(raw.read_to_end(&mut buf).unwrap_or(0), 0);
-        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -874,7 +908,8 @@ mod tests {
 
     #[test]
     fn directory_checks() {
-        let dir = temp_dir("dir");
+        let tmp = test_dir("dir");
+        let dir = tmp.path().join("d");
         ensure_dir(&dir).unwrap();
         // Loose permissions are tightened.
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -884,20 +919,17 @@ mod tests {
             0o700
         );
         // A symbolic link in its place is refused.
-        let link = temp_dir("dirlink");
+        let link = tmp.path().join("link");
         std::os::unix::fs::symlink(&dir, &link).unwrap();
         assert!(matches!(ensure_dir(&link), Err(Error::UnsafeDir(_))));
         assert!(matches!(claim(&link), Err(Error::UnsafeDir(_))));
-        let _ = std::fs::remove_file(&link);
         // So is a regular file.
-        let file = temp_dir("dirfile");
+        let file = tmp.path().join("file");
         std::fs::write(&file, b"x").unwrap();
         assert!(matches!(ensure_dir(&file), Err(Error::UnsafeDir(_))));
-        let _ = std::fs::remove_file(&file);
         // A path that does not fit sun_path is refused.
-        let long = std::env::temp_dir().join("d".repeat(120));
+        let long = tmp.path().join("d".repeat(120));
         assert!(matches!(socket_path(&long), Err(Error::PathTooLong(_))));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

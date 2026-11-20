@@ -15,8 +15,11 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::process::Command;
 
 fn run(mode: &str) {
-    let dir = std::env::temp_dir().join(format!("ik-hk-life-{}-{mode}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::Builder::new()
+        .prefix(&format!("ik-hk-life-{mode}-"))
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path();
     let config = dir.join("inkterm.toml");
     // A chord nobody else holds: the panel is created whether or not it registers.
     std::fs::write(
@@ -32,7 +35,6 @@ fn run(mode: &str) {
         .args(["--exit-after", "20000", "-e", "/bin/sh", "-c", "sleep 60"])
         .output()
         .expect("start inkterm");
-    let _ = std::fs::remove_dir_all(&dir);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.signal().is_none() && out.status.code() == Some(0),

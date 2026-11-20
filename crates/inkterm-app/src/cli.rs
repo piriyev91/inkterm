@@ -813,7 +813,11 @@ mod tests {
 
     #[test]
     fn scripts_come_from_the_bundle_when_it_has_them_else_from_the_repository() {
-        let root = std::env::temp_dir().join(format!("inkterm-si-{}", std::process::id()));
+        let tmp = tempfile::Builder::new()
+            .prefix("inkterm-si-")
+            .tempdir()
+            .unwrap();
+        let root = tmp.path().to_path_buf();
         let exe = root.join("Inkterm.app/Contents/MacOS/inkterm");
         let bundle = root.join("Inkterm.app/Contents/Resources/shell-integration");
         let repo = root.join("repo");
@@ -829,7 +833,6 @@ mod tests {
         assert_eq!(scripts_dir(Some(&exe), Some(&repo)), None);
         // D124: without a repository folder (release builds) only the bundle counts.
         assert_eq!(scripts_dir(Some(&exe), None), None);
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

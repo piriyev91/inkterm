@@ -457,10 +457,11 @@ fn spawn(script: &str, size: TermSize, home: &std::path::Path) -> Terminal {
     t
 }
 
-fn temp_home(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("inkterm-fall-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
+fn temp_home(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("inkterm-fall-{name}-"))
+        .tempdir()
+        .expect("temp dir")
 }
 
 /// Publishes repeatedly for `span`, collecting every clear delivered.
@@ -497,7 +498,8 @@ fn wait_ready(t: &Terminal) {
 
 #[test]
 fn fall_pty_ed2_emits_one_event() {
-    let home = temp_home("ed2");
+    let home_tmp = temp_home("ed2");
+    let home = home_tmp.path().to_path_buf();
     let t = spawn(
         "stty -echo; printf '\\033]0;ready\\007'; read x; printf 'hello\\nworld'; printf '\\033[2J'; sleep 1",
         TermSize::new(10, 40),
@@ -530,7 +532,6 @@ fn fall_pty_ed2_emits_one_event() {
     assert_eq!(ids[5], ids[9]);
     assert_ne!(ids[0], ids[5]);
     drop(t);
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 /// The bytes of terminfo `clear` for xterm-256color, as the test reads them from `infocmp`.
@@ -558,7 +559,8 @@ fn clear_bytes() -> Vec<u8> {
 
 #[test]
 fn fall_pty_clear_command_is_one_trigger() {
-    let home = temp_home("clear");
+    let home_tmp = temp_home("clear");
+    let home = home_tmp.path().to_path_buf();
     let bytes = clear_bytes();
     // The real `clear` binary.
     let t = spawn(
@@ -590,12 +592,12 @@ fn fall_pty_clear_command_is_one_trigger() {
     assert_eq!(got.len(), 1, "one byte per write");
     assert!(collect(&t, Duration::from_millis(500), false).is_empty());
     drop(t);
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]
 fn fall_program_clear_triggers() {
-    let home = temp_home("program");
+    let home_tmp = temp_home("program");
+    let home = home_tmp.path().to_path_buf();
     let t = spawn(
         "stty -echo; printf '\\033]0;ready\\007'; read x; sleep 1.5; printf 'built ok'; printf '\\033[2J'; sleep 1",
         TermSize::new(10, 40),
@@ -613,5 +615,4 @@ fn fall_program_clear_triggers() {
     let text: String = got[0].glyphs.iter().map(|g| g.cell.ch).collect();
     assert_eq!(text, "builtok");
     drop(t);
-    let _ = std::fs::remove_dir_all(&home);
 }

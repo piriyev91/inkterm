@@ -351,8 +351,12 @@ mod tests {
 
     #[test]
     fn log_file_is_private() {
-        let dir = std::env::temp_dir().join(format!("inkterm-log-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let tmp = tempfile::Builder::new()
+            .prefix("inkterm-log-test-")
+            .tempdir()
+            .unwrap();
+        // `open_log` creates its directory (0700): give it one inside the temp directory.
+        let dir = tmp.path().join("logs");
         let (file, path) = open_log(&dir).unwrap();
         drop(file);
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
@@ -364,6 +368,5 @@ mod tests {
         let _ = open_log(&dir).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

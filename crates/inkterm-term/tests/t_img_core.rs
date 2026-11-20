@@ -417,11 +417,16 @@ fn png_header_over_limit_refused_before_allocation() {
 
 // ---------- kitty file media (SEC-5) ----------
 
-fn temp_file(tag: &str, content: &[u8]) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "inkterm-t-img-{}-{tag}-tty-graphics-protocol.bin",
-        std::process::id()
-    ));
+/// A directory removed on drop (also on panic); kitty `t=t` files live in it.
+fn img_dir(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("inkterm-t-img-{tag}-"))
+        .tempdir()
+        .unwrap()
+}
+
+fn temp_file(dir: &std::path::Path, tag: &str, content: &[u8]) -> std::path::PathBuf {
+    let path = dir.join(format!("{tag}-tty-graphics-protocol.bin"));
     std::fs::write(&path, content).unwrap();
     path
 }
@@ -435,7 +440,8 @@ fn file_apc(medium: char, path: &std::path::Path, extra: &str) -> String {
 
 #[test]
 fn kitty_file_transfer_refused_by_default() {
-    let path = temp_file("default", &png(2, 2, [0, 255, 0, 255]));
+    let tmp = img_dir("default");
+    let path = temp_file(tmp.path(), "default", &png(2, 2, [0, 255, 0, 255]));
     let mut a = kitty_asm();
     for m in ['f', 't', 's'] {
         assert_eq!(
@@ -454,11 +460,12 @@ fn kitty_file_transfer_rules_when_enabled() {
         kitty_file_transfer: true,
         ..ImageLimits::default()
     };
-    let mut a = kitty::Assembler::new(limits);
+    let tmp = img_dir("rules");
+    let mut a = kitty::Assembler::with_temp_dir(limits, tmp.path().to_path_buf());
     let file = png(2, 2, [0, 255, 0, 255]);
 
     // t=f: a regular file works and is kept.
-    let path = temp_file("f", &file);
+    let path = temp_file(tmp.path(), "f", &file);
     let Command::Transmit { data, .. } = cmd(a.feed(file_apc('f', &path, "").as_bytes())) else {
         panic!("t=f should work when enabled");
     };
@@ -467,7 +474,7 @@ fn kitty_file_transfer_rules_when_enabled() {
     std::fs::remove_file(&path).unwrap();
 
     // t=t: inside the temp dir with the marker in the name; deleted afterwards.
-    let path = temp_file("t", &file);
+    let path = temp_file(tmp.path(), "t", &file);
     assert!(matches!(
         a.feed(file_apc('t', &path, "").as_bytes()),
         Outcome::Command(Command::Transmit { .. })
@@ -475,18 +482,16 @@ fn kitty_file_transfer_rules_when_enabled() {
     assert!(!path.exists(), "t=t files are deleted after reading");
 
     // t=t outside the allowed temp dir, or without the marker: refused, file kept.
-    let other = std::env::temp_dir().join(format!("inkterm-t-img-other-{}", std::process::id()));
-    std::fs::create_dir_all(&other).unwrap();
-    let mut strict = kitty::Assembler::with_temp_dir(limits, other.clone());
-    let path = temp_file("outside", &file);
+    let other = img_dir("other");
+    let mut strict = kitty::Assembler::with_temp_dir(limits, other.path().to_path_buf());
+    let path = temp_file(tmp.path(), "outside", &file);
     assert!(matches!(
         strict.feed(file_apc('t', &path, "").as_bytes()),
         Outcome::Reply(_)
     ));
     assert!(path.exists());
     std::fs::remove_file(&path).unwrap();
-    let plain =
-        std::env::temp_dir().join(format!("inkterm-t-img-plain-{}.png", std::process::id()));
+    let plain = tmp.path().join("plain.png");
     std::fs::write(&plain, &file).unwrap();
     assert!(matches!(
         a.feed(file_apc('t', &plain, "").as_bytes()),
@@ -494,15 +499,10 @@ fn kitty_file_transfer_rules_when_enabled() {
     ));
     assert!(plain.exists());
     std::fs::remove_file(&plain).unwrap();
-    std::fs::remove_dir_all(&other).unwrap();
 
     // Symlink for t=t is refused.
-    let target = temp_file("link-target", &file);
-    let link = std::env::temp_dir().join(format!(
-        "inkterm-t-img-{}-link-tty-graphics-protocol.bin",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&link);
+    let target = temp_file(tmp.path(), "link-target", &file);
+    let link = tmp.path().join("link-tty-graphics-protocol.bin");
     std::os::unix::fs::symlink(&target, &link).unwrap();
     assert!(matches!(
         a.feed(file_apc('t', &link, "").as_bytes()),
@@ -541,8 +541,9 @@ fn kitty_file_transfer_rules_when_enabled() {
         kitty_file_transfer: true,
         ..ImageLimits::default()
     };
-    let path = temp_file("big", &[0u8; 64]);
-    let out = kitty::Assembler::new(tiny).feed(file_apc('f', &path, "").as_bytes());
+    let path = temp_file(tmp.path(), "big", &[0u8; 64]);
+    let out = kitty::Assembler::with_temp_dir(tiny, tmp.path().to_path_buf())
+        .feed(file_apc('f', &path, "").as_bytes());
     assert_eq!(reply_bytes(&out), b"\x1b_Gi=2;EFBIG:Image too large\x1b\\");
     std::fs::remove_file(&path).unwrap();
     let out = a.feed(file_apc('s', std::path::Path::new("/shm"), "").as_bytes());
@@ -557,7 +558,8 @@ fn sec5_kitty_temp_sibling_dir_is_refused() {
         kitty_file_transfer: true,
         ..ImageLimits::default()
     };
-    let root = std::env::temp_dir().join(format!("inkterm-t-img-sib-{}", std::process::id()));
+    let root_tmp = img_dir("sib");
+    let root = root_tmp.path().to_path_buf();
     let temp = root.join("t");
     let sibling = root.join("tX");
     std::fs::create_dir_all(&temp).unwrap();
@@ -587,7 +589,6 @@ fn sec5_kitty_temp_sibling_dir_is_refused() {
         b"\x1b_Gi=2;ENOTSUP:Not supported\x1b\\"
     );
     assert!(outside.exists());
-    std::fs::remove_dir_all(&root).unwrap();
 }
 
 /// SEC-5: a FIFO is refused (regular files only) and opening it never blocks, for `t=f` and
@@ -598,8 +599,8 @@ fn sec5_kitty_file_fifo_is_refused_without_blocking() {
         kitty_file_transfer: true,
         ..ImageLimits::default()
     };
-    let dir = std::env::temp_dir().join(format!("inkterm-t-img-fifo-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = img_dir("fifo");
+    let dir = tmp.path().to_path_buf();
     let mut fifos = Vec::new();
     for medium in ['f', 't'] {
         let path = dir.join(format!("p{medium}-tty-graphics-protocol.fifo"));
@@ -625,14 +626,14 @@ fn sec5_kitty_file_fifo_is_refused_without_blocking() {
     for r in replies {
         assert_eq!(r, b"\x1b_Gi=2;ENOTSUP:Not supported\x1b\\");
     }
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// SEC-5 / FR-IMG-1: `t=s` (POSIX shared memory) is always refused with `ENOTSUP`, with the
 /// file transfer switched on or off, whatever the name, and nothing is opened or unlinked.
 #[test]
 fn sec5_kitty_shm_medium_is_refused() {
-    let shm_like = std::env::temp_dir().join(format!("inkterm-t-img-shm-{}", std::process::id()));
+    let tmp = img_dir("shm");
+    let shm_like = tmp.path().join("shm");
     std::fs::write(&shm_like, png(2, 2, [1, 2, 3, 255])).unwrap();
     for transfer in [false, true] {
         let limits = ImageLimits {

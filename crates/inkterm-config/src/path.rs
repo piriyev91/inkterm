@@ -63,8 +63,11 @@ mod tests {
     #[test]
     fn the_default_file_is_created_private() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = std::env::temp_dir().join(format!("ik-path-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let tmp = tempfile::Builder::new()
+            .prefix("ik-path-")
+            .tempdir()
+            .unwrap();
+        let dir = tmp.path();
         let file = dir.join("d").join("inkterm.toml");
         assert!(create_default_file(&file).unwrap());
         assert_eq!(
@@ -72,7 +75,6 @@ mod tests {
             0o600
         );
         assert!(!create_default_file(&file).unwrap());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

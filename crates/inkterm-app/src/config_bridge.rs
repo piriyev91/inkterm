@@ -668,7 +668,6 @@ mod tests {
     use super::*;
     use crate::cli::{Parsed, parse};
     use inkterm_config::keys::{Action, Chord};
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
@@ -690,31 +689,22 @@ mod tests {
         }
     }
 
-    struct TempDir(PathBuf);
+    /// Removed on drop, also on panic.
+    struct TempDir(tempfile::TempDir);
 
     impl TempDir {
         fn new(name: &str) -> Self {
-            static N: AtomicUsize = AtomicUsize::new(0);
-            let dir = std::env::temp_dir().join(format!(
-                "ik-cfg-{}-{}-{name}",
-                std::process::id(),
-                N.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            Self(dir)
+            let guard = tempfile::Builder::new()
+                .prefix(&format!("ik-cfg-{name}-"))
+                .tempdir()
+                .unwrap();
+            Self(guard)
         }
 
         fn file(&self, text: &str) -> PathBuf {
-            let p = self.0.join("inkterm.toml");
+            let p = self.0.path().join("inkterm.toml");
             std::fs::write(&p, text).unwrap();
             p
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -812,7 +802,7 @@ mod tests {
         assert!(err.contains("no profile named \"nope\""), "{err}");
         assert!(err.contains("work"), "lists the defined profiles: {err}");
         // A missing `--config` file is an error too, a missing default file is not.
-        let missing = dir.0.join("absent.toml");
+        let missing = dir.0.path().join("absent.toml");
         assert!(ConfigState::load(&with_config(&[], &missing)).is_err());
     }
 
@@ -981,7 +971,7 @@ mod tests {
         let sink = state.reload_sink(move || *w.lock().unwrap() += 1);
         let mut sink = sink;
         let policy = Policy {
-            uid: std::fs::metadata(&dir.0).unwrap().uid(),
+            uid: std::fs::metadata(dir.0.path()).unwrap().uid(),
         };
         let saved = store::save(
             &file,

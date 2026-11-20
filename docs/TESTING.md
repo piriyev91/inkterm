@@ -5,6 +5,72 @@
 --workspace`, T-ESC (`just esc`, needs `just setup` once), `cargo deny check licenses bans sources`, `just net-guard` (SEC-7, D138: no network crates in the aarch64 / x86_64 dependency trees, no direct network APIs in app source; UnixStream / UnixListener are allowed). `just audit` runs the advisory
 checks (network). Suites follow SPEC 10.
 
+## Automated runs: `just ci` (D250..D260, `docs/specs/ci.md`)
+
+`just ci [profile] [stage...]` runs the gates and judges them by tooling; an agent reads one
+summary file, `target/ci/last.txt`, and a stage log only for a `fail` line (D259). `just check`
+is unchanged and stays the SPEC 10 gate.
+
+- **Profiles.** `full` (default; pre-push hook): `ci-meta`, `ci-selftest`, `fmt-check`, `clippy`,
+  `test` (`--no-fail-fast`, both lines run), `esc`, `deny`, `single-pane-guard`, `net-guard`,
+  `fuzz-check`, `wanderer-hook-guard`, `e2e-fall`, `e2e-lamp`, `e2e-wanderer`, `e2e-settings`,
+  `e2e-sound`, `e2e-hotkey`, `bench`, `bench-wanderer`, `bench-stroke-gpu`. `fast` (pre-commit hook):
+  `fmt-check`, `clippy-fast`, `test-unit`. Stage names run only those stages (`just ci full e2e-fall`,
+  header `subset=1`). Not in ci: `audit`, `soak*`, `vttest`, `fuzz*`, `check-long`, `latency-owner`,
+  `bench-cat`, `bench-proto`, `shots*`, `bundle`, `dist` (D251).
+- **Isolation (D252).** Every stage runs under `env -i` (stdin `/dev/null`, `PATH` = `CI_PATH`,
+  default `/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin`, own `HOME` / `XDG_*` / `TMPDIR` under `/tmp/ikci.XXXXXX/<nn>`,
+  `CARGO_NET_OFFLINE`, proxy variables pointing at a closed port), in its own process group with a hard
+  timeout. The live `$TMPDIR/inkterm-<uid>`, `/Applications/Inkterm.app` and a running Inkterm are never
+  touched. `e2e-hotkey` shows a real panel for about 2 s, so it is SKIP unless `CI_VISIBLE=1`
+  (`CI_VISIBLE=1 just ci full e2e-hotkey` once per milestone).
+- **Results (D253).** `target/ci/<run>/<stage>.log` (complete), `target/ci/<run>/last.txt` and the copy
+  `target/ci/last.txt` (at most stages + 19 lines). `grep -E '^(ci|fail)' target/ci/last.txt` gives the
+  verdict and every failure; each `fail` line ends in `<log>:<line>`. The newest 5 runs are kept.
+  Exit codes: 0 PASS (SKIPs allowed), 1 FAIL, 2 driver error (unknown profile or stage, lock held),
+  130 interrupted. One run per checkout (`target/ci/.lock`); the driver takes over a stale lock itself.
+- **SKIP vs FAIL (D254).** SKIP only for `declared` (`CI_SKIP`, `CI_SKIP_REASON`), `gui`, `visible`,
+  `recipe` (`fuzz-check` without the pinned nightly) and `timestamps` (`bench-stroke-gpu`, with
+  `proxy=<ms>`); a silent early-return skip of a gated test is FAIL `reason=unexpected-skip`.
+  `CI_STRICT=1` turns every SKIP into FAIL.
+- **Temp dirs (D257).** Test temporary directories come from `tempfile` (removed on drop); after each stage
+  the driver lists the stage's own `TMPDIR` and fails the stage (`reason=leak`) on an `inkterm-*` or
+  `ik-*` entry. `just ci-meta` fails on a `temp_dir()` call in `crates/` that is not on
+  `scripts/ci/temp-dir-allow.txt`, on a workflow `uses:` that is not a 40-hex SHA or a `<SHA_...>`
+  placeholder, on an `e2e-*` / `bench*` recipe that is neither a stage nor excluded, and on a missing
+  or non-executable hook.
+- **Hooks (D255).** `just install-hooks` sets `core.hooksPath` to `scripts/hooks` (refuses when it holds
+  another value; `just uninstall-hooks` unsets it only when it is `scripts/hooks`). `pre-commit` runs
+  `just ci fast` (skipped for docs-only commits), `pre-push` runs `just ci` (skipped for docs-only pushes;
+  refuses a tree that differs from what is pushed). Bypass, owner only: `git commit --no-verify`,
+  `git push --no-verify`, `just uninstall-hooks`. A relative `core.hooksPath` resolves from the top of each
+  worktree (checked with `git worktree`, 2026-11-20).
+- **T-CI (D260).** `just ci-selftest` (stage 2 of `full`) runs the driver on fixture stages
+  (`INKTERM_CI_FIXTURES=1 scripts/ci/run.sh fixtures`, output in `target/ci-selftest`), compares
+  `last.txt` with `scripts/ci/fixtures/last.golden` and checks the lock, retention, interrupt, line caps,
+  the hooks (scratch repository, stub `just`) and `ci-meta` (fixture copies). T-CI-9..13 below are one-off
+  acceptance runs.
+
+### `just ci` acceptance records (T-CI-9..13, 2026-11-20, warm `target/`)
+
+- **T-CI-12 timing.** One full run (`ci full`, 589 s in all): ci-meta 1 s, ci-selftest 21 s, fmt-check 0 s,
+  clippy 7 s, test 49 s, esc 36 s, deny 1 s, single-pane-guard 3 s, net-guard 1 s, fuzz-check 1 s (the pinned
+  nightly is installed: a real type-check), wanderer-hook-guard 38 s, e2e-fall 18 s, e2e-lamp 23 s,
+  e2e-wanderer 23 s, e2e-settings 4 s, e2e-sound 4 s, e2e-hotkey SKIP (`visible`), bench 188 s, bench-wanderer
+  166 s, bench-stroke-gpu 5 s (PASS). `just ci fast` after `touch crates/inkterm-app/src/ipc.rs`: 17 s, 16 s,
+  16 s, median 16 s (budget 120 s). A cold `target/` adds the compile time to the first stage of each profile.
+- **T-CI-13.** A second `just ci fast` right after a first one: no `Compiling` line in `clippy-fast.log`
+  or `test-unit.log`.
+- **T-CI-9.** Before and after the full run: the live `$TMPDIR/inkterm-<uid>` directory, its socket and lock
+  (inode, mtime), `~/.config/inkterm`, `~/Library/Application Support/Inkterm`, `~/Library/Logs/Inkterm`,
+  `defaults read dev.inkterm.Inkterm` (checksum) and the pid list of `/Applications/Inkterm.app` are identical.
+  The only change in `~/Library/Preferences` is the mtime of the unbundled test binary's own domain
+  `inkterm-<hash>.plist` (the `secure_input` defaults test; the plist is empty after the run, no scratch key).
+- **T-CI-11.** No stage reported `leaks`; the `inkterm-*` / `ik-*` entries of the real `$TMPDIR` are the same
+  before and after the run.
+- **IPC flake (D256, T-CI-10).** `cargo test -p inkterm-app --bin inkterm ipc::tests --test-threads=16`
+  passed 200 consecutive times while one `yes >/dev/null` per logical core (10) loaded the machine.
+
 ## Suites present in M0
 
 | Suite | Where | Run | Notes |

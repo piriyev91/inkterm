@@ -142,6 +142,17 @@ Changelog:
   no longer decides between slide and crossfade for cursor moves; a crossfade is kept only for
   far jumps (ED 2 / RIS, alternate-screen switch, cursor up by more than 2 rows, pane or tab
   switch, carry grab) (3.3 "Follow", 3.3.2, 3.3.3, T-LAMP; D245).
+- 1.1 update (2026-11-20, owner request): tests run fully automated. `just ci` (profiles `full`
+  and `fast`), isolated stages, `target/ci/last.txt` summary, git hooks, the IPC test without
+  timers, test temp-dir hygiene, an inert GitHub workflow, the agent test rule and suite T-CI
+  (10; D250..D260, `docs/specs/ci.md`, the detailed annex).
+- 1.1 update (2026-11-20, ci Amendment 1): the max frame gap row is gated against the 1-minute
+  load average sampled around the throughput loop (FAIL below half the logical cores,
+  PROVISIONAL above, never silent; D261); the
+  GPU budgets are gated from the per-process AGX GPU counter, SKIP `no-agx` without it (M9 WP2
+  step 0; D262); the idle frame gate counts only drawn panes (fixed bug, D263); a libtest stage
+  that runs no test fails; `bench-wanderer` stays an honest FAIL until the M9 WP2 GPU port
+  (`docs/specs/ci.md` section 16).
 - 1.0 (2026-11-16): first version.
 
 Inkterm is a native macOS terminal emulator with the functional scope of Terminal.app / iTerm2
@@ -2289,10 +2300,10 @@ one window, 200x60 grid unless stated. Measured by `just bench` and recorded in
 | Frame CPU time, full-screen damage (pass A + B encode) | <= 4 ms |
 | Frame CPU time, lamp-only change (pass B only) | <= 1 ms |
 | GPU time per frame at 2x scale | <= 4 ms |
-| Throughput: `cat` of a 100 MB mixed ASCII/UTF-8 file to completion | >= 40 MB/s, UI responsive (no frame gap > 100 ms) |
+| Throughput: `cat` of a 100 MB mixed ASCII/UTF-8 file to completion | >= 40 MB/s, UI responsive (no frame gap > 100 ms; when the 1-minute load average both before and after the throughput loop is at least half the logical cores, an over-budget gap is PROVISIONAL, not PASS, D261) |
 | Idle CPU, static screen, flicker off, cursor blink off | <= 0.3% of one core, 0 frames rendered |
 | Idle CPU with cursor blink on (flicker off) | <= 0.5% of one core; blink-only frames redraw the cursor only |
-| Idle CPU, flicker on (30 fps) | <= 3% of one core |
+| Idle CPU, flicker on (30 fps) | <= 3% of one core (only drawn panes can request a frame, D263) |
 | Occluded or minimised window | 0 frames rendered |
 | Memory, one pane, 10 000 lines scrollback (D114, D136) | <= 150 MB RSS |
 | Memory per additional pane (10 000 lines) | <= 40 MB |
@@ -2309,8 +2320,8 @@ one window, 200x60 grid unless stated. Measured by `just bench` and recorded in
 | Wanderer during an appearance | 24 frames per second; CPU <= 12% of one core averaged over the 8.4 s and <= 1.5% averaged over any 60 s window (hard gate); rasterise + upload <= 1.0 ms per frame at 2x (D192) |
 | After an appearance | 0 frames within one frame of `T = 8.4`; the figure bitmap and texture released |
 | Result mark idle | 0 frames, no timer, no buffer or atlas write (FR-MARK-9, D241) |
-| Result mark | at most 61 frames per mark (30 fps for both clips); GPU <= 0.15 ms per mark frame at 2x; own CPU <= 0.30 ms per frame (tight loop, 2x); whole-window CPU target <= 150 ms per OK mark, median of 5 rounds alone, gate value set from and re-measured after WP1d, raised only by a new decision (FR-MARK-9, D241) |
-| Wanderer on the GPU (M9 WP2) | median <= 3% of one core over the appearance and <= 0.5% over any 60 s (hard), armed after the step 0 spike; CPU per frame <= 0.15 ms and GPU <= 0.30 ms at 2x (FR-WGPU-5, D213) |
+| Result mark | at most 61 frames per mark (30 fps for both clips); GPU <= 0.15 ms per mark frame at 2x (per-process GPU counter, D262); own CPU <= 0.30 ms per frame (tight loop, 2x); whole-window CPU target <= 150 ms per OK mark, median of 5 rounds alone, gate value set from and re-measured after WP1d, raised only by a new decision (FR-MARK-9, D241) |
+| Wanderer on the GPU (M9 WP2) | median <= 3% of one core over the appearance and <= 0.5% over any 60 s (hard), armed after the step 0 spike; CPU per frame <= 0.15 ms and GPU <= 0.30 ms at 2x (FR-WGPU-5, D213; GPU from the per-process counter, D262) |
 
 Clear-fall rows: method and details in `docs/specs/clear-fall.md` section 4. Binary size: the
 mechanical sound pack adds at most 768 KiB of samples (D171).
@@ -2336,7 +2347,7 @@ to run it and how to update snapshots.
 | T-KEY | Table tests for the three key encoders: every key x modifier combination against expected bytes (legacy from xterm docs, kitty from the protocol spec tables); mouse encoders for all modes/encodings | FR-IN-1, FR-VT-7 |
 | T-GOLD | Golden-image render tests on the wgpu headless/Metal path with shader time, flicker and animation frozen: default scene, each ink style, both themes, plain mode, colour table, box drawing alignment, wide/emoji, selection, search, split spill, reading mode, cursor shapes, images, lamp carried (pointer at the top-left quarter, text cursor at the bottom row, after a sweep); **bottom lamp** (default model): the mock scene of `design-mock-9.webp` (the 22 lines of `ls -la`, `git status -sb`, `git log --oneline -3`, `cargo build --release` output with the cursor after the last prompt, bold prompt and directories), fixture in the bottom padding under the cursor column, plus the cursor in the first and last column (fixture clamped), reading mode (fixture centred), a 2-pane split, lamp off (no fixture), plain mode, and the carried fixture at the top-left quarter and after its eased return; every fan-model scene above is kept with `lamp.model = "fan"`; M4 multi-pane and chrome scenes (`crates/inkterm-render/tests/t_multipane.rs`): `bottom_split_2pane`, `split_spill`, `split_2x2`, `tabbar_paper`, `search_pill`, `banner` (33 goldens in `tests/golden/` in total). Tolerance: per-channel delta <= 2 on 99.9% of pixels | section 3 |
 | T-CONTRAST | Gates G1 and G2 of 3.11, computed per cell from the model for every ink style and both themes, static, after a cursor sweep and after a carried-lamp sweep; plus the model-vs-render paper check. For each `lamp.model`: fan with the fan gates; bottom with the bottom gates of the selected `lamp.bottom.gates` level (default `"mock"`: measured regression floor; `"midway"` 4.5:1 / 3.0:1; `"strict"` 7:1 / 4.5:1 / Worn 3.0:1; on every cell of every sheet, including first/last column and top/bottom row cursors, reading mode, a 2x2 split and a carried-fixture sweep), all three levels exercised, zero emissive cells in the bottom model, and the floor value, minima and their cells per level recorded in `docs/STACK.md` | 3.11, 3.5, 3.3.2 |
-| T-LAMP | Unit tests of the lamp target state machine (headless, pure): event sequences (Option down/up with and without movement past 4 pt, inside/outside the lit area, with/without mouse mode, Shift, Ctrl, Cmd, keys, modifier-only kitty events, Esc, paste, focus loss, pane switch, Cmd+F, lamp off, plain mode, reading-mode triggers, config reload) -> expected state, target and routing (carry / rectangular selection / forwarded to the application / consumed); return is eased, never a jump; reduced-motion crossfade; slide or crossfade of cursor moves (D245): Enter after a short and after a long line slides, a soft wrap, a blank-line prompt, output then prompt and a same-row CR slide, a move on the bottom row while scrolling slides, up by 1..2 rows slides, alternate screen with the cursor down 30 rows slides, scroll back 3 lines and return with the cursor visible slides, `tput smcup` while scrolled back crossfades, output in a hidden tab then a switch places the lamp with no sweep, focus a pane with a hidden cursor and show it later: no instant jump (the reveal is classified against the row stored while hidden), split: the old pane is placed after the reflow with no slide, a reset is consumed on the first fresh snapshot even with the cursor hidden, a cursor scrolled out of view then back slides (a fresh placement only when a reset was consumed while it was out of view), a hidden ED 2 then a reveal crossfades, a carry return clears a pending reset and stays eased, up by more than 2 rows, ED 2 / RIS and alternate-screen enter or exit crossfade, bottom model `clear` with the same column starts no crossfade, a burst is judged by its end points only (a cursor-up-5 progress redraw in one burst slides), reduced motion still crossfades every move; the same cases through a real PTY and the real engine (`lamp_pty_real`) and Enter / `clear` / pane switch / output in a hidden tab then a switch in the hidden real binary (`lamp_e2e`); bottom model: x-only follow with fixed y, clamp at the first/last column, crossfade on pane focus change, 2D detach while carried (`o = m + (0, 1.5 ch)`) and 2D eased return to the bottom-edge anchor; fixture rectangle never intersects a grid cell while resting, for every font size and `window.padding` (minimum bottom padding of 3.3.3) | 3.3 Carry, 3.3.1, 3.3.2, 3.3.3 |
+| T-LAMP | Unit tests of the lamp target state machine (headless, pure): event sequences (Option down/up with and without movement past 4 pt, inside/outside the lit area, with/without mouse mode, Shift, Ctrl, Cmd, keys, modifier-only kitty events, Esc, paste, focus loss, pane switch, Cmd+F, lamp off, plain mode, reading-mode triggers, config reload) -> expected state, target and routing (carry / rectangular selection / forwarded to the application / consumed); return is eased, never a jump; reduced-motion crossfade; slide or crossfade of cursor moves (D245): Enter after a short and after a long line slides, a soft wrap, a blank-line prompt, output then prompt and a same-row CR slide, a move on the bottom row while scrolling slides, up by 1..2 rows slides, alternate screen with the cursor down 30 rows slides, scroll back 3 lines and return with the cursor visible slides, `tput smcup` while scrolled back crossfades, output in a hidden tab then a switch places the lamp with no sweep, focus a pane with a hidden cursor and show it later: no instant jump (the reveal is classified against the row stored while hidden), split: the old pane is placed after the reflow with no slide, a reset is consumed on the first fresh snapshot even with the cursor hidden, a cursor scrolled out of view then back slides (a fresh placement only when a reset was consumed while it was out of view), a hidden ED 2 then a reveal crossfades, a carry return clears a pending reset and stays eased, up by more than 2 rows, ED 2 / RIS and alternate-screen enter or exit crossfade, bottom model `clear` with the same column starts no crossfade, a burst is judged by its end points only (a cursor-up-5 progress redraw in one burst slides), reduced motion still crossfades every move; the same cases through a real PTY and the real engine (`lamp_pty_real`) and Enter / `clear` / pane switch / output in a hidden tab then a switch in the hidden real binary (`lamp_e2e`); bottom model: x-only follow with fixed y, clamp at the first/last column, crossfade on pane focus change, 2D detach while carried (`o = m + (0, 1.5 ch)`) and 2D eased return to the bottom-edge anchor; fixture rectangle never intersects a grid cell while resting, for every font size and `window.padding` (minimum bottom padding of 3.3.3); idle with the flicker on draws only gated frames, an undrawn pane never keeps the frame gate open (`idle_flicker_draws_only_gated_frames`, `just e2e-lamp`, D263) | 3.3 Carry, 3.3.1, 3.3.2, 3.3.3 |
 | T-BLINK | Unit tests of the cursor blink state machine (headless, pure, fake clock): config default on/off, DECSCUSR 0..6, mode 12 set/reset, RIS/DECSTR reset, focus loss (steady hollow), occluded/minimised/app inactive (no timer), Reduce motion (steady), key input / output / cursor move (solid, resume after ~0.5 s idle), `blink_timeout_s` expiry and restart -> expected visibility per tick and timer armed/disarmed; plus a T-GOLD frame of each phase | 3.8 |
 | T-SEED | Property test: redrawing, scrolling and resizing without reflow never change the seed of an unchanged cell | 3.5 |
 | T-CFG | Schema round-trip, defaults snapshot, clamping, invalid file keeps last good config, reload applies without restart; render side in `crates/inkterm-render/tests/t_render_config.rs` (paper, cursor and selection colours, spacing, ligatures, preedit drawn at its cell) | FR-CFG-* |
@@ -2344,7 +2355,7 @@ to run it and how to update snapshots.
 | T-IMG | Protocol conformance for kitty graphics (using kitty's documented examples), iTerm2 and sixel sample files; placement, scroll, erase, memory eviction | FR-IMG-* |
 | T-SH | OSC 133/7 streams -> marks, jump targets, cwd; scripts tested in zsh, bash, fish via PTY harness | FR-SH-* |
 | T-LAYOUT | Split tree operations, resize distribution, session save/restore round-trip; window model tests in `crates/inkterm-app/src/layout/model.rs` (hit test, close cascade, zoom keeps the PTY size, per-pane PTY size, inherited cwd, refusal past `MAX_PANES` for splits and new tabs) | FR-SPL-*, FR-WIN-2 |
-| T-BENCH | `criterion` + scripted throughput/latency runs against section 9 | section 9 |
+| T-BENCH | `criterion` + scripted throughput/latency runs against section 9; the max frame gap row load-gated (D261); GPU time from the per-process AGX counter, SKIP `no-agx` without it, FAIL `insufficient-runs` below 3 valid runs (D262) | section 9 |
 | T-APP (manual matrix) | Real applications: zsh, bash, fish, vim, neovim (truecolor theme, mouse, kitty keyboard), tmux (splits, mouse, copy mode), htop, less, man, ssh to a remote host, git (log, diff, add -p), fzf, lazygit, emacs -nw, mc; emoji, CJK, combining, RTL text display, powerline prompt, `kitty +kitten icat`, `imgcat`, `img2sixel`, `chafa`; lamp carry in vim and tmux with mouse on (Option+click reaches the application, Shift+Option+click carries, nothing is forwarded while carried) | all |
 | T-IME (manual matrix) | Japanese (Hiragana -> Kanji), Pinyin, Korean 2-Set, US-International dead keys, Option-as-Meta left/right (and Option+click carry with either Option key), emoji picker (Ctrl+Cmd+Space), dictation text; type Korean, click another window or app, return: one syllable, no duplicate; switch pane / tab during a composition: committed once, no leftover marked text (D78). Unit tests of the IME reducer in `crates/inkterm-app/src/win/ime.rs` (preedit never reaches the PTY, Enter commits without CR, Korean syllable kept by a key or a flush, preedit cleared on pane switch, window blur commits once, IME cursor area follows the focused pane) | FR-IN-2, FR-IN-3 |
 | T-MULTIPANE | `crates/inkterm-render/tests/t_multipane.rs`: the multi-pane goldens of T-GOLD, sheets reach the window edges with desk dividers, chrome drawn after the sheets, fixture clamped to the focused pane, pane-focus crossfade, unfocused sheets dimmed on the lamp term with equal ambient (D77), T-CONTRAST `bottom_2x2_split`, four-pane frame time | 3.2, 3.3, 4.5, 5.6 |
@@ -2354,12 +2365,46 @@ to run it and how to update snapshots.
 | T-SND | Sound packs (additions): typewriter unchanged, mechanical class mapping and call site, key-up pairing, repeat-only rate limit, up gain, voice priority, live pack switch, `Land` uses the pack, asset format, size and provenance, latency with the mechanical pack (T-BENCH), Settings sound-pack row; list in `docs/specs/sound-pack.md` section 5 | 4.10 |
 | T-WAN | Wanderer: timeline values, deterministic frames (`insta`), geometry port against vectors recorded from the prototype (`scripts/wanderer-vectors.mjs`, within 1e-3 pt; height 112..128 pt), T-GOLD frames (walk, think, leave; below-ink check; split clip), scheduler gap and suppression (fake clock, one timer, no idle frames), unlit-area check, lifecycle, idle after the end, per-frame cost (T-BENCH), a hidden real-path e2e (`just e2e-wanderer`), Settings row; list in `docs/specs/wanderer.md` section 3 | 4.12 Wanderer |
 | T-MARK | Result mark: OSC 133 cycle and `ran`, exit-status table, real PTY with zsh, bash 3.2 and (when installed) bash >= 4.4 and fish (exit 0 -> OK, 1 -> X, 130 -> none, empty Enter -> none), debounce, lifecycle, layout property test (visible bounds, drawing box, band >= 18 pt rule, 7 pt edge), clip checks (velato parse, no `x`/`ef`, bounds, per-slot buffer maxima, geometry hash), the fail-clip bake check (skipped without the uncommitted source), the contrast table, stroke-layer unit tests, T-GOLD marks, hidden real-path idle e2e (`just e2e-mark`), `mark_gpu` and `mark_cpu` benches; the wanderer GPU additions to T-WAN (equivalence, GPU goldens, ink-over, counts, `wan_gpu`, tiny-skia audit); list in `docs/specs/result-mark.md` sections 3 and 6 | 4.12 Result mark, FR-WGPU |
+| T-CI | The test tooling itself: `just ci` fixture profile (pass, fail, listed and unlisted recipe skip, silent skip in the bare and the libtest-prefixed form, no tests, declared skip, timeout, crash, temp-dir leak, environment, line cap) against a golden `last.txt` and exit codes, retention, lock, interrupt, `ci-meta` findings, the git hooks in a scratch repository; acceptance runs: live state untouched, IPC tests 200 times under load, no leaks, timings, no rebuild on a second run; list in `docs/specs/ci.md` section 11 | 10 `just ci` (D250..D260) |
 
 `just check` = `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace`, T-ESC, `cargo deny check licenses bans sources`. It MUST pass fully
 offline on a clean checkout after `just setup` (which runs `cargo fetch` and fetches the pinned
 test tools). `just audit` = `cargo audit` + `cargo deny check advisories`; it needs the network,
 is not part of `just check`, and is run and recorded at the end of every milestone.
+
+**`just ci` and git hooks (D250..D260, `docs/specs/ci.md`).** `just ci` runs every automatable
+gate as one command, judged by tooling so that agents read results instead of logs (owner
+request 2026-11-20). Profile `full` (default): `ci-meta`, `ci-selftest`, `fmt-check`, `clippy`,
+`test`, `esc`, `deny`, `single-pane-guard`, `net-guard`, `fuzz-check`, `wanderer-hook-guard`,
+every `e2e-*` recipe, then T-BENCH (`bench`, `bench-wanderer`, `bench-stroke-gpu`); profile
+`fast`: `fmt-check`, `clippy-fast`, `test-unit`. Every stage is one justfile recipe run under
+`env -i` with stdin from `/dev/null`, `PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin` (no rustup) on the
+owner's machine, a fresh temporary `HOME`, XDG directories and `TMPDIR`, offline, hidden or
+offscreen windows only, in its own process group with a hard timeout; it never touches the
+owner's running Inkterm, its socket directory `$TMPDIR/inkterm-<uid>`, config or session state,
+and the live app's defaults domain (`dev.inkterm.Inkterm`) is never touched; test binaries may
+write their own per-binary domains. All stages run, then the exit code is 0 (all PASS or
+SKIP), 1 (any FAIL), 2 (driver error) or 130 (interrupted). Full logs go to
+`target/ci/<run>/<stage>.log`; `target/ci/last.txt` has one PASS / FAIL / SKIP
+line per stage with seconds and counts and, for failures only, the failing test or item with
+`<log>:<line>` (at most stages + 19 lines); the newest 5 runs are kept. SKIP only when declared
+(`CI_SKIP`), when there is no GUI session (the only probe), for `e2e-hotkey` without
+`CI_VISIBLE=1`, for `fuzz-check` without its pinned nightly, or for `bench-stroke-gpu` when the
+GPU timestamps are unusable (`reason=timestamps`, with the wall-clock `proxy=`), or for the
+GPU-time bench without an Apple GPU counter (`reason=no-agx`, D262); a missing GPU or
+audio device, a silent early-return skip, a libtest stage that runs no test or an unexpected
+recipe skip is FAIL. The `bench` stage line carries the load average sampled right before and after
+the throughput loop; the max frame gap row is PROVISIONAL (not PASS, not counted) only when the
+lower sample is at least half the logical cores (D261); `CI_STRICT=1` makes it FAIL, and the
+pre-push hook prints every stage line carrying `provisional=`. `bench-wanderer` stays an
+honest FAIL until the M9 WP2 GPU port; there is no known-fail allowlist. Versioned hooks in `scripts/hooks/`
+(`just install-hooks` sets `core.hooksPath`): pre-commit runs `just ci fast` (median <= 120 s
+warm), pre-push runs `just ci`; bypass (`--no-verify`) is for the owner in an emergency only,
+never for agents. A temp-dir leak in a stage's `TMPDIR` fails that stage; test temp paths come
+from `tempfile`. `.github/workflows/ci.yml` runs the same driver with declared skips for the GPU,
+window and audio stages (job timeout 90 minutes) and stays `workflow_dispatch`-only until the
+repository is published.
 
 **T-ESC harness.** `esctest2` (Python) is not vendored: `just setup` fetches it at a pinned
 commit into the git-ignored `tools/esctest2/` (licence and current invocation flags unverified -

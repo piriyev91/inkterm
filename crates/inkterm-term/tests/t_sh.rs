@@ -596,13 +596,12 @@ fn run_shell(shell: &str, args: &[&str], env: Vec<(String, String)>, inputs: &[&
     Session { events, term: t }
 }
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "inkterm-sh-{tag}-\u{e9}\u{20ac} d-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// A directory whose name has non-ASCII characters and a space, removed on drop.
+fn temp_dir(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("inkterm-sh-{tag}-\u{e9}\u{20ac} d-"))
+        .tempdir()
+        .unwrap()
 }
 
 fn check_session(s: &Session, cwd: &Path) {
@@ -656,7 +655,8 @@ fn zsh_script_marks_commands() {
         eprintln!("skipped: zsh not installed");
         return;
     }
-    let dir = temp_dir("zsh");
+    let tmp = temp_dir("zsh");
+    let dir = tmp.path().to_path_buf();
     std::fs::write(
         dir.join(".zshrc"),
         format!(
@@ -679,7 +679,8 @@ fn bash_script_marks_commands_and_keeps_prompt_command_and_status() {
         eprintln!("skipped: bash not installed");
         return;
     }
-    let dir = temp_dir("bash");
+    let tmp = temp_dir("bash");
+    let dir = tmp.path().to_path_buf();
     let rc = dir.join("rc");
     std::fs::write(
         &rc,
@@ -718,7 +719,8 @@ fn fish_script_marks_commands() {
         eprintln!("skipped: fish not installed");
         return;
     }
-    let dir = temp_dir("fish");
+    let tmp = temp_dir("fish");
+    let dir = tmp.path().to_path_buf();
     let cfg = dir.join("fish");
     std::fs::create_dir_all(&cfg).unwrap();
     std::fs::write(
@@ -746,7 +748,8 @@ fn fish_script_marks_commands() {
 fn session_in(shell: &str, cwd: &Path) -> Option<Session> {
     find_shell(shell)?;
     let tag = format!("{shell}-cfg");
-    let cfg = temp_dir(&tag);
+    let cfg_tmp = temp_dir(&tag);
+    let cfg = cfg_tmp.path().to_path_buf();
     let cd = cwd.to_string_lossy().into_owned();
     assert!(!cd.contains('\''), "the rc file quotes the path with '");
     let si = script(&format!("inkterm.{shell}"));
@@ -801,7 +804,6 @@ fn session_in(shell: &str, cwd: &Path) -> Option<Session> {
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let s = run_shell_with(shell, &args, env, &["true"]);
-    let _ = std::fs::remove_dir_all(&cfg);
     Some(s)
 }
 
@@ -839,7 +841,8 @@ fn sh_osc7_hostile_directory_name_is_percent_encoded() {
             continue;
         }
         ran += 1;
-        let base = temp_dir(&format!("{shell}-hostile"));
+        let base_tmp = temp_dir(&format!("{shell}-hostile"));
+        let base = base_tmp.path().to_path_buf();
 
         // (a) control characters in the name.
         let evil = base.join("a\x1b]0;PWNED\x07b\nc\\e%41%1b]52;c;ZXZpbA==\x07ZQTAIL");
@@ -884,7 +887,6 @@ fn sh_osc7_hostile_directory_name_is_percent_encoded() {
                 .iter()
                 .any(|e| matches!(e, TermEvent::Title(_) | TermEvent::ClipboardStore(..)))
         );
-        let _ = std::fs::remove_dir_all(&base);
     }
     assert!(ran > 0, "no shell available");
 }

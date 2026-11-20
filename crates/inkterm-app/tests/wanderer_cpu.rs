@@ -38,7 +38,11 @@ fn cpu_children() -> f64 {
 
 /// CPU seconds of one hidden run of 16 s, with or without the hook.
 fn run(hook: bool, tag: &str) -> f64 {
-    let dir = std::env::temp_dir().join(format!("ik-wan-cpu-{}-{tag}", std::process::id()));
+    let tmp = tempfile::Builder::new()
+        .prefix(&format!("ik-wan-cpu-{tag}-"))
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path();
     for sub in ["home", "config", "state", "tmp"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }
@@ -64,7 +68,6 @@ fn run(hook: bool, tag: &str) -> f64 {
         cmd.env("INKTERM_WANDERER_E2E", "1");
     }
     let out = cmd.output().expect("start inkterm");
-    let _ = std::fs::remove_dir_all(&dir);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.code() == Some(0), "inkterm failed\n{stderr}");
     if hook {

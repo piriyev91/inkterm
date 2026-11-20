@@ -25,8 +25,11 @@ fn field(stderr: &str, prefix: &str, key: &str) -> Option<u64> {
 #[test]
 #[ignore = "needs a GUI session (a hidden window): just e2e-fall"]
 fn clear_makes_the_letters_fall_and_then_nothing_renders() {
-    let dir = std::env::temp_dir().join(format!("ik-fall-e2e-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::Builder::new()
+        .prefix("ik-fall-e2e-")
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path();
     for sub in ["home", "config", "state", "tmp"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }
@@ -54,7 +57,6 @@ fn clear_makes_the_letters_fall_and_then_nothing_renders() {
         ])
         .output()
         .expect("start inkterm");
-    let _ = std::fs::remove_dir_all(&dir);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.signal().is_none() && out.status.code() == Some(0),

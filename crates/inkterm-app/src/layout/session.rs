@@ -435,17 +435,11 @@ impl Debounce {
 mod tests {
     use super::*;
 
-    fn scratch(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "inkterm-sess-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
+    fn scratch(tag: &str) -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix(&format!("inkterm-sess-{tag}-"))
+            .tempdir()
+            .unwrap()
     }
 
     fn row(panes: usize) -> TabState {
@@ -530,7 +524,8 @@ mod tests {
 
     #[test]
     fn load_refuses_symlinks_fifos_and_directories() {
-        let dir = scratch("nofollow");
+        let tmp = scratch("nofollow");
+        let dir = tmp.path().to_path_buf();
         let good = dir.join("good.json");
         let s = Session {
             version: SESSION_VERSION,
@@ -547,6 +542,5 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         assert!(Session::load(&fifo).is_none(), "fifo does not block");
         assert!(Session::load(&dir).is_none(), "directory");
-        let _ = fs::remove_dir_all(&dir);
     }
 }

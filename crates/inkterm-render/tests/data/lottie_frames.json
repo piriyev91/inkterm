@@ -1,0 +1,54 @@
+{
+  "mark-fail": {
+    "0": {
+      "draws": 0,
+      "fan_vertices": 0,
+      "hash": "0000000000000000",
+      "instances": 0
+    },
+    "15": {
+      "draws": 4,
+      "fan_vertices": 62,
+      "hash": "ddf1a4da40626f04",
+      "instances": 0
+    },
+    "30": {
+      "draws": 10,
+      "fan_vertices": 72,
+      "hash": "3b8cfea06fdb8a56",
+      "instances": 2
+    },
+    "59": {
+      "draws": 8,
+      "fan_vertices": 39,
+      "hash": "c1efcad9591ef1a4",
+      "instances": 2
+    }
+  },
+  "mark-ok": {
+    "0": {
+      "draws": 46,
+      "fan_vertices": 416,
+      "hash": "ef675bed36164898",
+      "instances": 140
+    },
+    "119": {
+      "draws": 46,
+      "fan_vertices": 416,
+      "hash": "01b087264bebed59",
+      "instances": 140
+    },
+    "30": {
+      "draws": 46,
+      "fan_vertices": 415,
+      "hash": "2e0cfc547f7b6c2d",
+      "instances": 135
+    },
+    "60": {
+      "draws": 46,
+      "fan_vertices": 419,
+      "hash": "cbe56bbf216d3de7",
+      "instances": 140
+    }
+  }
+}

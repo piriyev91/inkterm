@@ -13,6 +13,8 @@
 //! - [`skin`]: lamp follow, crossfades, reading mode, focus dim, strikes, ink-state map.
 //! - [`mark`], [`stroke`]: the command-result mark (geometry, layout, contrast) and the GPU stroke
 //!   layer with the figure atlas it shares with the wanderer (M9).
+//! - [`lottie`]: the Lottie layer: velato parses and evaluates a clip, a flattening sink feeds the stroke
+//!   layer (M9 `WP1d`).
 //! - [`wanderer`]: pure geometry, unlit-area check and scheduler of the wanderer (FR-WAN-1..4).
 //! - [`window`]: the window scene (N pane sheets, one lamp), chrome layer, pane ids.
 #![deny(unsafe_code)]
@@ -27,6 +29,7 @@ pub mod fxhash;
 pub mod gpu;
 pub mod grid;
 pub mod images;
+pub mod lottie;
 pub mod mark;
 pub mod model;
 pub mod scene;

@@ -77,6 +77,13 @@ Licences are the SPDX strings published on crates.io for that exact version.
 | libc | 0.2.191 | MIT OR Apache-2.0 | - | M1, `inkterm-term`: `getpwuid_r` for the login shell (FR-PTY-1) |
 | rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | - | M1, `inkterm-term`: features `std`, `termios` (`tcsetwinsize`), `process` (`getuid`) |
 | serde_json | 1.0.154 | MIT OR Apache-2.0 | - | M1, dev: loads the upstream ref fixtures (T-REF) |
+| velato | 0.12.0 | Apache-2.0 OR MIT | - | M9 WP1d, `inkterm-render` (`default-features = false`, no vello): parses and evaluates Lottie clips; our flattening `RenderSink` draws them (FR-LOT-1, D216, D228). The owner approved the fetch (2026-11-20) |
+| kurbo | 0.13.1 | Apache-2.0 OR MIT | - | M9 WP1d, `inkterm-render`: path types and flattening for the Lottie sink (a velato dependency; also a direct dependency for `PathEl`, `Affine`, `flatten`) |
+| peniko | 0.6.1 | Apache-2.0 OR MIT | - | M9 WP1d, `inkterm-render` (`default-features = false`): the brush types of velato's `RenderSink` (solid colours and gradients); re-exports `color` |
+| color | 0.3.3 | Apache-2.0 OR MIT | - | M9 WP1d: colour types of peniko (transitive) |
+| serde_repr | 0.1.21 | MIT OR Apache-2.0 | - | M9 WP1d: velato's schema (transitive proc macro) |
+| polycool | 0.4.0 | MIT OR Apache-2.0 | - | M9 WP1d: kurbo's root finding (transitive; not in the D228 list, found by `cargo tree`) |
+| euclid | 0.22.14 | MIT OR Apache-2.0 | - | M9 WP1d: appears in `Cargo.lock` only (an optional dependency of kurbo/peniko that no enabled feature uses); not in the build graph (`cargo tree -i euclid` is empty) |
 
 ### Compatibility of the resolved graph (aarch64-apple-darwin, 451 packages locked)
 

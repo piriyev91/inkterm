@@ -36,3 +36,16 @@ fn release_build_has_no_lamp_hook() {
         cfg!(debug_assertions)
     );
 }
+
+/// The mark hook (`INKTERM_MARK_E2E`) is compiled in only with the cargo feature `e2e-hooks`.
+#[test]
+fn default_build_has_no_mark_hook() {
+    let bin = std::fs::read(Path::new(env!("CARGO_BIN_EXE_inkterm"))).expect("read the binary");
+    let has = contains(&bin, b"INKTERM_MARK_E2E");
+    assert_eq!(
+        has,
+        cfg!(feature = "e2e-hooks"),
+        "hook string present: {has}, feature e2e-hooks: {}",
+        cfg!(feature = "e2e-hooks")
+    );
+}

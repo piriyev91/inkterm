@@ -21,7 +21,7 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
 # Profiles and stages (the single list; ci-meta reads it through --list / --excluded).
 # ---------------------------------------------------------------------------------------------
 
-FULL_STAGES="ci-meta ci-selftest fmt-check clippy test esc deny single-pane-guard net-guard fuzz-check wanderer-hook-guard e2e-fall e2e-lamp e2e-wanderer e2e-settings e2e-sound e2e-hotkey bench bench-wanderer bench-stroke-gpu"
+FULL_STAGES="ci-meta ci-selftest fmt-check clippy test esc deny single-pane-guard net-guard fuzz-check wanderer-hook-guard e2e-fall e2e-lamp e2e-wanderer e2e-mark e2e-settings e2e-sound e2e-hotkey bench bench-wanderer bench-mark bench-stroke-gpu"
 FAST_STAGES="fmt-check clippy-fast test-unit"
 FIXTURE_STAGES="fixture-pass fixture-fail fixture-skip fixture-skip-unlisted fixture-silent fixture-silent-tsq fixture-timestamps fixture-crash fixture-declared fixture-timeout fixture-leak fixture-env fixture-many fixture-many-b fixture-many-c fixture-notests fixture-silent-bare fixture-timestamps-bare fixture-bench-high fixture-bench-low fixture-bench-mem fixture-bench-peak fixture-bench-nogpu fixture-bench-fewruns"
 
@@ -51,10 +51,10 @@ stage_timeout() {
         deny | net-guard) echo 300 ;;
         single-pane-guard | fuzz-check) echo 900 ;;
         wanderer-hook-guard) echo 1800 ;;
-        e2e-fall | e2e-lamp | e2e-wanderer | e2e-settings | e2e-hotkey) echo 600 ;;
+        e2e-fall | e2e-lamp | e2e-wanderer | e2e-mark | e2e-settings | e2e-hotkey) echo 600 ;;
         e2e-sound) echo 300 ;;
         bench) echo 1800 ;;
-        bench-wanderer) echo 1200 ;;
+        bench-wanderer | bench-mark) echo 1200 ;;
         bench-stroke-gpu) echo 900 ;;
         fixture-timeout) echo "${CI_FIXTURE_TIMEOUT:-2}" ;;
         fixture-*) echo 60 ;;
@@ -65,7 +65,7 @@ stage_timeout() {
 # Stages that need a window-server (Aqua) session.
 stage_needs_gui() {
     case "$1" in
-        e2e-fall | e2e-lamp | e2e-wanderer | e2e-settings | e2e-hotkey | bench | bench-wanderer) return 0 ;;
+        e2e-fall | e2e-lamp | e2e-wanderer | e2e-mark | e2e-settings | e2e-hotkey | bench | bench-wanderer | bench-mark) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -110,7 +110,7 @@ timestamps_stage() {
 # Which counts a stage line carries.
 stage_kind() {
     case "$1" in
-        test | test-unit | wanderer-hook-guard | e2e-* | bench-wanderer | bench-stroke-gpu) echo libtest ;;
+        test | test-unit | wanderer-hook-guard | e2e-* | bench-wanderer | bench-mark | bench-stroke-gpu) echo libtest ;;
         fixture-notests) echo libtest ;;
         fixture-bench-*) echo bench ;;
         fixture-*) echo fixture ;;

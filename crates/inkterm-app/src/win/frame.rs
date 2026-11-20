@@ -2,6 +2,7 @@
 
 use super::Win;
 use crate::convert;
+use crate::pane::LampPlan;
 use crate::search::{self};
 use inkterm_render::gpu::{Offscreen, Strikes};
 use inkterm_render::grid::{CursorStyle, GridCell, flags};
@@ -9,7 +10,7 @@ use inkterm_render::model::blink::BlinkInputs;
 use inkterm_render::model::geometry::Geometry;
 use inkterm_render::model::look::LampModel;
 use inkterm_render::model::palette::TermColor;
-use inkterm_render::skin::{FLICKER_FPS, FLICKER_MIN_STEP};
+use inkterm_render::skin::{FLICKER_FPS, FLICKER_MIN_STEP, LampTarget, Transition};
 use inkterm_render::window::{GutterMark, PaneFrame, SceneParams};
 use inkterm_term::{PromptMarkKind, PromptRowMark, ViewportPoint};
 use std::path::Path;
@@ -76,6 +77,7 @@ impl Win {
         let mut take = |t: Option<Instant>| {
             best = [best, t].into_iter().flatten().min();
         };
+        take(super::lamp_e2e::deadline(self));
         for id in self.visible_panes() {
             let Some((pane, _)) = self.slot_view(id) else {
                 continue;
@@ -314,7 +316,9 @@ impl Win {
 
     /// Lamp target and reading mode (SPEC 3.3): the lamp follows the visible cursor; it reads
     /// when the viewport is scrolled back past the cursor or a search is open. DECTCEM (a
-    /// hidden cursor) never triggers it (D139).
+    /// hidden cursor) never triggers it (D139). A cursor move slides unless it is a far jump
+    /// (D245: `cursor_transition`); a pane that just became visible or focused places the
+    /// lamp at the cursor at once.
     fn update_lamp(&mut self) {
         let c = self.pane.snap.cursor;
         // While carried the reading-mode triggers are suspended and the lamp stays with the
@@ -327,16 +331,53 @@ impl Win {
             self.pane.search.is_some(),
         );
         self.skin.set_reading(reading);
-        if !held
-            && c.visible
-            && let Some(row) = c.row
+        if held {
+            return;
+        }
+        let eff = self.eff();
+        let row = c.row.map(|r| u32::try_from(r).unwrap_or(0));
+        let stamp = row.map(|r| crate::pane::lamp_stamp(&self.pane.snap, r));
+        let prev = self.pane.lamp_track;
+        let plan = crate::pane::lamp_plan(
+            prev,
+            self.pane.lamp_reset,
+            self.pane.snapshot_due,
+            c.visible,
+            stamp,
+        );
+        let col = u32::try_from(c.col)
+            .unwrap_or(0)
+            .min(self.geo.cols.saturating_sub(1));
+        let kind = match (plan, row) {
+            (LampPlan::Remember(s), _) => {
+                // Hidden cursor (D139) or out of view: the lamp stays, the stamp follows.
+                self.pane.lamp_reset = false;
+                self.pane.lamp_track = s;
+                return;
+            }
+            (LampPlan::Place, Some(row)) => {
+                self.pane.lamp_reset = false;
+                self.skin.place_cursor(&self.geo, &eff, col, row);
+                if prev.is_none() { "first" } else { "place" }
+            }
+            (LampPlan::Move(transition), Some(row)) => {
+                self.skin
+                    .move_target(&self.geo, &eff, LampTarget::Cell { col, row }, transition);
+                match (transition, prev) {
+                    (Transition::Crossfade, _) => "crossfade",
+                    (_, None) => "first",
+                    _ => "slide",
+                }
+            }
+            (LampPlan::Idle | LampPlan::Wait, _) | (LampPlan::Place | LampPlan::Move(_), None) => {
+                return;
+            }
+        };
+        self.pane.lamp_track = stamp;
+        if let Some(stamp) = stamp
+            && (kind != "slide" || prev != Some(stamp))
         {
-            let eff = self.eff();
-            let col = u32::try_from(c.col)
-                .unwrap_or(0)
-                .min(self.geo.cols.saturating_sub(1));
-            let row = u32::try_from(row).unwrap_or(0);
-            self.skin.set_cursor(&self.geo, &eff, Some((col, row)));
+            super::lamp_e2e::moved(self, kind, &stamp);
         }
     }
 
@@ -468,6 +509,7 @@ impl Win {
             self.was_animating = false;
             return;
         }
+        super::lamp_e2e::tick(self);
         let now = Instant::now();
         let visible = self.visible_panes();
         for &id in &visible {

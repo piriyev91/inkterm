@@ -71,7 +71,9 @@ fn finished(events: &[TermEvent]) -> Vec<(Option<i32>, Duration)> {
     events
         .iter()
         .filter_map(|e| match e {
-            TermEvent::CommandFinished { status, duration } => Some((*status, *duration)),
+            TermEvent::CommandFinished {
+                status, duration, ..
+            } => Some((*status, *duration)),
             _ => None,
         })
         .collect()
@@ -257,6 +259,76 @@ fn no_output_without_marks_and_on_the_alternate_screen() {
 }
 
 // ---------- CommandFinished ----------
+
+/// `(status, ran)` of every `CommandFinished` (FR-MARK-1).
+fn ran_flags(events: &[TermEvent]) -> Vec<(Option<i32>, bool)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            TermEvent::CommandFinished { status, ran, .. } => Some((*status, *ran)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// T-MARK `mark_cycle`: `ran` is true exactly when a `C` arrived since the latest `A`.
+#[test]
+fn mark_cycle() {
+    for prompt_marks in [true, false] {
+        let config = TerminalConfig {
+            prompt_marks,
+            ..TerminalConfig::default()
+        };
+        let t = Terminal::headless(TermSize::new(8, 40), config);
+        let run = |input: &str| {
+            t.feed(input.as_bytes());
+            ran_flags(&t.take_events())
+        };
+        // A B C D;0 -> ran.
+        assert_eq!(
+            run(&format!("{A}$ {B}x\r\n{C}o\r\n{}", d(0))),
+            [(Some(0), true)]
+        );
+        // A B D;0 (empty Enter, or a third-party script): reported, but not ran.
+        assert_eq!(run(&format!("{A}$ {B}\r\n{}", d(0))), [(Some(0), false)]);
+        // D without a status: still an event, the app finds no status to show.
+        assert_eq!(
+            run(&format!("{A}$ {B}x\r\n{C}\x1b]133;D\x07")),
+            [(None, true)]
+        );
+        assert_eq!(
+            run(&format!("{A}$ {B}x\r\n{C}\x1b]133;D;zz\x07")),
+            [(None, true)]
+        );
+        // A second D for the same C: nothing.
+        assert_eq!(
+            run(&format!("{A}$ {B}x\r\n{C}{}{}", d(0), d(0))),
+            [(Some(0), true)]
+        );
+        // A, B or C alone: nothing.
+        assert!(run(&format!("{A}{B}")).is_empty());
+        assert!(run(C).is_empty());
+        // A new prompt discards a pending C.
+        assert!(run(&format!("{C}{A}$ {B}")).is_empty());
+        assert_eq!(run(&d(2)), [(Some(2), false)]);
+        // Nested shell: outer C, inner A B C D;0 (mark), inner A B ...
+        assert_eq!(
+            run(&format!("{A}$ {B}sh\r\n{C}{A}$ {B}x\r\n{C}{}", d(0))),
+            [(Some(0), true)]
+        );
+        // ... Ctrl+D variant: the outer D comes without a C -> not ran.
+        assert_eq!(run(&format!("{A}$ {B}{}", d(0))), [(Some(0), false)]);
+        // ... `exit` variant: the inner shell sends C for the line -> the outer D is ran.
+        assert_eq!(
+            run(&format!(
+                "{A}$ {B}sh\r\n{C}{A}$ {B}x\r\n{C}{}{A}$ {B}exit\r\n{C}{}",
+                d(0),
+                d(3)
+            )),
+            [(Some(0), true), (Some(3), true)]
+        );
+    }
+}
 
 #[test]
 fn command_finished_carries_status_and_duration() {

@@ -69,6 +69,10 @@ pub(crate) struct HiddenPrimary {
 
 /// Wrapper state that lives next to the `Term`.
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent OSC 133 / mode flags"
+)]
 pub(crate) struct CoreState {
     pub(crate) tracker: LineTracker,
     /// Mirror of the core's private scroll region (screen lines, end exclusive).
@@ -83,6 +87,8 @@ pub(crate) struct CoreState {
     pub(crate) marks_enabled: bool,
     /// Start of the running command (OSC 133 `C`, else `B`), for `CommandFinished`.
     pub(crate) cmd_start: Option<std::time::Instant>,
+    /// A `C` arrived since the latest `A`; cleared by `A` and by the consuming `D` (FR-MARK-1).
+    pub(crate) output_started: bool,
     /// The terminal was resized while the alternate screen was active: the primary grid is
     /// hidden by the core, so its ids are rebuilt when the primary screen returns.
     pub(crate) alt_resized: bool,
@@ -103,6 +109,8 @@ pub(crate) struct CoreState {
     pub(crate) hyperlinks: Hyperlinks,
     /// Clear-screen letter fall: switches, storm guard, pending snapshots (FR-FX-2).
     pub(crate) fall: FallState,
+    /// Wrapping count of ED 2 and RIS, either screen (`Snapshot::erase_serial`).
+    pub(crate) erase_serial: u32,
 }
 
 impl CoreState {
@@ -116,6 +124,7 @@ impl CoreState {
             marks: Vec::new(),
             marks_enabled: true,
             cmd_start: None,
+            output_started: false,
             alt_resized: false,
             hidden: None,
             primary_max_history: history_limit + headroom(lines),
@@ -126,6 +135,7 @@ impl CoreState {
             cursor_blink: None,
             hyperlinks: Hyperlinks::default(),
             fall: FallState::new(),
+            erase_serial: 0,
         }
     }
 
@@ -1051,6 +1061,9 @@ impl Handler for Wrapper<'_> {
             ClearMode::All => 2,
             ClearMode::Saved => 3,
         };
+        if kind == 2 {
+            self.st.erase_serial = self.st.erase_serial.wrapping_add(1);
+        }
         if kind == 2 && !b.alt {
             self.fall_capture(b.hist);
         }
@@ -1078,6 +1091,7 @@ impl Handler for Wrapper<'_> {
     }
 
     fn reset_state(&mut self) {
+        self.st.erase_serial = self.st.erase_serial.wrapping_add(1);
         self.term.reset_state();
         self.st.img.clear_all();
         self.st.cursor_style_set = false;
@@ -1395,5 +1409,35 @@ mod zero_width_tests {
                 assert_eq!(c.width(), Some(0), "U+{u:04X}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::tests::headless;
+
+    /// D245: `Snapshot::erase_serial` moves on every ED 2 and RIS, on either screen, and on
+    /// nothing else (ED 0/1/3 do not count).
+    #[test]
+    fn erase_serial_counts_ed2_and_ris_on_both_screens() {
+        let t = headless(5, 20);
+        let serial = |t: &crate::Terminal| t.snapshot().erase_serial;
+        let s0 = serial(&t);
+        t.feed(b"hello\x1b[J\x1b[1J\x1b[3J\x1b[K");
+        assert_eq!(serial(&t), s0, "ED 0, 1, 3 and EL do not count");
+        t.feed(b"\x1b[2J");
+        assert_eq!(serial(&t), s0.wrapping_add(1), "ED 2, primary screen");
+        t.feed(b"\x1b[?1049h");
+        assert_eq!(
+            serial(&t),
+            s0.wrapping_add(1),
+            "entering the alt screen is no erase"
+        );
+        t.feed(b"x\x1b[2J");
+        assert_eq!(serial(&t), s0.wrapping_add(2), "ED 2, alternate screen");
+        t.feed(b"\x1bc");
+        assert_eq!(serial(&t), s0.wrapping_add(3), "RIS");
+        t.feed(b"\x1b[2J\x1b[2J");
+        assert_eq!(serial(&t), s0.wrapping_add(5), "every ED 2 counts");
     }
 }

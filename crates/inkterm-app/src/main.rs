@@ -24,9 +24,14 @@ mod instance;
 )]
 mod ipc;
 mod keys;
+#[cfg(test)]
+mod lamp_pty;
 mod layout;
 mod logging;
 mod macos;
+mod mark;
+#[cfg(test)]
+mod mark_pty;
 mod menu;
 mod menu_glue;
 mod notify;

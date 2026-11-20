@@ -252,6 +252,7 @@ Amended by `docs/specs/sound-pack.md` section 3 (D170).
 | *Sub-heading "Shell integration"* | | | |
 | Prompt marks | `shell_integration.prompt_marks` | Toggle | |
 | Notify when a command takes longer than | `shell_integration.notify_after_s` | Number 0..86400 s | |
+| Show a mark when a command finishes | `effects.result_mark` | Toggle, hint "Needs shell integration" (result-mark annex FR-MARK-7, D205) | |
 | *Sub-heading "Config file"* | | | |
 | Keybindings, profiles, palette, clear-fall physics | `[keybindings]`, `[profiles.*]`, `colors.palette`, `effects.gravity` .. `effects.max_glyphs` (the `effects` keys only once they are in `schema::FIELDS`) | **File only**: one row with the button "Open config file" | |
 

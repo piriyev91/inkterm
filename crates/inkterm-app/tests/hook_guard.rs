@@ -22,3 +22,17 @@ fn default_build_has_no_wanderer_hook() {
         cfg!(feature = "e2e-hooks")
     );
 }
+
+/// The lamp hook (`INKTERM_LAMP_E2E`, D245) is debug-only like the letter fall's: a debug build
+/// carries its name, a release build does not.
+#[test]
+fn release_build_has_no_lamp_hook() {
+    let bin = std::fs::read(Path::new(env!("CARGO_BIN_EXE_inkterm"))).expect("read the binary");
+    let has = contains(&bin, b"INKTERM_LAMP_E2E");
+    assert_eq!(
+        has,
+        cfg!(debug_assertions),
+        "hook string present: {has}, debug assertions: {}",
+        cfg!(debug_assertions)
+    );
+}

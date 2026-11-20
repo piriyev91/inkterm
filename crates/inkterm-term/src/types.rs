@@ -514,9 +514,12 @@ pub enum TermEvent {
     },
     PromptMark(PromptMark),
     /// A command finished (OSC 133 `D`): the exit status if the shell gave one, and the time
-    /// since its output started (`C`, else `B`). Not sent for a `D` without a start.
+    /// since its output started (`C`, else `B`). Not sent for a `D` without a start. `ran` is
+    /// true exactly when a `C` arrived since the latest `A` (FR-MARK-1); only the result mark
+    /// needs it.
     CommandFinished {
         status: Option<i32>,
+        ran: bool,
         duration: std::time::Duration,
     },
     CursorBlinkingChange,

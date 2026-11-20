@@ -167,6 +167,7 @@ impl Win {
     pub(crate) fn return_lamp(&mut self) {
         let eff = self.eff();
         let c = self.pane.snap.cursor;
+        let mut stamp = None;
         if let Some(row) = c.row {
             let col = u32::try_from(c.col)
                 .unwrap_or(0)
@@ -178,7 +179,12 @@ impl Win {
                 LampTarget::Cell { col, row },
                 Transition::Sweep,
             );
+            // The stored state follows the return, so the next frame classifies the cursor
+            // against where the lamp now is (D245).
+            stamp = Some(crate::pane::lamp_stamp(&self.pane.snap, row));
         }
+        // The stored state follows the return; a pending reset is moot (also out of view).
+        self.pane.lamp_returned(stamp);
         self.update_pointer_icon();
         self.window.request_redraw();
     }

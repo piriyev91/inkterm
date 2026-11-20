@@ -61,6 +61,7 @@ pub struct Tuning {
 
 /// `[effects]` as the app needs it (FR-FX-7, section 3 of `docs/specs/clear-fall.md`).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(clippy::struct_excessive_bools, reason = "independent config switches")]
 pub struct Effects {
     /// `effects.enabled`.
     pub enabled: bool,
@@ -68,6 +69,8 @@ pub struct Effects {
     pub sound: bool,
     /// `effects.wanderer`: the visitor in the dark corner (FR-WAN-7).
     pub wanderer: bool,
+    /// `effects.result_mark`: the command-result mark (FR-MARK-7).
+    pub result_mark: bool,
     /// Physics, glyph cap and timing of the next trigger.
     pub params: inkterm_render::fall::Params,
 }
@@ -78,6 +81,7 @@ impl Default for Effects {
             enabled: true,
             sound: true,
             wanderer: true,
+            result_mark: true,
             params: inkterm_render::fall::Params::default(),
         }
     }

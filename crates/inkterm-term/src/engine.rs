@@ -1262,6 +1262,7 @@ impl Engine {
         s.cursor_style_requested = self.st.cursor_style_set;
         s.cursor_blink_requested = self.st.cursor_blink;
         s.display_offset = offset;
+        s.erase_serial = self.st.erase_serial;
         s.history_size = grid.history_size();
 
         s.selection = term
@@ -1703,15 +1704,23 @@ impl Apply<'_> {
             _ => return,
         };
         match kind {
-            PromptMarkKind::PromptStart => self.st.cmd_start = None,
+            PromptMarkKind::PromptStart => {
+                self.st.cmd_start = None;
+                self.st.output_started = false;
+            }
             PromptMarkKind::CommandStart => {
                 self.st.cmd_start.get_or_insert(self.now);
             }
-            PromptMarkKind::OutputStart => self.st.cmd_start = Some(self.now),
+            PromptMarkKind::OutputStart => {
+                self.st.cmd_start = Some(self.now);
+                self.st.output_started = true;
+            }
             PromptMarkKind::CommandEnd(status) => {
+                let ran = std::mem::take(&mut self.st.output_started);
                 if let Some(start) = self.st.cmd_start.take() {
                     self.st.emit(TermEvent::CommandFinished {
                         status,
+                        ran,
                         duration: self.now.saturating_duration_since(start),
                     });
                 }

@@ -129,6 +129,12 @@ e2e-hotkey:
 e2e-fall:
     cargo test --locked --offline -p inkterm-app --test fall_e2e -- --ignored --test-threads=1
 
+# T-LAMP real path (D245): the real binary, hidden (--bench-hidden, never a visible window), a child
+# that types, presses Enter, clears and prints in a hidden tab: Enter slides, clear and a pane
+# switch crossfade, a hidden tab's output never sweeps (needs a GUI session).
+e2e-lamp:
+    cargo test --locked --offline -p inkterm-app --test lamp_e2e -- --ignored --test-threads=1
+
 # T-WAN real path: the real binary, hidden (--bench-hidden, never a visible window), a debug hook
 # forcing the next appearance due: ~24 fps for 8.4 s, then no frame for 5 s (needs a GUI session).
 e2e-wanderer:
@@ -138,6 +144,12 @@ e2e-wanderer:
 # e2e hook minus a no-hook baseline) against the D192 budgets (12% over the appearance, 1.5% over 60 s hard); needs a GUI session.
 bench-wanderer:
     cargo test --release --locked --offline -p inkterm-app --features e2e-hooks --test wanderer_cpu -- --ignored --nocapture --test-threads=1
+
+# T-BENCH stroke_gpu (FR-MARK-9): GPU time of a frame that renders the synthetic stroke figure
+# (stroke passes + composite) minus a plain frame at 2x, <= 0.10 ms, with wgpu timestamp queries on
+# the headless Metal adapter (skips and reports without TIMESTAMP_QUERY).
+bench-stroke-gpu:
+    cargo test --release --locked --offline -p inkterm-render --test t_stroke -- --ignored --nocapture --test-threads=1 stroke_gpu
 
 # A default RELEASE build carries no trace of the e2e hook (the same test runs in `just test`
 # against the debug build).

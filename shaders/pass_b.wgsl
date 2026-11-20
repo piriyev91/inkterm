@@ -7,6 +7,15 @@
 // `lamp_f` / `lamp_light` / `vignette` mirror `inkterm_render::model::lamp` exactly, and
 // `emissive_for` mirrors `model::look::emissive_for`.
 
+// One figure of the composite (FR-MARK-5): a region of the figure atlas drawn over the paper of one
+// pane. Mirrors `stroke::FigBox` (64 B).
+struct FigBox {
+    dst: vec4<f32>,        // box origin x, y and size w, h in window device px
+    src: vec4<f32>,        // atlas region origin x, y and size w, h in px (same size as dst)
+    colour: vec4<f32>,     // linear rgb, alpha factor
+    params: vec4<f32>,     // pane slot (-1 none), unused x3
+};
+
 struct Post {
     window: vec4<f32>,     // width px, height px, scale, time s
     hdr: vec4<f32>,        // pane count, paper edge px (darker edge on desk-facing sides), 1 / atlas size, image layers (bit 0 below the text, bit 1 above it)
@@ -28,8 +37,8 @@ struct Post {
     fixture: vec4<f32>,    // fixture centre x, y (px), font size px, drawn (0/1)
     fixture2: vec4<f32>,   // bottom padding top y, bottom y (px), desk visible (0/1), flicker multiplier
     clip: vec4<f32>,       // fixture glow clip: left x, right x (px), fixture deferred (1: drawn by `fs_fixture` above the falling glyphs, 0: here), unused
-    wan: vec4<f32>,        // wanderer bitmap box: origin x, y, width, height (px)
-    wan_pane: vec4<f32>,   // wanderer: pane slot index (-1 none), active (0/1), unused x2
+    fig: array<FigBox, 8>, // figures: 0 the wanderer, 1..7 the result marks (FR-MARK-5)
+    fig_count: vec4<u32>,  // figures in use (entries 0 .. count), unused x3
     // Per pane, 6 vec4: sheet rect (x0, y0, x1, y1), grid (origin x, y, cell w, h), info (cols,
     // rows, ink-state map row offset, pane id), corner radii (tl, tr, br, bl px), desk-facing
     // sides (left, top, right, bottom as 0/1), extra (multiplier of the sheet's lamp term: 1 focused,
@@ -46,9 +55,10 @@ struct Post {
 // stand-in while the matching bit of hdr.w is 0.
 @group(0) @binding(4) var img_tex: texture_2d<f32>;
 @group(0) @binding(5) var img_above_tex: texture_2d<f32>;
-// Wanderer (FR-WAN-6): premultiplied linear white line art, read only inside `u.wan` of the pane
-// `u.wan_pane.x`; a 1 x 1 transparent stand-in while none runs. No sampler.
-@group(0) @binding(6) var wanderer_tex: texture_2d<f32>;
+// Figure atlas (FR-MARK-5, FR-WAN-6): premultiplied white coverage, one region per figure, read only
+// inside the `dst` of a `FigBox` of the pane's own slot; a 1 x 1 transparent stand-in while no
+// figure runs. No sampler.
+@group(0) @binding(6) var figure_tex: texture_2d<f32>;
 
 const READING_RADIUS_SCALE: f32 = 2.5;
 const BOTTOM_READING_HEIGHT_SCALE: f32 = 2.5;
@@ -419,12 +429,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let wash = textureLoad(wash_tex, ip, 0);
         albedo = albedo * ((1.0 - WASH_STRENGTH * wash.a) + WASH_STRENGTH * wash.rgb);
         var paper = albedo * lit;
-        if (u.wan_pane.y > 0.5 && i32(u.wan_pane.x) == pane) {
-            // Wanderer: unlit white line art above the paper, below the ink.
-            let wp = ip - vec2<i32>(i32(u.wan.x), i32(u.wan.y));
-            if (wp.x >= 0 && wp.y >= 0 && wp.x < i32(u.wan.z) && wp.y < i32(u.wan.w)) {
-                let w = textureLoad(wanderer_tex, wp, 0);
-                paper = paper * (1.0 - w.a) + w.rgb;
+        // Figures (the wanderer, the result marks): unlit, above the paper and below the ink, in
+        // index order. The atlas texel is premultiplied; the colour and the fade come from the box.
+        for (var i = 0u; i < u.fig_count.x; i++) {
+            let f = u.fig[i];
+            if (i32(f.params.x) != pane) {
+                continue;
+            }
+            let q = ip - vec2<i32>(i32(f.dst.x), i32(f.dst.y));
+            if (q.x >= 0 && q.y >= 0 && q.x < i32(f.dst.z) && q.y < i32(f.dst.w)) {
+                let t = textureLoad(figure_tex, vec2<i32>(i32(f.src.x), i32(f.src.y)) + q, 0);
+                paper = paper * (1.0 - t.a * f.colour.a) + f.colour.rgb * t.rgb * f.colour.a;
             }
         }
 

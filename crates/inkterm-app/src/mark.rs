@@ -1,9 +1,8 @@
 //! The command-result mark without `AppKit`, `winit` or `wgpu` (FR-MARK-1, -2, -6, -7; D197, D198,
-//! D203, D204): which result a finished command shows, the keyframed timeline, and the per-pane
-//! driver (debounce, end-at-once, frame-rate policy). Time is `f64` seconds on the window's
-//! clock, so every rule is testable with a fake clock. Drawing is not here (`WP1c`).
-
-#![allow(dead_code, reason = "WP1c: the frame code calls the frame-side API")]
+//! D239, D240): which result a finished command shows, the timeline (a clip played once, 2.0 s,
+//! 30 frames per second, a 0.3 s end fade, Reduce Motion's final pose) and the per-pane driver
+//! (debounce, end-at-once, frame-rate policy). Time is `f64` seconds on the window's clock, so
+//! every rule is testable with a fake clock. Drawing is in `win/mark.rs`.
 
 /// What a qualifying OSC 133 `D` shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,91 +23,64 @@ pub(crate) fn classify(status: i32) -> Option<MarkKind> {
     }
 }
 
-/// The whole timeline, s (artboard keyframes 0 / 10 / 16 / 67 / 100 %).
-pub(crate) const TOTAL: f64 = 1.78;
-/// End of the pop (10 %), s.
-pub(crate) const POP_END: f64 = TOTAL * 0.10;
-/// End of the settle (16 %), s.
-pub(crate) const SETTLE_END: f64 = TOTAL * 0.16;
-/// End of the hold (67 %), s: the one deadline of a mark.
-pub(crate) const HOLD_END: f64 = TOTAL * 0.67;
-/// A qualifying `D` this soon after the start only swaps the kind, s.
+/// Both shipped clips are 2.0 s long (FR-MARK-4); the mark plays once at that length (D239), s.
+pub(crate) const TOTAL: f64 = 2.0;
+/// The last part of the play (the clip ends on a pose) that fades out, s (D239).
+pub(crate) const FADE: f64 = 0.3;
+/// Reduce Motion: the final pose is shown this long, s, the last [`FADE`] of it fading (D240).
+pub(crate) const REDUCED_TOTAL: f64 = 1.0;
+/// At most one restart per this time per pane, s (D239).
 pub(crate) const DEBOUNCE: f64 = 0.25;
-/// Scale at the pop peak.
-const PEAK: f64 = 1.062;
-/// Scale at the start of the pop.
-const FROM: f64 = 0.6;
-/// Frame spacing of pop and settle (at most 60 fps), s.
-const POP_STEP: f64 = 1.0 / 60.0;
-/// Frame spacing of the fade (at most 30 fps), s.
-const FADE_STEP: f64 = 1.0 / 30.0;
-/// Scale distance from 1.0 below which the settle counts as landed.
-const LANDED: f64 = 0.002;
+/// Drawn frames per second of both clips (D241); never above the display rate.
+pub(crate) const FPS: f64 = 30.0;
+/// Frame spacing, s.
+const STEP: f64 = 1.0 / FPS;
+/// Content slots of the full play: slots `0..LAST_SLOTS` carry the clip, the slot at the end
+/// only removes the box.
+const LAST_SLOTS: u32 = (TOTAL / STEP + 0.5) as u32;
 /// Slack for comparing times that went through `f64` sums.
 const EPS: f64 = 1e-9;
 
-/// CSS `cubic-bezier(0.2, 0.8, 0.2, 1)` evaluated at time fraction `x`: the curve's x is solved
-/// for its parameter (Newton from `x`, bisection when Newton does not settle), then y is read.
-fn ease(x: f64) -> f64 {
-    const X1: f64 = 0.2;
-    const Y1: f64 = 0.8;
-    const X2: f64 = 0.2;
-    const Y2: f64 = 1.0;
-    let at = |a: f64, b: f64, s: f64| {
-        let u = 1.0 - s;
-        3.0 * u * u * s * a + 3.0 * u * s * s * b + s * s * s
-    };
-    let slope = |a: f64, b: f64, s: f64| {
-        let u = 1.0 - s;
-        3.0 * u * u * a + 6.0 * u * s * (b - a) + 3.0 * s * s * (1.0 - b)
-    };
-    let x = x.clamp(0.0, 1.0);
-    let mut s = x;
-    let mut solved = false;
-    for _ in 0..8 {
-        let err = at(X1, X2, s) - x;
-        if err.abs() < 1e-12 {
-            solved = true;
-            break;
-        }
-        let d = slope(X1, X2, s);
-        if d.abs() < 1e-6 {
-            break;
-        }
-        s = (s - err / d).clamp(0.0, 1.0);
-    }
-    if !solved && (at(X1, X2, s) - x).abs() >= 1e-9 {
-        let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
-        for _ in 0..60 {
-            s = f64::midpoint(lo, hi);
-            if at(X1, X2, s) < x {
-                lo = s;
-            } else {
-                hi = s;
-            }
-        }
-    }
-    at(Y1, Y2, s)
+/// Length of the run in seconds.
+fn total(reduced: bool) -> f64 {
+    if reduced { REDUCED_TOTAL } else { TOTAL }
 }
 
-/// FR-MARK-6: `(scale, alpha factor)` at `t` seconds after the start. `reduced` (Reduce Motion,
-/// D204): no pop and no settle, scale 1 and alpha 1 from the first frame, the same fade.
-pub(crate) fn timeline(t: f64, reduced: bool) -> (f32, f32) {
-    let t = t.max(0.0);
-    let (scale, alpha) = if t >= TOTAL {
-        (1.0, 0.0)
-    } else if t >= HOLD_END {
-        (1.0, 1.0 - ease((t - HOLD_END) / (TOTAL - HOLD_END)))
-    } else if reduced || t >= SETTLE_END {
-        (1.0, 1.0)
-    } else if t >= POP_END {
-        let p = ease((t - POP_END) / (SETTLE_END - POP_END));
-        (PEAK + (1.0 - PEAK) * p, 1.0)
+/// When the fade starts, s after the start.
+fn fade_start(reduced: bool) -> f64 {
+    total(reduced) - FADE
+}
+
+/// Origin of the frame slots: frames are due every [`STEP`] from here (Reduce Motion: from the
+/// start of the fade; before it the one static frame is the only one).
+fn slot_base(reduced: bool) -> f64 {
+    if reduced { fade_start(true) } else { 0.0 }
+}
+
+/// Frame slot of time `t` (s after the start): a frame is due when the slot of now is above the
+/// slot of the last drawn frame.
+fn slot(t: f64, reduced: bool) -> u32 {
+    let d = t - slot_base(reduced);
+    if d <= 0.0 {
+        0
     } else {
-        let p = ease(t / POP_END);
-        (FROM + (PEAK - FROM) * p, p)
-    };
-    (scale as f32, alpha as f32)
+        ((d + EPS) / STEP).floor() as u32
+    }
+}
+
+/// FR-MARK-6 (D239, D240): the alpha factor `t` seconds after the start: 1 until the fade, then
+/// 1 -> 0 by smoothstep over the last 0.3 s, 0 from the end.
+pub(crate) fn alpha_at(t: f64, reduced: bool) -> f32 {
+    let t = t.max(0.0);
+    let fs = fade_start(reduced);
+    if t >= total(reduced) {
+        0.0
+    } else if t <= fs {
+        1.0
+    } else {
+        let p = ((t - fs) / FADE).clamp(0.0, 1.0);
+        (1.0 - p * p * (3.0 - 2.0 * p)) as f32
+    }
 }
 
 /// The conditions under which a mark may exist (FR-MARK-3, -6, -7); any false one ends a running
@@ -139,10 +111,25 @@ impl Gate {
 pub(crate) enum Started {
     /// Nothing shown, nothing changed.
     No,
-    /// A new mark starts its timeline at `t = 0`.
-    Pop,
-    /// Within the debounce: only the kind was swapped, the timeline continues.
-    Swap,
+    /// A new mark starts at once at its frame 0.
+    Start,
+    /// A restart within the debounce window: the latest is kept and starts when it ends.
+    Pending,
+}
+
+/// What to draw at a moment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct State {
+    pub kind: MarkKind,
+    /// Seconds since the start of the play (the clip time; ignored under `reduced`).
+    pub t: f64,
+    /// Reduce Motion: draw the final pose.
+    pub reduced: bool,
+    /// The fade factor.
+    pub alpha: f32,
+    /// This is the last content slot of the play (or Reduce Motion's one pose): the clip shows
+    /// its clamped final frame `op - 1` (FR-MARK-6), not the frame `t` maps to.
+    pub last_slot: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -152,8 +139,6 @@ struct Run {
     reduced: bool,
     /// When the last frame of this run was drawn.
     last: Option<f64>,
-    /// The kind changed since the last frame: the region must be drawn again.
-    swap_pending: bool,
     /// Frames drawn in this run (tests, budgets).
     frames: u32,
 }
@@ -162,6 +147,8 @@ struct Run {
 #[derive(Debug, Default)]
 pub(crate) struct MarkDriver {
     run: Option<Run>,
+    /// The latest qualifying `D` that arrived inside the debounce window (kind, Reduce Motion).
+    pending: Option<(MarkKind, bool)>,
 }
 
 impl MarkDriver {
@@ -181,25 +168,40 @@ impl MarkDriver {
         if !gate.allows() {
             return Started::No;
         }
-        if let Some(r) = &mut self.run
-            && now - r.start < DEBOUNCE
+        if let Some(r) = &self.run
+            && now - r.start < DEBOUNCE - EPS
         {
-            if r.kind == kind {
-                return Started::No;
-            }
-            r.kind = kind;
-            r.swap_pending = true;
-            return Started::Swap;
+            self.pending = Some((kind, reduced));
+            return Started::Pending;
         }
         self.run = Some(Run {
             kind,
             start: now,
             reduced,
             last: None,
-            swap_pending: false,
             frames: 0,
         });
-        Started::Pop
+        self.pending = None;
+        Started::Start
+    }
+
+    /// Starts the coalesced restart when its window ended. True when it started (a frame is due).
+    pub(crate) fn tick(&mut self, now: f64) -> bool {
+        let (Some(r), Some((kind, reduced))) = (&self.run, self.pending) else {
+            return false;
+        };
+        if now < r.start + DEBOUNCE - EPS {
+            return false;
+        }
+        self.pending = None;
+        self.run = Some(Run {
+            kind,
+            start: now,
+            reduced,
+            last: None,
+            frames: 0,
+        });
+        true
     }
 
     /// Applies the gate: a closed one ends a running mark at once. True when one ended (the
@@ -211,6 +213,7 @@ impl MarkDriver {
     /// Ends the mark at once, without a fade (close, hide, search, band too small, plain mode,
     /// switched off). True when one was running.
     pub(crate) fn end_now(&mut self) -> bool {
+        self.pending = None;
         self.run.take().is_some()
     }
 
@@ -219,16 +222,25 @@ impl MarkDriver {
         self.run.is_some()
     }
 
-    /// The one deadline of a mark: the end of the hold, until the first fade frame is drawn.
-    /// `None` when idle. Pop, settle and fade frames follow [`Self::next_frame_at`].
+    /// The next moment something is due: the next frame, or the end of the debounce window when
+    /// a restart waits. `None` when idle (no timer, SPEC 9).
     pub(crate) fn deadline(&self) -> Option<f64> {
         let r = self.run.as_ref()?;
-        (r.last.is_none_or(|l| l < r.start + HOLD_END)).then_some(r.start + HOLD_END)
+        let frame = match r.last {
+            None => r.start,
+            Some(last) => {
+                let n = slot(last - r.start, r.reduced);
+                (r.start + slot_base(r.reduced) + f64::from(n + 1) * STEP)
+                    .min(r.start + total(r.reduced))
+            }
+        };
+        Some(
+            self.pending
+                .map_or(frame, |_| frame.min(r.start + DEBOUNCE)),
+        )
     }
 
-    /// A frame is wanted at `now`: pop and settle at most 60 fps (plus one frame that lands on
-    /// scale 1.0), fade at most 30 fps, the last frame at the end, one frame for a swap in the
-    /// hold, none otherwise.
+    /// A frame is wanted at `now`: the first, one per 1/30 s, the last at the end.
     pub(crate) fn needs_frame(&self, now: f64) -> bool {
         let Some(r) = &self.run else {
             return false;
@@ -237,71 +249,37 @@ impl MarkDriver {
         let Some(last) = r.last else {
             return true;
         };
-        let since = last - r.start;
-        if t >= TOTAL - EPS {
-            return true;
-        }
-        if t >= HOLD_END - EPS {
-            return since < HOLD_END - EPS || now - last >= FADE_STEP - EPS;
-        }
-        if r.reduced {
-            return r.swap_pending;
-        }
-        if t >= SETTLE_END - EPS {
-            return !Self::landed(since) || r.swap_pending;
-        }
-        now - last >= POP_STEP - EPS
+        t >= total(r.reduced) - EPS || slot(t, r.reduced) > slot(last - r.start, r.reduced)
     }
 
-    /// The last frame, drawn `since` seconds after the start, already shows scale 1.0 (to well
-    /// under a device pixel), so the settle needs no frame of its own at its end.
-    fn landed(since: f64) -> bool {
-        since >= SETTLE_END - EPS || (f64::from(timeline(since, false).0) - 1.0).abs() <= LANDED
-    }
-
-    /// The frame was drawn at `now` (it showed [`Self::state`]). The frame at the end of the
-    /// timeline ends the mark; then the driver is idle.
+    /// The frame was drawn at `now`. The frame at the end of the play ends the mark; then the
+    /// driver is idle.
     pub(crate) fn frame_drawn(&mut self, now: f64) {
         let Some(r) = &mut self.run else {
             return;
         };
         r.last = Some(now);
-        r.swap_pending = false;
         r.frames += 1;
-        if now - r.start >= TOTAL - EPS {
+        if now - r.start >= total(r.reduced) - EPS {
             self.run = None;
+            self.pending = None;
         }
     }
 
-    /// When the next frame is due if none is wanted now: the next pop or fade step (the landing
-    /// frame at the end of the settle included). `None` in the hold and when idle (the deadline
-    /// covers the hold).
-    pub(crate) fn next_frame_at(&self, now: f64) -> Option<f64> {
-        let r = self.run.as_ref()?;
-        if self.needs_frame(now) {
-            return Some(now);
-        }
-        let last = r.last?;
-        let t = now - r.start;
-        if t >= HOLD_END - EPS {
-            return Some((last + FADE_STEP).min(r.start + TOTAL));
-        }
-        if r.reduced || t >= SETTLE_END - EPS {
-            return None;
-        }
-        Some((last + POP_STEP).min(r.start + SETTLE_END))
-    }
-
-    /// What to draw at `now`: kind, scale about the box centre, alpha factor. `None` when idle
-    /// or past the end (the box is removed).
-    pub(crate) fn state(&self, now: f64) -> Option<(MarkKind, f32, f32)> {
+    /// What to draw at `now`. `None` when idle or past the end (the box is removed).
+    pub(crate) fn state(&self, now: f64) -> Option<State> {
         let r = self.run.as_ref()?;
         let t = now - r.start;
-        if t >= TOTAL - EPS {
+        if t >= total(r.reduced) - EPS {
             return None;
         }
-        let (scale, alpha) = timeline(t, r.reduced);
-        Some((r.kind, scale, alpha))
+        Some(State {
+            kind: r.kind,
+            t: t.max(0.0),
+            reduced: r.reduced,
+            alpha: alpha_at(t, r.reduced),
+            last_slot: r.reduced || slot(t.max(0.0), false) + 1 >= LAST_SLOTS,
+        })
     }
 
     /// Frames drawn for the current mark (budget checks).
@@ -337,27 +315,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn easing_is_the_css_curve() {
-        assert!(ease(0.0).abs() < 1e-12);
-        assert!((ease(1.0) - 1.0).abs() < 1e-12);
-        // Reference values of cubic-bezier(0.2, 0.8, 0.2, 1).
-        assert!((ease(0.5) - 0.94608).abs() < 1e-4, "{}", ease(0.5));
-        let mut prev = 0.0;
-        for i in 0..=1000 {
-            let y = ease(f64::from(i) / 1000.0);
-            assert!(y + 1e-12 >= prev && (0.0..=1.0 + 1e-12).contains(&y));
-            prev = y;
-        }
-        assert!((ease(0.37) - ease(0.37)).abs() < f64::EPSILON);
-    }
-
     /// Runs a driver on a fake clock at `hz` display frames per second from `t0` to `t1`;
     /// returns the draw times.
     fn run_clock(d: &mut MarkDriver, t0: f64, t1: f64, hz: f64) -> Vec<f64> {
         let mut out = Vec::new();
         let mut now = t0;
         while now <= t1 {
+            d.tick(now);
             if d.needs_frame(now) {
                 d.frame_drawn(now);
                 out.push(now);
@@ -371,26 +335,42 @@ mod tests {
         let mut d = MarkDriver::default();
         assert_eq!(
             d.finished(now, Some(status), true, GATE, reduced),
-            Started::Pop
+            Started::Start
         );
         d
+    }
+
+    fn kind_at(d: &MarkDriver, t: f64) -> Option<MarkKind> {
+        d.state(t).map(|s| s.kind)
     }
 
     /// T-MARK `mark_debounce`.
     #[test]
     fn mark_debounce() {
-        // 0.1 s apart: one pop, the second kind, one timeline.
+        // 0.1 s apart: one restart, the latest clip shown when the 0.25 s window ends.
         let mut d = started(0.0, 0, false);
-        assert_eq!(d.finished(0.1, Some(1), true, GATE, false), Started::Swap);
-        assert_eq!(d.state(0.1).map(|s| s.0), Some(MarkKind::Fail));
-        assert_eq!(d.run.map(|r| r.start), Some(0.0));
-        // 0.22 s apart (settle phase): still a swap on the same timeline.
+        assert_eq!(
+            d.finished(0.1, Some(1), true, GATE, false),
+            Started::Pending
+        );
+        assert_eq!(
+            d.finished(0.2, Some(2), true, GATE, false),
+            Started::Pending
+        );
+        assert_eq!(
+            kind_at(&d, 0.2),
+            Some(MarkKind::Ok),
+            "the running clip stays"
+        );
+        assert!(!d.tick(0.24));
+        assert_eq!(d.deadline(), Some(0.0), "first frame still due");
+        assert!(d.tick(0.25));
+        assert_eq!(kind_at(&d, 0.25), Some(MarkKind::Fail));
+        assert_eq!(d.state(0.25).map(|s| s.t), Some(0.0), "at its frame 0");
+        assert!(!d.tick(0.6), "one restart only");
+        // 0.4 s apart: two clips, no pending.
         let mut d = started(0.0, 0, false);
-        assert_eq!(d.finished(0.22, Some(2), true, GATE, false), Started::Swap);
-        assert_eq!(d.run.map(|r| r.start), Some(0.0));
-        // 0.4 s apart: two pops.
-        let mut d = started(0.0, 0, false);
-        assert_eq!(d.finished(0.4, Some(1), true, GATE, false), Started::Pop);
+        assert_eq!(d.finished(0.4, Some(1), true, GATE, false), Started::Start);
         assert_eq!(d.run.map(|r| r.start), Some(0.4));
         assert_eq!(d.frames(), 0);
         // A 130 (or an empty Enter, a missing status) in between leaves the running mark.
@@ -398,112 +378,73 @@ mod tests {
         assert_eq!(d.finished(0.1, Some(130), true, GATE, false), Started::No);
         assert_eq!(d.finished(0.1, Some(1), false, GATE, false), Started::No);
         assert_eq!(d.finished(0.1, None, true, GATE, false), Started::No);
-        assert_eq!(d.state(0.1).map(|s| s.0), Some(MarkKind::Ok));
-        // The same kind within the debounce changes nothing.
-        assert_eq!(d.finished(0.2, Some(0), true, GATE, false), Started::No);
-        assert!(!d.run.is_some_and(|r| r.swap_pending));
+        assert!(d.pending.is_none());
+        assert_eq!(kind_at(&d, 0.1), Some(MarkKind::Ok));
+        assert!(!d.tick(1.0));
     }
 
-    /// A swap while frames are running rides on the next scheduled frame; during the hold it
-    /// costs exactly one extra frame (the 0.25 s debounce ends before the hold starts, so the
-    /// public path never gets there; the state is set directly).
-    #[test]
-    fn swap_in_hold_costs_one_frame() {
-        let mut d = started(0.0, 0, false);
-        run_clock(&mut d, 0.0, 0.6, 240.0);
-        let before = d.frames();
-        assert!(!d.needs_frame(0.6));
-        if let Some(r) = d.run.as_mut() {
-            r.kind = MarkKind::Fail;
-            r.swap_pending = true;
-        }
-        assert!(d.needs_frame(0.6));
-        d.frame_drawn(0.6);
-        assert!(!d.needs_frame(0.65));
-        assert_eq!(d.frames(), before + 1);
-    }
-
-    fn at(d: &MarkDriver, t: f64) -> (f32, f32) {
-        let s = d.state(t).expect("running");
-        (s.1, s.2)
-    }
-
-    /// T-MARK `mark_lifecycle`: phases, scale, alpha, frame counts, end-at-once rows, Reduce
-    /// Motion, switch off, plain mode.
+    /// T-MARK `mark_lifecycle`: plays 2.0 s at 30 drawn frames per second, the last 0.3 s fade,
+    /// every end-at-once event, Reduce Motion.
     #[test]
     fn mark_lifecycle() {
-        // Phase boundaries and values.
+        // Alpha: 1 until 1.7 s, smoothstep to 0 at 2.0 s.
         let d = started(10.0, 0, false);
-        assert_eq!(at(&d, 10.0), (0.6, 0.0));
-        let (s, a) = at(&d, 10.0 + POP_END);
-        assert!(
-            (s - 1.062).abs() < 1e-5 && (a - 1.0).abs() < 1e-5,
-            "{s} {a}"
-        );
-        assert_eq!(at(&d, 10.0 + SETTLE_END), (1.0, 1.0));
-        assert_eq!(at(&d, 10.285), (1.0, 1.0));
-        assert_eq!(at(&d, 10.0 + 1.0), (1.0, 1.0));
-        assert_eq!(at(&d, 10.0 + HOLD_END), (1.0, 1.0));
-        let (s, a) = at(&d, 10.0 + 1.5);
-        assert!((s - 1.0).abs() < 1e-6 && a > 0.0 && a < 0.5, "{s} {a}");
-        assert!((HOLD_END - 1.193).abs() < 1e-3 && (SETTLE_END - 0.285).abs() < 1e-3);
-        assert!(d.state(10.0 + TOTAL).is_none());
-        // Each segment eased (the easing is the curve's, not linear): mid-pop is past linear.
-        let (s, _) = at(&d, 10.0 + POP_END / 2.0);
-        assert!(s > 0.6 + (1.062 - 0.6) * 0.5, "{s}");
+        let at = |t: f64| d.state(10.0 + t).map(|s| s.alpha);
+        assert_eq!(at(0.0), Some(1.0));
+        assert_eq!(at(1.7), Some(1.0));
+        let mid = at(1.85).unwrap();
+        assert!((mid - 0.5).abs() < 1e-5, "{mid}");
+        assert!(at(1.99).unwrap() < 0.01);
+        assert!(at(2.0).is_none());
+        assert_eq!(d.deadline(), Some(10.0));
 
-        // Frame counts and phases at 60 and 144 Hz displays.
-        for hz in [60.0, 120.0, 144.0, 1000.0] {
+        // Frame counts at several display rates.
+        for hz in [30.0, 60.0, 120.0, 144.0, 1000.0] {
             let mut d = started(0.0, 1, false);
-            assert_eq!(d.deadline(), Some(HOLD_END));
-            let frames = run_clock(&mut d, 0.0, 2.0, hz);
-            assert!(frames.len() <= 38, "{hz}: {}", frames.len());
+            let frames = run_clock(&mut d, 0.0, 2.2, hz);
+            assert!(frames.len() <= 61, "{hz}: {}", frames.len());
+            assert!(frames.len() >= 55, "{hz}: {}", frames.len());
             assert!(!d.active() && d.deadline().is_none() && !d.needs_frame(5.0));
-            // No frames in the hold (the landing frame on scale 1.0 is the first display tick
-            // at or after the end of the settle).
+            assert!(frames[0].abs() < 1e-12);
+            // No two frames closer than 1/30 s (minus one display tick of slack).
             assert!(
-                !frames
-                    .iter()
-                    .any(|&t| t > SETTLE_END + 1.0 / hz + 1e-6 && t < HOLD_END - 1e-6),
-                "{hz}: frame in hold"
-            );
-            // Pop and settle at most 60 fps (plus the landing frame), fade at most 30 fps.
-            let pop: Vec<_> = frames.iter().filter(|&&t| t < HOLD_END - 1e-6).collect();
-            assert!(pop.len() <= 18, "{hz}: {}", pop.len());
-            let fade: Vec<_> = frames.iter().filter(|&&t| t >= HOLD_END - 1e-6).collect();
-            assert!(fade.len() <= 19, "{hz}: {}", fade.len());
-            assert!(
-                fade.windows(2)
-                    .all(|w| w[1] - w[0] >= FADE_STEP - 1e-6 || *w[1] >= TOTAL - 1e-6)
+                frames
+                    .windows(2)
+                    .all(|w| w[1] - w[0] >= STEP - 1.0 / hz - 1e-6 || w[1] >= 2.0),
+                "{hz}"
             );
             // The last frame is at or after the end and removes the box.
             assert!(frames.last().is_some_and(|&t| t >= TOTAL - 1e-6));
-            // The last frame before the hold shows scale 1.0 (to under 0.002).
-            let before = frames.iter().rev().find(|&&t| t < HOLD_END - 1e-6).unwrap();
-            assert!(
-                (f64::from(timeline(*before, false).0) - 1.0).abs() <= LANDED,
-                "{hz}"
-            );
         }
+        // An exact 30 Hz clock draws frames 0..=60.
+        let mut d = started(0.0, 0, false);
+        assert_eq!(run_clock(&mut d, 0.0, 2.1, 30.0).len(), 61);
 
-        // Reduce Motion: shown at once at scale 1 / alpha 1, hold, the same fade; <= 20 frames.
+        // Reduce Motion: one static frame, full 0.7 s, then 0.3 s fade, at most 10 frames.
         let mut d = started(0.0, 0, true);
-        assert_eq!(at(&d, 0.0), (1.0, 1.0));
-        assert_eq!(at(&d, 0.5), (1.0, 1.0));
-        let (_, a) = at(&d, 1.5);
-        assert!(a > 0.0 && a < 0.5);
-        let frames = run_clock(&mut d, 0.0, 2.0, 120.0);
-        assert!(frames.len() <= 20, "{}", frames.len());
+        let s = d.state(0.0).unwrap();
+        assert!(s.reduced && (s.alpha - 1.0).abs() < 1e-6);
+        assert!((d.state(0.69).unwrap().alpha - 1.0).abs() < 1e-6);
+        let a = d.state(0.85).unwrap().alpha;
+        assert!((a - 0.5).abs() < 1e-5, "{a}");
+        assert!(d.state(1.0).is_none());
+        let frames = run_clock(&mut d, 0.0, 1.2, 120.0);
+        assert!(frames.len() <= 10 && frames.len() >= 8, "{}", frames.len());
         assert!(frames[0].abs() < 1e-12);
-        assert!(!frames.iter().any(|&t| t > 0.0 && t < HOLD_END - 1e-6));
+        assert!(
+            !frames[1..].iter().any(|&t| t < 0.7 - 1e-6),
+            "no frame in the full part"
+        );
+        assert!(frames.last().is_some_and(|&t| t >= 1.0 - 1e-6));
         assert!(!d.active());
 
-        // End at once: no state, no deadline, no frame wanted; reported once.
+        // End at once: no state, no deadline, no frame wanted, a pending restart dropped.
         let mut d = started(0.0, 0, false);
         run_clock(&mut d, 0.0, 0.1, 120.0);
+        d.finished(0.1, Some(1), true, GATE, false);
         assert!(d.end_now());
         assert!(d.state(0.1).is_none() && d.deadline().is_none() && !d.needs_frame(0.2));
-        assert!(!d.end_now());
+        assert!(!d.tick(1.0) && !d.end_now());
 
         // Gate rows: hide, search, band too small, plain mode, switch off.
         for g in [
@@ -529,7 +470,6 @@ mod tests {
             assert!(!d.set_gate(GATE), "open gate keeps it");
             assert!(d.set_gate(g), "{g:?} ends it");
             assert!(!d.active());
-            // And nothing starts while it is closed.
             assert_eq!(d.finished(1.0, Some(0), true, g, false), Started::No);
             assert!(!d.active());
         }
@@ -537,25 +477,46 @@ mod tests {
         // Idle: no deadline, no frame, no state.
         let d = MarkDriver::default();
         assert!(d.deadline().is_none() && !d.needs_frame(1.0) && d.state(1.0).is_none());
-        assert!(d.next_frame_at(1.0).is_none());
+    }
 
-        // next_frame_at: none in the hold; the fade step during the fade.
+    /// FR-MARK-6: the last content slot (t = 59/30) is the final pose; earlier ones are not;
+    /// Reduce Motion is always the final pose.
+    #[test]
+    fn last_slot_is_the_final_pose() {
+        let d = started(0.0, 0, false);
+        assert!(!d.state(0.0).unwrap().last_slot);
+        assert!(!d.state(58.0 / 30.0).unwrap().last_slot);
+        assert!(d.state(59.0 / 30.0).unwrap().last_slot);
+        assert!(d.state(1.99).unwrap().last_slot);
+        assert!(d.state(TOTAL).is_none(), "the end frame has no figure");
+        let d = started(0.0, 0, true);
+        assert!(d.state(0.0).unwrap().last_slot);
+    }
+
+    /// The deadline walks the 30 fps slots and idles after the end.
+    #[test]
+    fn deadline_follows_the_frame_slots() {
         let mut d = started(0.0, 0, false);
-        run_clock(&mut d, 0.0, 0.5, 240.0);
-        assert_eq!(d.next_frame_at(0.5), None);
-        assert_eq!(d.deadline(), Some(HOLD_END));
-        d.frame_drawn(HOLD_END);
-        assert_eq!(d.deadline(), None);
-        let next = d.next_frame_at(HOLD_END + 0.001).expect("fade");
-        assert!((next - (HOLD_END + FADE_STEP)).abs() < 1e-9);
+        assert_eq!(d.deadline(), Some(0.0));
+        d.frame_drawn(0.0);
+        let next = d.deadline().unwrap();
+        assert!((next - STEP).abs() < 1e-9);
+        // A pending restart pulls the deadline to the end of its window.
+        d.finished(0.05, Some(1), true, GATE, false);
+        assert!(d.deadline().unwrap() <= STEP + 1e-9);
+        // The last frame ends it.
+        let mut d = started(0.0, 0, false);
+        d.frame_drawn(0.0);
+        d.frame_drawn(2.0);
+        assert!(d.deadline().is_none() && !d.active());
     }
 
     /// A reload that changes Reduce Motion applies to the next mark, not the running one.
     #[test]
     fn reduce_motion_applies_to_the_next_mark() {
         let d = started(0.0, 0, false);
-        assert!(at(&d, 0.0).0 < 1.0);
+        assert!(!d.state(0.0).unwrap().reduced);
         let d = started(0.0, 0, true);
-        assert_eq!(at(&d, 0.0), (1.0, 1.0));
+        assert!(d.state(0.0).unwrap().reduced);
     }
 }

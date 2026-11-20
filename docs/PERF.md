@@ -312,8 +312,24 @@ render, no window. Re-measured on 2026-11-20 (single run, machine not idle): mar
 (120 frames) about 36 us per frame, mark-fail (60 frames) about 2.5 us per frame. The WP1d
 report quoted about 24 us and about 2 us from the same kind of loop; the spread is run-to-run
 and load noise, the order of magnitude (tens of us, a fraction of a 16.7 ms frame) is the
-finding. There is no `just bench` / T-BENCH row for this yet: it comes in WP1e / M10, with the
-mark on screen.
+finding. The T-BENCH rows with the mark on screen came in WP1e (next section).
+
+## WP1e - result mark on screen (2026-11-20)
+
+Machine as above (Apple M5), figures from the WP1e build runs.
+
+- **Whole-window CPU per OK mark** (T-BENCH `mark_cost`, FR-MARK-9, D241; `just bench-mark`,
+  `crates/inkterm-app/tests/mark_cpu.rs`): the hidden release binary (`--bench-hidden`,
+  `--features e2e-hooks`) with a shell printing OSC 133 `D;0` after one second, minus the same
+  run without the `D`; user + sys CPU of the children; 5 rounds, the median gated against the
+  150 ms target. Measured median **141 ms** per OK mark: PASS, 9 ms of headroom (pass A/B and
+  present included).
+- **Own flatten per frame** (velato evaluate + flatten into figure geometry): about
+  **0.023 ms** per frame for the OK clip and **0.0017 ms** for the fail clip, far below the
+  0.30 ms own-code budget; the WP1d tight-loop figures above (about 24-36 us and 2-2.5 us) agree.
+- **Frames per mark** (`just e2e-mark`, T-MARK `mark_idle`): 61 drawn frames over 2.0 s at 30
+  fps, plus one window frame without the figure that removes the box; no frame and no deadline
+  after that (SPEC 9 idle row).
 
 ## Hidden-mode measurements (D133)
 

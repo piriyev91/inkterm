@@ -1834,3 +1834,226 @@ fn stroke_gpu() {
         "a figure frame costs {delta_ms:.3} ms over a plain frame"
     );
 }
+
+// ---- the result marks in a pane (M9 WP1e, T-GOLD mark_*) --------------------------------------
+
+use inkterm_render::lottie::{self, ColourMode, Flattener, Place};
+use inkterm_render::mark::{self, PaneBand};
+
+impl Scene {
+    /// The cursor (and so the lamp) moves to `(col, row)`: the paper there is lit.
+    fn relight(&mut self, col: u32, row: u32) {
+        self.skin.set_cursor(&self.geo, &self.eff, Some((col, row)));
+        self.skin.snap();
+    }
+
+    /// The real mark figure: layout of D237 under the title strip, the clip at composition
+    /// `frame`, the slot placed as the application does.
+    fn mark_figure(&self, name: &str, frame: f64, fade: f32, version: u64) -> FigureDraw {
+        let clip = if name == "mark-ok" {
+            lottie::mark_ok()
+        } else {
+            lottie::mark_fail()
+        }
+        .expect("clip");
+        let bounds = mark::recorded_bounds(name).expect("bounds");
+        let s = self.geo.sheet;
+        let band = PaneBand {
+            scale: SCALE,
+            sheet: [s.x0, s.y0, s.x1, self.geo.sheet.y1],
+            grid_y: self.geo.grid_y,
+            strip: TITLEBAR_PT * SCALE,
+            obstacles: &[],
+            search_open: false,
+        };
+        let l = mark::layout(&band, &bounds).expect("layout");
+        let m = (mark::SLOT_MARGIN_PT * SCALE).ceil();
+        let place = Place {
+            scale: l.factor,
+            offset: [
+                f64::from(m) - bounds.drawing[0] * l.factor,
+                f64::from(m) - bounds.drawing[1] * l.factor,
+            ],
+        };
+        let g = Flattener::new()
+            .flatten(clip, frame, place, ColourMode::Own)
+            .geometry;
+        FigureDraw {
+            pane: PaneId(0),
+            origin: [l.origin[0] - m as i32, l.origin[1] - m as i32],
+            clip: mark::clip(&l, [s.x0, s.y0, s.x1, s.y1]),
+            colour: [1.0; 3],
+            fade,
+            geometry: Arc::new(g),
+            version,
+        }
+    }
+}
+
+/// One mark golden: the clip at composition `frame` composited in the pane, only inside the
+/// pane's top band, gone after the end; the crop is saved as `tests/golden/<golden_name>.png`.
+fn mark_golden(golden_name: &str, clip: &str, frame: f64, lit: bool) {
+    if common::skip_pixel_goldens() {
+        return;
+    }
+    let Some(gpu) = gpu() else { return };
+    let mut s = Scene::new(&gpu);
+    if lit {
+        let cols = s.geo.cols;
+        s.relight(cols - 3, 0);
+    }
+    let bare = s.render();
+    let f = s.mark_figure(clip, frame, 1.0, 1);
+    s.r.set_figures(std::slice::from_ref(&f));
+    let img = s.render();
+    let px = changed(&img, &bare, 0);
+    assert!(px.len() > 500, "the mark is visible ({} pixels)", px.len());
+    let band = s.band();
+    for (x, y) in px {
+        let (fx, fy) = (x as f32, y as f32);
+        assert!(
+            fx >= band[0] && fy >= band[1] && fx < band[2] && fy < band[3],
+            "({x}, {y}) outside the band {band:?}"
+        );
+    }
+    let x1 = s.geo.sheet.x1 as u32;
+    golden(golden_name, &crop(&img, x1 - 160, 0, 160, 96));
+    s.r.set_figures(&[]);
+    assert_eq!(
+        changed(&s.render(), &bare, 0).len(),
+        0,
+        "gone after the end"
+    );
+    assert!(s.r.figure_atlas().is_none());
+}
+
+/// T-GOLD `mark_ok_mid`: the OK clip at 1.0 s (composition frame 60) on the dark corner.
+#[test]
+fn mark_ok_mid() {
+    mark_golden("mark_ok_mid", "mark-ok", 60.0, false);
+}
+
+/// T-GOLD `mark_fail_mid`: the failure clip at 1.0 s (composition frame 30).
+#[test]
+fn mark_fail_mid() {
+    mark_golden("mark_fail_mid", "mark-fail", 30.0, false);
+}
+
+/// T-GOLD `mark_ok_end`: the OK clip's final pose (the Reduce Motion frame, frame 119).
+#[test]
+fn mark_ok_end() {
+    mark_golden("mark_ok_end", "mark-ok", 119.0, false);
+}
+
+/// T-GOLD `mark_lit`: the failure clip on lit paper (the accepted D236 case, no plate).
+#[test]
+fn mark_lit() {
+    mark_golden("mark_lit", "mark-fail", 59.0, true);
+}
+
+/// T-BENCH `mark_gpu` (FR-MARK-9, D241): GPU time of a frame that renders the real OK clip (a new
+/// geometry every frame) minus a plain frame at 2x, <= 0.15 ms (timestamp queries; reports the
+/// wall-clock proxy when the adapter's stamps are unusable). `just bench-stroke-gpu`.
+#[test]
+#[ignore = "benchmark: needs the GPU timestamp queries; run with `just bench-stroke-gpu`"]
+fn mark_gpu() {
+    let Some(gpu) = gpu() else { return };
+    if !gpu.timestamps {
+        eprintln!("mark_gpu: skipped, the adapter has no TIMESTAMP_QUERY");
+        return;
+    }
+    let mut s = Scene::new(&gpu);
+    s.r.time_stroke_passes();
+    let median = |v: &mut Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    for _ in 0..8 {
+        let _ = s.render();
+    }
+    let mut base = Vec::new();
+    for _ in 0..60 {
+        let _ = s.render();
+        if let Some((_, Some(b))) = s.r.read_gpu_times(true) {
+            base.push(b);
+        }
+    }
+    let (mut with, mut stroke) = (Vec::new(), Vec::new());
+    let mut wall = Vec::new();
+    for i in 0..60 {
+        let f = s.mark_figure("mark-ok", (i * 2) as f64 % 119.0, 1.0, i + 1);
+        s.r.set_figures(&[f]);
+        let t = std::time::Instant::now();
+        let _ = s.render();
+        wall.push(t.elapsed().as_secs_f64() * 1e9);
+        if let (Some((_, Some(b))), Some(st)) = (s.r.read_gpu_times(true), s.r.stroke_gpu_ns()) {
+            with.push(b);
+            stroke.push(st);
+        }
+    }
+    if base.len() < 10 || with.len() < 10 || stroke.len() < 10 {
+        eprintln!(
+            "mark_gpu: unusable timestamps ({} / {} / {} samples); wall-clock frame with the OK mark {:.2} ms",
+            base.len(),
+            with.len(),
+            stroke.len(),
+            median(&mut wall) / 1e6
+        );
+        return;
+    }
+    let (b, w, st) = (median(&mut base), median(&mut with), median(&mut stroke));
+    let delta_ms = ((w - b).max(0.0) + st) / 1e6;
+    eprintln!(
+        "mark_gpu: pass B plain {:.1} us, with the OK mark {:.1} us, stroke passes {:.1} us -> +{delta_ms:.3} ms (budget 0.15 ms)",
+        b / 1e3,
+        w / 1e3,
+        st / 1e3
+    );
+    assert!(
+        delta_ms <= 0.15,
+        "a mark frame costs {delta_ms:.3} ms over a plain frame"
+    );
+}
+
+/// T-BENCH `mark_cpu` (FR-MARK-9): the mark's own code per frame (velato evaluate + flatten +
+/// atlas encode input) in a tight loop at 2x, both clips, every 30 fps sample; <= 0.30 ms per
+/// frame. Measures flatten only (no GPU). `just bench-stroke-gpu` runs it with the GPU bench.
+#[test]
+#[ignore = "release measurement: just bench-stroke-gpu"]
+fn mark_cpu() {
+    if cfg!(debug_assertions) {
+        eprintln!("mark_cpu: skipped, measure the release build");
+        return;
+    }
+    for (name, n) in [("mark-ok", 61), ("mark-fail", 61)] {
+        let clip = if name == "mark-ok" {
+            lottie::mark_ok()
+        } else {
+            lottie::mark_fail()
+        }
+        .expect("clip");
+        let b = mark::recorded_bounds(name).expect("bounds");
+        let f = 64.0 / (b.drawing[3] - b.drawing[1]);
+        let place = Place {
+            scale: f,
+            offset: [4.0 - b.drawing[0] * f, 4.0 - b.drawing[1] * f],
+        };
+        let mut fl = Flattener::new();
+        let run = |fl: &mut Flattener| {
+            for i in 0..n {
+                let fr = clip.frame_at(f64::from(i) / 30.0);
+                std::hint::black_box(fl.flatten(clip, fr, place, ColourMode::Own));
+            }
+        };
+        for _ in 0..20 {
+            run(&mut fl);
+        }
+        let t = std::time::Instant::now();
+        for _ in 0..200 {
+            run(&mut fl);
+        }
+        let per = t.elapsed().as_secs_f64() * 1e3 / f64::from(200 * n);
+        eprintln!("mark_cpu {name}: {per:.4} ms per frame (budget 0.30 ms)");
+        assert!(per <= 0.30, "{name}: {per:.4} ms per frame");
+    }
+}

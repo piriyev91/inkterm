@@ -559,6 +559,7 @@ impl Win {
         let map_us = t_map.elapsed().as_secs_f64() * 1e6;
         let fall = self.fall_frame(now);
         let wan = self.wan_frame(now);
+        let mark_draw = self.mark_frame(now);
         let animating = self.pane_focus.animating()
             || visible
                 .iter()
@@ -585,6 +586,7 @@ impl Win {
             && !flicker_due
             && !fall.draw
             && !wan.draw
+            && !mark_draw
         {
             // Nothing to draw: a dropped (stale) map result is recomputed now rather than at
             // the next input.

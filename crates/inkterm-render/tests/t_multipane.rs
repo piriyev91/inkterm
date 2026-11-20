@@ -144,13 +144,30 @@ struct Window {
 
 impl Window {
     fn new(gpu: &Gpu, split: Split, look: Look, focused: usize, cursors: &[(u32, u32)]) -> Self {
+        Self::new_below(gpu, split, look, focused, cursors, 0.0)
+    }
+
+    /// As [`Window::new`] with the panes `top` px lower (a tab bar above them).
+    fn new_below(
+        gpu: &Gpu,
+        split: Split,
+        look: Look,
+        focused: usize,
+        cursors: &[(u32, u32)],
+        top: f32,
+    ) -> Self {
         let text = TextSystem::with_chain(&bundled_family(), None, 15.0, SCALE).expect("fonts");
         let mut r = Renderer::with_text(gpu, FORMAT, text);
         let m = r.cell_metrics();
         assert_eq!((m.cell_w, m.cell_h), CELL, "cell metrics of Courier Prime");
         let eff = look.effective();
         r.set_look(&eff, ColorMode::Ink);
-        let (window, rects) = layout(split, 48, 12);
+        let (window, mut rects) = layout(split, 48, 12);
+        let window = (window.0, window.1 + top as u32);
+        for rc in &mut rects {
+            rc.y0 += top;
+            rc.y1 += top;
+        }
         let geos: Vec<Geometry> = rects.iter().map(|&rc| pane_geo(window, rc)).collect();
         let mut skins = Vec::new();
         let mut focus = PaneFocus::new();
@@ -1145,4 +1162,110 @@ fn set_cursor(w: &mut Window, pane: u32, (col, row): (u32, u32), wide: bool) {
             wide,
             focused,
         }));
+}
+
+// ---- result marks under a tab bar (M9 WP1e) ----------------------------------------------
+
+/// T-GOLD `mark_split_tabbar`: two panes under the tab bar, a mark in each (the OK clip in the
+/// left pane, the failure clip in the right one), 24 pt tall, extending below the ink (the 14 pt
+/// padding band, D237); they change only pixels below the bar and inside their own sheets.
+#[test]
+fn mark_split_tabbar() {
+    use inkterm_render::chrome::{TabBarSpec, TabSpec, tab_bar};
+    use inkterm_render::lottie::{self, ColourMode, Flattener, Place};
+    use inkterm_render::mark::{self, PaneBand};
+    use inkterm_render::stroke::FigureDraw;
+    use std::sync::Arc;
+    if common::skip_pixel_goldens() {
+        return;
+    }
+    let Some(gpu) = gpu() else { return };
+    let mut w = Window::new_below(
+        &gpu,
+        Split::Two,
+        Look::default(),
+        1,
+        &[(20, 8), (31, 8)],
+        120.0,
+    );
+    let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect { x0, y0, x1, y1 };
+    let spec = TabBarSpec {
+        bar: r(0.0, 60.0, w.size.0 as f32, 120.0),
+        paper: 0xEA_DB_D0,
+        ink: 0x1A_14_12,
+        tabs: vec![TabSpec {
+            rect: r(156.0, 66.0, 456.0, 114.0),
+            close: r(408.0, 66.0, 448.0, 114.0),
+            label: "zsh - inkterm".to_owned(),
+            active: true,
+            hover: false,
+            dot: None,
+        }],
+    };
+    let mut chrome = Chrome::new();
+    tab_bar(&mut chrome, &chrome_metrics(), &spec);
+    let bare = w.render(&chrome);
+    let mut figs = Vec::new();
+    for (i, name) in ["mark-ok", "mark-fail"].into_iter().enumerate() {
+        let (clip, frame) = if i == 0 {
+            (lottie::mark_ok().expect("clip"), 100.0)
+        } else {
+            (lottie::mark_fail().expect("clip"), 59.0)
+        };
+        let bounds = mark::recorded_bounds(name).expect("bounds");
+        let g = w.geos[i];
+        let sheet = [g.sheet.x0, g.sheet.y0, g.sheet.x1, g.sheet.y1];
+        let band = PaneBand {
+            scale: SCALE,
+            sheet,
+            grid_y: g.grid_y,
+            strip: 0.0,
+            obstacles: &[],
+            search_open: false,
+        };
+        let l = mark::layout(&band, &bounds).expect("layout");
+        assert!(l.below_ink && (l.h_pt - 24.0).abs() < 1e-4, "{l:?}");
+        let m = (mark::SLOT_MARGIN_PT * SCALE).ceil();
+        let place = Place {
+            scale: l.factor,
+            offset: [
+                f64::from(m) - bounds.drawing[0] * l.factor,
+                f64::from(m) - bounds.drawing[1] * l.factor,
+            ],
+        };
+        let geometry = Flattener::new()
+            .flatten(clip, frame, place, ColourMode::Own)
+            .geometry;
+        figs.push(FigureDraw {
+            pane: PaneId(i as u32),
+            origin: [l.origin[0] - m as i32, l.origin[1] - m as i32],
+            clip: mark::clip(&l, sheet),
+            colour: [1.0; 3],
+            fade: 1.0,
+            geometry: Arc::new(geometry),
+            version: 1,
+        });
+    }
+    w.r.set_figures(&figs);
+    let img = w.render(&chrome);
+    let mut n = 0;
+    for (x, y, p) in img.enumerate_pixels() {
+        let q = bare.get_pixel(x, y);
+        if (0..3).any(|k| p[k] != q[k]) {
+            n += 1;
+            assert!(y >= 120, "({x}, {y}) is above the panes (tab bar)");
+            let inside = w.geos.iter().any(|g| {
+                (x as f32) >= g.sheet.x0 && (x as f32) < g.sheet.x1 && (y as f32) < g.sheet.y1
+            });
+            assert!(inside, "({x}, {y}) outside the sheets");
+        }
+    }
+    assert!(n > 1000, "both marks are visible ({n} pixels)");
+    golden("mark_split_tabbar", &img);
+    w.r.set_figures(&[]);
+    assert_eq!(
+        w.render(&chrome).as_raw(),
+        bare.as_raw(),
+        "gone after the end"
+    );
 }

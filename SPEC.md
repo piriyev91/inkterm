@@ -1643,8 +1643,9 @@ D230, D234..D241, D246 (D200, D202..D204, D207, D215 superseded).
   grid (top padding; strip plus padding for the top pane under the title bar). Framed by recorded
   visible bounds (layers at >= 0.5 opacity at the final pose) inside a drawing box (all layers,
   ratio `k`); band >= 18 pt: the box stays inside the band, `H = min(24, (band - 4) / k, 32 / k)`
-  pt; 12..18 pt band: `H = min(24, 32 / k)` pt, extending below the ink; none below a 12 pt band;
-  drawing box <= 32 pt; right edge 7 pt in, origin floored to whole px (clear of the scrollbar
+  pt; 12..18 pt band: `H = min(24, 32 / k)` pt, extending below the ink; none below a 12 pt band
+  or in a sheet too narrow for the box; the window title in the strip is an estimate (`chars x
+  7.5 pt + 16 pt` centred; traffic lights 0..78 pt); drawing box <= 32 pt; right edge 7 pt in, origin floored to whole px (clear of the scrollbar
   track); above the paper and the wanderer, below the ink and overlays; unlit; ends while search
   is open in that pane.
 - **FR-MARK-4** Clips (D234, D235, D246): `assets/lottie/mark-ok.json` (= `like button.json`) and
@@ -1662,7 +1663,7 @@ D230, D234..D241, D246 (D200, D202..D204, D207, D215 superseded).
   `Post.fig: array<FigBox, 8>`.
 - **FR-MARK-6** Lifecycle (D239, D240): each clip plays once (2.0 s), drawn at 30 fps at
   fractional composition frames, its last 0.3 s fading; latest wins (at most one restart per
-  0.25 s per pane); never blocks typing; Reduce Motion: the final pose for 1.0 s; the M10 love cat
+  0.25 s per pane; a coalesced `D` of the same kind also restarts the clip); never blocks typing; Reduce Motion: the final pose for 1.0 s; the M10 love cat
   may replace the OK clip (D226).
 - **FR-MARK-7** Config (D205): `effects.result_mark = true` (7), global, live; off in plain
   mode; on in the hotkey window and in daylight (own colours); Settings row under Advanced >
@@ -1671,7 +1672,7 @@ D230, D234..D241, D246 (D200, D202..D204, D207, D215 superseded).
   own colours, no plate (D236).
 - **FR-MARK-9** Cost (D241): 0 idle frames and timers, at most 61 frames per mark, GPU <= 0.15
   ms per mark frame at 2x, own CPU <= 0.30 ms per frame, whole-window CPU target <= 150 ms per OK
-  mark (gate set after WP1d) (9).
+  mark (gated by `just bench-mark`, median of 5 rounds; 141 ms measured in WP1e) (9).
 
 ### 4.13 Settings window
 
@@ -2321,7 +2322,7 @@ one window, 200x60 grid unless stated. Measured by `just bench` and recorded in
 | Wanderer during an appearance | 24 frames per second; CPU <= 12% of one core averaged over the 8.4 s and <= 1.5% averaged over any 60 s window (hard gate); rasterise + upload <= 1.0 ms per frame at 2x (D192) |
 | After an appearance | 0 frames within one frame of `T = 8.4`; the figure bitmap and texture released |
 | Result mark idle | 0 frames, no timer, no buffer or atlas write (FR-MARK-9, D241) |
-| Result mark | at most 61 frames per mark (30 fps for both clips); GPU <= 0.15 ms per mark frame at 2x (per-process GPU counter, D262); own CPU <= 0.30 ms per frame (tight loop, 2x); whole-window CPU target <= 150 ms per OK mark, median of 5 rounds alone, gate value set from and re-measured after WP1d, raised only by a new decision (FR-MARK-9, D241) |
+| Result mark | at most 61 frames per mark (30 fps for both clips); GPU <= 0.15 ms per mark frame at 2x (per-process GPU counter, D262); own CPU <= 0.30 ms per frame (tight loop, 2x); whole-window CPU target <= 150 ms per OK mark, median of 5 rounds alone, gate value set from and re-measured after WP1d, raised only by a new decision (FR-MARK-9, D241); WP1e: `just bench-mark` gates it at 150 ms, measured median 141 ms |
 | Wanderer on the GPU (M9 WP2) | median <= 3% of one core over the appearance and <= 0.5% over any 60 s (hard), armed after the step 0 spike; CPU per frame <= 0.15 ms and GPU <= 0.30 ms at 2x (FR-WGPU-5, D213; GPU from the per-process counter, D262) |
 
 Clear-fall rows: method and details in `docs/specs/clear-fall.md` section 4. Binary size: the
@@ -2615,9 +2616,10 @@ performed and recorded, `docs/PERF.md` updated, and an owner review before the n
   and the D228 crates, the flattening sink, own-colour and tone modes, the in-memory `r`
   insertion and `catch_unwind` around parsing, D265; `docs/specs/lottie.md`
   FR-LOT-1, -2, -9, D229); **WP1e** the result mark clips (`mark-ok.json`, the baked
-  `mark-fail.json`). Acceptance: T-MARK green (and T-LOT `lottie_features`, `lottie_counts`,
+  `mark-fail.json`; built 2026-11-20: wired into the app, `win/mark.rs`, `just e2e-mark`,
+  `just bench-mark`). Acceptance: T-MARK green (and T-LOT `lottie_features`, `lottie_counts`,
   `lottie_bounds`, `lottie_frames` for the mark clips), the result-mark rows of section 9 met
-  (the whole-window CPU gate set after WP1d), the offscreen captures (both clips mid and final
+  (the whole-window CPU gate: 150 ms, 141 ms measured in WP1e), the offscreen captures (both clips mid and final
   pose, lit paper, split) checked by the coordinator before the owner sees them.
 - **WP2 Wanderer on the GPU** (FR-WGPU-1..6, D209..D214, Part B; after WP1). Steps 0..3 of
   FR-WGPU-4 (spike, GPU path, GPU default, removal of the CPU path and tiny-skia in a separate

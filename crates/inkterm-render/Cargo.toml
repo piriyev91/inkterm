@@ -15,6 +15,11 @@ cosmic-text.workspace = true
 swash.workspace = true
 tiny-skia.workspace = true
 thiserror.workspace = true
+velato.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+kurbo.workspace = true
+peniko.workspace = true
 
 [features]
 # Single-pane shortcuts that address `PaneId::PRIMARY` (prototype, tests). Never enable it
@@ -28,6 +33,7 @@ image = { workspace = true, features = ["png", "webp"] }
 insta.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 
 [[example]]
 name = "proto"

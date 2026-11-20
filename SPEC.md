@@ -152,7 +152,8 @@ Changelog:
   GPU budgets are gated from the per-process AGX GPU counter, SKIP `no-agx` without it (M9 WP2
   step 0; D262); the idle frame gate counts only drawn panes (fixed bug, D263); a libtest stage
   that runs no test fails; `bench-wanderer` stays an honest FAIL until the M9 WP2 GPU port
-  (`docs/specs/ci.md` section 16).
+  (`docs/specs/ci.md` section 16). The SPEC 9 memory rows are measured as phys_footprint
+  (`footprint -p`, settled steady state, median of 5, peak <= 300 MB) instead of RSS (D264).
 - 1.0 (2026-11-16): first version.
 
 Inkterm is a native macOS terminal emulator with the functional scope of Terminal.app / iTerm2
@@ -1742,7 +1743,7 @@ crates' current docs, then pin exactly in `Cargo.lock` and record in `docs/STACK
 | Config editing (Settings window, 4.13) | `toml_edit` | =0.25.19 | via `[workspace.dependencies]`, `default-features = false` + `parse`, `display`; MIT OR Apache-2.0; format-preserving edits (D156) |
 | Images | `image` (PNG, JPEG, GIF, WebP, BMP only), own sixel decoder | latest | decode limits, section 8 |
 | 2D vector stroking (wanderer, FR-WAN-6) | `tiny-skia` | =0.11.4 | direct workspace dependency, `default-features = false` + `std`, `simd`; BSD-3-Clause; already in the lock file via `sctk-adwaita` on Linux (D190) |
-| Lottie parsing and evaluation (M9 WP1d result marks, M10 corner actors; FR-LOT-1) | `velato` (no default features) with `kurbo`, `peniko`, `color`, `linebender_resource_handle`, `serde_repr` | =0.12.0, =0.13.1, =0.6.1, =0.3.3, 0.1, 0.1 (exact pins) | Apache-2.0 OR MIT; drawing stays on the M9 GPU stroke layer, no vello; `cargo fetch` approved by the owner (2026-11-20), exact versions pinned in `Cargo.lock`, `cargo deny` clean; STACK.md and NOTICE rows (D216, D228, D229) |
+| Lottie parsing and evaluation (M9 WP1d result marks, M10 corner actors; FR-LOT-1) | `velato` (no default features) with `kurbo`, `peniko` (no default features), `color`, `linebender_resource_handle`, `serde_repr`; transitive `polycool` (and `euclid`, in `Cargo.lock` only); `serde_json` as a normal dependency (D265) | =0.12.0, =0.13.1, =0.6.1, =0.3.3, 0.1.1, 0.1.21; 0.4.0, 0.22.14 (exact pins in `Cargo.lock`) | Apache-2.0 OR MIT; drawing stays on the M9 GPU stroke layer, no vello; `cargo fetch` approved by the owner (2026-11-20), exact versions pinned in `Cargo.lock`, `cargo deny` clean; STACK.md and NOTICE rows (D216, D228, D229) |
 | Errors, logs | `thiserror`, `anyhow` (binary only), `tracing` | latest | logs to `~/Library/Logs/Inkterm/`, never terminal content at info level |
 | Tests | `insta` (snapshots), `proptest`, `cargo-fuzz`, `criterion` | latest | |
 
@@ -2305,8 +2306,8 @@ one window, 200x60 grid unless stated. Measured by `just bench` and recorded in
 | Idle CPU with cursor blink on (flicker off) | <= 0.5% of one core; blink-only frames redraw the cursor only |
 | Idle CPU, flicker on (30 fps) | <= 3% of one core (only drawn panes can request a frame, D263) |
 | Occluded or minimised window | 0 frames rendered |
-| Memory, one pane, 10 000 lines scrollback (D114, D136) | <= 150 MB RSS |
-| Memory per additional pane (10 000 lines) | <= 40 MB |
+| Memory, one pane, 10 000 lines scrollback (D136, D264) | <= 150 MB phys_footprint (`footprint -p`), steady state: settled samples (within 1 MB, at >= 21 s, bound 30 s) after the fill, median of the valid runs of 5 (at least 3, else FAIL); transient peak <= 300 MB |
+| Memory per additional pane (10 000 lines) | <= 40 MB (phys_footprint, same protocol, D264) |
 | Cold start: process launch to first frame containing the first output of `echo-loop` (D113) used as the profile command (the user's shell and rc files are excluded) | <= 400 ms |
 | Resize (live drag) | reflow + redraw within one frame for 10 000 lines; no blank frames |
 | Sound latency | <= 20 ms |
@@ -2355,7 +2356,7 @@ to run it and how to update snapshots.
 | T-IMG | Protocol conformance for kitty graphics (using kitty's documented examples), iTerm2 and sixel sample files; placement, scroll, erase, memory eviction | FR-IMG-* |
 | T-SH | OSC 133/7 streams -> marks, jump targets, cwd; scripts tested in zsh, bash, fish via PTY harness | FR-SH-* |
 | T-LAYOUT | Split tree operations, resize distribution, session save/restore round-trip; window model tests in `crates/inkterm-app/src/layout/model.rs` (hit test, close cascade, zoom keeps the PTY size, per-pane PTY size, inherited cwd, refusal past `MAX_PANES` for splits and new tabs) | FR-SPL-*, FR-WIN-2 |
-| T-BENCH | `criterion` + scripted throughput/latency runs against section 9; the max frame gap row load-gated (D261); GPU time from the per-process AGX counter, SKIP `no-agx` without it, FAIL `insufficient-runs` below 3 valid runs (D262) | section 9 |
+| T-BENCH | `criterion` + scripted throughput/latency runs against section 9; the max frame gap row load-gated (D261); GPU time from the per-process AGX counter, SKIP `no-agx` without it, FAIL `insufficient-runs` below 3 valid runs (D262); memory rows on settled phys_footprint with a peak ceiling, RSS as info (D264) | section 9 |
 | T-APP (manual matrix) | Real applications: zsh, bash, fish, vim, neovim (truecolor theme, mouse, kitty keyboard), tmux (splits, mouse, copy mode), htop, less, man, ssh to a remote host, git (log, diff, add -p), fzf, lazygit, emacs -nw, mc; emoji, CJK, combining, RTL text display, powerline prompt, `kitty +kitten icat`, `imgcat`, `img2sixel`, `chafa`; lamp carry in vim and tmux with mouse on (Option+click reaches the application, Shift+Option+click carries, nothing is forwarded while carried) | all |
 | T-IME (manual matrix) | Japanese (Hiragana -> Kanji), Pinyin, Korean 2-Set, US-International dead keys, Option-as-Meta left/right (and Option+click carry with either Option key), emoji picker (Ctrl+Cmd+Space), dictation text; type Korean, click another window or app, return: one syllable, no duplicate; switch pane / tab during a composition: committed once, no leftover marked text (D78). Unit tests of the IME reducer in `crates/inkterm-app/src/win/ime.rs` (preedit never reaches the PTY, Enter commits without CR, Korean syllable kept by a key or a flush, preedit cleared on pane switch, window blur commits once, IME cursor area follows the focused pane) | FR-IN-2, FR-IN-3 |
 | T-MULTIPANE | `crates/inkterm-render/tests/t_multipane.rs`: the multi-pane goldens of T-GOLD, sheets reach the window edges with desk dividers, chrome drawn after the sheets, fixture clamped to the focused pane, pane-focus crossfade, unfocused sheets dimmed on the lamp term with equal ambient (D77), T-CONTRAST `bottom_2x2_split`, four-pane frame time | 3.2, 3.3, 4.5, 5.6 |
@@ -2611,7 +2612,8 @@ performed and recorded, `docs/PERF.md` updated, and an owner review before the n
   D197..D208, D230, D234..D241, D246, `docs/specs/result-mark.md` Part A, Amendment 2), in five
   steps: **WP1a** engine `ran` and the mark driver (done); **WP1b** stroke layer core (capsules,
   atlas, `Post.fig`); **WP1c** fill layer (stencil fans); **WP1d** Lottie layer (velato 0.12.0
-  and the D228 crates, the flattening sink, own-colour and tone modes; `docs/specs/lottie.md`
+  and the D228 crates, the flattening sink, own-colour and tone modes, the in-memory `r`
+  insertion and `catch_unwind` around parsing, D265; `docs/specs/lottie.md`
   FR-LOT-1, -2, -9, D229); **WP1e** the result mark clips (`mark-ok.json`, the baked
   `mark-fail.json`). Acceptance: T-MARK green (and T-LOT `lottie_features`, `lottie_counts`,
   `lottie_bounds`, `lottie_frames` for the mark clips), the result-mark rows of section 9 met

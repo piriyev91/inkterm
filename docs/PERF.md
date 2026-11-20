@@ -290,6 +290,31 @@ Frame gap, 5 further runs (`throughput.sh --render-occluded --focus on --cols 20
 - Memory, one pane, 10 000 lines (D114, `ps` RSS, largest of 5 samples as in bench.sh), **at the default grid 100x30 (D136)**: 125.3 / 118.0 / 123.2 / 122.2 / 111.9 MB; min 111.9, median 122.2, max 125.3 MB. Budget <= 150 MB: **PASS** on the median (and on every run). `phys_footprint` (`tests/tools/rusage.py`, information only): 129.4 / 129.2 / 129.7 / 129.6 / 129.6 MB (median 129.6).
 - Memory at 200x60 (`--cols 200 --rows 60`), **information only (D136)**: RSS 175.3 / 174.5 / 155.1 / 172.0 / 151.3 MB, median 172.0 (min 151.3, max 175.3); `phys_footprint` 296.3-297.0 MB, median 296.8.
 
+**Memory metric from 2026-11-20 (D264).** The SPEC 9 memory rows are judged on phys_footprint
+(`footprint -p <pid>`, the "Memory" column of Activity Monitor), no longer on `ps` RSS (D114 is
+superseded for these rows; T-SOAK keeps D134). Same scenario (`mem_run`, 10 000 lines, 100x30,
+D136); after the fill marker one sample per second, settled = two consecutive samples within
+1 MB after at least 20 s, bound 30 s (then the 30 s value, marked `unsettled`); median of 5
+runs against <= 150 MB; the largest transient peak (`phys_footprint_peak`) <= 300 MB. RSS
+(compressor-dependent), the graphics / malloc split and the peak are recorded as info; 200x60
+stays info with the same metric. The RSS figures above are kept as the record of the old method.
+Coordinator investigation (17 runs, independently confirmed; not re-measured here): RSS 73-152 MB
+is a compressor and post-burst-release artefact; steady footprint 125-127 MB (68 MB GPU,
+44-47 MB malloc, about 8 MB other); peak 254-256 MB.
+
+## WP1d - Lottie CPU flatten (2026-11-20, information only)
+
+Method: a temporary release test (deleted afterwards; `cargo test --release`, one process) calls
+`Flattener::flatten` in a tight loop over every whole frame `ip..op` of the embedded clip
+(`ColourMode::Own`, `Place::IDENTITY`), 50 warm-up and 400 timed sweeps, reusing one `Flattener`.
+It measures velato evaluation plus flattening into stroke geometry only: no GPU upload, no
+render, no window. Re-measured on 2026-11-20 (single run, machine not idle): mark-ok
+(120 frames) about 36 us per frame, mark-fail (60 frames) about 2.5 us per frame. The WP1d
+report quoted about 24 us and about 2 us from the same kind of loop; the spread is run-to-run
+and load noise, the order of magnitude (tens of us, a fraction of a 16.7 ms frame) is the
+finding. There is no `just bench` / T-BENCH row for this yet: it comes in WP1e / M10, with the
+mark on screen.
+
 ## Hidden-mode measurements (D133)
 
 `--bench-hidden` (the `just bench` default) renders offscreen at 60 Hz without a CAMetalLayer present, because a hidden window has no drawable. Its idle-CPU numbers (blink, flicker) are therefore not the real budget measurement. The real blink and flicker budget check is the owner's visible run (`INKTERM_BENCH_GUI_FLAGS="" just bench`: an empty flag string, so the real present path is measured and `--render-occluded` is not used; steps in docs/TESTING.md "M6 budgets" and docs/m6/SIGNOFF.md step A). The hotkey-slide row is skipped in hidden mode.

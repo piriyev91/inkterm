@@ -178,8 +178,12 @@ top-right of that pane's sheet - a yellow thumbs-up **"like"** on success, a red
   review): trim paths are applied (`apply_trim`), null-layer parenting is evaluated, and every
   stroke of both clips has round caps and round joins (`lc = 2`, `lj = 2`, verified in the source
   JSON), which the capsule pipeline draws exactly. velato **does not evaluate expressions**
-  (`x`), so without baking the fail clip's bounce would be lost. No other construct of either
-  clip is unsupported.
+  (`x`), so without baking the fail clip's bounce would be lost. Correction (D265): velato 0.12.0
+  also panics (`todo!("split rotation")`) on a layer whose `ks` has no `r`, which 7 layers of
+  `like button.json` lack; the loader inserts `"r":{"a":0,"k":0}` in memory before parsing
+  (the shipped file stays byte-identical; 3D layers get no `r` and fail to load with
+  `LottieError::Parse` or `LottieError::Unsupported`, never losing their rotation silently) and wraps only
+  parsing in `catch_unwind` (`LottieError::Unsupported`); no other unsupported construct is known in either clip.
 - **`mark-ok.json`** is shipped byte-identical to `like button.json` (no expressions, no `ef`;
   verified: 0 `x`, 0 `ef` in the source).
 - **`mark-fail.json` is baked offline (D246).** Of the 8 expressions only the scale one is

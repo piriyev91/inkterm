@@ -1179,8 +1179,9 @@ impl App {
             .and_then(selftest::SelfTest::deadline);
         let soak = self.soak_deadline();
         let wanderer = self.wins.values().filter_map(Win::wan_deadline).min();
+        let mark = self.wins.values().filter_map(Win::mark_deadline).min();
         [
-            shot, exit, paced, skin, session, relief, prewarm, selftest, soak, wanderer,
+            shot, exit, paced, skin, session, relief, prewarm, selftest, soak, wanderer, mark,
         ]
         .into_iter()
         .flatten()
@@ -1216,6 +1217,9 @@ impl App {
                 if was || r.wan.running() {
                     r.redraw();
                 }
+            }
+            if r.mark_deadline().is_some_and(|t| now >= t) {
+                r.redraw();
             }
         }
         if let Some((d, path)) = self.opts.shot.clone()

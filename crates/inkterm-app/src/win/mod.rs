@@ -121,6 +121,7 @@ impl Drop for Win {
         ime::forget_window(self.window.id());
         fall_e2e::finish(self);
         wanderer::e2e_finish(self);
+        mark::e2e_finish(self);
         // The hotkey panel gets its original class back before winit releases the window.
         self.restore_class();
     }
@@ -303,6 +304,10 @@ pub(crate) struct Win {
     /// focused pane (the scheduler's soft conditions, FR-WAN-4); drained by `wan_tick`.
     pub(crate) wan_input: std::cell::Cell<Option<Instant>>,
     pub(crate) wan_output: std::cell::Cell<Option<Instant>>,
+    /// Mark drawing state (flattener, per-pane figure cache; `win/mark.rs`).
+    pub(crate) gfx: mark::MarkGfx,
+    /// Mark frames drawn (every due frame of every pane; the e2e report and tests).
+    pub(crate) mark_frames: u64,
 }
 
 /// Size of a window that is not sized by a grid: the hotkey window (full width of a screen,
@@ -725,6 +730,8 @@ impl Win {
             wan_pane: None,
             wan_input: std::cell::Cell::new(None),
             wan_output: std::cell::Cell::new(None),
+            gfx: mark::MarkGfx::default(),
+            mark_frames: 0,
         };
         win.fall_sync();
         win.wan_sync();

@@ -189,6 +189,17 @@ e2e-lamp:
 e2e-wanderer:
     cargo test --locked --offline -p inkterm-app --features e2e-hooks --test wanderer_e2e -- --ignored --test-threads=1
 
+# T-MARK mark_idle real path: the real binary, hidden (--bench-hidden, never a visible window), a
+# shell printing OSC 133 `D;0` and `D;1`: an OK and a failure mark of 2.0 s each, at most 61
+# frames each, then no frame for 5 s (needs a GUI session).
+e2e-mark:
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test mark_e2e -- --ignored --test-threads=1
+
+# T-BENCH mark_cost (FR-MARK-9): whole-window CPU of one OK mark (5 rounds, median, hidden RELEASE
+# binary with the e2e hook minus a no-mark baseline) against the 150 ms target; needs a GUI session.
+bench-mark:
+    cargo test --release --locked --offline -p inkterm-app --features e2e-hooks --test mark_cpu -- --ignored --nocapture --test-threads=1
+
 # T-BENCH wan_cpu (FR-WAN-8): CPU of one appearance (5 rounds, median, hidden RELEASE binary with the
 # e2e hook minus a no-hook baseline) against the D192 budgets (12% over the appearance, 1.5% over 60 s hard); needs a GUI session.
 bench-wanderer:
@@ -198,7 +209,7 @@ bench-wanderer:
 # (stroke passes + composite) minus a plain frame at 2x, <= 0.10 ms, with wgpu timestamp queries on
 # the headless Metal adapter (skips and reports without TIMESTAMP_QUERY).
 bench-stroke-gpu:
-    cargo test --release --locked --offline -p inkterm-render --test t_stroke -- --ignored --nocapture --test-threads=1 stroke_gpu
+    cargo test --release --locked --offline -p inkterm-render --test t_stroke -- --ignored --nocapture --test-threads=1 stroke_gpu mark_gpu mark_cpu
 
 # A default RELEASE build carries no trace of the e2e hook (the same test runs in `just test`
 # against the debug build).

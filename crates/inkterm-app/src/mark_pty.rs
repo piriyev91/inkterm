@@ -82,13 +82,13 @@ fn run(
                 TermEvent::CommandFinished { status, ran, .. } => {
                     clock += 1.0;
                     let what = driver.finished(clock, status, ran, GATE, false);
-                    if what == Started::Pop
+                    if what == Started::Start
                         && let Some(i) = cmd_idx
                     {
-                        let kind = driver.state(clock).map(|s| s.0);
+                        let kind = driver.state(clock).map(|s| s.kind);
                         results[i] = kind;
                     }
-                    // The timeline of the mark runs to its end before the next command.
+                    // The play runs to its end before the next command.
                     driver.end_now();
                 }
                 TermEvent::ChildExit(_) => return results,

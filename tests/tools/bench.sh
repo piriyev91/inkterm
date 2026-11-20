@@ -13,8 +13,29 @@
 # INKTERM_BENCH_GUI_FLAGS="--render-occluded --focus on" (or an empty string for a plain window).
 # Hidden runs need `--exit-after`; the throughput run gets a 300 s safety timeout for that.
 # While a fuzz run loads the machine (`cargo-fuzz` / libFuzzer processes) every row is marked
-# PROVISIONAL. Exit 1 when a row FAILs.
+# PROVISIONAL (the driver shows provisional=fuzz-load). The max frame gap row is load-gated
+# (D261): the 1-minute load average is sampled right before and right after the throughput
+# runs (after a bounded wait of at most 60 s for it to drop below half the logical cores); over
+# 100 ms the row is FAIL when the smaller sample is below half the cores, else PROVISIONAL
+# (never PASS; the driver's CI_STRICT=1 turns it into a FAIL).
+# Exit 1 when a row FAILs.
 set -uo pipefail
+
+# gap_status GAP-MS LOAD-BEFORE LOAD-AFTER CORES: PASS, FAIL or PROVISIONAL (D261), judged on
+# L = the smaller sample. An empty (unreadable) sample counts as 0, i.e. low load.
+gap_status() {
+    awk -v g="$1" -v a="${2:-}" -v b="${3:-}" -v c="${4:-}" 'BEGIN {
+        if (g + 0 <= 100) { print "PASS"; exit }
+        l = (a + 0 < b + 0) ? a + 0 : b + 0
+        if (c + 0 > 0 && l >= c / 2) print "PROVISIONAL"; else print "FAIL"
+    }'
+}
+# The self-test sources this file for gap_status only.
+if [[ "${INKTERM_BENCH_LIB:-}" == 1 ]]; then return 0 2>/dev/null || exit 0; fi
+
+# 1-minute load average (first value of `sysctl -n vm.loadavg`, "{ 1.23 4.56 7.89 }"); empty when unreadable.
+loadavg1() { /usr/sbin/sysctl -n vm.loadavg 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+([.][0-9]+)?$/) { print $i; exit } }'; }
+cores="$(/usr/sbin/sysctl -n hw.logicalcpu 2>/dev/null)"
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
@@ -67,6 +88,16 @@ frames_in_log() { grep -c ' frame=' "$log" 2>/dev/null || true; }
 # ---- Throughput: cat of a 100 MB mixed ASCII/UTF-8 file through the real PTY (3 runs, worst) ----
 min_mbs=""
 max_gap=""
+# D261: wait (at most 60 s, polling every 5 s) for the load to drop below half the cores, then
+# take the "before" sample.
+load_before="$(loadavg1)"
+waited=0
+while [[ "$waited" -lt 60 && -n "$load_before" && -n "$cores" ]] && awk -v l="$load_before" -v c="$cores" 'BEGIN { exit !(l >= c / 2) }'; do
+    sleep 5
+    waited=$((waited + 5))
+    load_before="$(loadavg1)"
+done
+echo "bench-wait: waited ${waited}s for the load to drop (loadavg ${load_before:-na}, cores ${cores:-na})"
 for i in 1 2 3; do
     # shellcheck disable=SC2086
     out="$(tests/tools/throughput.sh $gui_flags $grid --exit-after 300000 2>&1 | grep '^bench-cat:' || true)"
@@ -76,9 +107,11 @@ for i in 1 2 3; do
     if [[ -z "$min_mbs" ]] || le "$mbs" "$min_mbs"; then min_mbs="$mbs"; fi
     if [[ -z "$max_gap" ]] || ge "$gap" "$max_gap"; then max_gap="$gap"; fi
 done
+load_after="$(loadavg1)"
 if [[ -n "$min_mbs" ]]; then
     judge_ge "throughput (cat 100 MB, worst of 3)" "$min_mbs" 40 "MB/s" ">= 40 MB/s"
-    judge_le "throughput: max frame gap (worst of 3)" "$max_gap" 100 "ms" "<= 100 ms"
+    gs="$(gap_status "$max_gap" "$load_before" "$load_after" "$cores")"
+    row "throughput: max frame gap (worst of 3)" "$max_gap ms" "<= 100 ms" "$gs"
 else
     row "throughput" "no result" ">= 40 MB/s" FAIL
 fi
@@ -183,12 +216,15 @@ row "memory per additional pane" "not automated" "<= 40 MB" INFO
 # ---- Sound latency: enqueue -> first output callback on the real device (gain 0, silent) ----
 sl="$(cargo test --release --locked --offline -p inkterm-audio --test engine -- --ignored latency --nocapture 2>&1 | sed -n 's/^worst enqueue -> callback latency: //p')"
 if [[ -n "$sl" ]]; then
-    ms="$(awk -v s="$sl" 'BEGIN {
+    # The test prints one "worst ..." line per run (several lines): take the worst of them.
+    ms="$(printf '%s\n' "$sl" | LC_ALL=C awk '{
+        s = $0
         if (s ~ /ms$/) { sub(/ms$/, "", s); v = s }
-        else if (s ~ /µs$/) { sub(/µs$/, "", s); v = s / 1000 }
+        else if (s ~ /\302\265s$/) { sub(/\302\265s$/, "", s); v = s / 1000 }
         else if (s ~ /ns$/) { sub(/ns$/, "", s); v = s / 1e6 }
         else { sub(/s$/, "", s); v = s * 1000 }
-        printf "%.2f", v }')"
+        if (v + 0 > m + 0) m = v }
+        END { printf "%.2f", m }')"
     judge_le "sound latency (worst of 20)" "$ms" 20 "ms" "<= 20 ms"
 else
     row "sound latency" "no result (no audio device?)" "<= 20 ms" FAIL
@@ -232,7 +268,7 @@ fi
 crit="$(cargo bench --locked --offline -q -p inkterm-term --bench snapshot -- --warm-up-time 1 --measurement-time 3 2>/dev/null)"
 snap="$(grep -A2 '^snapshot_into 200x60' <<<"$crit" | grep 'time:' | head -1)"
 # Criterion prints "time:   [lo mid hi]" (units ns, µs or ms); the mid value in ms.
-snap_ms="$(sed -n 's/.*time: *\[[^ ]* [^ ]* *\([0-9.]*\) *\([^ ]*\) .*/\1 \2/p' <<<"$snap" | awk '{ u = $2; v = $1; if (u == "ns") v /= 1e6; else if (u ~ /s$/ && u != "ms") { if (u == "s") v *= 1000; else v /= 1000 } printf "%.3f", v }')"
+snap_ms="$(LC_ALL=C sed -n 's/.*time: *\[[^ ]* [^ ]* *\([0-9.]*\) *\([^ ]*\) .*/\1 \2/p' <<<"$snap" | LC_ALL=C awk '{ u = $2; v = $1; if (u == "ns") v /= 1e6; else if (u ~ /s$/ && u != "ms") { if (u == "s") v *= 1000; else v /= 1000 } printf "%.3f", v }')"
 if [[ -n "$snap_ms" ]]; then
     judge_le "criterion snapshot_into 200x60" "$snap_ms" 0.3 "ms" "<= 0.3 ms (SPEC 5.5)"
 else
@@ -240,6 +276,8 @@ else
 fi
 parse="$(grep -A3 '^parse/' <<<"$crit" | grep -o 'thrpt: *\[[^]]*\]' | head -1)"
 [[ -n "$parse" ]] && row "criterion parse throughput (core only)" "$parse" ">= 40 MB/s (end to end above)" INFO
+
+printf 'bench-load: loadavg=%s,%s cores=%s\n' "${load_before:-na}" "${load_after:-na}" "${cores:-na}"
 
 row "key latency (p99)" "owner run: just latency-owner" "<= 8 ms" INFO
 exit "$fail"

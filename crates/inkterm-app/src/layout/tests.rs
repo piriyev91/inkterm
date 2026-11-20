@@ -2,7 +2,6 @@
 //! drag, tab operations and the session save/restore round trip (M4 acceptance).
 
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use proptest::prelude::*;
@@ -565,16 +564,11 @@ fn move_tab_between_windows() {
 
 // ---- session --------------------------------------------------------------------------------
 
-fn scratch_dir(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "inkterm-layout-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    d
+fn scratch_dir(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("inkterm-layout-{tag}-"))
+        .tempdir()
+        .unwrap()
 }
 
 /// Two windows, five tabs, nested splits, cwds, a rename, a zoom, a resized divider.
@@ -634,7 +628,9 @@ fn session_round_trip_two_windows_five_tabs_nested() {
     assert_eq!(s1.windows.len(), 2);
     assert_eq!(s1.windows.iter().map(|w| w.tabs.len()).sum::<usize>(), 5);
 
-    let dir = scratch_dir("roundtrip");
+    let tmp = scratch_dir("roundtrip");
+
+    let dir = tmp.path().to_path_buf();
     let path = dir.join("Inkterm").join("session.json");
     s1.save(&path).unwrap();
     let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -671,12 +667,12 @@ fn session_round_trip_two_windows_five_tabs_nested() {
     // Saving again replaces the file atomically.
     s2.save(&path).unwrap();
     assert_eq!(Session::load(&path).unwrap(), s1);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn session_load_is_robust() {
-    let dir = scratch_dir("robust");
+    let tmp = scratch_dir("robust");
+    let dir = tmp.path().to_path_buf();
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("session.json");
     assert!(Session::load(&path).is_none(), "missing file");
@@ -697,7 +693,6 @@ fn session_load_is_robust() {
     let huge = vec![b' '; usize::try_from(session::MAX_FILE_BYTES).unwrap() + 10];
     std::fs::write(&path, huge).unwrap();
     assert!(Session::load(&path).is_none(), "oversized file");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

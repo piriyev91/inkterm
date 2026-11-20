@@ -542,7 +542,11 @@ mod tests {
 
     #[test]
     fn new_tab_inherits_cwd() {
-        let dir = std::env::temp_dir();
+        let tmp = tempfile::Builder::new()
+            .prefix("inkterm-cwd-")
+            .tempdir()
+            .unwrap();
+        let dir = tmp.path().to_path_buf();
         let got = inherit_cwd(Some((None, dir.to_string_lossy().into_owned())), &[]);
         assert_eq!(got.as_deref(), Some(dir.as_path()));
         // A remote host's path is not used.

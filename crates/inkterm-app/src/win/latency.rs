@@ -87,8 +87,12 @@ mod tests {
 
     #[test]
     fn a_key_closes_at_the_present_after_its_snapshot() {
-        let path = std::env::temp_dir().join(format!("ik-latency-{}.log", std::process::id()));
-        let _ = std::fs::remove_file(&path);
+        let tmp = tempfile::Builder::new()
+            .prefix("ik-latency-")
+            .suffix(".log")
+            .tempfile()
+            .unwrap();
+        let path = tmp.path().to_path_buf();
         let file = File::create(&path).unwrap();
         let mut p = Probe::new(file);
         let t0 = Instant::now();
@@ -101,7 +105,6 @@ mod tests {
         p.presented(t0 + Duration::from_millis(5));
         p.presented(t0 + Duration::from_millis(9));
         let text = std::fs::read_to_string(&path).unwrap();
-        let _ = std::fs::remove_file(&path);
         assert_eq!(text, "key_to_present_us 5000\n");
     }
 }

@@ -1,6 +1,7 @@
 # Inkterm task runner. `just check` must pass offline on a clean checkout after `just setup`.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
+set positional-arguments
 
 # List recipes.
 default:
@@ -17,6 +18,36 @@ setup:
     @git -C tools/esctest2 cat-file -e {{esctest2_rev}}^{commit} 2>/dev/null || git -C tools/esctest2 fetch --quiet origin
     @git -C tools/esctest2 -c advice.detachedHead=false checkout --quiet {{esctest2_rev}}
     @echo "setup: esctest2 at {{esctest2_rev}} in tools/esctest2"
+
+# Automated test run (D250..D260, docs/specs/ci.md): every stage of the profile (`full` by default,
+# `fast` for the pre-commit hook) isolated from the environment, one log per stage and the
+# summary target/ci/last.txt. Stage names run only those stages: `just ci full e2e-fall`.
+ci profile="full" *stages:
+    scripts/ci/run.sh "$@"
+
+# Static checks of the ci tooling (recipe coverage, workflow pins, hooks, temp dirs); a `just ci` stage.
+ci-meta:
+    scripts/ci/meta.sh
+
+# T-CI (D260): the ci driver and the git hooks against fixtures; a `just ci` stage.
+ci-selftest:
+    scripts/ci/selftest.sh
+
+# Activate the versioned git hooks of scripts/hooks (pre-commit: `just ci fast`; pre-push: `just ci`).
+install-hooks:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cur="$(git config --local --get core.hooksPath || true)"
+    if [ -n "$cur" ] && [ "$cur" != "scripts/hooks" ]; then echo "install-hooks: core.hooksPath is already set to '$cur'; not changing it"; exit 1; fi
+    git config --local core.hooksPath scripts/hooks
+    echo "install-hooks: core.hooksPath = $(git config --local --get core.hooksPath)"
+
+# Remove the git hooks again (only when core.hooksPath is scripts/hooks).
+uninstall-hooks:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cur="$(git config --local --get core.hooksPath || true)"
+    if [ "$cur" = "scripts/hooks" ]; then git config --local --unset core.hooksPath; echo "uninstall-hooks: core.hooksPath unset"; else echo "uninstall-hooks: core.hooksPath is '${cur:-unset}', not scripts/hooks; nothing changed"; fi
 
 # Full offline gate: format, clippy (pedantic, -D warnings), tests, T-ESC, licences/bans/sources.
 check: fmt-check clippy test esc deny single-pane-guard net-guard fuzz-check
@@ -48,9 +79,22 @@ clippy:
     cargo clippy -p inkterm-app --all-targets --features soak --locked --offline -- -D warnings
     cargo clippy -p inkterm-app --all-targets --features e2e-hooks --locked --offline -- -D warnings
 
+# Both lines run even when the first fails (D251); the recipe still fails.
 test:
-    cargo test --workspace --locked --offline
-    cargo test -p inkterm-app --features soak --locked --offline --bin inkterm soak::
+    #!/usr/bin/env bash
+    set -uo pipefail
+    rc=0
+    cargo test --workspace --locked --offline --no-fail-fast || rc=1
+    cargo test -p inkterm-app --features soak --locked --offline --no-fail-fast --bin inkterm soak:: || rc=1
+    exit "$rc"
+
+# `just ci fast` stage (D251): the workspace line of `clippy` only.
+clippy-fast:
+    cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+
+# `just ci fast` stage (D251): unit tests in src/ only (no tests/ targets, no doc tests).
+test-unit:
+    cargo test --workspace --locked --offline --lib --bins --no-fail-fast
 
 # T-ESC (SPEC 10): esctest2 in a PTY pane at 80x24 through the production path, compared with
 # tests/esctest/known-good.txt (must pass) and known-fail.txt. Also checks that no other crate

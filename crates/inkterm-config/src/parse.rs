@@ -849,15 +849,17 @@ key = "Cmd+Shift+Space"
 
     #[test]
     fn oversized_file_is_rejected_without_reading_it_all() {
-        let dir = std::env::temp_dir().join(format!("inkterm-cfg-big-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::Builder::new()
+            .prefix("inkterm-cfg-big-")
+            .tempdir()
+            .unwrap();
+        let dir = tmp.path();
         let path = dir.join("inkterm.toml");
         std::fs::write(&path, vec![b'#'; 3 * 1024 * 1024]).unwrap();
         for r in [load_file(&path), load_or_default(&path)] {
             let d = r.expect_err("accepted");
             assert!(d[0].to_string().contains("3145728"), "{}", d[0]);
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -913,8 +915,11 @@ key = "Cmd+Shift+Space"
 
     #[test]
     fn non_regular_files_are_rejected_without_blocking() {
-        let dir = std::env::temp_dir().join(format!("inkterm-cfg-fifo-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::Builder::new()
+            .prefix("inkterm-cfg-fifo-")
+            .tempdir()
+            .unwrap();
+        let dir = tmp.path();
         let fifo = dir.join("inkterm.toml");
         assert!(
             std::process::Command::new("mkfifo")
@@ -939,7 +944,6 @@ key = "Cmd+Shift+Space"
                 assert!(d[0].to_string().contains("not a regular file"), "{}", d[0]);
             }
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

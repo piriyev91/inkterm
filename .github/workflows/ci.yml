@@ -1,5 +1,14 @@
-# Inkterm CI (SPEC 11 M6 release readiness; D102, D103, D104, D111, D130).
+# Inkterm CI (SPEC 11 M6 release readiness; D102, D103, D104, D111, D130, D258).
 # This workflow has not been run yet. No secrets are used; the token is read-only.
+#
+# INERT UNTIL THE REPOSITORY IS PUBLISHED (D258): the only trigger is `workflow_dispatch`, so
+# nothing runs unless someone starts it by hand from the Actions tab (or the API) of the
+# published repository. Activation, each step with the owner's approval (docs/specs/ci.md 9):
+#   1. resolve each action's SHA: `git ls-remote https://github.com/<owner>/<action> refs/tags/<tag>`
+#      (needs the network) and replace every `<SHA_...>` placeholder below;
+#   2. add the `push` and `pull_request` triggers back under `on:`;
+#   3. dispatch the workflow once by hand and read its job summary (target/ci/last.txt).
+# The `gate` job runs the same driver as a developer machine (`just ci`, scripts/ci/run.sh).
 #
 # Every `uses:` is pinned to a full 40-character commit SHA. The SHAs below are PLACEHOLDERS
 # that could not be verified offline: resolve each one against the upstream tag named in its
@@ -8,9 +17,7 @@
 name: ci
 
 on:
-  push:
-    branches: ["**"]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -31,11 +38,13 @@ env:
   CARGO_DENY_VERSION: "0.20.2"
 
 jobs:
-  # D111: pinned Rust 1.98.1, the full gate (`just check`), pixel golden tests skipped.
+  # D111, D258: pinned Rust 1.98.1, the whole `just ci` driver (every stage of `just check` plus
+  # ci-meta, ci-selftest, guards; no e2e or bench stages, no GPU or audio device on a hosted
+  # runner), pixel golden tests skipped.
   gate:
     name: gate (Rust 1.98.1)
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       RUSTUP_TOOLCHAIN: "1.98.1"
     steps:
@@ -72,21 +81,33 @@ jobs:
         run: |
           just setup
           cargo fetch --locked --manifest-path fuzz/Cargo.toml
-      - name: fmt-check
-        run: just fmt-check
-      - name: clippy
-        run: just clippy
-      # D111, D135: INKTERM_SKIP_PIXEL_GOLDENS=1 (job env above) skips the pixel comparisons.
-      - name: test
-        run: just test
-      - name: esc (T-ESC)
-        run: just esc
-      - name: deny
-        run: just deny
-      - name: single-pane-guard
-        run: just single-pane-guard
-      - name: fuzz-check
-        run: just fuzz-check
+      # D258: every stage runs through the driver; stages the runner cannot run are declared
+      # skips. CI_PATH puts rustup's cargo (pinned 1.98.1, D111) and the tools installed into
+      # ~/.cargo-tools on the stage PATH. INKTERM_SKIP_PIXEL_GOLDENS (workflow env, D111, D135)
+      # and RUSTUP_TOOLCHAIN (job env) are on the driver's pass-through list.
+      - name: just ci
+        env:
+          CI_SKIP: "e2e-*,bench,bench-wanderer,bench-stroke-gpu"
+          CI_SKIP_REASON: hosted-runner
+        run: |
+          set -euo pipefail
+          CI_PATH="$HOME/.cargo-tools/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+          export CI_PATH
+          just ci
+      - name: Job summary (target/ci/last.txt)
+        if: always()
+        run: |
+          if [ -f target/ci/last.txt ]; then
+            { echo '```'; cat target/ci/last.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload target/ci
+        if: always()
+        uses: actions/upload-artifact@<SHA_ACTIONS_UPLOAD_ARTIFACT> # v4.x (placeholder, unverified)
+        with:
+          name: ci-logs
+          path: target/ci/
+          retention-days: 7
+          if-no-files-found: warn
 
   # D111: MSRV (`rust-version` in Cargo.toml, D5): build and tests only.
   msrv:

@@ -371,8 +371,16 @@ mod tests {
     #[test]
     fn menu_state_persists_in_the_user_defaults() {
         const KEY: &str = "InktermTestSecureKeyboardEntryScratch";
+        /// Removes the scratch key on drop, also when an assertion below panics (D252).
+        struct RemoveKey;
+        impl Drop for RemoveKey {
+            fn drop(&mut self) {
+                NSUserDefaults::standardUserDefaults().removeObjectForKey(&NSString::from_str(KEY));
+            }
+        }
         let defaults = NSUserDefaults::standardUserDefaults();
         defaults.removeObjectForKey(&NSString::from_str(KEY));
+        let _remove = RemoveKey;
         assert!(!load_key(KEY), "unset reads as off");
         persist_key(KEY, true);
         assert!(load_key(KEY));
@@ -383,7 +391,6 @@ mod tests {
         assert_eq!(fake.enables.get(), 0);
         persist_key(KEY, false);
         assert!(!load_key(KEY));
-        defaults.removeObjectForKey(&NSString::from_str(KEY));
         assert_eq!(DEFAULTS_KEY, "SecureKeyboardEntry");
     }
 

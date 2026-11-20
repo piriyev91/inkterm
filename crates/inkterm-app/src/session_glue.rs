@@ -304,16 +304,11 @@ mod tests {
     use std::collections::HashMap;
     use std::os::unix::fs::PermissionsExt as _;
 
-    fn scratch(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "inkterm-glue-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        let _ = std::fs::remove_dir_all(&d);
-        d
+    fn scratch(tag: &str) -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix(&format!("inkterm-glue-{tag}-"))
+            .tempdir()
+            .unwrap()
     }
 
     /// Two windows, five tabs, nested splits, a rename, a zoom, frames and full screen.
@@ -361,7 +356,8 @@ mod tests {
         let s1 = Session::capture(&ws, info);
         assert_eq!(s1.windows.len(), 2);
         assert_eq!(s1.windows.iter().map(|w| w.tabs.len()).sum::<usize>(), 5);
-        let dir = scratch("roundtrip");
+        let tmp = scratch("roundtrip");
+        let dir = tmp.path().to_path_buf();
         let path = dir.join("Inkterm").join("session.json");
         s1.save(&path).unwrap();
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -389,12 +385,12 @@ mod tests {
             .collect();
         let s2 = capture(windows);
         assert_eq!(s2, s1, "layout, sizes, folders, frames survive");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn t_layout_restore_missing_cwd_falls_back_home() {
-        let dir = scratch("cwd");
+        let tmp = scratch("cwd");
+        let dir = tmp.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         let home = std::env::var_os("HOME").map(PathBuf::from);
         // An existing folder is kept.
@@ -406,12 +402,12 @@ mod tests {
         assert_eq!(restore_cwd(file.to_str()), home);
         assert_eq!(restore_cwd(Some("relative/dir")), home);
         assert_eq!(restore_cwd(None), home);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn t_layout_debounce_1s_and_write_on_quit() {
-        let dir = scratch("debounce");
+        let tmp = scratch("debounce");
+        let dir = tmp.path().to_path_buf();
         let path = dir.join("session.json");
         let ws = two_windows();
         let s1 = Session::capture(&ws, info);
@@ -454,7 +450,6 @@ mod tests {
         assert!(!saver.poll(ms(5000), || s1.clone()));
         assert!(!saver.flush(|| s1.clone()));
         assert!(!off.exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

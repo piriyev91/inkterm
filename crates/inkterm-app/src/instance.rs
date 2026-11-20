@@ -489,10 +489,11 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ik-i-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    fn temp_dir(name: &str) -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix(&format!("ik-i-{name}-"))
+            .tempdir()
+            .unwrap()
     }
 
     fn test_profiles() -> ProfileNames {
@@ -511,7 +512,8 @@ mod tests {
 
     #[test]
     fn t_sec_ipc_rejects_unknown_verb() {
-        let dir = temp_dir("verb");
+        let tmp = temp_dir("verb");
+        let dir = tmp.path().to_path_buf();
         let Acquired::Primary(Some(server)) = acquire_in(&dir, &NewWindow::default()) else {
             panic!("not primary");
         };
@@ -532,12 +534,12 @@ mod tests {
             assert_eq!(reply["ok"], false, "{}", String::from_utf8_lossy(body));
         }
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn t_sec_opened_file_never_executed() {
-        let dir = temp_dir("exec");
+        let tmp = temp_dir("exec");
+        let dir = tmp.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("run.sh");
         let marker = dir.join("EXECUTED");
@@ -571,12 +573,12 @@ mod tests {
         }
         assert_eq!(OpenRequest::Reopen.spawn_params(), None);
         assert!(!marker.exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn t_ipc_second_launch_forwards_and_exits() {
-        let dir = temp_dir("fwd");
+        let tmp = temp_dir("fwd");
+        let dir = tmp.path().to_path_buf();
         // First launch: the instance.
         let Acquired::Primary(Some(server)) = acquire_in(&dir, &NewWindow::default()) else {
             panic!("first launch is not the instance");
@@ -609,7 +611,6 @@ mod tests {
             }
         );
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -650,7 +651,8 @@ mod tests {
 
     #[test]
     fn cwd_must_be_a_directory() {
-        let dir = temp_dir("cwd");
+        let tmp = temp_dir("cwd");
+        let dir = tmp.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(resolve_cwd(Some(&dir)), Some(dir.clone()));
         assert_eq!(resolve_cwd(None), None);
@@ -659,12 +661,12 @@ mod tests {
         std::fs::write(&file, "").unwrap();
         assert_eq!(resolve_cwd(Some(&file)), home);
         assert_eq!(resolve_cwd(Some(&dir.join("missing"))), home);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_refused_forward_is_reported() {
-        let dir = temp_dir("refused");
+        let tmp = temp_dir("refused");
+        let dir = tmp.path().to_path_buf();
         let Acquired::Primary(Some(server)) = acquire_in(&dir, &NewWindow::default()) else {
             panic!("not primary");
         };
@@ -675,7 +677,6 @@ mod tests {
             ..NewWindow::default()
         };
         assert!(matches!(acquire_in(&dir, &bad), Acquired::Refused(_)));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

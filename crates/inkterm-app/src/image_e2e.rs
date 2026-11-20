@@ -10,7 +10,6 @@ use inkterm_render::images::RenderImage;
 use inkterm_term::{
     ImageConfig, PtyOptions, Scroll, TermEvent, TermSize, Terminal, TerminalConfig, images,
 };
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -78,20 +77,16 @@ fn sixel() -> Vec<u8> {
     s
 }
 
-struct Scratch(PathBuf);
+/// Removed on drop, also on panic.
+struct Scratch(tempfile::TempDir);
 
 impl Scratch {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("ik-img-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let guard = tempfile::Builder::new()
+            .prefix(&format!("ik-img-{name}-"))
+            .tempdir()
+            .unwrap();
+        Self(guard)
     }
 }
 
@@ -106,7 +101,7 @@ fn cat(dir: &Scratch, parts: &[&[u8]], size: TermSize, config: TerminalConfig) -
         "sh".to_owned(),
     ];
     for (i, bytes) in parts.iter().enumerate() {
-        let file = dir.0.join(format!("part{i}.bin"));
+        let file = dir.0.path().join(format!("part{i}.bin"));
         std::fs::write(&file, bytes).unwrap();
         command.push(file.to_string_lossy().into_owned());
     }

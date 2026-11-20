@@ -55,6 +55,10 @@ pub struct Snapshot {
     /// Filled by [`crate::Terminal::snapshot_into`] on every publish (replaced, empty when
     /// there is none); [`crate::Terminal::snapshot`] never fills it.
     pub full_clears: Vec<ClearSnapshot>,
+    /// Wrapping count of ED 2 (erase the whole display) and RIS parsed in this pane, either
+    /// screen, whatever the letter-fall gates say. The lamp compares it with the value it saw
+    /// when it last targeted a cell (SPEC 3.3, D245).
+    pub erase_serial: u32,
 }
 
 impl Snapshot {

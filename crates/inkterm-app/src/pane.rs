@@ -88,9 +88,80 @@ pub(crate) struct Pane {
     pub(crate) fall_on: bool,
     /// Name of the child process (tab label fallback), looked up once.
     pub(crate) proc_name: std::cell::OnceCell<String>,
+    /// The command-result mark of this pane (FR-MARK-6; `win/mark.rs` feeds it).
+    pub(crate) mark: crate::mark::MarkDriver,
+    /// What the lamp last targeted in this pane (cell as an absolute line, offset, alt flag,
+    /// erase serial): the next cursor move is classified against it (SPEC 3.3, D245).
+    pub(crate) lamp_track: Option<inkterm_render::skin::CursorStamp>,
+    /// The pane became visible or focused: the next lamp update places the lamp at the cursor
+    /// at once and resets `lamp_track` without classifying (set by `settle_focus`,
+    /// `select_tab` and `apply_relayout`, consumed by `update_lamp`).
+    pub(crate) lamp_reset: bool,
+}
+
+/// What the lamp reads from `snap` for a cursor at viewport row `row` (SPEC 3.3, D245).
+pub(crate) fn lamp_stamp(snap: &Snapshot, row: u32) -> inkterm_render::skin::CursorStamp {
+    inkterm_render::skin::CursorStamp::new(
+        row,
+        snap.display_offset,
+        snap.modes.alt_screen,
+        snap.erase_serial,
+    )
+}
+
+/// What one lamp update does (D245, SPEC 3.3 "Slide or crossfade").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LampPlan {
+    /// Nothing: no visible cursor in view.
+    Idle,
+    /// A reset is pending but the snapshot is stale: try again next frame.
+    Wait,
+    /// Place the lamp at the cursor at once and store the stamp.
+    Place,
+    /// Reset consumed without touching the lamp (hidden cursor: D139; cursor scrolled out of
+    /// view: `None`): store this stamp, so a later reveal is classified normally.
+    Remember(Option<inkterm_render::skin::CursorStamp>),
+    /// Move the lamp with this transition and store the stamp.
+    Move(inkterm_render::skin::Transition),
+}
+
+/// Decides the lamp update of one frame. `stamp` is `None` when the cursor row is out of view.
+pub(crate) fn lamp_plan(
+    track: Option<inkterm_render::skin::CursorStamp>,
+    reset: bool,
+    snapshot_due: bool,
+    visible: bool,
+    stamp: Option<inkterm_render::skin::CursorStamp>,
+) -> LampPlan {
+    use inkterm_render::skin::{Transition, cursor_transition};
+    if reset {
+        return match (snapshot_due, stamp) {
+            (true, _) => LampPlan::Wait,
+            (false, None) => LampPlan::Remember(None),
+            (false, Some(s)) if !visible => LampPlan::Remember(Some(s)),
+            (false, Some(_)) => LampPlan::Place,
+        };
+    }
+    match stamp {
+        // No stored cell (first target, or cleared while out of view): a fresh placement.
+        Some(_) if visible && track.is_none() => LampPlan::Place,
+        Some(s) if visible => {
+            LampPlan::Move(track.map_or(Transition::Sweep, |p| cursor_transition(&p, &s)))
+        }
+        _ => LampPlan::Idle,
+    }
 }
 
 impl Pane {
+    /// The eased carry return steered the lamp to the cursor: store its stamp (`None`: the
+    /// cursor is out of view, the stored one stays) and drop any pending reset (D245).
+    pub(crate) fn lamp_returned(&mut self, stamp: Option<inkterm_render::skin::CursorStamp>) {
+        if stamp.is_some() {
+            self.lamp_track = stamp;
+        }
+        self.lamp_reset = false;
+    }
+
     /// A pane around a freshly spawned terminal.
     pub(crate) fn new(
         term: Terminal,
@@ -122,6 +193,117 @@ impl Pane {
             hidden: false,
             fall_on: false,
             proc_name: std::cell::OnceCell::new(),
+            mark: crate::mark::MarkDriver::default(),
+            lamp_track: None,
+            lamp_reset: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod lamp_tests {
+    use super::{LampPlan, lamp_plan};
+    use inkterm_render::skin::{CursorStamp, Transition};
+
+    /// T-LAMP: a carry return clears a pending reset, so the next update moves (a slide,
+    /// never an instant placement), also when the cursor was out of view at the return.
+    #[test]
+    fn carry_return_clears_a_pending_reset_and_the_next_update_slides() {
+        use super::Pane;
+        use inkterm_render::model::blink::{BlinkConfig, CursorBlink};
+        use inkterm_term::{TermSize, Terminal, TerminalConfig};
+        let new_pane = || {
+            Pane::new(
+                Terminal::headless(TermSize::new(5, 20), TerminalConfig::default()),
+                CursorBlink::new(BlinkConfig::default(), std::time::Instant::now()),
+                inkterm_term::LinkPolicy::default(),
+            )
+        };
+        let mut p = new_pane();
+        p.lamp_track = Some(st(2));
+        p.lamp_reset = true;
+        p.lamp_returned(Some(st(9)));
+        assert!(!p.lamp_reset);
+        assert_eq!(p.lamp_track, Some(st(9)));
+        assert_eq!(
+            lamp_plan(p.lamp_track, p.lamp_reset, false, true, Some(st(10))),
+            LampPlan::Move(Transition::Sweep)
+        );
+        // Released while the cursor is out of view: the reset goes, the stamp stays.
+        let mut p = new_pane();
+        p.lamp_track = Some(st(2));
+        p.lamp_reset = true;
+        p.lamp_returned(None);
+        assert!(!p.lamp_reset);
+        assert_eq!(p.lamp_track, Some(st(2)));
+    }
+
+    fn st(row: u32) -> CursorStamp {
+        CursorStamp::new(row, 0, false, 0)
+    }
+
+    /// T-LAMP: a pane focused or laid out again with a hidden cursor consumes its reset
+    /// without moving the lamp; the later reveal is classified normally (a slide), never a
+    /// teleport.
+    #[test]
+    fn reset_with_a_hidden_cursor_is_remembered_and_the_reveal_slides() {
+        let hidden = lamp_plan(Some(st(2)), true, false, false, Some(st(20)));
+        assert_eq!(hidden, LampPlan::Remember(Some(st(20))));
+        // Stale snapshot: wait, whatever the cursor.
+        assert_eq!(lamp_plan(None, true, true, false, None), LampPlan::Wait);
+        // Later the cursor is shown on the next line: a plain slide from the remembered one.
+        assert_eq!(
+            lamp_plan(Some(st(20)), false, false, true, Some(st(21))),
+            LampPlan::Move(Transition::Sweep)
+        );
+        // Out of view: the stored state is dropped; the next visible cell moves freely.
+        assert_eq!(
+            lamp_plan(Some(st(2)), true, false, true, None),
+            LampPlan::Remember(None)
+        );
+        // ... and the next visible cell is a fresh placement, not a slide from the old spot.
+        assert_eq!(
+            lamp_plan(None, false, false, true, Some(st(5))),
+            LampPlan::Place
+        );
+        // Without a reset, hidden or out-of-view frames change nothing; the stamp stays and
+        // the reveal is classified against it: a hidden ED 2 crossfades.
+        let erased = CursorStamp::new(0, 0, false, 1);
+        assert_eq!(
+            lamp_plan(Some(st(20)), false, false, false, Some(erased)),
+            LampPlan::Idle
+        );
+        assert_eq!(
+            lamp_plan(Some(st(20)), false, false, true, Some(erased)),
+            LampPlan::Move(Transition::Crossfade)
+        );
+        // Scrolled out of view and back (offset changed): a slide.
+        assert_eq!(
+            lamp_plan(Some(st(20)), false, false, true, None),
+            LampPlan::Idle
+        );
+        assert_eq!(
+            lamp_plan(
+                Some(st(20)),
+                false,
+                false,
+                true,
+                Some(CursorStamp::new(2, 5, false, 0))
+            ),
+            LampPlan::Move(Transition::Sweep)
+        );
+        // A visible cursor is placed at once; hidden or absent without a reset: nothing.
+        assert_eq!(
+            lamp_plan(Some(st(2)), true, false, true, Some(st(9))),
+            LampPlan::Place
+        );
+        assert_eq!(
+            lamp_plan(Some(st(2)), false, false, false, Some(st(9))),
+            LampPlan::Idle
+        );
+        assert_eq!(
+            lamp_plan(Some(st(2)), false, false, true, None),
+            LampPlan::Idle
+        );
     }
 }

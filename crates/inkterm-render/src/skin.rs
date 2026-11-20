@@ -1,5 +1,5 @@
 //! Time-dependent state of the skin for one pane (SPEC 3.3, 3.5, 3.11): lamp follow with the
-//! critically damped spring, long-jump and reduced-motion crossfades, reading-mode easing,
+//! critically damped spring, far-jump and reduced-motion crossfades, reading-mode easing,
 //! window-blur dim, flicker time, strike animations and the ink-state map. No GPU types: the
 //! application, the golden tests and the prototype drive the same code.
 //!
@@ -75,15 +75,63 @@ pub enum LampTarget {
 /// How the lamp moves to a new target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transition {
-    /// Cursor moves and the grab: eased, a jump over 40% of the window diagonal crossfades;
-    /// reduced motion crossfades every move.
+    /// The carry grab only (SPEC 3.3 Carry): eased, a jump over 40% of the window diagonal
+    /// crossfades; reduced motion crossfades every move. Cursor moves never use it (D245).
     Auto,
-    /// The return after a carry: always eased (never a jump or crossfade), except the
-    /// reduced-motion crossfade.
+    /// Cursor moves that slide, whatever their distance (D245), and the return after a
+    /// carry: always eased (never a jump or crossfade), except the reduced-motion crossfade.
     Sweep,
+    /// A far cursor jump ([`cursor_transition`]): always a 150 ms crossfade (reduced motion:
+    /// 100 ms), unless the lamp origin and the reading state do not change.
+    Crossfade,
     /// Pointer motion while carried: eased (reduced motion: at the pointer at once), never a
     /// crossfade.
     Follow,
+}
+
+/// A cursor move up by more than this many rows is a far jump (SPEC 3.3, D245).
+pub const FAR_JUMP_UP_ROWS: i64 = 2;
+
+/// What the lamp last targeted in a pane, as the classifier needs it (SPEC 3.3, D245).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CursorStamp {
+    /// Absolute line of the cursor: viewport row minus `display_offset`.
+    pub line: i64,
+    /// Rows scrolled back into history when it was read.
+    pub display_offset: usize,
+    /// The pane showed the alternate screen.
+    pub alt: bool,
+    /// `Snapshot::erase_serial` at that time.
+    pub erase_serial: u32,
+}
+
+impl CursorStamp {
+    /// Stamp of a cursor at viewport row `row` of a snapshot with these properties.
+    #[must_use]
+    pub fn new(row: u32, display_offset: usize, alt: bool, erase_serial: u32) -> Self {
+        let offset = i64::try_from(display_offset).unwrap_or(i64::MAX);
+        Self {
+            line: i64::from(row) - offset,
+            display_offset,
+            alt,
+            erase_serial,
+        }
+    }
+}
+
+/// How the lamp moves from the cell it last targeted to the cursor now (SPEC 3.3 "Slide or
+/// crossfade", D245): [`Transition::Crossfade`] only for a far jump, [`Transition::Sweep`]
+/// (a slide, at any distance) for everything else. Far jumps: an ED 2 or RIS since then
+/// (`erase_serial`), an alternate-screen enter or exit, or a move up by more than
+/// [`FAR_JUMP_UP_ROWS`] rows. A change of `display_offset` only suppresses the last.
+#[must_use]
+pub fn cursor_transition(prev: &CursorStamp, new: &CursorStamp) -> Transition {
+    let up = prev.display_offset == new.display_offset && new.line < prev.line - FAR_JUMP_UP_ROWS;
+    if prev.erase_serial != new.erase_serial || prev.alt != new.alt || up {
+        Transition::Crossfade
+    } else {
+        Transition::Sweep
+    }
 }
 
 /// Skin state of one pane.
@@ -252,22 +300,44 @@ impl Skin {
 
     /// Sets the cursor cell the lamp follows (`None` keeps the lamp where it is); shorthand for
     /// [`set_target`](Self::set_target) with [`LampTarget::Cell`].
+    /// The move slides ([`Transition::Sweep`], D245); the application picks
+    /// [`Transition::Crossfade`] for far jumps with [`cursor_transition`].
     pub fn set_cursor(&mut self, geo: &Geometry, eff: &EffectiveLook, cursor: Option<(u32, u32)>) {
         if let Some((col, row)) = cursor {
-            self.set_target(geo, eff, LampTarget::Cell { col, row });
+            self.move_target(geo, eff, LampTarget::Cell { col, row }, Transition::Sweep);
         }
     }
 
-    /// Sets what the lamp follows. Retargeting
-    /// keeps the spring's velocity, so a burst of cursor moves gives one smooth path; a jump
-    /// longer than 40% of the window diagonal crossfades (150 ms) instead of sweeping, and
-    /// under reduced motion every move is a 100 ms crossfade (SPEC 3.3, 3.11).
+    /// A far-jump or reduced-motion crossfade of the lamp is running.
+    #[must_use]
+    pub fn crossfading(&self) -> bool {
+        self.xfade.is_some()
+    }
+
+    /// Places the lamp at a cursor cell at once: no sweep and no crossfade (a pane that just
+    /// became visible or focused, SPEC 3.3 "Slide or crossfade"). Reading mode and the dim
+    /// are left alone.
+    pub fn place_cursor(&mut self, geo: &Geometry, eff: &EffectiveLook, col: u32, row: u32) {
+        let pose = LampPose::for_cursor(geo, eff, col as f32, row as f32);
+        let goal = self.follow_point(eff, &pose);
+        self.carried = false;
+        self.target = Some(pose);
+        self.goal = Some(goal);
+        self.follower = Some(Follower::new(goal));
+        self.xfade = None;
+    }
+
+    /// Sets what the lamp follows. Retargeting keeps the spring's velocity, so a burst of
+    /// cursor moves gives one smooth path. This is the carry grab: a jump longer than 40% of
+    /// the window diagonal crossfades (150 ms) instead of sweeping, and under reduced motion
+    /// every move is a 100 ms crossfade (SPEC 3.3, 3.11). Cursor moves use
+    /// [`set_cursor`](Self::set_cursor) or [`move_target`](Self::move_target).
     pub fn set_target(&mut self, geo: &Geometry, eff: &EffectiveLook, target: LampTarget) {
         self.move_target(geo, eff, target, Transition::Auto);
     }
 
     /// [`set_target`](Self::set_target) with an explicit transition (SPEC 3.3 Carry: the grab
-    /// follows the 40% crossfade rule, pointer motion while carried never crossfades, the
+    /// follows the 40% crossfade rule (`Auto`), pointer motion while carried never crossfades, the
     /// return is always a sweep; under reduced motion grab and return are the 100 ms
     /// crossfade and the carried lamp sits at the pointer).
     pub fn move_target(
@@ -304,9 +374,18 @@ impl Skin {
         };
         let diag = (geo.window_w as f32).hypot(geo.window_h as f32);
         let jump = (pose.origin[0] - before.origin[0]).hypot(pose.origin[1] - before.origin[1]);
+        // The bottom model's pose also carries the cursor row centre, which changes with every
+        // row, so pose equality is not the test: the origin and the reading state are.
+        #[allow(
+            clippy::float_cmp,
+            reason = "the same cell gives the same origin bit for bit; any difference moves the lamp"
+        )]
+        let unchanged = pose.origin == before.origin && pose.reading == before.reading;
         let duration = match transition {
             Transition::Follow => None,
+            _ if unchanged => None,
             _ if eff.crossfade_follow => Some(REDUCED_MOTION_FADE_S),
+            Transition::Crossfade => Some(CROSSFADE_S),
             Transition::Auto if jump > CROSSFADE_JUMP * diag => Some(CROSSFADE_S),
             Transition::Auto | Transition::Sweep => None,
         };
@@ -906,13 +985,41 @@ mod tests {
         assert!(!skin.animating());
     }
 
+    /// D245: a cursor move that slides never crossfades, whatever its distance.
     #[test]
-    fn long_jump_crossfades_and_reduced_motion_always_fades() {
+    fn slide_never_crossfades_whatever_the_distance() {
+        let (geo, eff) = setup();
+        for (from, to) in [((0, 0), (99, 29)), ((99, 0), (0, 29)), ((5, 5), (6, 5))] {
+            let mut skin = Skin::new();
+            skin.set_cursor(&geo, &eff, Some(from));
+            skin.snap();
+            skin.set_cursor(&geo, &eff, Some(to));
+            let mut steps = 0;
+            while skin.animating() && steps < 2000 {
+                skin.step(&eff, 1.0 / 120.0);
+                assert!(skin.light_state(&geo, &eff).mix.abs() < f32::EPSILON);
+                steps += 1;
+            }
+            assert!(steps < 2000, "settles");
+            let want = LampPose::for_cursor(&geo, &eff, to.0 as f32, to.1 as f32).origin;
+            let got = skin.light_state(&geo, &eff).a.origin;
+            assert!((got[0] - want[0]).abs() < 0.5 && (got[1] - want[1]).abs() < 0.5);
+        }
+    }
+
+    /// D245: a far jump crossfades 150 ms; reduced motion crossfades every move (100 ms).
+    #[test]
+    fn far_jump_crossfades_and_reduced_motion_always_fades() {
         let (geo, eff) = setup();
         let mut skin = Skin::new();
         skin.set_cursor(&geo, &eff, Some((0, 0)));
         skin.snap();
-        skin.set_cursor(&geo, &eff, Some((99, 29)));
+        skin.move_target(
+            &geo,
+            &eff,
+            LampTarget::Cell { col: 99, row: 29 },
+            Transition::Crossfade,
+        );
         assert!(skin.light_state(&geo, &eff).mix.abs() < f32::EPSILON);
         skin.step(&eff, 0.05);
         let l = skin.light_state(&geo, &eff);
@@ -926,11 +1033,147 @@ mod tests {
         }
         .effective();
         assert!(rm.flicker_amp == 0.0 && !rm.strike);
+        // A slide under reduced motion is the 100 ms crossfade too.
         skin.set_cursor(&geo, &rm, Some((50, 29)));
         skin.step(&rm, 0.05);
         assert!(skin.light_state(&geo, &rm).mix > 0.0);
         skin.step(&rm, 0.06);
         assert!(!skin.animating());
+        skin.move_target(
+            &geo,
+            &rm,
+            LampTarget::Cell { col: 10, row: 3 },
+            Transition::Crossfade,
+        );
+        skin.step(&rm, 0.05);
+        assert!(skin.light_state(&geo, &rm).mix > 0.0);
+        skin.step(&rm, 0.06);
+        assert!(!skin.animating());
+    }
+
+    /// D245: a far jump starts no crossfade when the lamp origin and the reading state do not
+    /// change. The bottom model's pose carries the row centre, which changes with every row,
+    /// so a vertical-only jump (`clear` in the same column) is such a case.
+    #[test]
+    fn bottom_model_clear_in_the_same_column_starts_no_crossfade() {
+        let (geo, eff) = setup();
+        assert_eq!(eff.lamp.model, LampModel::Bottom);
+        let mut skin = Skin::new();
+        skin.set_cursor(&geo, &eff, Some((10, 20)));
+        skin.snap();
+        skin.move_target(
+            &geo,
+            &eff,
+            LampTarget::Cell { col: 10, row: 0 },
+            Transition::Crossfade,
+        );
+        for _ in 0..60 {
+            skin.step(&eff, 1.0 / 120.0);
+            assert!(skin.light_state(&geo, &eff).mix.abs() < f32::EPSILON);
+        }
+        // Another column: the same far jump does crossfade.
+        skin.move_target(
+            &geo,
+            &eff,
+            LampTarget::Cell { col: 40, row: 0 },
+            Transition::Crossfade,
+        );
+        skin.step(&eff, 0.05);
+        assert!(skin.light_state(&geo, &eff).mix > 0.0);
+    }
+
+    fn stamp(row: u32, offset: usize, alt: bool, serial: u32) -> CursorStamp {
+        CursorStamp::new(row, offset, alt, serial)
+    }
+
+    /// D245: carriage-return style moves slide: same row to an earlier or later column, down by
+    /// any number of rows (also on the alternate screen), up by 1 or 2 rows, the bottom row
+    /// while the content scrolls.
+    #[test]
+    fn cursor_transition_cr_style_moves_slide() {
+        let slide = |a: CursorStamp, b: CursorStamp| cursor_transition(&a, &b) == Transition::Sweep;
+        let at = |row| stamp(row, 0, false, 7);
+        assert!(slide(at(10), at(10)), "CR or typing, same row");
+        assert!(slide(at(10), at(11)), "Enter");
+        assert!(slide(at(2), at(40)), "down by a long distance");
+        assert!(slide(at(10), at(9)), "up by 1");
+        assert!(slide(at(10), at(8)), "up by 2");
+        assert!(slide(at(29), at(29)), "bottom row while scrolling");
+        let alt = |row| stamp(row, 0, true, 7);
+        assert!(slide(alt(0), alt(30)), "alternate screen, down 30 rows");
+        assert!(slide(alt(5), alt(4)));
+    }
+
+    /// D245: ED 2 / RIS, an alternate-screen enter or exit and a move up by more than 2 rows
+    /// crossfade.
+    #[test]
+    fn cursor_transition_far_jumps_crossfade() {
+        let fade =
+            |a: CursorStamp, b: CursorStamp| cursor_transition(&a, &b) == Transition::Crossfade;
+        assert!(fade(stamp(20, 0, false, 7), stamp(0, 0, false, 8)), "ED 2");
+        assert!(
+            fade(stamp(20, 0, false, 7), stamp(20, 0, false, 9)),
+            "ED 2 and back down"
+        );
+        assert!(
+            fade(stamp(5, 0, false, u32::MAX), stamp(5, 0, false, 0)),
+            "wrapping counter"
+        );
+        assert!(
+            fade(stamp(5, 0, false, 7), stamp(0, 0, true, 7)),
+            "alternate screen enter"
+        );
+        assert!(
+            fade(stamp(0, 0, true, 7), stamp(25, 0, false, 7)),
+            "alternate screen exit"
+        );
+        assert!(
+            fade(stamp(10, 0, false, 7), stamp(7, 0, false, 7)),
+            "up by 3"
+        );
+        assert!(
+            fade(stamp(20, 0, false, 7), stamp(0, 0, false, 7)),
+            "cup to the top"
+        );
+        assert!(
+            !fade(stamp(10, 0, false, 7), stamp(8, 0, false, 7)),
+            "up by 2 slides"
+        );
+    }
+
+    /// D245: scrolling the viewport is not a cursor move; a change of `display_offset` only
+    /// suppresses the up rule.
+    #[test]
+    fn cursor_transition_scrollback_slides() {
+        let live = stamp(20, 0, false, 7);
+        // Scroll back 3 lines: the cursor is at viewport row 23, the same absolute line.
+        let back = stamp(23, 3, false, 7);
+        assert_eq!(back.line, live.line);
+        assert_eq!(cursor_transition(&live, &back), Transition::Sweep);
+        assert_eq!(cursor_transition(&back, &live), Transition::Sweep);
+        // The offset changed: the up rule is off even for a large apparent move.
+        assert_eq!(
+            cursor_transition(&stamp(20, 0, false, 7), &stamp(2, 6, false, 7)),
+            Transition::Sweep
+        );
+        // ED 2 and alternate screen still apply in that frame.
+        assert_eq!(
+            cursor_transition(&live, &stamp(23, 3, false, 8)),
+            Transition::Crossfade
+        );
+        assert_eq!(
+            cursor_transition(&live, &stamp(23, 3, true, 7)),
+            Transition::Crossfade
+        );
+    }
+
+    /// D245: `tput smcup` while scrolled back (the alternate screen at offset 0) crossfades.
+    #[test]
+    fn cursor_transition_smcup_while_scrolled_back_crossfades() {
+        let scrolled = stamp(23, 3, false, 7);
+        let alt = stamp(0, 0, true, 7);
+        assert_eq!(cursor_transition(&scrolled, &alt), Transition::Crossfade);
+        assert_eq!(cursor_transition(&alt, &scrolled), Transition::Crossfade);
     }
 
     #[test]

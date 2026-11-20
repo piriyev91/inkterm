@@ -21,6 +21,7 @@ use crate::model::look::{EffectiveLook, InkStyle};
 use crate::model::palette::ColorMode;
 #[cfg(feature = "single-pane")]
 use crate::scene::{CursorShape, Screen, attr};
+use crate::stroke::{self, FIGURES, FigureDraw, Figures};
 use crate::text::{CellMetrics, FontFamily, TextError, TextSystem};
 use crate::window::{Chrome, ChromeItem, MAX_PANES, PaneFrame, PaneId, SceneParams};
 
@@ -36,12 +37,11 @@ const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Image layers: 8-bit sRGB (hardware encodes the linear premultiplied output and decodes it
 /// again in pass B), a quarter of the memory of the wash and ink targets.
 const IMG_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-/// The wanderer bitmap: premultiplied linear white line art, 8 bit (no sRGB decode).
-const WAN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Amber of the type-guide dots (SPEC 3.8).
 const AMBER: u32 = 0xF2_A3_3A;
-/// Parameter rows of the pass B uniforms before the pane table.
-const POST_PARAM_VEC4S: usize = 22;
+/// Parameter rows of the pass B uniforms before the pane table (20 rows, the figure boxes at 4
+/// rows each, the figure count).
+const POST_PARAM_VEC4S: usize = 20 + 4 * FIGURES + 1;
 /// Rows of the pane table (5 `vec4`s per pane).
 const POST_PANE_VEC4S: usize = MAX_PANES * 6;
 /// `vec4`s in pass B's uniform block: parameters, pane table, strike cells.
@@ -264,16 +264,6 @@ struct Targets {
     /// Image layers below (`z < 0`) and above (`z >= 0`) the text; each present only while
     /// some drawn pane holds placements of that kind (4 bytes per window pixel).
     img: [Option<wgpu::TextureView>; 2],
-}
-
-/// The wanderer's texture and where it sits.
-struct WanGpu {
-    pane: PaneId,
-    /// Box origin in window device px.
-    origin: [i32; 2],
-    size: [u32; 2],
-    tex: wgpu::Texture,
-    view: wgpu::TextureView,
 }
 
 struct Timestamps {
@@ -613,10 +603,12 @@ pub struct Renderer {
     images: ImageCache,
     /// Bound as the image layer while there is none.
     img_dummy: wgpu::TextureView,
-    /// Bound as the wanderer layer while none runs (1 x 1, transparent).
-    wan_dummy: wgpu::TextureView,
-    /// The wanderer's bitmap texture, alive only during an appearance (FR-WAN-8).
-    wan: Option<WanGpu>,
+    /// Bound as the figure atlas while no figure runs (1 x 1, transparent).
+    fig_dummy: wgpu::TextureView,
+    /// The window's figures (wanderer region, marks): atlas and stroke layer (M9).
+    figs: Figures,
+    /// Atlas generation the pass B bind group was built with.
+    fig_gen: u64,
     chrome_buf: wgpu::Buffer,
     chrome_cap: usize,
     chrome_words: Vec<f32>,
@@ -1090,22 +1082,8 @@ impl Renderer {
                 view_formats: &[],
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let wan_dummy = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("wanderer_none"),
-                size: wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: WAN_FORMAT,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let fig_dummy = stroke::stand_in(&device);
+        let figs = Figures::new(&device, &queue);
         Self {
             device,
             queue,
@@ -1145,8 +1123,9 @@ impl Renderer {
             bind_post: None,
             images,
             img_dummy,
-            wan_dummy,
-            wan: None,
+            fig_dummy,
+            figs,
+            fig_gen: 0,
             chrome_buf,
             chrome_cap,
             chrome_words: Vec::new(),
@@ -1261,13 +1240,14 @@ impl Renderer {
         self.output_format
     }
 
-    // ---- wanderer (FR-WAN-6) -------------------------------------------------------------
+    // ---- wanderer (FR-WAN-6) and marks (FR-MARK-5) -----------------------------------------
 
     /// Uploads the wanderer's bitmap (premultiplied RGBA8, `size` px, row-major) for `pane`, its
-    /// box origin in window device px. Only `dirty` (`[x0, y0, x1, y1)` in bitmap px, the part
-    /// that changed since the last call; `None`: nothing) is copied to the texture, which is
-    /// created on the first call of an appearance (then uploaded whole) and when the size
-    /// changes, and lives until [`Renderer::wanderer_release`].
+    /// box origin in window device px, into region 0 of the figure atlas. Only `dirty`
+    /// (`[x0, y0, x1, y1)` in bitmap px, the part that changed since the last call; `None`:
+    /// nothing) is copied; the atlas is created on the first call of an appearance (then the
+    /// whole bitmap is uploaded) and when the size changes, and lives until
+    /// [`Renderer::wanderer_release`] (and no mark is alive).
     pub fn set_wanderer(
         &mut self,
         pane: PaneId,
@@ -1276,79 +1256,55 @@ impl Renderer {
         rgba: &[u8],
         dirty: Option<[u32; 4]>,
     ) {
-        if size[0] == 0 || size[1] == 0 || rgba.len() != (size[0] * size[1] * 4) as usize {
-            return;
-        }
-        let mut dirty = dirty;
-        if self.wan.as_ref().is_none_or(|w| w.size != size) {
-            dirty = Some([0, 0, size[0], size[1]]);
-            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("wanderer"),
-                size: wgpu::Extent3d {
-                    width: size[0],
-                    height: size[1],
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: WAN_FORMAT,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-            self.wan = Some(WanGpu {
-                pane,
-                origin,
-                size,
-                tex,
-                view,
-            });
-            self.bind_post = None;
-        }
-        if let Some(w) = &mut self.wan {
-            w.pane = pane;
-            w.origin = origin;
-            let Some([x0, y0, x1, y1]) = dirty else {
-                return;
-            };
-            let (x1, y1) = (x1.min(size[0]), y1.min(size[1]));
-            if x0 >= x1 || y0 >= y1 {
-                return;
-            }
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &w.tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                rgba,
-                wgpu::TexelCopyBufferLayout {
-                    offset: u64::from((y0 * size[0] + x0) * 4),
-                    bytes_per_row: Some(size[0] * 4),
-                    rows_per_image: Some(y1 - y0),
-                },
-                wgpu::Extent3d {
-                    width: x1 - x0,
-                    height: y1 - y0,
-                    depth_or_array_layers: 1,
-                },
-            );
-        }
+        let scale = self.glyphs.metrics().scale;
+        self.figs
+            .set_wanderer(scale, pane, origin, size, rgba, dirty);
     }
 
-    /// Drops the wanderer's texture (the appearance ended): pass B reads the 1 x 1 stand-in.
+    /// Drops the wanderer's region (the appearance ended): pass B composites it no more, and
+    /// the atlas goes with it when no mark is alive.
     pub fn wanderer_release(&mut self) {
-        if self.wan.take().is_some() {
-            self.bind_post = None;
-        }
+        self.figs.release_wanderer();
     }
 
-    /// The wanderer's texture exists.
+    /// The wanderer's region is in use.
     #[must_use]
     pub fn wanderer_live(&self) -> bool {
-        self.wan.is_some()
+        self.figs.wanderer_live()
+    }
+
+    /// Sets the figures to draw with the stroke layer (FR-MARK-5): the complete list of this
+    /// frame, an empty list ends every figure and releases the atlas. A figure's slot is
+    /// rendered only when its `version` changed; `fade` and `colour` only change the composite.
+    /// Contract: at most seven figures besides the wanderer (one per pane, the last draw of a pane
+    /// counts); the extra ones draw nothing (debug assertion). The passes go into the next [`Renderer::render_scene`]'s encoder.
+    pub fn set_figures(&mut self, figures: &[FigureDraw]) {
+        self.figs.set_figures(figures);
+    }
+
+    /// The figure atlas and its layout (tests, previews), while a figure is alive.
+    #[must_use]
+    pub fn figure_atlas(&self) -> Option<&stroke::Atlas> {
+        self.figs.atlas()
+    }
+
+    /// The figures (tests).
+    #[must_use]
+    pub fn figures(&self) -> &Figures {
+        &self.figs
+    }
+
+    /// Times the stroke passes of the frames that draw a mark (benchmarks; needs
+    /// `TIMESTAMP_QUERY`), read with [`Renderer::stroke_gpu_ns`].
+    pub fn time_stroke_passes(&mut self) {
+        self.figs.time_stroke_passes();
+    }
+
+    /// Blocks until the GPU is idle and returns the nanoseconds the stroke passes of the last
+    /// frame that drew a mark took.
+    #[must_use]
+    pub fn stroke_gpu_ns(&self) -> Option<f64> {
+        self.figs.layer()?.read_gpu_ns()
     }
 
     // ---- clear-screen letter fall (FR-FX-4) -------------------------------------------
@@ -2257,21 +2213,12 @@ impl Renderer {
             if n_fall > 0 { 1.0 } else { 0.0 },
             0.0,
         ];
-        // Wanderer (FR-WAN-6): box origin and size in px; the pane slot it is drawn in (-1: none).
-        let wan = self.wan.as_ref().and_then(|w| {
-            let slot = panes.iter().position(|p| p.id == w.pane)?;
-            Some([
-                w.origin[0] as f32,
-                w.origin[1] as f32,
-                w.size[0] as f32,
-                w.size[1] as f32,
-                slot as f32,
-            ])
-        });
-        match wan {
-            Some(w) => u.extend_from_slice(&[w[0], w[1], w[2], w[3], w[4], 1.0, 0.0, 0.0]),
-            None => u.extend_from_slice(&[0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0]),
+        // Figures (FR-MARK-5): the wanderer's box and the marks, then their count.
+        let (boxes, count) = self.figs.boxes();
+        for b in boxes {
+            u.extend_from_slice(&b.words());
         }
+        u.extend_from_slice(&[f32::from_bits(count), 0.0, 0.0, 0.0]);
         let radius = CORNER_RADIUS_PT * geo.scale;
         for i in 0..MAX_PANES {
             let Some(p) = panes.get(i) else {
@@ -2380,6 +2327,18 @@ impl Renderer {
         self.write_globals(&mut encoder, (win_w, win_h), first.geo.scale, &scene.eff);
         self.prepare_panes(&mut encoder, Some(&ids), chrome);
         self.ensure_targets(win_w, win_h);
+        // Figures: the marks whose pixels changed are rendered into the atlas now (same
+        // encoder, before pass B), then the composite entries are known.
+        self.figs.prepare(
+            &mut encoder,
+            self.glyphs.metrics().scale,
+            (win_w, win_h),
+            &|id| panes.iter().position(|p| p.id == id),
+        );
+        if self.fig_gen != self.figs.generation() {
+            self.fig_gen = self.figs.generation();
+            self.bind_post = None;
+        }
         let ink_off = self.sync_ink(panes);
         let mut want = [false; 2];
         for p in self.panes.iter().filter(|p| ids.contains(&p.id)) {
@@ -2491,7 +2450,7 @@ impl Renderer {
                     wgpu::BindGroupEntry {
                         binding: 6,
                         resource: wgpu::BindingResource::TextureView(
-                            self.wan.as_ref().map_or(&self.wan_dummy, |w| &w.view),
+                            self.figs.view().unwrap_or(&self.fig_dummy),
                         ),
                     },
                 ],

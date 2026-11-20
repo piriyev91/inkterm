@@ -11,9 +11,10 @@ use super::look::{
 
 /// Reading-mode radius multiplier (SPEC 3.3).
 pub const READING_RADIUS_SCALE: f32 = 2.5;
-/// Jumps longer than this fraction of the window diagonal crossfade (SPEC 3.3).
+/// Carry grabs longer than this fraction of the window diagonal crossfade (SPEC 3.3 Carry);
+/// cursor moves do not use it (D245).
 pub const CROSSFADE_JUMP: f32 = 0.40;
-/// Crossfade duration for long jumps in seconds.
+/// Crossfade duration for far jumps and grabs in seconds.
 pub const CROSSFADE_S: f32 = 0.150;
 /// Ease duration when entering or leaving reading mode in seconds.
 pub const READING_EASE_S: f32 = 0.200;

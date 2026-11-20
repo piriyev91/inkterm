@@ -73,6 +73,7 @@ impl Win {
     pub(crate) fn search_changed(&mut self) {
         self.pane.snapshot_due = true;
         self.force_frame = true;
+        self.mark_sync();
         self.window.request_redraw();
     }
 

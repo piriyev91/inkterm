@@ -796,4 +796,16 @@ pub struct PtyOptions {
     pub pane_id: u64,
     /// UTF-8 locale for `LANG` when the app environment has none (e.g. `en_US.UTF-8`).
     pub locale: Option<String>,
+    /// Shell integration injection (`shell_integration.inject`); `None` injects nothing.
+    pub inject: Option<ShellInjection>,
+}
+
+/// Where the shell integration files are, and the `ZDOTDIR` the app itself was started with.
+/// The app sets both from its bundle or repository, never from the environment of the child.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ShellInjection {
+    /// The folder with `inkterm.zsh`, `inkterm.bash` and the `zsh/` and `bash/` injection files.
+    pub scripts: PathBuf,
+    /// The app's own `ZDOTDIR`, if it has one; it becomes `INKTERM_ORIG_ZDOTDIR` for zsh.
+    pub zdotdir: Option<String>,
 }

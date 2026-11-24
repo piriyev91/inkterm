@@ -203,6 +203,8 @@ pub struct Options {
     pub prompt_marks: bool,
     /// `shell_integration.notify_after_s`: notify when a command ran this long, s (0 = always).
     pub notify_after_s: u32,
+    /// `shell_integration.inject`: inject the integration into new zsh and bash shells.
+    pub shell_inject: bool,
     /// `[images]` (file only; FR-IMG, SEC-5): protocol switch and limits of the image layer.
     pub images: inkterm_term::ImageConfig,
     /// `--cursor-blink on|off` (`cursor.blink`, default on; docs/DEVIATIONS.md D57).
@@ -304,6 +306,7 @@ impl Default for Options {
             effects: Effects::default(),
             prompt_marks: true,
             notify_after_s: 30,
+            shell_inject: true,
             images: inkterm_term::ImageConfig::default(),
             cursor_blink: true,
             cursor_blink_timeout: None,
@@ -610,6 +613,37 @@ fn source_line(shell: &str, dir: &Path) -> String {
     format!("source {quoted}")
 }
 
+/// The folder of the integration scripts of the running app (the bundle, else a development
+/// build's repository).
+fn integration_scripts() -> Option<PathBuf> {
+    // Test builds only: the e2e test points the app at a read-only copy of the scripts.
+    #[cfg(feature = "e2e-hooks")]
+    if let Some(dir) = std::env::var_os("INKTERM_SI_E2E_SCRIPTS") {
+        return Some(PathBuf::from(dir));
+    }
+    // Resolved, so a symlink to the binary still finds the bundle it lives in.
+    let exe = std::env::current_exe()
+        .ok()
+        .map(|p| p.canonicalize().unwrap_or(p));
+    #[cfg(debug_assertions)]
+    let repo = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"));
+    #[cfg(not(debug_assertions))]
+    let repo: Option<PathBuf> = None;
+    scripts_dir(exe.as_deref(), repo.as_deref())
+}
+
+/// The folder the shell injection reads (`shell_integration.inject`), only when its files are
+/// all there: `inkterm.zsh`, `inkterm.bash`, `zsh/.zshenv` and `bash/bashrc`. `None` otherwise.
+pub(crate) fn injection_scripts() -> Option<PathBuf> {
+    let dir = integration_scripts()?;
+    let present = dir.join("inkterm.zsh").is_file()
+        && dir.join("inkterm.bash").is_file()
+        && ["zsh/.zshenv", "bash/bashrc"]
+            .iter()
+            .all(|f| dir.join(f).is_file());
+    present.then_some(dir)
+}
+
 /// `inkterm shell-integration <shell>` (FR-SH-4): the line to add to the shell's rc file
 /// (`~/.zshrc`, `~/.bashrc`, `~/.config/fish/config.fish`), so it can be appended with `>>`.
 /// Nothing is written or injected.
@@ -629,16 +663,8 @@ fn shell_integration(shell: Option<&str>) -> Result<String, String> {
             SHELLS.join(", ")
         ));
     }
-    // Resolved, so a symlink to the binary still finds the bundle it lives in.
-    let exe = std::env::current_exe()
-        .ok()
-        .map(|p| p.canonicalize().unwrap_or(p));
-    #[cfg(debug_assertions)]
-    let repo = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"));
-    #[cfg(not(debug_assertions))]
-    let repo: Option<PathBuf> = None;
-    let dir = scripts_dir(exe.as_deref(), repo.as_deref())
-        .ok_or("shell-integration: the integration scripts were not found")?;
+    let dir =
+        integration_scripts().ok_or("shell-integration: the integration scripts were not found")?;
     Ok(source_line(shell, &dir))
 }
 

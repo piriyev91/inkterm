@@ -1,6 +1,8 @@
 # Inkterm shell integration for bash (written for Inkterm, no third-party code).
 #
-# Add to ~/.bashrc:   source "<path to>/inkterm.bash"
+# Inkterm loads this file itself into an interactive bash that it starts (shell_integration.inject,
+# see bash/bashrc). To load it by hand instead, add to ~/.bashrc:   source "<path to>/inkterm.bash"
+# (a second load is a no-op).
 #
 # Marks every prompt (OSC 133 A/B), command output (C) and command end with its exit status
 # (D;status), and reports the working directory (OSC 7). Active only inside Inkterm and only

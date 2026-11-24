@@ -195,6 +195,13 @@ e2e-wanderer:
 e2e-mark:
     cargo test --locked --offline -p inkterm-app --features e2e-hooks --test mark_e2e -- --ignored --test-threads=1
 
+# Shell integration without an rc edit (`shell_integration.inject`): the real binary, hidden, runs the default login
+# zsh with a temporary ZDOTDIR whose .zshrc has no Inkterm line; `true` and `false` at its real prompt
+# give result marks with status 0 and 1 in the log (needs a GUI session). The injection folder is read-only
+# in the test (a copy with no write bit); nothing may be written into it.
+e2e-si:
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test shell_inject_e2e -- --ignored --test-threads=1
+
 # T-BENCH mark_cost (FR-MARK-9): whole-window CPU of one OK mark (5 rounds, median, hidden RELEASE
 # binary with the e2e hook minus a no-mark baseline) against the 150 ms target; needs a GUI session.
 bench-mark:
@@ -260,6 +267,12 @@ bundle:
     for sh in zsh bash fish; do
         install -m 0644 "assets/shell-integration/inkterm.$sh" "$app/Contents/Resources/shell-integration/inkterm.$sh"
     done
+    # shell_integration.inject: the zsh startup files (ZDOTDIR) and the bash rcfile (--rcfile).
+    mkdir -p "$app/Contents/Resources/shell-integration/zsh" "$app/Contents/Resources/shell-integration/bash"
+    for f in .zshenv; do
+        install -m 0644 "assets/shell-integration/zsh/$f" "$app/Contents/Resources/shell-integration/zsh/$f"
+    done
+    install -m 0644 assets/shell-integration/bash/bashrc "$app/Contents/Resources/shell-integration/bash/bashrc"
     codesign --force --sign - --timestamp=none "$app"
     codesign --verify --strict "$app"
     echo "bundle: $app $version ($(lipo -archs "$app/Contents/MacOS/inkterm"))"
@@ -304,6 +317,12 @@ dist:
     for sh in zsh bash fish; do
         install -m 0644 "assets/shell-integration/inkterm.$sh" "$app/Contents/Resources/shell-integration/inkterm.$sh"
     done
+    # shell_integration.inject: the zsh startup files (ZDOTDIR) and the bash rcfile (--rcfile).
+    mkdir -p "$app/Contents/Resources/shell-integration/zsh" "$app/Contents/Resources/shell-integration/bash"
+    for f in .zshenv; do
+        install -m 0644 "assets/shell-integration/zsh/$f" "$app/Contents/Resources/shell-integration/zsh/$f"
+    done
+    install -m 0644 assets/shell-integration/bash/bashrc "$app/Contents/Resources/shell-integration/bash/bashrc"
     codesign --force --sign - --options runtime --timestamp=none "$app"
     codesign --verify --deep --strict "$app"
     # D162 / SEC-7: the Settings window is native controls, no web view: WebKit is not linked.

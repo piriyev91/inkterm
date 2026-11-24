@@ -28,7 +28,9 @@ use inkterm_render::gpu::{Gpu, Offscreen, Renderer};
 use inkterm_render::grid::{CursorStyle, GridCell, GridCursor, GridRow, flags};
 use inkterm_render::images::RenderImage;
 use inkterm_render::model::geometry::{Geometry, LayoutOpts};
-use inkterm_render::model::look::{BottomGates, InkStyle, LampModel, Look, Preset, ThemeKind};
+use inkterm_render::model::look::{
+    BottomGates, InkStyle, LampModel, Look, Preset, Scheme, ThemeKind,
+};
 use inkterm_render::model::palette::{ColorMode, TermColor};
 use inkterm_render::skin::{LampTarget, Skin};
 use inkterm_render::text::{TextSystem, bundled_family};
@@ -479,6 +481,14 @@ fn fan() -> Look {
     l
 }
 
+/// The default lamp theme in the night scheme.
+fn night() -> Look {
+    Look {
+        scheme: Scheme::Night,
+        ..Look::default()
+    }
+}
+
 #[allow(clippy::too_many_lines, reason = "one table of scenes and its checks")]
 fn scenes() -> Vec<Scene> {
     let style = |name, style| Scene {
@@ -625,6 +635,42 @@ fn scenes() -> Vec<Scene> {
             extra: Some(prompt_marks),
             ..Scene::new("prompt_marks", shell)
         },
+        // Night scheme (SPEC 1.1, 2.1-2.4; D298, D307, D309): the lamp theme with dark grey
+        // paper under the lamp, black outside it and light ink.
+        Scene {
+            look: night(),
+            ..Scene::new("night", shell)
+        },
+        Scene {
+            look: {
+                let mut l = night();
+                l.lamp.bottom.gates = BottomGates::Strict;
+                l
+            },
+            ..Scene::new("night_strict", shell)
+        },
+        Scene {
+            look: Look {
+                plain: true,
+                ..night()
+            },
+            ..Scene::new("plain_night", shell)
+        },
+        Scene {
+            look: night(),
+            extra: Some(img_selected),
+            ..Scene::new("night_image_selection", shell)
+        },
+        Scene {
+            look: night(),
+            extra: Some(img_z_above),
+            ..Scene::new("night_image_z_above", shell)
+        },
+        Scene {
+            look: night(),
+            cursor: Some((17, 4, CursorStyle::Guide)),
+            ..Scene::new("night_wide", wide)
+        },
         cursor("cursor_block", CursorStyle::Block),
         cursor("cursor_underline", CursorStyle::Underline),
         cursor("cursor_bar", CursorStyle::Bar),
@@ -636,6 +682,14 @@ fn scenes() -> Vec<Scene> {
         Scene {
             cursor: Some((33, 3, CursorStyle::Block)),
             ..Scene::new("cursor_on_reverse", shell)
+        },
+        // Search marks and the selection of an overlay persist in the shared renderer (the
+        // harness resets only images, prompt marks and the selection per scene), so this scene
+        // stays last: nothing after it would inherit its marks.
+        Scene {
+            look: night(),
+            overlay: Some(marks),
+            ..Scene::new("night_selected", shell)
         },
     ]
 }

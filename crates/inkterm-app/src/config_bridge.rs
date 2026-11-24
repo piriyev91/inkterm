@@ -18,7 +18,9 @@ use inkterm_config::schema;
 use inkterm_config::{
     Config, ConfigWatcher, Diagnostic, LiveConfig, LoadResult, Loaded, Resolved, load_or_default,
 };
-use inkterm_render::model::look::{BottomGates, InkStyle, LampModel, LampParams, Look, ThemeKind};
+use inkterm_render::model::look::{
+    BottomGates, InkStyle, LampModel, LampParams, Look, Scheme, ThemeKind,
+};
 use inkterm_render::model::palette::ColorMode;
 use inkterm_render::text::FontWeight;
 
@@ -51,6 +53,8 @@ impl Tuning {
         look.glow_hysteresis = self.glow_hysteresis.unwrap_or(preset.glow_hysteresis);
         look.texture = self.paper_texture.unwrap_or(preset.texture);
         look.paper_colour = self.paper_colour.or(preset.paper_colour);
+        look.scheme = self.scheme;
+        look.night_paper = self.night_paper;
     }
 }
 
@@ -129,6 +133,8 @@ fn tuning(c: &Config) -> Tuning {
             .then_some(c.ink.glow_hysteresis),
         paper_texture: differs(c.paper.texture, d.paper.texture).then_some(c.paper.texture),
         paper_colour: c.paper.color.map(|colour| colour.0),
+        scheme: Scheme::parse(c.appearance.scheme.name()).unwrap_or_default(),
+        night_paper: c.paper.night_color.map(|colour| colour.0),
     }
 }
 
@@ -276,6 +282,15 @@ pub(crate) fn effective_options(cli: &Options, r: &Resolved, inherit_command: bo
     o.lamp_set = lamp_overrides(&c.lamp);
     o.lamp_set.extend(cli.lamp_set.iter().cloned());
     o.tuning = tuning(c);
+    // `--scheme` wins over `appearance.scheme` (the same pattern as `--theme`).
+    if given(&["--scheme"])
+        && let Some(arg) = cli.scheme
+    {
+        o.tuning.scheme = match arg {
+            crate::cli::SchemeArg::Paper => Scheme::Paper,
+            crate::cli::SchemeArg::Night => Scheme::Night,
+        };
+    }
     o.option_as_meta = match c.input.option_as_meta {
         schema::OptionAsMeta::None => inkterm_input::OptionAsMeta::None,
         schema::OptionAsMeta::Left => inkterm_input::OptionAsMeta::Left,
@@ -618,6 +633,7 @@ pub(crate) fn given_keys(cli: &Options) -> std::collections::BTreeSet<String> {
         ("--close", "general.on_exit"),
         ("--desk-margin", "window.desk_margin"),
         ("--theme", "appearance.theme"),
+        ("--scheme", "appearance.scheme"),
         ("--follow-system", "appearance.follow_system"),
         ("--plain", "appearance.plain"),
         ("--vignette", "appearance.vignette"),
@@ -784,6 +800,70 @@ mod tests {
                 "{theme:?}"
             );
         }
+    }
+
+    #[test]
+    fn scheme_and_night_paper_reach_the_look_per_scheme() {
+        use inkterm_render::model::color::hex;
+        use inkterm_render::model::look::Scheme;
+        let bits = |c: [f32; 3]| c.map(f32::to_bits);
+        let dir = TempDir::new("night");
+        let file = dir.file(
+            "[appearance]\nscheme = \"night\"\n[paper]\ncolor = \"#102030\"\n\
+             night_color = \"#445566\"\n",
+        );
+        let (_, o) = ConfigState::load(&with_config(&[], &file)).unwrap();
+        assert_eq!(o.tuning.scheme, Scheme::Night);
+        assert_eq!(o.tuning.night_paper, Some(0x44_55_66));
+        let mut look = Look::preset(o.preset);
+        look.theme = ThemeKind::Lamp;
+        o.tuning.apply_look(&mut look, &Look::preset(o.preset));
+        let eff = look.effective();
+        assert!(eff.night, "lamp + night");
+        assert_eq!(bits(eff.night_paper), bits(hex(0x44_55_66)));
+        // paper.color never reaches the night scheme (D302).
+        assert_ne!(bits(eff.theme.paper), bits(hex(0x10_20_30)));
+        // Daylight ignores the scheme (D313): paper.color is its paper.
+        look.theme = ThemeKind::Daylight;
+        let eff = look.effective();
+        assert!(!eff.night, "daylight ignores the scheme");
+        assert_eq!(bits(eff.theme.paper), bits(hex(0x10_20_30)));
+        // The scheme switch on reload: a paper tuning turns the night off again.
+        let (_, p) = ConfigState::load(&with_config(
+            &[],
+            &dir.file("[paper]\ncolor = \"#102030\"\n"),
+        ))
+        .unwrap();
+        look.theme = ThemeKind::Lamp;
+        o.tuning.apply_look(&mut look, &Look::preset(o.preset));
+        assert!(look.effective().night);
+        p.tuning.apply_look(&mut look, &Look::preset(p.preset));
+        assert!(!look.effective().night, "scheme switched back to paper");
+        // Without the keys the defaults hold: paper scheme, no night paper override.
+        let (_, d) = ConfigState::load(&with_config(&[], &dir.file(""))).unwrap();
+        assert_eq!(d.tuning.scheme, Scheme::Paper);
+        assert_eq!(d.tuning.night_paper, None);
+    }
+
+    #[test]
+    fn scheme_flag_overrides_the_file_and_is_a_command_line_key() {
+        use inkterm_render::model::look::Scheme;
+        let dir = TempDir::new("scheme-flag");
+        let file = dir.file("[appearance]\nscheme = \"paper\"\n");
+        let (_, o) = ConfigState::load(&with_config(&["--scheme", "night"], &file)).unwrap();
+        assert_eq!(
+            o.tuning.scheme,
+            Scheme::Night,
+            "--scheme wins over the file"
+        );
+        assert!(given_keys(&o).contains("appearance.scheme"));
+        let night = dir.file("[appearance]\nscheme = \"night\"\n");
+        let (_, p) = ConfigState::load(&with_config(&["--scheme", "paper"], &night)).unwrap();
+        assert_eq!(p.tuning.scheme, Scheme::Paper);
+        // Without the flag the file decides and the key is not pinned.
+        let (_, f) = ConfigState::load(&with_config(&[], &night)).unwrap();
+        assert_eq!(f.tuning.scheme, Scheme::Night);
+        assert!(!given_keys(&f).contains("appearance.scheme"));
     }
 
     #[test]

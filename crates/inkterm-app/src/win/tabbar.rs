@@ -2,22 +2,13 @@
 //! tabs as slightly darker pills, titles in ink, an activity dot on background output and a
 //! close button on the active or hovered tab.
 
-use super::Win;
+use super::{Win, srgb_u32};
 use crate::layout::geom::PxRect;
 use crate::layout::tab::Tab;
 use crate::macos;
 use inkterm_render::chrome::{self, Metrics, TabBarSpec, TabSpec};
 use inkterm_render::model::geometry::Rect;
-use inkterm_render::model::look::{INK_BLACK, ThemeKind};
 use inkterm_render::window::Chrome;
-
-/// Paper albedo of the themes (sRGB), as in `sync_palette`.
-fn paper(theme: ThemeKind) -> u32 {
-    match theme {
-        ThemeKind::Lamp => 0xEA_DB_D0,
-        ThemeKind::Daylight => 0xEF_E6_D6,
-    }
-}
 
 /// A layout rectangle as a render rectangle.
 pub(super) fn px_rect(r: PxRect) -> Rect {
@@ -100,12 +91,14 @@ impl Win {
                 })
             })
             .collect();
+        let eff = self.eff();
+        // The sheet's albedo and default ink (D307, D315): the chrome shader lights the bar.
         let spec = TabBarSpec {
             bar: px_rect(bar),
-            paper: paper(self.look.theme),
-            ink: INK_BLACK,
+            paper: srgb_u32(eff.theme.paper),
+            ink: srgb_u32(eff.default_ink()),
             tabs,
         };
-        chrome::tab_bar(ch, m, &spec);
+        chrome::tab_bar_scheme(ch, m, &spec, eff.scheme());
     }
 }

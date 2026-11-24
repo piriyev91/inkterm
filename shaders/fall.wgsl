@@ -4,8 +4,9 @@
 // and the lamp, vignette, floor and final dim of the sheet (`lamp_light`, `vignette`, `floored`,
 // `finish_with`). Group 0 is the pass B block, group 1 the pass A globals and glyph atlases.
 //
-// Falling glyphs always take the dark-ink path: no emissive ink (the ink-state map describes
-// cells, not moving glyphs) and no dither (dark ink on paper shows no banding). The output is
+// Falling glyphs always take the lit-ink path (dark ink, or light ink in the night scheme): no
+// emissive ink (the ink-state map describes cells, not moving glyphs) and no dither (ink on
+// paper shows no banding). The output is
 // blended premultiplied over the composited sheet; on a non-sRGB output the alpha is fitted so
 // the encoded-space blend equals the linear one (see `fs_fall`).
 
@@ -74,7 +75,8 @@ fn fs_fall(in: FallVs) -> @location(0) vec4<f32> {
     // The light of the sheet under the glyph (same terms as the sheet's ink in `fs_main`).
     let px = in.pos.xy;
     let dim = u.panes[in.slot * 6u + 5u].x;
-    let lit = u.light_col.rgb * floored(lamp_light(px, dim) * vignette(px));
+    let l = floored(lamp_light(px, dim) * vignette(px));
+    let lit = u.light_col.rgb * l;
     let ink = rgb * lit;
     let src = finish_with(ink, px, false);
     var alpha = a;
@@ -83,7 +85,10 @@ fn fs_fall(in: FallVs) -> @location(0) vec4<f32> {
         // is composed in linear light. Fit the one alpha whose encoded blend over the bare
         // paper (albedo x light, without texture or washes) equals the linear blend, so the
         // glyph edges match the ink of pass A.
-        let paper = u.paper.rgb * lit;
+        // Night scheme: the bare paper is lit by `L^2` like the sheet (SPEC 2.2); the glyph
+        // stays linear.
+        let night = u.strike_n.w > 0.5;
+        let paper = u.paper.rgb * lit * select(1.0, l, night);
         let d_enc = finish_with(paper, px, false);
         let r_enc = finish_with(paper * (1.0 - a) + ink * a, px, false);
         let den = src - d_enc;

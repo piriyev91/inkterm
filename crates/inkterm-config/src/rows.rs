@@ -6,7 +6,7 @@
 //! test); a segment's written value is the schema's enum name, which may differ from its label
 //! ("Current folder" writes `"inherit"`).
 
-use crate::schema::{self, Field, Kind};
+use crate::schema::{self, Config, Field, Kind, Scheme, Theme};
 
 /// A section of the window, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -174,9 +174,46 @@ pub enum Control {
     Button(ButtonAction),
 }
 
+/// What a row edits and shows while another key of the schema is active (D303).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Alt {
+    /// `section.key` edited while this alternative is active.
+    pub key: &'static str,
+    /// Label shown while this alternative is active.
+    pub label: &'static str,
+    /// Hint shown while this alternative is active.
+    pub hint: &'static str,
+}
+
+/// The key, label and hint a row uses for the scheme in force ([`Row::active`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Active {
+    /// `section.key` the row reads and writes.
+    pub key: &'static str,
+    /// Label of the row.
+    pub label: &'static str,
+    /// Hint line under the label.
+    pub hint: &'static str,
+}
+
+/// Hint of `paper.night_color` (D303).
+pub const NIGHT_HINT: &str = "Grey where the lamp is brightest; it falls off toward black.";
+
+/// Hint of `paper.night_color` while the colour is light (D305).
+pub const NIGHT_LIGHT_HINT: &str = concat!(
+    "Grey where the lamp is brightest; it falls off toward black. ",
+    "Light colours are accepted, but text contrast is then not guaranteed."
+);
+
+/// Relative luminance above which a night grey counts as light (D305): `#595959`, where the
+/// default text stops reaching its contrast in the lit area. A judgement, not a WCAG limit.
+const NIGHT_LIGHT_LUMA: f64 = 0.10;
+
 /// What dims a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dep {
+    /// The lamp theme is selected (`appearance.theme`).
+    LampTheme,
     /// The lamp is on (`lamp.enabled`, else the theme's default).
     Lamp,
     /// The lamp model is the fan.
@@ -203,6 +240,8 @@ pub struct Row {
     /// Shows a Default button that removes the key (optional keys whose absence means the
     /// theme default).
     pub default_button: bool,
+    /// The key this row edits instead while another scheme is active (D303); `None` = none.
+    pub alt: Option<Alt>,
     /// Switches that must all be on for the row to be enabled.
     pub deps: &'static [Dep],
 }
@@ -211,8 +250,35 @@ impl Row {
     /// The schema field of the row's key.
     #[must_use]
     pub fn field(&self) -> Option<&'static Field> {
-        let (section, key) = self.key.rsplit_once('.')?;
-        schema::field(section, key)
+        field_at(self.key)
+    }
+
+    /// The key, label and hint the row uses for `config`: the alternative when the scheme in
+    /// force selects it (D303), else the row's own. The colour row of the lamp theme is
+    /// `paper.night_color` under the night scheme and `paper.color` otherwise.
+    #[must_use]
+    pub fn active(&self, config: &Config) -> Active {
+        let own = Active {
+            key: self.key,
+            label: self.label,
+            hint: self.hint,
+        };
+        let Some(alt) = self.alt else {
+            return own;
+        };
+        if config.appearance.theme != Theme::Lamp || config.appearance.scheme != Scheme::Night {
+            return own;
+        }
+        let light = matches!(
+            config.paper.night_color,
+            Some(c) if c.relative_luminance() > NIGHT_LIGHT_LUMA
+        );
+        let hint = if light { NIGHT_LIGHT_HINT } else { alt.hint };
+        Active {
+            key: alt.key,
+            label: alt.label,
+            hint,
+        }
     }
 
     /// Whether the row exists in this build: its key must be in `schema::FIELDS` (the
@@ -237,6 +303,7 @@ impl Row {
             key,
             control,
             default_button: false,
+            alt: None,
             deps: &[],
         }
     }
@@ -255,6 +322,18 @@ impl Row {
         self.deps = deps;
         self
     }
+
+    const fn alt(mut self, alt: Alt) -> Self {
+        self.alt = Some(alt);
+        self
+    }
+}
+
+/// The schema field at `section.key`.
+#[must_use]
+pub fn field_at(path: &str) -> Option<&'static Field> {
+    let (section, key) = path.rsplit_once('.')?;
+    schema::field(section, key)
 }
 
 const fn slider(min: f32, max: f32, step: f32, unit: Unit) -> Control {
@@ -273,6 +352,7 @@ use Section::{
 use Unit::{Degrees, Millis, Percent, Plain, Points};
 
 const LAMP: &[Dep] = &[Dep::Lamp];
+const LAMP_THEME: &[Dep] = &[Dep::LampTheme];
 const FAN: &[Dep] = &[Dep::Lamp, Dep::Fan];
 const SOUND: &[Dep] = &[Dep::Key("sound.enabled")];
 const HOTKEY: &[Dep] = &[Dep::Key("hotkey_window.enabled")];
@@ -398,6 +478,14 @@ pub static ROWS: &[Row] = &[
     Row::new(
         Appearance,
         "",
+        "Scheme",
+        "appearance.scheme",
+        Segmented(&[("Paper", "paper"), ("Night", "night")]),
+    )
+    .dep(LAMP_THEME),
+    Row::new(
+        Appearance,
+        "",
         "Follow system appearance",
         "appearance.follow_system",
         Toggle,
@@ -436,6 +524,12 @@ pub static ROWS: &[Row] = &[
         "paper.color",
         Colour,
     )
+    .hint("Sheet colour of this theme.")
+    .alt(Alt {
+        key: "paper.night_color",
+        label: "Night paper",
+        hint: NIGHT_HINT,
+    })
     .default(),
     Row::new(
         Appearance,
@@ -1095,14 +1189,17 @@ pub fn schema_range(kind: Kind) -> Option<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::FIELDS;
+    use crate::schema::{Color, FIELDS};
 
     #[test]
     fn set_every_key_is_placed() {
         // Every schema key has a row or is listed file only; the effects keys exist now.
         for f in FIELDS {
             let path = f.path();
-            let placed = ROWS.iter().any(|r| r.key == path && r.present());
+            // A key an alternative of a row edits (`paper.night_color`) is placed by that row.
+            let placed = ROWS
+                .iter()
+                .any(|r| (r.key == path || r.alt.is_some_and(|a| a.key == path)) && r.present());
             let file_only = FILE_ONLY.contains(&path.as_str());
             assert!(
                 placed || file_only,
@@ -1124,10 +1221,20 @@ mod tests {
                 r.key
             );
         }
-        // No key twice; no file-only entry names a key the schema lacks.
+        // No key twice (alternatives included); no file-only entry names a key the schema lacks.
         let mut seen = std::collections::BTreeSet::new();
         for r in ROWS.iter().filter(|r| !r.key.is_empty()) {
             assert!(seen.insert(r.key), "{} has two rows", r.key);
+            if let Some(alt) = r.alt {
+                assert!(seen.insert(alt.key), "{} has two rows", alt.key);
+                let kind = schema::field(
+                    alt.key.split_once('.').unwrap().0,
+                    alt.key.rsplit_once('.').unwrap().1,
+                )
+                .unwrap_or_else(|| panic!("alternative {} is not a key", alt.key))
+                .kind;
+                assert_eq!(kind, Kind::Color, "{}", alt.key);
+            }
         }
         for k in FILE_ONLY {
             let (s, key) = k.rsplit_once('.').unwrap();
@@ -1197,6 +1304,62 @@ mod tests {
             );
             assert_eq!(r.default_button, optional, "{}", r.key);
         }
+    }
+
+    #[test]
+    fn colour_row_edits_the_active_scheme_key() {
+        let row = row_for("paper.color").unwrap();
+        let mut cfg = Config::default();
+        // Paper scheme: the paper key, its own label and hint.
+        let paper = row.active(&cfg);
+        assert_eq!(
+            paper,
+            Active {
+                key: "paper.color",
+                label: "Paper colour",
+                hint: "Sheet colour of this theme.",
+            }
+        );
+        // Night scheme under the lamp theme: the night key, both keys never at once.
+        cfg.appearance.scheme = Scheme::Night;
+        let night = row.active(&cfg);
+        assert_eq!(night.key, "paper.night_color");
+        assert_eq!(night.label, "Night paper");
+        assert_eq!(night.hint, NIGHT_HINT);
+        // The night key is not light by default (`#3A3A3A`), so no caution is shown.
+        cfg.paper.night_color = Some(Color::parse("#3A3A3A").unwrap());
+        assert_eq!(row.active(&cfg).hint, NIGHT_HINT);
+        // A light night grey gets the D305 hint.
+        cfg.paper.night_color = Some(Color::parse("#E0E0E0").unwrap());
+        assert_eq!(row.active(&cfg).hint, NIGHT_LIGHT_HINT);
+        // Daylight ignores the scheme: the paper key again.
+        cfg.appearance.theme = Theme::Daylight;
+        assert_eq!(row.active(&cfg).key, "paper.color");
+        // Paper scheme under the lamp theme: the paper key.
+        cfg.appearance.theme = Theme::Lamp;
+        cfg.appearance.scheme = Scheme::Paper;
+        assert_eq!(row.active(&cfg).key, "paper.color");
+    }
+
+    #[test]
+    fn night_grey_limit_is_between_dark_and_light_greys() {
+        let lum = |h: &str| Color::parse(h).unwrap().relative_luminance();
+        assert!(lum("#3A3A3A") < NIGHT_LIGHT_LUMA);
+        assert!(lum("#595959") <= NIGHT_LIGHT_LUMA + 1e-3);
+        assert!(lum("#EADBD0") > NIGHT_LIGHT_LUMA);
+        assert!((lum("#FFFFFF") - 1.0).abs() < 1e-9);
+        assert!(lum("#000000").abs() < 1e-12);
+    }
+
+    #[test]
+    fn scheme_row_is_dimmed_only_in_daylight_and_writes_the_enum_names() {
+        let row = row_for("appearance.scheme").unwrap();
+        assert_eq!(row.deps, &[Dep::LampTheme]);
+        assert_eq!(
+            row.control,
+            Control::Segmented(&[("Paper", "paper"), ("Night", "night")])
+        );
+        assert!(row.alt.is_none());
     }
 
     #[test]

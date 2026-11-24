@@ -2,6 +2,7 @@
 //! 256-colour and truecolor, washes for backgrounds, and the per-cell contrast guard.
 
 use super::color::{Rgb, hex, linear_to_oklab, oklab_to_linear, srgb8};
+use super::look::{NIGHT_INK, Scheme};
 
 /// A terminal colour as sent by the application.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +67,13 @@ pub const INK_PALETTE: [u32; 16] = [
     0x3A_2E_29,
 ];
 
+/// The night ink palette for indices 0..=15 (SPEC 1.1, D308). Replaces [`INK_PALETTE`] in the
+/// night scheme: "black" is a dim warm grey (visible on the dark paper), "white" a light ink.
+pub const NIGHT_INK_PALETTE: [u32; 16] = [
+    0x8E_84_7C, 0xFA_9E_8C, 0xA6_C8_86, 0xE6_C4_74, 0x9C_BA_EE, 0xE2_A2_D2, 0x84_C8_C8, 0xCF_C5_B8,
+    0xA8_9E_96, 0xFF_B6_A8, 0xBE_DA_A0, 0xF2_DA_98, 0xAB_C6_F0, 0xE8_B4_DC, 0xA6_DC_DC, 0xFA_F4_EA,
+];
+
 /// xterm's default 16 colours, used for exact mode and as the source of tone mapping.
 pub const XTERM_16: [u32; 16] = [
     0x00_00_00, 0xCD_00_00, 0x00_CD_00, 0xCD_CD_00, 0x00_00_EE, 0xCD_00_CD, 0x00_CD_CD, 0xE5_E5_E5,
@@ -105,24 +113,46 @@ pub struct MappedColors {
 /// and truecolor inks read as colours like the mock's, docs/STACK.md "Mock match").
 pub const FG_CHROMA: f32 = 0.90;
 
+/// Tone map of a colour: OKLab `L = l0 + l1 * L_in`, chroma scaled by `chroma`.
 fn tone_map(c: Rgb, chroma: f32, l0: f32, l1: f32) -> Rgb {
     let lab = linear_to_oklab(c);
     oklab_to_linear([l0 + l1 * lab[0], lab[1] * chroma, lab[2] * chroma])
 }
 
+/// Foreground tone map `(l0, l1)` of a scheme (SPEC 3.6; night SPEC 1.1).
+const fn fg_map(scheme: Scheme) -> (f32, f32) {
+    match scheme {
+        Scheme::Paper => (0.18, 0.34),
+        Scheme::Night => (0.76, 0.22),
+    }
+}
+
+/// Background tone map `(chroma, l0, l1)` of a scheme (SPEC 3.6; night SPEC 1.1).
+const fn bg_map(scheme: Scheme) -> (f32, f32, f32) {
+    match scheme {
+        Scheme::Paper => (0.6, 0.62, 0.30),
+        Scheme::Night => (0.6, 0.30, 0.25),
+    }
+}
+
 /// Maps a foreground colour.
 #[must_use]
-pub fn map_fg(c: TermColor, mode: ColorMode) -> Rgb {
+pub fn map_fg(c: TermColor, mode: ColorMode, scheme: Scheme) -> Rgb {
+    let (l0, l1) = fg_map(scheme);
     match (c, mode) {
-        (TermColor::Default, _) => hex(INK_PALETTE[0]),
-        (TermColor::Indexed(i), ColorMode::Ink) if i < 16 => hex(INK_PALETTE[usize::from(i)]),
+        (TermColor::Default, _) => match scheme {
+            Scheme::Paper => hex(INK_PALETTE[0]),
+            Scheme::Night => hex(NIGHT_INK),
+        },
+        (TermColor::Indexed(i), ColorMode::Ink) if i < 16 => match scheme {
+            Scheme::Paper => hex(INK_PALETTE[usize::from(i)]),
+            Scheme::Night => hex(NIGHT_INK_PALETTE[usize::from(i)]),
+        },
         (TermColor::Indexed(i), ColorMode::Ink) => {
             let (r, g, b) = xterm256(i);
-            tone_map(srgb8(r, g, b), FG_CHROMA, 0.18, 0.34)
+            tone_map(srgb8(r, g, b), FG_CHROMA, l0, l1)
         }
-        (TermColor::Rgb(r, g, b), ColorMode::Ink) => {
-            tone_map(srgb8(r, g, b), FG_CHROMA, 0.18, 0.34)
-        }
+        (TermColor::Rgb(r, g, b), ColorMode::Ink) => tone_map(srgb8(r, g, b), FG_CHROMA, l0, l1),
         (TermColor::Indexed(i), ColorMode::Exact) => {
             let (r, g, b) = xterm256(i);
             srgb8(r, g, b)
@@ -133,7 +163,7 @@ pub fn map_fg(c: TermColor, mode: ColorMode) -> Rgb {
 
 /// Maps a background colour to a wash.
 #[must_use]
-pub fn map_bg(c: TermColor, mode: ColorMode) -> Option<Rgb> {
+pub fn map_bg(c: TermColor, mode: ColorMode, scheme: Scheme) -> Option<Rgb> {
     let src = match c {
         TermColor::Default => return None,
         TermColor::Indexed(i) => {
@@ -143,16 +173,20 @@ pub fn map_bg(c: TermColor, mode: ColorMode) -> Option<Rgb> {
         TermColor::Rgb(r, g, b) => srgb8(r, g, b),
     };
     Some(match mode {
-        ColorMode::Ink => tone_map(src, 0.6, 0.62, 0.30),
+        ColorMode::Ink => {
+            let (chroma, l0, l1) = bg_map(scheme);
+            tone_map(src, chroma, l0, l1)
+        }
         ColorMode::Exact => src,
     })
 }
 
-/// Maps a cell's pair and applies the contrast guard (OKLab L difference >= 0.30).
+/// Maps a cell's pair and applies the contrast guard (OKLab L difference >= 0.30). Paper pushes
+/// the ink darker first; night pushes it lighter first (SPEC 1.1), since its washes are dark.
 #[must_use]
-pub fn map_cell(fg: TermColor, bg: TermColor, mode: ColorMode) -> MappedColors {
-    let f = map_fg(fg, mode);
-    let b = map_bg(bg, mode);
+pub fn map_cell(fg: TermColor, bg: TermColor, mode: ColorMode, scheme: Scheme) -> MappedColors {
+    let f = map_fg(fg, mode, scheme);
+    let b = map_bg(bg, mode, scheme);
     let Some(b) = b else {
         return MappedColors { fg: f, bg: None };
     };
@@ -162,13 +196,7 @@ pub fn map_cell(fg: TermColor, bg: TermColor, mode: ColorMode) -> MappedColors {
     let mut fl = linear_to_oklab(f);
     let bl = linear_to_oklab(b);
     if (fl[0] - bl[0]).abs() < 0.30 {
-        // Washes are light, so push the ink darker; if that leaves the range, go lighter.
-        let down = bl[0] - 0.30;
-        fl[0] = if down >= 0.0 {
-            down
-        } else {
-            (bl[0] + 0.30).min(1.0)
-        };
+        fl[0] = guard_l(bl[0], scheme);
     }
     MappedColors {
         fg: oklab_to_linear(fl),
@@ -176,28 +204,105 @@ pub fn map_cell(fg: TermColor, bg: TermColor, mode: ColorMode) -> MappedColors {
     }
 }
 
+/// Ink lightness that keeps the 0.30 OKLab separation from a wash of lightness `bl`.
+/// Paper: darker if that stays in range, else lighter. Night: lighter if that stays in range,
+/// else darker.
+#[must_use]
+pub fn guard_l(bl: f32, scheme: Scheme) -> f32 {
+    match scheme {
+        Scheme::Paper => {
+            let down = bl - 0.30;
+            if down >= 0.0 {
+                down
+            } else {
+                (bl + 0.30).min(1.0)
+            }
+        }
+        Scheme::Night => {
+            let up = bl + 0.30;
+            if up <= 1.0 { up } else { (bl - 0.30).max(0.0) }
+        }
+    }
+}
+
 #[cfg(test)]
+#[allow(
+    clippy::float_cmp,
+    reason = "exact colour constants come back unchanged from the mapping"
+)]
 mod tests {
     use super::*;
 
     #[test]
     fn ink_fg_is_dark() {
         for i in 16..=255u8 {
-            let l = linear_to_oklab(map_fg(TermColor::Indexed(i), ColorMode::Ink))[0];
+            let l =
+                linear_to_oklab(map_fg(TermColor::Indexed(i), ColorMode::Ink, Scheme::Paper))[0];
             assert!(l <= 0.53, "index {i}: L {l}");
         }
     }
 
     #[test]
     fn guard_separates_fg_and_wash() {
-        let m = map_cell(
-            TermColor::Indexed(231),
-            TermColor::Indexed(231),
-            ColorMode::Ink,
+        for scheme in [Scheme::Paper, Scheme::Night] {
+            let m = map_cell(
+                TermColor::Indexed(231),
+                TermColor::Indexed(231),
+                ColorMode::Ink,
+                scheme,
+            );
+            let fl = linear_to_oklab(m.fg)[0];
+            let bl = linear_to_oklab(m.bg.unwrap_or([0.0; 3]))[0];
+            assert!((fl - bl).abs() >= 0.299, "{scheme:?}");
+        }
+    }
+
+    #[test]
+    fn night_guard_pushes_the_ink_lighter_first() {
+        // Dark wash: the night ink goes up by 0.30 (SPEC 1.1).
+        assert!((guard_l(0.40, Scheme::Night) - 0.70).abs() < 1e-6);
+        // Wash too light for +0.30: the ink goes down instead.
+        assert!((guard_l(0.90, Scheme::Night) - 0.60).abs() < 1e-6);
+        // Paper keeps its order: darker first.
+        assert!((guard_l(0.90, Scheme::Paper) - 0.60).abs() < 1e-6);
+        assert!((guard_l(0.10, Scheme::Paper) - 0.40).abs() < 1e-6);
+    }
+
+    #[test]
+    fn night_default_fg_is_night_ink() {
+        let got = map_fg(TermColor::Default, ColorMode::Ink, Scheme::Night);
+        assert_eq!(got, hex(NIGHT_INK));
+        let exact = map_fg(TermColor::Default, ColorMode::Exact, Scheme::Night);
+        assert_eq!(exact, hex(NIGHT_INK));
+        // Paper keeps index 0 as the default ink.
+        assert_eq!(
+            map_fg(TermColor::Default, ColorMode::Ink, Scheme::Paper),
+            hex(INK_PALETTE[0])
         );
-        let fl = linear_to_oklab(m.fg)[0];
-        let bl = linear_to_oklab(m.bg.unwrap_or([0.0; 3]))[0];
-        assert!((fl - bl).abs() >= 0.299);
+    }
+
+    #[test]
+    fn night_palette_is_separate_from_paper() {
+        assert_ne!(NIGHT_INK_PALETTE[0], INK_PALETTE[0]);
+        for i in 0..16u8 {
+            let got = map_fg(TermColor::Indexed(i), ColorMode::Ink, Scheme::Night);
+            assert_eq!(got, hex(NIGHT_INK_PALETTE[usize::from(i)]), "index {i}");
+        }
+    }
+
+    #[test]
+    fn night_ink_fg_is_light_and_bg_is_dark() {
+        for i in 16..=255u8 {
+            let l =
+                linear_to_oklab(map_fg(TermColor::Indexed(i), ColorMode::Ink, Scheme::Night))[0];
+            assert!((0.76 - 1e-4..=0.98 + 1e-4).contains(&l), "index {i}: L {l}");
+        }
+        for i in 0..=255u8 {
+            let l = linear_to_oklab(
+                map_bg(TermColor::Indexed(i), ColorMode::Ink, Scheme::Night).unwrap_or([0.0; 3]),
+            )[0];
+            assert!(l <= 0.56, "index {i}: wash L {l}");
+        }
     }
 
     #[test]

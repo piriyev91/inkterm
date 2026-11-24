@@ -11,7 +11,7 @@ use crate::grid::{CursorStyle, GridCell, GridCursor, GridRow, flags};
 use crate::images::RenderImage;
 use crate::model::color::{Rgb, hex};
 use crate::model::geometry::Geometry;
-use crate::model::look::{EffectiveLook, INK_BLACK, InkStyle};
+use crate::model::look::{EffectiveLook, InkStyle};
 use crate::model::palette::{ColorMode, map_cell, map_fg};
 use crate::text::{CellMetrics, Shaped, TextSystem};
 use crate::window::GutterMark;
@@ -64,6 +64,9 @@ const RED_INK: u32 = 0x008A_2216;
 
 /// Selection highlighter colour (SPEC 3.9).
 const SELECTION: u32 = 0x00E8_B45A;
+/// Selection highlighter colour of the night scheme (SPEC 2.3, D309): an over wash, not a
+/// multiply, so it lightens the dark paper.
+const NIGHT_SELECTION: u32 = 0x008C_6A2E;
 /// Wash alpha giving a 38% mix with the paper after pass B's wash strength 0.55.
 const SELECTION_ALPHA: f32 = 0.38 / 0.55;
 
@@ -714,7 +717,7 @@ impl Content {
         let x = geo.grid_x + col as f32 * geo.cell_w;
         let centre = [x + geo.cell_w * 0.5, y + geo.cell_h * 0.5];
         let cell_rect = [x, y, geo.cell_w, geo.cell_h];
-        let colors = map_cell(cell.fg, cell.bg, self.mode);
+        let colors = map_cell(cell.fg, cell.bg, self.mode, eff.scheme());
         let fg = colors.fg;
         if let Some(bg) = colors.bg {
             out.push(
@@ -758,7 +761,9 @@ impl Content {
         if f & (flags::ANY_UNDERLINE | flags::STRIKE) == 0 {
             return;
         }
-        let ucol = cell.underline.map_or(fg, |c| map_fg(c, self.mode));
+        let ucol = cell
+            .underline
+            .map_or(fg, |c| map_fg(c, self.mode, eff.scheme()));
         let ucol = [ucol[0], ucol[1], ucol[2], 1.0];
         let stroke = (geo.cell_h * 0.06).round().max(1.0);
         let uy = (y + m.baseline + m.descent * 0.35).round();
@@ -955,7 +960,11 @@ impl Content {
         // Selection: translucent warm highlighter #E8B45A at 38% over paper (SPEC 3.9). Washes
         // are multiplied into the paper at WASH_STRENGTH (0.55) times their alpha in pass B,
         // so alpha 0.38 / 0.55 gives the 38% mix; the text keeps its ink.
-        let hl = hex(SELECTION);
+        let hl = hex(if eff.night {
+            NIGHT_SELECTION
+        } else {
+            SELECTION
+        });
         let sel = self.selection_colour.unwrap_or(hl);
         for &(row, c0, c1) in &self.selection {
             if row >= geo.rows || c0 > c1 {
@@ -982,7 +991,7 @@ impl Content {
         // Search matches #E8B45A at 30% (focused 60%, capped at the wash strength 55%) with a
         // 1 px ink outline on the focused one; hovered link: 1 px ink underline (SPEC 3.9,
         // FR-LNK-1).
-        let ink = hex(INK_BLACK);
+        let ink = eff.default_ink();
         let t = geo.scale.round().max(1.0);
         for m in &self.marks {
             if m.row >= geo.rows || m.c0 > m.c1 {
@@ -1099,7 +1108,7 @@ impl Content {
         if p.row >= geo.rows {
             return;
         }
-        let ink = hex(INK_BLACK);
+        let ink = eff.default_ink();
         let m = g.text.metrics();
         let y = geo.grid_y + p.row as f32 * geo.cell_h;
         let t = geo.scale.round().max(1.0);
@@ -1232,7 +1241,7 @@ impl Content {
             };
         let h = geo.cell_h;
         let centre = [x + w * 0.5, y + h * 0.5];
-        let ink = self.cursor_colour.unwrap_or_else(|| hex(INK_BLACK));
+        let ink = self.cursor_colour.unwrap_or_else(|| eff.default_ink());
         let col = [ink[0], ink[1], ink[2], 1.0];
         let solid = FLAG_SOLID | FLAG_PLAIN;
         let bar = (geo.cell_w * 0.14).round().max(1.0);
@@ -1270,7 +1279,7 @@ impl Content {
                     let zw = row.zerowidth_of(cell);
                     let hidden = cell.flags & (flags::HIDDEN | flags::SPACER) != 0;
                     if !hidden && (cell.ch != ' ' || !zw.is_empty()) {
-                        let fg = map_cell(cell.fg, cell.bg, self.mode).fg;
+                        let fg = map_cell(cell.fg, cell.bg, self.mode, eff.scheme()).fg;
                         let seed = row.seed(c.col as usize);
                         Self::emit_glyphs(
                             g,
@@ -1395,7 +1404,7 @@ pub(crate) fn fall_quads(
             1.0
         };
     let (bx, by) = (box_w * 0.5, m.cell_h as f32 * 0.5);
-    let fg = map_cell(cell.fg, cell.bg, mode).fg;
+    let fg = map_cell(cell.fg, cell.bg, mode, eff.scheme()).fg;
     let seed = crate::model::seed::cell_seed(line_id, col, cell.ch as u32, u32::from(cell.flags));
     let (mut wash, mut ink, mut knock, mut over) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut out = Out {

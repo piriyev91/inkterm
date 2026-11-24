@@ -29,12 +29,13 @@ impl Win {
         let Some((area, top)) = self.content_area() else {
             return;
         };
+        let scheme = self.eff().scheme();
         if let Some((msg, _, kind)) = &self.pane.notice {
             let y = top + m.pt(8.0);
-            chrome::banner(ch, m, &area, y, msg, *kind);
+            chrome::banner_scheme(ch, m, &area, y, msg, *kind, scheme);
         }
         if let Some(tip) = &self.pane.link_tip {
-            chrome::tip(ch, m, &area, tip);
+            chrome::tip_scheme(ch, m, &area, tip, scheme);
         }
     }
 
@@ -64,7 +65,8 @@ impl Win {
             return;
         };
         let pill = ui.pill(self.pane.term.search_status());
-        chrome::search_pill(ch, m, &l, &pill, self.overlays.pill_hover);
+        let scheme = self.eff().scheme();
+        chrome::search_pill_scheme(ch, m, &l, &pill, self.overlays.pill_hover, scheme);
     }
 
     /// A press on the pill: runs the control. Returns `true` when it landed on the pill.

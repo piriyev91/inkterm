@@ -9,7 +9,7 @@ use std::time::Duration;
 use inkterm_config::keys::{Binding, Chord};
 
 use inkterm_render::model::look::{
-    BottomGates, InkStyle, LampCandidate, LampModel, Preset, ThemeKind,
+    BottomGates, InkStyle, LampCandidate, LampModel, Preset, Scheme, ThemeKind,
 };
 use inkterm_render::model::palette::ColorMode;
 use inkterm_render::text::FontWeight;
@@ -42,6 +42,26 @@ pub enum OnExit {
     Close,
 }
 
+/// `--scheme paper|night` (D298): the colour scheme of the lamp theme. The app maps it to
+/// `appearance.scheme` when the flag is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemeArg {
+    /// Light paper, dark ink.
+    Paper,
+    /// Dark grey paper lit by the lamp, light ink.
+    Night,
+}
+
+impl SchemeArg {
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "paper" => Some(Self::Paper),
+            "night" => Some(Self::Night),
+            _ => None,
+        }
+    }
+}
+
 /// Look parameters that only the configuration file sets (`None` = the preset's value).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Tuning {
@@ -59,6 +79,10 @@ pub struct Tuning {
     pub paper_texture: Option<f32>,
     /// `paper.color` as sRGB `0xRRGGBB`.
     pub paper_colour: Option<u32>,
+    /// `appearance.scheme`, or the `--scheme` flag (D298; applies in the lamp theme only).
+    pub scheme: Scheme,
+    /// `paper.night_color` as sRGB `0xRRGGBB` (D302), `None` = the default grey.
+    pub night_paper: Option<u32>,
 }
 
 /// `[effects]` as the app needs it (FR-FX-7, section 3 of `docs/specs/clear-fall.md`).
@@ -172,6 +196,8 @@ pub struct Options {
     pub preset: Preset,
     /// `--theme lamp|daylight`.
     pub theme: ThemeKind,
+    /// `--scheme paper|night` (`None` = not given: the file's `appearance.scheme` applies).
+    pub scheme: Option<SchemeArg>,
     /// `--plain`.
     pub plain: bool,
     /// `--ink-style fresh|seasoned|worn|clean`.
@@ -290,6 +316,7 @@ impl Default for Options {
             bench_hidden: false,
             preset: Preset::Spec,
             theme: ThemeKind::Lamp,
+            scheme: None,
             plain: false,
             // Fresh by default: crisp, dark ink like the design mock.
             ink_style: InkStyle::Fresh,
@@ -378,6 +405,7 @@ Cmd+Shift+P plain mode; comparison: Cmd+Option+Shift + M lamp model, G gates, B 
 S soft lamp, 1 / 2 / 9 / 0 lamp cone):
       --look-preset spec|ref     lamp preset (default: $INKTERM_LOOK_PRESET, else spec)
       --theme lamp|daylight      theme (default lamp)
+      --scheme paper|night       colour scheme of the lamp theme (default: appearance.scheme)
       --follow-system            macOS Light selects daylight, Dark selects lamp
       --plain                    plain mode (no legibility-reducing effect)
       --ink-style STYLE          fresh | seasoned | worn | clean (default fresh)
@@ -464,6 +492,7 @@ fn look_flag(
     match arg {
         "--look-preset" => o.preset = choice(arg, it.next(), Preset::parse)?,
         "--theme" => o.theme = choice(arg, it.next(), ThemeKind::parse)?,
+        "--scheme" => o.scheme = Some(choice(arg, it.next(), SchemeArg::parse)?),
         "--plain" => o.plain = true,
         "--ink-style" => o.ink_style = choice(arg, it.next(), InkStyle::parse)?,
         "--colors" => o.colors = choice(arg, it.next(), ColorMode::parse)?,
@@ -938,6 +967,19 @@ mod tests {
         assert!(o.render_occluded);
         assert_eq!(o.command, Some(vec!["/bin/cat".into(), "/tmp/x".into()]));
         assert_eq!(o.on_exit, OnExit::Close);
+    }
+
+    #[test]
+    fn scheme_flag_is_parsed_and_unset_by_default() {
+        assert_eq!(run(&[]).scheme, None, "absent: the file decides");
+        assert_eq!(run(&["--scheme", "paper"]).scheme, Some(SchemeArg::Paper));
+        assert_eq!(run(&["--scheme", "night"]).scheme, Some(SchemeArg::Night));
+        assert_eq!(
+            run(&["--theme", "lamp", "--scheme", "night"]).scheme,
+            Some(SchemeArg::Night)
+        );
+        assert!(parse(["--scheme".to_owned(), "dark".to_owned()]).is_err());
+        assert!(parse(["--scheme".to_owned()]).is_err());
     }
 
     #[test]

@@ -22,6 +22,21 @@ impl Color {
         }
         u32::from_str_radix(hex, 16).ok().map(Self)
     }
+
+    /// WCAG relative luminance of the sRGB colour, `0..=1`.
+    #[must_use]
+    pub fn relative_luminance(self) -> f64 {
+        let lin = |c: u32| {
+            let c = f64::from(c) / 255.0;
+            if c <= 0.039_28 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let v = self.0;
+        0.2126 * lin((v >> 16) & 0xFF) + 0.7152 * lin((v >> 8) & 0xFF) + 0.0722 * lin(v & 0xFF)
+    }
 }
 
 impl fmt::Display for Color {
@@ -300,6 +315,16 @@ config_enum! {
 }
 
 config_enum! {
+    /// `appearance.scheme` (SPEC 3.10, night-scheme D298): the colour scheme of the lamp theme.
+    Scheme default Paper {
+        /// Light paper, dark ink (the lamp theme as before).
+        Paper = "paper",
+        /// Dark grey paper lit by the lamp, black outside it, light ink.
+        Night = "night",
+    }
+}
+
+config_enum! {
     /// `lamp.model` (SPEC 3.3).
     LampModel default Bottom {
         /// Fixture in the bottom padding under the cursor column (SPEC 3.3.2).
@@ -478,6 +503,8 @@ impl Default for Window {
 pub struct Appearance {
     /// Theme.
     pub theme: Theme,
+    /// Colour scheme of the lamp theme; ignored in daylight (D298, D313).
+    pub scheme: Scheme,
     /// macOS Light selects daylight, Dark selects lamp.
     pub follow_system: bool,
     /// Plain mode.
@@ -594,8 +621,10 @@ impl Default for Lamp {
 /// `[paper]` (SPEC 3.4).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Paper {
-    /// Paper colour; `None` = theme default.
+    /// Paper colour of the paper scheme and daylight; `None` = theme default.
     pub color: Option<Color>,
+    /// Lit-centre grey of the night scheme (D302); `None` = `#3A3A3A`.
+    pub night_color: Option<Color>,
     /// Texture strength.
     pub texture: f32,
 }
@@ -604,6 +633,7 @@ impl Default for Paper {
     fn default() -> Self {
         Self {
             color: None,
+            night_color: None,
             texture: 1.0,
         }
     }
@@ -1248,6 +1278,8 @@ pub static FIELDS: &[Field] = &[
     field!("window"."new_tab_cwd" => window.new_tab_cwd: Kind::Enum(NewTabCwd::NAMES),
         "Working directory of a new tab: the focused pane's or home."),
     field!("appearance"."theme" => appearance.theme: Kind::Enum(Theme::NAMES), "Theme."),
+    field!("appearance"."scheme" => appearance.scheme: Kind::Enum(Scheme::NAMES),
+        "Colour scheme of the lamp theme: paper (light paper, dark ink) or night (dark grey under the lamp, black outside it, light ink); ignored in daylight."),
     field!("appearance"."follow_system" => appearance.follow_system: Kind::Bool,
         "Follow macOS: Light selects daylight, Dark selects lamp."),
     field!("appearance"."plain" => appearance.plain: Kind::Bool,
@@ -1306,6 +1338,9 @@ pub static FIELDS: &[Field] = &[
     field!("paper"."color" => paper.color: Kind::Color,
         "Paper colour; theme default when absent (lamp #EADBD0, daylight #EFE6D6).",
         example "\"#EADBD0\""),
+    field!("paper"."night_color" => paper.night_color: Kind::Color,
+        "Night scheme: the paper's grey where the lamp is brightest (default #3A3A3A); it falls off toward black. Any colour is accepted; text contrast is guaranteed only for dark greys.",
+        example "\"#3A3A3A\""),
     field!("paper"."texture" => paper.texture: num(0.0, 2.0), "Paper texture strength."),
     field!("ink"."style" => ink.style: Kind::Enum(InkStyle::NAMES), "Ink style."),
     field!("ink"."darkness" => ink.darkness: num(0.6, 1.2),

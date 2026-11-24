@@ -2202,12 +2202,14 @@ impl Renderer {
             f.strikes.len() as f32,
             field.tilt_sc[0],
             field.tilt_sc[1],
-            0.0,
-            // Bottom model (SPEC 3.3.2): on, light floor, vignette radius factor, tint.
+            // Night scheme flag (SPEC 2.1, D307): paper and lit chrome by `L^2`.
+            if eff.night { 1.0 } else { 0.0 },
+            // Bottom model (SPEC 3.3.2): on, light floor, vignette radius factor, tint (off in
+            // the night scheme, which keeps the greys neutral; SPEC 1.1).
             if eff.bottom { 1.0 } else { 0.0 },
             field.floor,
             field.vignette_r,
-            if eff.bottom { 1.0 } else { 0.0 },
+            if eff.bottom && !eff.night { 1.0 } else { 0.0 },
             // Fixture (SPEC 3.3.3): centre, font size px, drawn.
             fixture[0],
             fixture[1],

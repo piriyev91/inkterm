@@ -397,6 +397,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let grid = u.panes[pane * 6 + 1];
         let info = u.panes[pane * 6 + 2];
         let ls = floored(light_s);
+        // Night scheme (SPEC 2.1, D307): paper, washes and lit chrome are lit by L^2, ink, images
+        // and the fall stay linear (`lit`).
+        let night = u.strike_n.w > 0.5;
+        let lp = select(ls, ls * ls, night);
+        let lit_p = u.light_col.rgb * lp;
         lit = u.light_col.rgb * ls;
         let q = (px - rect.xy) / u.window.z;
         var albedo = u.paper.rgb * (1.0 + paper_texture(q));
@@ -423,12 +428,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if ((layers & 1u) != 0u) {
             // Images replace the paper albedo (FR-IMG-4), so washes (selection, search) and
             // the lamp act on them like on paper: source * lit(p) incl. the tint.
+            // Night: divided by `ls` so that the `L^2` paper term leaves it lit by `L`, like ink.
+            let k_img = select(1.0, 1.0 / max(ls, 1e-3), night);
             let im = textureLoad(img_tex, ip, 0);
-            albedo = albedo * (1.0 - im.a) + im.rgb * tint;
+            albedo = albedo * (1.0 - im.a) + im.rgb * tint * k_img;
         }
         let wash = textureLoad(wash_tex, ip, 0);
-        albedo = albedo * ((1.0 - WASH_STRENGTH * wash.a) + WASH_STRENGTH * wash.rgb);
-        var paper = albedo * lit;
+        if (night) {
+            // Night washes composite over the dark paper (SPEC 2.3, D309); a multiply cannot
+            // lighten it.
+            albedo = albedo * (1.0 - WASH_STRENGTH * wash.a) + WASH_STRENGTH * wash.rgb;
+        } else {
+            albedo = albedo * ((1.0 - WASH_STRENGTH * wash.a) + WASH_STRENGTH * wash.rgb);
+        }
+        var paper = albedo * lit_p;
         // Figures (the wanderer, the result marks): unlit, above the paper and below the ink, in
         // index order. The atlas texel is premultiplied; the colour and the fade come from the box.
         for (var i = 0u; i < u.fig_count.x; i++) {

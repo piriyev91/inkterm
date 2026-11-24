@@ -13,7 +13,7 @@ use inkterm_render::model::color::luminance;
 use inkterm_render::model::geometry::Geometry;
 use inkterm_render::model::ink::InkLuma;
 use inkterm_render::model::lamp::{LampField, LampPose, LightState};
-use inkterm_render::model::look::{BottomGates, LampModel, Look, ThemeKind};
+use inkterm_render::model::look::{BottomGates, LampModel, Look, Scheme, ThemeKind};
 use inkterm_render::model::palette::ColorMode;
 use inkterm_render::scene::Screen;
 use inkterm_render::text::FontFamily;
@@ -397,4 +397,83 @@ fn image_pixels_are_source_times_lit() {
         assert!(checked > 100, "{model:?}: only {checked} samples");
     }
     println!("worst relative image error: {:.4}%", worst * 100.0);
+}
+
+/// Night scheme (SPEC 2.1, D307): the lit paper is the albedo times the light times `L^2`, and
+/// the model's squared paper response (`InkLuma::yp`) matches the rendered paper within 2% at
+/// every cell centre, for the default and the strict floor and the fan model.
+#[test]
+fn night_paper_matches_model() {
+    if common::skip_pixel_goldens() {
+        return;
+    }
+    let Ok(gpu) = Gpu::new(Gpu::instance(), None) else {
+        eprintln!("skipped: no Metal adapter");
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba16Float;
+    let scale = 2.0;
+    let mut r = Renderer::new(&gpu, format, &courier(), 15.0, scale).expect("renderer");
+    let m = r.cell_metrics();
+    let (w, h) = Geometry::window_for_grid(100, 30, scale, m.cell_w, m.cell_h);
+    let geo = Geometry::fit(w, h, scale, m.cell_w, m.cell_h);
+    let mut worst: f32 = 0.0;
+    // (floor, fan model, cursor)
+    for (floor, fan, cursor) in [
+        (BottomGates::Mock, false, (50.0f32, 29.0f32)),
+        (BottomGates::Strict, false, (50.0, 29.0)),
+        (BottomGates::Mock, false, (10.0, 3.0)),
+        (BottomGates::Mock, true, (50.0, 29.0)),
+    ] {
+        let mut look = Look {
+            scheme: Scheme::Night,
+            texture: 0.0,
+            ..Look::default()
+        };
+        look.lamp.bottom.gates = floor;
+        if fan {
+            look.lamp.model = LampModel::Fan;
+        }
+        let eff = look.effective();
+        assert!(eff.night, "the night scheme is on");
+        let mut screen = Screen::new(geo.cols, geo.rows);
+        screen.cursor.visible = false;
+        r.set_content(&screen, &geo, &eff, ColorMode::Ink);
+        let light = LightState::single(LampPose::for_cursor(&geo, &eff, cursor.0, cursor.1));
+        let frame = FrameParams {
+            geo,
+            eff,
+            light,
+            flicker: 1.0,
+            dim: 1.0,
+            time: 0.0,
+            dither: false,
+            guide_dots: None,
+            strikes: inkterm_render::gpu::Strikes::default(),
+        };
+        let off = Offscreen::new(r.device(), geo.window_w, geo.window_h, format);
+        r.render(&off.view, &frame);
+        let bytes = off.read(r.device(), r.queue()).expect("readback");
+        let field = LampField::new(&geo, &eff);
+        let luma = InkLuma::for_default_fg(&eff);
+        for row in 0..geo.rows {
+            for col in 0..geo.cols {
+                let c = geo.cell_centre(col, row);
+                let (px, py) = (c[0].floor(), c[1].floor());
+                let model = luma.yp(field.light_v(&light, [px + 0.5, py + 0.5]));
+                let i = ((py as u32 * geo.window_w + px as u32) * 8) as usize;
+                let ch = |k: usize| {
+                    f16_to_f32(u16::from_ne_bytes([bytes[i + 2 * k], bytes[i + 2 * k + 1]]))
+                };
+                let rendered = luminance([ch(0), ch(1), ch(2)]);
+                let err = (rendered - model).abs() / model.max(1e-6);
+                worst = worst.max(err);
+                assert!(
+                    err <= 0.02,
+                    "night {floor:?} fan={fan} cursor {cursor:?} cell ({col},{row}): model {model} rendered {rendered}"
+                );
+            }
+        }
+    }
+    println!("worst relative night paper error: {:.4}%", worst * 100.0);
 }

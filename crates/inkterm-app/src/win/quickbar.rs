@@ -70,12 +70,13 @@ impl Win {
     /// Adds the quick bar to the chrome layer while it is on.
     pub(super) fn quick_chrome(&self, ch: &mut Chrome, m: &Metrics) {
         if self.overlays.quick {
-            chrome::quick_bar(
+            chrome::quick_bar_scheme(
                 ch,
                 m,
                 &self.quick_layout(),
                 &self.quick_state(),
                 self.overlays.quick_hover,
+                self.eff().scheme(),
             );
         }
     }

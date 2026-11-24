@@ -326,6 +326,49 @@ proptest! {
     }
 }
 
+/// Minimal case of `line_ids_follow_rows` (seed in proptest-regressions): the core merges the
+/// tagged line into the line above it through a stale wrap flag, and the history trim then
+/// evicts the head of the merged line. The mark must follow its line, not be dropped.
+#[test]
+fn mark_survives_reflow_when_trim_evicts_the_head_of_its_merged_line() {
+    let mut m = Model::new(2, 6, 3);
+    let ops = [
+        Op::Cols(7),
+        Op::Line { pad: 16 },
+        Op::Up(1),
+        Op::Cols(29),
+        Op::Line { pad: 37 },
+        Op::Cols(14),
+    ];
+    for op in &ops {
+        m.apply(op).expect("replay step");
+    }
+    assert_eq!(m.mark_tags(), vec![1], "{:?}", m.engine.mark_positions());
+}
+
+/// Interaction pin for seed `58a9...` (proptest-regressions), not a failing-before case: a
+/// tagged line on the primary grid is reflowed while the alternate screen is active, and the
+/// blank rows around it repeat their hash. It passed at HEAD and pins that the whole-list
+/// uniqueness rule in `middle_matches` keeps the tagged line matched.
+#[test]
+fn mark_survives_alternate_screen_reflow_next_to_repeated_blank_rows() {
+    let mut m = Model::new(2, 6, 0);
+    let ops = [
+        Op::Cols(22),
+        Op::Line { pad: 0 },
+        Op::Rows(8),
+        Op::Clear,
+        Op::Line { pad: 16 },
+        Op::Alt(true),
+        Op::Both(9, 11),
+        Op::Alt(false),
+    ];
+    for op in &ops {
+        m.apply(op).expect("replay step");
+    }
+    assert_eq!(m.mark_tags(), vec![1], "{:?}", m.engine.mark_positions());
+}
+
 #[test]
 fn row_only_shrink_with_cursor_above_bottom_discards_rows_below() {
     let mut m = Model::new(6, 20, 100);

@@ -1023,6 +1023,27 @@ mod tests {
     }
 
     #[test]
+    fn paper_colour_is_written_and_never_dimmed() {
+        use crate::schema::Color;
+        for plain in [true, false] {
+            let text = format!("[appearance]\ntheme = \"lamp\"\nplain = {plain}\n");
+            let mut rig = Rig::new("paper-colour", Some(&text));
+            assert!(!rig.s.row(row("paper.color")).dimmed, "plain {plain}");
+            let out = rig.s.apply(
+                &Change::set("paper.color", Val::Str("#102030".into())),
+                None,
+            );
+            assert_eq!(out.error, None, "plain {plain}");
+            assert!(out.written, "plain {plain}");
+            let loaded =
+                crate::parse::parse(&std::fs::read_to_string(&rig.file).unwrap(), None).unwrap();
+            assert_eq!(loaded.config.paper.color, Some(Color(0x10_20_30)));
+            assert_eq!(rig.s.snapshot().config.paper.color, Some(Color(0x10_20_30)));
+            assert!(!rig.s.row(row("paper.color")).dimmed, "plain {plain}");
+        }
+    }
+
+    #[test]
     fn effective_value_notes() {
         let mut n = Notes::default();
         n.command_line.insert("lamp.enabled".to_owned());

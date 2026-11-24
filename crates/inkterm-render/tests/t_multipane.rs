@@ -18,14 +18,16 @@ mod common;
 use std::path::PathBuf;
 
 use image::{Rgba, RgbaImage};
+use inkterm_render::chrome::{AMBER, RED, TabBarSpec, TabSpec, tab_bar_scheme};
 use inkterm_render::gpu::{Gpu, Offscreen, Renderer, Strikes};
 use inkterm_render::grid::{CursorStyle, GridCell, GridCursor, GridRow};
 use inkterm_render::images::RenderImage;
+use inkterm_render::model::color::{Rgb, linear_to_srgb};
 use inkterm_render::model::geometry::{Geometry, LayoutOpts, Rect};
 use inkterm_render::model::ink::{InkLuma, InkStateMap, STATE_EMISSIVE};
 use inkterm_render::model::lamp::{LampField, LampPose, LightState};
 use inkterm_render::model::look::{
-    BOTTOM_HEIGHT_FRAC, EffectiveLook, InkStyle, LampModel, Look, Preset, RELAXED_GATES,
+    BOTTOM_HEIGHT_FRAC, EffectiveLook, InkStyle, LampModel, Look, Preset, RELAXED_GATES, Scheme,
 };
 use inkterm_render::model::palette::{ColorMode, TermColor};
 use inkterm_render::skin::{PaneFocus, Skin};
@@ -1268,4 +1270,181 @@ fn mark_split_tabbar() {
         bare.as_raw(),
         "gone after the end"
     );
+}
+
+// ---- tab bar, night scheme (SPEC WP-N3, D311) ---------------------------------------------
+
+/// Packed sRGB `0xRRGGBB` of a linear colour, as `win/mod.rs` `srgb_u32` (the app's helper is
+/// not reachable from the render crate's tests).
+fn srgb_u32(c: Rgb) -> u32 {
+    let ch = |v: f32| (linear_to_srgb(v) * 255.0).round() as u32;
+    ch(c[0]) << 16 | ch(c[1]) << 8 | ch(c[2])
+}
+
+/// Rec. 709 luminance of a packed sRGB colour (bytes).
+fn luma_of(c: u32) -> f32 {
+    0.2126 * ((c >> 16) & 0xFF) as f32
+        + 0.7152 * ((c >> 8) & 0xFF) as f32
+        + 0.0722 * (c & 0xFF) as f32
+}
+
+/// Rec. 709 luminance of one rendered pixel (bytes).
+fn pixel_luma(img: &RgbaImage, (x, y): (u32, u32)) -> f32 {
+    let p = img.get_pixel(x, y);
+    0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2])
+}
+
+/// The window under `look` with its tab bar: three tabs, the first active, the second hovered
+/// with the activity dot, the third with the bell dot. Paper and ink come from the effective
+/// look, as the app passes them (`win/tabbar.rs`).
+fn tabbar_window(gpu: &Gpu, look: Look) -> (Window, TabBarSpec) {
+    let w = Window::new_below(gpu, Split::Two, look, 1, &[(20, 8), (31, 8)], 120.0);
+    let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect { x0, y0, x1, y1 };
+    let tab = |i: f32, label: &str, active: bool, hover: bool, dot: Option<u32>| {
+        let x0 = 156.0 + i * 308.0;
+        TabSpec {
+            rect: r(x0, 66.0, x0 + 300.0, 114.0),
+            close: r(x0 + 252.0, 66.0, x0 + 292.0, 114.0),
+            label: label.to_owned(),
+            active,
+            hover,
+            dot,
+        }
+    };
+    let spec = TabBarSpec {
+        bar: r(0.0, 60.0, w.size.0 as f32, 120.0),
+        paper: srgb_u32(w.eff.theme.paper),
+        ink: srgb_u32(w.eff.default_ink()),
+        tabs: vec![
+            tab(0.0, "zsh - inkterm", true, false, None),
+            tab(1.0, "cargo test", false, true, Some(AMBER)),
+            tab(2.0, "make", false, false, Some(RED)),
+        ],
+    };
+    (w, spec)
+}
+
+/// A pixel inside a tab's pill, left of its label and clear of the rounded corners.
+fn pill_point(t: &TabSpec) -> (u32, u32) {
+    (t.rect.x0 as u32 + 8, (t.rect.y0 + t.rect.h() / 2.0) as u32)
+}
+
+/// The centre of a tab's activity or bell dot (10 pt inset, 7 pt disc, SPEC 3.9).
+fn dot_point(t: &TabSpec) -> (u32, u32) {
+    (
+        (t.rect.x0 + 20.0 + 7.0) as u32,
+        (t.rect.y0 + t.rect.h() / 2.0) as u32,
+    )
+}
+
+/// The tab bar of `spec` under `scheme`, rendered on `w`.
+fn render_tabbar(w: &mut Window, spec: &TabBarSpec, scheme: Scheme) -> RgbaImage {
+    let mut chrome = Chrome::new();
+    tab_bar_scheme(&mut chrome, &chrome_metrics(), spec, scheme);
+    w.render(&chrome)
+}
+
+/// The same bar with tab `i` deactivated (or un-hovered): the pill is then compared at the same
+/// place under the same lamp light, since the lamp falls off across the bar.
+fn with_tab_plain(spec: &TabBarSpec, i: usize) -> TabBarSpec {
+    let mut plain = spec.clone();
+    plain.tabs[i].active = false;
+    plain.tabs[i].hover = false;
+    plain
+}
+
+/// The paper tab bar is unchanged by the scheme split: `tab_bar_scheme(Paper)` renders the
+/// same pixels as `tab_bar`, and the paper factors keep the active pill darker than the plain one.
+#[test]
+fn tabbar_paper_scheme_unchanged() {
+    use inkterm_render::chrome::tab_bar;
+    if common::skip_pixel_goldens() {
+        return;
+    }
+    let Some(gpu) = gpu() else { return };
+    let (mut w, spec) = tabbar_window(&gpu, Look::default());
+    assert_eq!(w.eff.scheme(), Scheme::Paper);
+    let img = render_tabbar(&mut w, &spec, Scheme::Paper);
+    let mut by_default = Chrome::new();
+    tab_bar(&mut by_default, &chrome_metrics(), &spec);
+    assert!(
+        img.as_raw() == w.render(&by_default).as_raw(),
+        "tab_bar_scheme(Paper) renders the paper tab_bar"
+    );
+    let plain = render_tabbar(&mut w, &with_tab_plain(&spec, 0), Scheme::Paper);
+    let active = pixel_luma(&img, pill_point(&spec.tabs[0]));
+    let inactive = pixel_luma(&plain, pill_point(&spec.tabs[0]));
+    let bar = mean_luma(&img, 0, 60, w.size.0, 60);
+    assert!(
+        active < inactive,
+        "paper: active {active} < plain {inactive}"
+    );
+    assert!(bar > 120.0, "paper bar is light (mean {bar})");
+}
+
+/// The night tab bar (WP-N3, D311): a dark bar, light label, the active pill lifted (x 2.0)
+/// above the plain one (x 1.5), the hovered pill lifted (x 1.75), and the activity and bell dots
+/// visible on their pills.
+#[test]
+fn tabbar_night() {
+    if common::skip_pixel_goldens() {
+        return;
+    }
+    let Some(gpu) = gpu() else { return };
+    let (mut w, spec) = tabbar_window(
+        &gpu,
+        Look {
+            scheme: Scheme::Night,
+            ..Look::default()
+        },
+    );
+    assert_eq!(w.eff.scheme(), Scheme::Night);
+    let img = render_tabbar(&mut w, &spec, Scheme::Night);
+
+    // (b) the bar is dark, and dark in absolute terms (mean over the whole strip).
+    let bar = mean_luma(&img, 0, 60, w.size.0, 60);
+    assert!(bar < 64.0, "night bar is dark (mean {bar})");
+
+    // The active label: its brightest glyph pixel reaches half the ink's luminance.
+    let ink = luma_of(spec.ink);
+    let t = &spec.tabs[0];
+    let (x0, x1) = (t.rect.x0 as u32 + 20, t.rect.x0 as u32 + 244);
+    let (y0, y1) = (t.rect.y0 as u32 + 5, t.rect.y0 as u32 + 43);
+    let label = (x0..x1)
+        .flat_map(|x| (y0..y1).map(move |y| (x, y)))
+        .map(|p| pixel_luma(&img, p))
+        .fold(0.0f32, f32::max);
+    assert!(label > 0.5 * ink, "night label light: {label} vs ink {ink}");
+
+    // The active pill is lifted above the same pill when it is not active.
+    let plain = render_tabbar(&mut w, &with_tab_plain(&spec, 0), Scheme::Night);
+    let active = pixel_luma(&img, pill_point(&spec.tabs[0]));
+    let inactive = pixel_luma(&plain, pill_point(&spec.tabs[0]));
+    assert!(
+        active > inactive,
+        "night: active {active} > plain {inactive}"
+    );
+
+    // The hovered pill is lifted above the same pill when it is not hovered.
+    let unhovered = render_tabbar(&mut w, &with_tab_plain(&spec, 1), Scheme::Night);
+    let hover = pixel_luma(&img, pill_point(&spec.tabs[1]));
+    let flat = pixel_luma(&unhovered, pill_point(&spec.tabs[1]));
+    assert!(hover > flat, "night: hover {hover} > plain {flat}");
+
+    // The dots stand out from their pills: the activity dot amber, the bell dot red.
+    for (i, colour) in [(1, "amber"), (2, "red")] {
+        let (dx, dy) = dot_point(&spec.tabs[i]);
+        let dot = img.get_pixel(dx, dy);
+        let gap = pixel_luma(&img, (dx, dy)) - pixel_luma(&img, pill_point(&spec.tabs[i]));
+        assert!(
+            gap.abs() >= 40.0,
+            "{colour} dot visible on its pill ({gap})"
+        );
+        let (r, g, b) = (dot[0], dot[1], dot[2]);
+        match colour {
+            "amber" => assert!(r > b + 100, "amber dot {dot:?}"),
+            _ => assert!(r > g + 60, "red dot {dot:?}"),
+        }
+    }
+    golden("tabbar_night", &img);
 }

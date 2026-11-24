@@ -42,6 +42,7 @@ use crate::shortcuts::Bindings;
 use inkterm_render::chrome::BannerKind;
 use inkterm_render::gpu::{Gpu, Offscreen, Renderer};
 use inkterm_render::model::blink::{BlinkConfig, CursorBlink};
+use inkterm_render::model::color::{Rgb, linear_to_srgb};
 use inkterm_render::model::geometry::{Geometry, LayoutOpts, TITLEBAR_PT};
 use inkterm_render::model::look::{
     EffectiveLook, LampCandidate, LampModel, LampParams, Look, ThemeKind,
@@ -414,6 +415,26 @@ pub(crate) fn layout_opts(o: &Options, font_pt: f32, fixture: bool) -> LayoutOpt
 }
 
 /// Theme for a macOS appearance (`appearance.follow_system`, SPEC 3.10).
+/// The sRGB `0xRRGGBB` of a linear colour: the inverse of `hex`, rounded to 8 bits. The chrome
+/// and the palette answers take sRGB, the look works in linear light.
+pub(crate) fn srgb_u32(c: Rgb) -> u32 {
+    let ch = |v: f32| (linear_to_srgb(v) * 255.0).round() as u32;
+    ch(c[0]) << 16 | ch(c[1]) << 8 | ch(c[2])
+}
+
+/// The colours the OSC 10/11/12 answers report as `(foreground, background, cursor)` (FR-VT-5,
+/// D314): the default ink as foreground and cursor, the sheet as background. The night scheme
+/// answers its own grey (`paper.night_color`) and light ink, so dark variants get picked.
+pub(crate) fn answer_colours(eff: &EffectiveLook, foreground: Option<u32>) -> (u32, u32, u32) {
+    let ink = srgb_u32(eff.default_ink());
+    let paper = if eff.night {
+        srgb_u32(eff.night_paper)
+    } else {
+        srgb_u32(eff.theme.paper)
+    };
+    (foreground.unwrap_or(ink), paper, ink)
+}
+
 fn theme_for(t: Option<Theme>) -> ThemeKind {
     match t {
         Some(Theme::Light) => ThemeKind::Daylight,
@@ -879,12 +900,7 @@ impl Win {
     pub(crate) fn sync_palette(&self) {
         use inkterm_render::model::palette::XTERM_16;
         let rgb = |v: u32| inkterm_term::Rgb::new((v >> 16) as u8, (v >> 8) as u8, v as u8);
-        let paper = match self.look.theme {
-            ThemeKind::Lamp => 0xEA_DB_D0,
-            ThemeKind::Daylight => 0xEF_E6_D6,
-        };
-        let ink = inkterm_render::model::look::INK_BLACK;
-        let fg = self.color_policy.foreground.unwrap_or(ink);
+        let (fg, paper, ink) = answer_colours(&self.eff(), self.color_policy.foreground);
         let palette = inkterm_term::Palette {
             foreground: rgb(fg),
             background: rgb(paper),
@@ -925,6 +941,43 @@ impl Win {
 #[cfg(test)]
 mod notice_tests {
     use super::*;
+
+    #[test]
+    fn osc_answers_follow_the_scheme() {
+        use inkterm_render::model::look::{INK_BLACK, NIGHT_INK, ThemeKind};
+        let mut look = Look {
+            theme: ThemeKind::Lamp,
+            ..Look::default()
+        };
+        // Paper: dark ink on the sheet (the answers are unchanged for the paper scheme).
+        assert_eq!(
+            answer_colours(&look.effective(), None),
+            (INK_BLACK, 0xEA_DB_D0, INK_BLACK)
+        );
+        // Night: the grey and the light ink; paper.color never reaches the answer (D302).
+        look.scheme = inkterm_render::model::look::Scheme::Night;
+        look.paper_colour = Some(0x10_20_30);
+        assert_eq!(
+            answer_colours(&look.effective(), None),
+            (NIGHT_INK, 0x3A_3A_3A, NIGHT_INK)
+        );
+        look.night_paper = Some(0x44_55_66);
+        assert_eq!(
+            answer_colours(&look.effective(), None),
+            (NIGHT_INK, 0x44_55_66, NIGHT_INK)
+        );
+        // A configured foreground still wins over the default ink.
+        assert_eq!(
+            answer_colours(&look.effective(), Some(0x00_FF_00)).0,
+            0x00_FF_00
+        );
+        // Daylight ignores the scheme; paper.color is its sheet (D302).
+        look.theme = ThemeKind::Daylight;
+        assert_eq!(
+            answer_colours(&look.effective(), None),
+            (INK_BLACK, 0x10_20_30, INK_BLACK)
+        );
+    }
 
     #[test]
     fn info_does_not_replace_a_live_error_banner() {

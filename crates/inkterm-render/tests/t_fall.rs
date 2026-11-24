@@ -28,7 +28,7 @@ use inkterm_render::fall_gpu::{FallGlyph, FallItem};
 use inkterm_render::gpu::{Gpu, Offscreen, Renderer, Strikes};
 use inkterm_render::grid::{CursorStyle, GridCell, GridCursor, GridRow};
 use inkterm_render::model::geometry::{Geometry, LayoutOpts, Rect};
-use inkterm_render::model::look::{EffectiveLook, Look};
+use inkterm_render::model::look::{EffectiveLook, Look, Scheme};
 use inkterm_render::model::palette::ColorMode;
 use inkterm_render::skin::{PaneFocus, Skin};
 use inkterm_render::text::{TextSystem, bundled_family};
@@ -111,11 +111,15 @@ struct Scene {
 
 impl Scene {
     fn new(gpu: &Gpu, panes: usize, cols: u32, rows: u32) -> Self {
+        Self::new_with(gpu, panes, cols, rows, Look::default())
+    }
+
+    fn new_with(gpu: &Gpu, panes: usize, cols: u32, rows: u32, look: Look) -> Self {
         let text = TextSystem::with_chain(&bundled_family(), None, 15.0, SCALE).expect("fonts");
         let mut r = Renderer::with_text(gpu, FORMAT, text);
         let m = r.cell_metrics();
         assert_eq!((m.cell_w, m.cell_h), CELL, "cell metrics of Courier Prime");
-        let eff = Look::default().effective();
+        let eff = look.effective();
         r.set_look(&eff, ColorMode::Ink);
         let (pw, ph) = Geometry::window_for_grid_with(cols, rows, SCALE, CELL.0, CELL.1, opts());
         let (pw, ph) = (pw as f32, ph as f32);
@@ -491,6 +495,41 @@ fn fall_render_mid_frame() {
         let in_gap = fx > a.x1 + 1.0 && fx < b.x0 - 1.0;
         if in_gap {
             assert_eq!(p, bare2.get_pixel(x, y), "({x}, {y}) in the divider");
+        }
+    }
+}
+
+/// Night scheme (SPEC 2.2): the glyphs in the air stay inside the sheet, the bare paper under
+/// them is lit by `L^2` as the sheet is, and the frame is pinned by a golden.
+#[test]
+fn fall_night_mid_frame() {
+    if common::skip_pixel_goldens() {
+        return;
+    }
+    let Some(gpu) = gpu() else { return };
+    let night = Look {
+        scheme: Scheme::Night,
+        ..Look::default()
+    };
+    let mut s = Scene::new_with(&gpu, 1, 48, 12, night);
+    s.set_screen(Screen::Prompt);
+    let mut fall = s.trigger();
+    s.set_fall_at(Some(&mut fall), 0.8);
+    let mid = s.render();
+    golden("fall_night_mid_frame", &mid);
+    let mut no_fall = Scene::new_with(&gpu, 1, 48, 12, night);
+    no_fall.set_screen(Screen::Prompt);
+    let bare = no_fall.render();
+    assert!(
+        differing(&mid, &bare, 8) > 2000,
+        "night glyphs in the air change the frame"
+    );
+    let sheet = s.geos[0].sheet;
+    for (x, y, p) in mid.enumerate_pixels() {
+        let (fx, fy) = (x as f32, y as f32);
+        if fx < sheet.x0 - 1.0 || fx > sheet.x1 + 1.0 || fy < sheet.y0 - 1.0 || fy > sheet.y1 + 1.0
+        {
+            assert_eq!(p, bare.get_pixel(x, y), "({x}, {y}) outside the sheet");
         }
     }
 }

@@ -45,6 +45,10 @@ pub(super) fn tag(index: usize, part: isize) -> isize {
 pub(super) struct RowUi {
     pub(super) row: &'static Row,
     pub(super) root: Retained<NSStackView>,
+    /// The label, the hint and the key line change with the active scheme (D303).
+    pub(super) name: Retained<NSTextField>,
+    pub(super) hint: Option<Retained<NSTextField>>,
+    pub(super) key_line: Option<Retained<NSTextField>>,
     pub(super) note: Retained<NSTextField>,
     pub(super) warn: Retained<NSTextField>,
     pub(super) profile_button: Retained<NSButton>,
@@ -577,7 +581,8 @@ impl Inner {
             ))
         };
         let name = label(mtm, row.label, &ui_font(13.0, false), palette::INK);
-        let hint = (!row.hint.is_empty()).then(|| {
+        // A row with an alternative always has a hint view: its text changes with the scheme.
+        let hint = (!row.hint.is_empty() || row.alt.is_some()).then(|| {
             wrapping(
                 mtm,
                 row.hint,
@@ -646,6 +651,9 @@ impl Inner {
         RowUi {
             row,
             root,
+            name,
+            hint,
+            key_line,
             note,
             warn,
             profile_button,

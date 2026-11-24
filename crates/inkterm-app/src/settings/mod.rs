@@ -29,7 +29,7 @@ use std::time::Instant;
 
 use block2::RcBlock;
 use inkterm_config::keys::{Action, Chord, Mods};
-use inkterm_config::rows::{self, ButtonAction, Control, Options, Section, TextKind};
+use inkterm_config::rows::{self, ButtonAction, Control, Options, Row, Section, TextKind};
 use inkterm_config::schema::{Config, Kind, Val};
 use inkterm_config::settings::{
     Banner as ModelBanner, Notes, ReloadSink, RowView, Settings, Typed, effective_note, hex_srgb,
@@ -43,7 +43,7 @@ use objc2_app_kit::{
     NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSAppearance, NSAppearanceCustomization as _,
     NSAppearanceNameAqua, NSApplication, NSBackingStoreType, NSColor, NSColorPanel, NSColorSpace,
     NSColorWell, NSControl, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventMask,
-    NSEventType, NSWindow, NSWindowDidResignKeyNotification, NSWindowStyleMask,
+    NSEventType, NSPopUpButton, NSWindow, NSWindowDidResignKeyNotification, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSObjectNSDelayedPerforming as _, NSPoint, NSRect,
@@ -51,7 +51,7 @@ use objc2_foundation::{
 };
 
 use self::build::{Controls, PART, RowUi, Ui, WINDOW, parse_hex, shown};
-use self::classes::{Look, Target};
+use self::classes::{DrawnButton, Look, Target};
 use self::logic::{Coalescer, Recorded, Recording, palette, swatch_needs_outline};
 
 thread_local! {
@@ -282,6 +282,69 @@ impl SettingsWindow {
     }
 }
 
+/// The text of a row follows the key it edits now (the colour row under each scheme).
+fn set_row_texts(ui: &RowUi, view: &RowView) {
+    ui.name.setStringValue(&NSString::from_str(view.label));
+    if let Some(h) = &ui.hint {
+        h.setStringValue(&NSString::from_str(view.hint));
+    }
+    if let Some(k) = &ui.key_line {
+        k.setStringValue(&NSString::from_str(view.key));
+    }
+}
+
+/// Fills a popup with the file's value, adding a "not installed" / "not defined" item when the
+/// file names one that is not in the list.
+fn show_select(row: &Row, popup: &NSPopUpButton, values: &RefCell<Vec<String>>, v: &str) {
+    let mut vals = values.borrow_mut();
+    let at = if let Some(i) = vals.iter().position(|x| x == v) {
+        i
+    } else {
+        // A family or profile the file names that is not there.
+        let title = match row.control {
+            Control::Select(Options::Fonts) => format!("{v} (not installed)"),
+            _ => format!("{v} (not defined)"),
+        };
+        popup.addItemWithTitle(&NSString::from_str(&title));
+        vals.push(v.to_owned());
+        vals.len() - 1
+    };
+    popup.selectItemAtIndex(at.cast_signed());
+}
+
+/// Shows the chips of a swatch row and the custom chip (the file's colour when it is not one of
+/// the palette's).
+fn show_swatches(
+    row: &Row,
+    chips: &[Retained<DrawnButton>],
+    custom: &Cell<Option<(u8, u8, u8)>>,
+    v: &str,
+    interactive: bool,
+) {
+    let Control::Swatches(sw) = row.control else {
+        return;
+    };
+    let hit = sw.iter().position(|s| s.1.eq_ignore_ascii_case(v));
+    let rgb = parse_hex(v);
+    custom.set(if hit.is_none() { rgb } else { None });
+    for (i, c) in chips.iter().enumerate() {
+        c.setEnabled(interactive);
+        let is_custom = i == sw.len();
+        let look = if is_custom {
+            Look::Chip {
+                rgb: custom.get(),
+                selected: hit.is_none(),
+            }
+        } else {
+            Look::Chip {
+                rgb: parse_hex(sw[i].1),
+                selected: hit == Some(i),
+            }
+        };
+        c.set_look(look);
+    }
+}
+
 /// Paints a colour well and, for a pale colour, its 1 px outline in ink (FR-SET-1, D304).
 fn paint_colour_well(w: &NSColorWell, rgb: (u8, u8, u8)) {
     w.setColor(&classes::srgb(rgb, 1.0));
@@ -442,9 +505,19 @@ impl Inner {
         clippy::too_many_lines,
         reason = "one arm per control type of FR-SET-2"
     )]
+    /// The key row `index` reads and writes now: the active scheme's key for the colour row
+    /// (D303), else the row's own.
+    fn key_at(&self, index: usize) -> &'static str {
+        let Some(row) = rows::ROWS.get(index) else {
+            return "";
+        };
+        self.model.borrow().key_of(row)
+    }
+
     fn update_row(&self, ui: &RowUi, view: &RowView, notes: &Notes) {
         let row = ui.row;
         let interactive = !view.dimmed && !view.locked;
+        set_row_texts(ui, view);
         ui.root.setAlphaValue(if view.dimmed {
             logic::palette::DIMMED_ALPHA
         } else {
@@ -503,45 +576,12 @@ impl Inner {
             Controls::Select { popup, values } => {
                 popup.setEnabled(interactive);
                 if let Val::Str(v) = &view.value {
-                    let mut vals = values.borrow_mut();
-                    let at = if let Some(i) = vals.iter().position(|x| x == v) {
-                        i
-                    } else {
-                        // A family or profile the file names that is not there.
-                        let title = match row.control {
-                            Control::Select(Options::Fonts) => format!("{v} (not installed)"),
-                            _ => format!("{v} (not defined)"),
-                        };
-                        popup.addItemWithTitle(&NSString::from_str(&title));
-                        vals.push(v.clone());
-                        vals.len() - 1
-                    };
-                    popup.selectItemAtIndex(at.cast_signed());
+                    show_select(row, popup, values, v);
                 }
             }
             Controls::Swatches { chips, custom } => {
-                let Val::Str(v) = &view.value else { return };
-                let Control::Swatches(sw) = row.control else {
-                    return;
-                };
-                let hit = sw.iter().position(|s| s.1.eq_ignore_ascii_case(v));
-                let rgb = parse_hex(v);
-                custom.set(if hit.is_none() { rgb } else { None });
-                for (i, c) in chips.iter().enumerate() {
-                    c.setEnabled(interactive);
-                    let is_custom = i == sw.len();
-                    let look = if is_custom {
-                        Look::Chip {
-                            rgb: custom.get(),
-                            selected: hit.is_none(),
-                        }
-                    } else {
-                        Look::Chip {
-                            rgb: parse_hex(sw[i].1),
-                            selected: hit == Some(i),
-                        }
-                    };
-                    c.set_look(look);
+                if let Val::Str(v) = &view.value {
+                    show_swatches(row, chips, custom, v, interactive);
                 }
             }
             Controls::Colour(w) => {
@@ -569,11 +609,8 @@ impl Inner {
                 }
             }
             Controls::Button(b) => {
-                let enabled = match row.control {
-                    Control::Button(ButtonAction::OpenConfig) => true,
-                    _ => !view.dimmed,
-                };
-                b.setEnabled(enabled);
+                let open = matches!(row.control, Control::Button(ButtonAction::OpenConfig));
+                b.setEnabled(open || !view.dimmed);
             }
         }
     }
@@ -699,7 +736,7 @@ impl Inner {
             }
             _ => return,
         };
-        self.commit(&Change::set(row.key, val), warning);
+        self.commit(&Change::set(self.key_at(index), val), warning);
     }
 
     /// A text value the window refuses: the message under the row, the field back to the file.
@@ -734,14 +771,14 @@ impl Inner {
             let write = self.coalescer.borrow_mut().release(item);
             if let Some((i, v)) = write {
                 self.active_row.set(Some(i));
-                self.commit(&Change::set(row_key(i), v), None);
+                self.commit(&Change::set(self.key_at(i), v), None);
                 self.active_row.set(None);
             }
             return;
         }
         let write = self.coalescer.borrow_mut().step(Instant::now(), item);
         match write {
-            Some((i, v)) => self.commit(&Change::set(row_key(i), v), None),
+            Some((i, v)) => self.commit(&Change::set(self.key_at(i), v), None),
             None => self.schedule_flush(),
         }
     }
@@ -765,7 +802,7 @@ impl Inner {
     fn flush_pending(&self) {
         let write = self.coalescer.borrow_mut().flush(Instant::now());
         if let Some((i, v)) = write {
-            self.commit(&Change::set(row_key(i), v), None);
+            self.commit(&Change::set(self.key_at(i), v), None);
         }
     }
 
@@ -824,7 +861,7 @@ impl Inner {
         let Some((index, _)) = self.index_of(sender) else {
             return;
         };
-        self.commit(&Change::remove(row_key(index)), None);
+        self.commit(&Change::remove(self.key_at(index)), None);
     }
 
     fn button_pressed(&self, sender: &NSControl) {
@@ -1064,10 +1101,6 @@ impl Drop for Inner {
         }
         WINDOW_PTR.with(|p| p.set(0));
     }
-}
-
-fn row_key(index: usize) -> &'static str {
-    rows::ROWS.get(index).map_or("", |r| r.key)
 }
 
 fn set_text(f: &objc2_app_kit::NSTextField, text: Option<&str>) {

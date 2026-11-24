@@ -59,7 +59,12 @@ fn fs_chrome(in: ChromeVs) -> @location(0) vec4<f32> {
     if (in.misc.y > 0.5) {
         // Lit chrome (the tab bar paper) is lit with dim 1.0: over an unfocused (dimmed) sheet
         // the bar stays at full light on purpose, it is window chrome, not pane content.
-        colour = colour * u.light_col.rgb * floored(lamp_light(px, 1.0) * vignette(px));
+        let l = floored(lamp_light(px, 1.0) * vignette(px));
+        colour = colour * u.light_col.rgb * l;
+        // Night scheme (SPEC 2.2, D307): lit rectangles are lit by `L^2`; lit glyphs stay linear.
+        if (u.strike_n.w > 0.5 && in.misc.x < 0.5) {
+            colour = colour * l;
+        }
     }
     let a = in.col.a * cov;
     return vec4<f32>(finish(colour, px) * a, a);

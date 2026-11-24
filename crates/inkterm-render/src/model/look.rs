@@ -1,7 +1,7 @@
 //! Look settings (SPEC 3.3 - 3.5, 3.10) and their effective values after theme and plain-mode
 //! overrides. The effective values are what both the CPU model and the shaders consume.
 
-use super::color::{Rgb, hex, linear_to_oklab, luminance, mix, oklab_to_linear};
+use super::color::{Rgb, contrast, hex, linear_to_oklab, luminance, mix, oklab_to_linear};
 
 /// Theme selection (SPEC 3.10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +50,39 @@ impl ThemeKind {
         match self {
             Self::Lamp => "lamp",
             Self::Daylight => "daylight",
+        }
+    }
+}
+
+/// Colour scheme of the lamp theme (SPEC 3.10, D298). `Paper` is the light sheet with dark ink;
+/// `Night` lights the sheet by `L^2` (black outside the lamp) and uses light ink. Ignored in
+/// daylight (D313).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Scheme {
+    /// Light paper, dark ink (default).
+    #[default]
+    Paper,
+    /// Dark grey under the lamp, black outside it, light ink.
+    Night,
+}
+
+impl Scheme {
+    /// Parses `paper` / `night`.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "paper" => Some(Self::Paper),
+            "night" => Some(Self::Night),
+            _ => None,
+        }
+    }
+
+    /// Config name.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Paper => "paper",
+            Self::Night => "night",
         }
     }
 }
@@ -630,6 +663,11 @@ pub struct Look {
     /// `paper.color` / `colors.background` (sRGB `0xRRGGBB`): replaces the theme's paper
     /// albedo (the sheet and the default cell background); `None` = the theme's.
     pub paper_colour: Option<u32>,
+    /// `appearance.scheme` (SPEC 3.10, D298): applies to the lamp theme only.
+    pub scheme: Scheme,
+    /// `paper.night_color` (sRGB `0xRRGGBB`, D302): the lit-centre grey of the night scheme;
+    /// `None` = [`NIGHT_PAPER`]. Used only in the night scheme.
+    pub night_paper: Option<u32>,
     /// Flicker switch of the prototype (amplitude itself is `lamp.flicker`).
     pub flicker_on: bool,
     /// Vignette of the lamp theme when `vignette` is not overridden (theme property; the
@@ -821,6 +859,8 @@ impl Default for Look {
             glow_hysteresis: 1.10,
             texture: 1.0,
             paper_colour: None,
+            scheme: Scheme::Paper,
+            night_paper: None,
             flicker_on: true,
             lamp_theme_vignette: ThemeKind::Lamp.theme().vignette,
             reduce_motion: false,
@@ -872,6 +912,34 @@ pub struct EffectiveLook {
     pub floor: f32,
     /// Which contrast gates apply (SPEC 3.11; bottom model by its floor setting).
     pub gates: GateSet,
+    /// Night scheme active (lamp theme and `appearance.scheme = "night"`, D307). Paper, washes
+    /// and lit chrome rectangles are lit by `L^2`, ink stays linear, no emissive ink.
+    pub night: bool,
+    /// Resolved `paper.night_color` (linear RGB, [`NIGHT_PAPER`] by default). Always set; it is
+    /// the paper colour only while [`night`](Self::night) is on.
+    pub night_paper: Rgb,
+}
+
+impl EffectiveLook {
+    /// Default foreground ink: [`NIGHT_INK`] in the night scheme, [`INK_BLACK`] otherwise.
+    #[must_use]
+    pub fn default_ink(&self) -> Rgb {
+        if self.night {
+            hex(NIGHT_INK)
+        } else {
+            hex(INK_BLACK)
+        }
+    }
+
+    /// The colour scheme in effect (`Night` only while [`night`](Self::night) is on).
+    #[must_use]
+    pub fn scheme(&self) -> Scheme {
+        if self.night {
+            Scheme::Night
+        } else {
+            Scheme::Paper
+        }
+    }
 }
 
 /// The contrast gate set of a look (SPEC 3.11).
@@ -886,6 +954,9 @@ pub enum GateSet {
     /// Bottom model without a floor (default, Q17: as dark as the mock): regression floors
     /// measured by T-CONTRAST ([`RELAXED_GATES`]).
     Relaxed,
+    /// Night scheme without a floor (bottom `"mock"`, fan model): regression floors measured by
+    /// T-CONTRAST ([`NIGHT_RELAXED_GATES`]).
+    NightRelaxed,
 }
 
 /// Relaxed gates of the default bottom model (no floor, Q17), `(G1, G2 Fresh / Seasoned /
@@ -895,6 +966,12 @@ pub enum GateSet {
 /// margin (0.07 / 0.06), asserted as regression floors.
 pub const RELAXED_GATES: (f32, f32, f32) = (1.90, 1.90, 1.80);
 
+/// Relaxed gates of the night scheme without a floor (D312), `(G1, G2 Fresh / Seasoned /
+/// Clean, G2 Worn)`: the measured worst cell (fan model, 1x, the centre and after a sweep: G1
+/// 1.81, G2 1.81, Worn G2 1.76; the `"mock"` bottom model's worst is 2.27) minus 0.07, asserted
+/// as regression floors by T-CONTRAST `night_relaxed_gates`.
+pub const NIGHT_RELAXED_GATES: (f32, f32, f32) = (1.74, 1.74, 1.69);
+
 /// Lowest `light` everywhere under "Increase contrast" (SPEC 3.11).
 pub const INCREASE_CONTRAST_MIN_LIGHT: f32 = 0.40;
 
@@ -903,9 +980,13 @@ impl Look {
     #[must_use]
     pub fn effective(&self) -> EffectiveLook {
         let mut theme = self.theme.theme();
-        if let Some(c) = self.paper_colour {
+        // The night scheme exists only in the lamp theme (D313); its paper is set below, once
+        // the light colour is known. `paper.color` never reaches it (D302).
+        let night = theme.kind == ThemeKind::Lamp && self.scheme == Scheme::Night;
+        if let (false, Some(c)) = (night, self.paper_colour) {
             theme.paper = hex(c & 0x00FF_FFFF);
         }
+        let night_paper = hex(self.night_paper.unwrap_or(NIGHT_PAPER) & 0x00FF_FFFF);
         let mut lamp = self.lamp;
         lamp.clamp();
         let enabled = self.lamp_enabled.unwrap_or(theme.lamp_enabled_default);
@@ -937,6 +1018,17 @@ impl Look {
         } else {
             lamp.colour()
         };
+        if night {
+            theme.paper = night_albedo(night_paper, light_colour);
+        }
+        let bottom_gates = match (bottom, lamp.bottom.gates) {
+            (false, _) if night && lamp_on && !self.increase_contrast => GateSet::NightRelaxed,
+            (false, _) => GateSet::Table,
+            (true, BottomGates::Strict) => GateSet::Strict,
+            (true, BottomGates::Midway) => GateSet::Midway,
+            (true, BottomGates::Mock) if night && !self.increase_contrast => GateSet::NightRelaxed,
+            (true, BottomGates::Mock) => GateSet::Relaxed,
+        };
         EffectiveLook {
             theme,
             lamp_on,
@@ -951,7 +1043,8 @@ impl Look {
             darkness: self.darkness.clamp(0.6, 1.2),
             // The bottom model keeps dark ink everywhere like the mock: no emissive shadow
             // ink, so no ink-state flips (Q17).
-            glow: lamp_on && !daylight && self.glow_in_shadow && !bottom,
+            // The night scheme draws no emissive ink in either model (D307).
+            glow: lamp_on && !daylight && self.glow_in_shadow && !bottom && !night,
             hysteresis: self.glow_hysteresis.clamp(1.0, 1.25),
             texture: if self.plain {
                 0.0
@@ -967,15 +1060,16 @@ impl Look {
             crossfade_follow: self.reduce_motion,
             emissive_y: self.emissive_y.map(|y| y.clamp(0.30, 0.95)),
             bottom,
-            gates: match (bottom, lamp.bottom.gates) {
-                (false, _) => GateSet::Table,
-                (true, BottomGates::Strict) => GateSet::Strict,
-                (true, BottomGates::Midway) => GateSet::Midway,
-                (true, BottomGates::Mock) => GateSet::Relaxed,
-            },
+            gates: bottom_gates,
             floor: if bottom {
                 match (lamp.bottom.floor, lamp.bottom.gates) {
                     (Some(v), _) => v,
+                    (None, BottomGates::Strict) if night => {
+                        night_floor(theme.paper, light_colour, STRICT_GATES)
+                    }
+                    (None, BottomGates::Midway) if night => {
+                        night_floor(theme.paper, light_colour, MIDWAY_GATES)
+                    }
                     (None, BottomGates::Strict) => gates_floor(theme.paper, light_colour),
                     (None, BottomGates::Midway) => {
                         gates_floor_for(theme.paper, light_colour, MIDWAY_GATES)
@@ -985,8 +1079,77 @@ impl Look {
             } else {
                 0.0
             },
+            night,
+            night_paper,
         }
     }
+}
+
+/// Default `paper.night_color` (SPEC 1.2, D302): the lit-centre grey of the night scheme.
+pub const NIGHT_PAPER: u32 = 0x3A_3A_3A;
+/// Night default ink (SPEC 1.1): light ink for the dark sheet; separate from palette index 0.
+pub const NIGHT_INK: u32 = 0xF0_E6_D8;
+
+/// Night paper albedo for a `night_colour` (linear RGB) under `light` (SPEC 1.1): divided per
+/// channel by the luminance of the light, so that at `L = 1` the lit paper has the luminance of
+/// `night_colour` (exact for a neutral colour). With the lamp off the light is white and the
+/// albedo is the colour itself.
+#[must_use]
+pub fn night_albedo(night_colour: Rgb, light: Rgb) -> Rgb {
+    let y = luminance(light).max(1e-6);
+    [
+        night_colour[0] / y,
+        night_colour[1] / y,
+        night_colour[2] / y,
+    ]
+}
+
+/// Night light floor from the paper and ink luminances under the light (SPEC 2.4, D312): the
+/// lowest `L` in `[0, 2]` (20 bisection steps after a 0.01 scan) where light ink `I L` meets
+/// `gates.0` on paper `P L^2` and the 0.90-density pixel meets `gates.1`, times
+/// [`FLOOR_MARGIN`]. `paper_lit_y` is `Y(albedo * light)`, `ink_lit_y` is `Y(NIGHT_INK * light)`.
+#[must_use]
+pub fn night_gates_floor(paper_lit_y: f32, ink_lit_y: f32, gates: (f32, f32)) -> f32 {
+    let ok = |l: f32| {
+        let p = paper_lit_y * l * l;
+        let i = ink_lit_y * l;
+        contrast(p, i) >= gates.0 && contrast(p, 0.90 * i + 0.10 * p) >= gates.1
+    };
+    let mut hi = 2.0f32;
+    let mut lo = 0.0f32;
+    let mut found = false;
+    let mut l = 0.0f32;
+    while l <= 2.0 + 1e-6 {
+        if ok(l) {
+            hi = l;
+            found = true;
+            break;
+        }
+        lo = l;
+        l += 0.01;
+    }
+    if !found {
+        return 1.0;
+    }
+    for _ in 0..20 {
+        let mid = f32::midpoint(lo, hi);
+        if ok(mid) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    (FLOOR_MARGIN * hi).clamp(0.0, 1.0)
+}
+
+/// Night floor of a `(G1, G2)` gate set under `light` for the night albedo `paper`.
+fn night_floor(paper: Rgb, light: Rgb, gates: (f32, f32)) -> f32 {
+    use super::color::mul;
+    night_gates_floor(
+        luminance(mul(paper, light)),
+        luminance(mul(hex(NIGHT_INK), light)),
+        gates,
+    )
 }
 
 /// The `"gates"` light floor (SPEC 3.3.2): `1.03 * max(L_G1, L_G2)`, where dark default ink
@@ -1020,4 +1183,194 @@ pub fn gates_floor_for(paper: Rgb, lamp_colour: Rgb, gates: (f32, f32)) -> f32 {
     let g1 = solve(yi, gates.0);
     let g2 = solve(0.10 * yp + 0.90 * yi, gates.1);
     (FLOOR_MARGIN * g1.max(g2)).clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::float_cmp,
+    reason = "exact round-trips of colour constants and of the night albedo"
+)]
+mod tests {
+    use super::*;
+    use crate::model::color::{luminance, mul};
+
+    fn lamp_look(scheme: Scheme) -> Look {
+        Look {
+            scheme,
+            ..Look::default()
+        }
+    }
+
+    #[test]
+    fn scheme_names_round_trip() {
+        assert_eq!(Scheme::default(), Scheme::Paper);
+        for s in [Scheme::Paper, Scheme::Night] {
+            assert_eq!(Scheme::parse(s.name()), Some(s));
+        }
+        assert_eq!(Scheme::parse("Night"), None);
+        assert_eq!(Scheme::parse(""), None);
+    }
+
+    #[test]
+    fn night_albedo_gives_the_night_grey_at_full_light() {
+        let eff = lamp_look(Scheme::Night).effective();
+        assert!(eff.night);
+        assert_eq!(eff.scheme(), Scheme::Night);
+        // Lit paper at L = 1 has the luminance of the night colour (exact for a neutral colour).
+        let lit = luminance(mul(eff.theme.paper, eff.light_colour));
+        let want = luminance(hex(NIGHT_PAPER));
+        assert!((lit - want).abs() / want < 0.01, "{lit} vs {want}");
+        // The paper albedo is the night colour divided by the luminance of the lamp colour.
+        let y = luminance(eff.light_colour);
+        let albedo = night_albedo(hex(NIGHT_PAPER), eff.light_colour);
+        let want = hex(NIGHT_PAPER);
+        for ((paper, a), w) in eff.theme.paper.iter().zip(&albedo).zip(&want) {
+            assert!((paper - a).abs() < 1e-6);
+            assert!((a * y - w).abs() < 1e-4 * a.max(1.0));
+        }
+    }
+
+    #[test]
+    fn lamp_off_night_paper_is_the_night_colour() {
+        let eff = Look {
+            plain: true,
+            ..lamp_look(Scheme::Night)
+        }
+        .effective();
+        assert!(eff.night && !eff.lamp_on);
+        assert_eq!(eff.theme.paper, hex(NIGHT_PAPER));
+        assert_eq!(eff.light_colour, [1.0; 3]);
+    }
+
+    #[test]
+    fn daylight_ignores_the_scheme() {
+        let day = Look {
+            theme: ThemeKind::Daylight,
+            ..Look::default()
+        };
+        let day_night = Look {
+            scheme: Scheme::Night,
+            ..day
+        };
+        assert_eq!(day.effective(), day_night.effective());
+        assert!(!day_night.effective().night);
+        assert_eq!(day_night.effective().default_ink(), hex(INK_BLACK));
+    }
+
+    #[test]
+    fn paper_colour_and_night_colour_do_not_cross() {
+        // `paper.color` never reaches the night paper (D302).
+        let night = Look {
+            scheme: Scheme::Night,
+            paper_colour: Some(0x20_30_40),
+            ..Look::default()
+        }
+        .effective();
+        assert_eq!(
+            night.theme.paper,
+            night_albedo(hex(NIGHT_PAPER), night.light_colour)
+        );
+        // `paper.night_color` never reaches the paper scheme.
+        let paper = Look {
+            night_paper: Some(0x20_30_40),
+            ..Look::default()
+        }
+        .effective();
+        assert_eq!(paper.theme.paper, hex(0xEA_DB_D0));
+        // The resolved night colour is reported whatever the scheme; only the paper ignores it.
+        assert_eq!(paper.night_paper, hex(0x20_30_40));
+        assert!(!paper.night);
+    }
+
+    #[test]
+    fn night_paper_override_is_resolved() {
+        let eff = Look {
+            scheme: Scheme::Night,
+            night_paper: Some(0x20_30_40),
+            ..Look::default()
+        }
+        .effective();
+        assert_eq!(eff.night_paper, hex(0x20_30_40));
+        assert_eq!(
+            eff.theme.paper,
+            night_albedo(hex(0x20_30_40), eff.light_colour)
+        );
+    }
+
+    #[test]
+    fn night_disables_emissive_ink_and_sets_light_ink() {
+        for lamp_model in [LampModel::Bottom, LampModel::Fan] {
+            let mut look = lamp_look(Scheme::Night);
+            look.lamp.model = lamp_model;
+            let eff = look.effective();
+            assert!(!eff.glow, "{lamp_model:?}");
+            assert_eq!(eff.default_ink(), hex(NIGHT_INK));
+        }
+        assert_eq!(
+            lamp_look(Scheme::Paper).effective().default_ink(),
+            hex(INK_BLACK)
+        );
+    }
+
+    #[test]
+    fn night_gate_sets_and_floors() {
+        let mut strict = lamp_look(Scheme::Night);
+        strict.lamp.bottom.gates = BottomGates::Strict;
+        let eff = strict.effective();
+        assert_eq!(eff.gates, GateSet::Strict);
+        assert!(
+            (eff.floor - 0.6911).abs() / 0.6911 < 0.02,
+            "strict {}",
+            eff.floor
+        );
+
+        let mut midway = lamp_look(Scheme::Night);
+        midway.lamp.bottom.gates = BottomGates::Midway;
+        let eff = midway.effective();
+        assert_eq!(eff.gates, GateSet::Midway);
+        assert!(
+            (eff.floor - 0.3059).abs() / 0.3059 < 0.02,
+            "midway {}",
+            eff.floor
+        );
+
+        let mock = lamp_look(Scheme::Night).effective();
+        assert_eq!(mock.gates, GateSet::NightRelaxed);
+        assert!(mock.floor.abs() < f32::EPSILON);
+
+        let mut fan = lamp_look(Scheme::Night);
+        fan.lamp.model = LampModel::Fan;
+        assert_eq!(fan.effective().gates, GateSet::NightRelaxed);
+
+        // Paper keeps its own sets.
+        let paper = Look::default().effective();
+        assert_eq!(paper.gates, GateSet::Relaxed);
+        assert!(!paper.night);
+    }
+
+    #[test]
+    fn night_floor_meets_both_gates_just_above() {
+        // At the solved floor (before the margin) the strict gates hold; the floor is the least L.
+        let eff = {
+            let mut l = lamp_look(Scheme::Night);
+            l.lamp.bottom.gates = BottomGates::Strict;
+            l.effective()
+        };
+        let p = luminance(mul(eff.theme.paper, eff.light_colour));
+        let i = luminance(mul(hex(NIGHT_INK), eff.light_colour));
+        let ok = |l: f32| {
+            let pl = p * l * l;
+            let il = i * l;
+            contrast(pl, il) >= 7.0 && contrast(pl, 0.9 * il + 0.1 * pl) >= 4.5
+        };
+        assert!(ok(eff.floor * 1.001), "above the floor");
+        assert!(!ok(eff.floor * 0.97), "below the floor");
+    }
+
+    #[test]
+    fn night_relaxed_gates_are_the_documented_floors() {
+        assert_eq!(NIGHT_RELAXED_GATES, (1.74, 1.74, 1.69));
+        assert_eq!(NIGHT_INK, 0xF0_E6_D8);
+        assert_eq!(NIGHT_PAPER, 0x3A_3A_3A);
+    }
 }

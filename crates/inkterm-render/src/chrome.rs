@@ -8,6 +8,7 @@
 //! keep their own colours (`#1E1815` pill, cream text, amber for an active switch).
 
 use crate::model::geometry::Rect;
+use crate::model::look::Scheme;
 use crate::window::{Chrome, ChromeRect, ChromeText};
 
 /// Pill, quick bar and banner colour (SPEC 3.9).
@@ -22,6 +23,29 @@ pub const AMBER: u32 = 0xE8_B4_5A;
 pub const RED: u32 = 0xC2_57_3B;
 /// Dark ink on amber.
 const ON_AMBER: u32 = 0x1E_18_15;
+/// Night scheme floating pill colour (SPEC 1.1, D311): lifted off the near-black corners.
+pub const NIGHT_PILL_BG: u32 = 0x34_30_2C;
+/// Night scheme raised part of a pill (SPEC 1.1, D311).
+pub const NIGHT_PILL_RAISED: u32 = 0x45_40_3B;
+
+/// Floating pill colours `(background, raised)` of a colour scheme (SPEC 2.5).
+#[must_use]
+pub fn pill_colours(scheme: Scheme) -> (u32, u32) {
+    match scheme {
+        Scheme::Paper => (PILL_BG, PILL_RAISED),
+        Scheme::Night => (NIGHT_PILL_BG, NIGHT_PILL_RAISED),
+    }
+}
+
+/// Lit tab-pill factors `(active, hover, inactive)` of a colour scheme (SPEC 1.1, D311): the
+/// night pills are lifted (lighter) on the dark sheet.
+#[must_use]
+pub fn tab_factors(scheme: Scheme) -> (f32, f32, f32) {
+    match scheme {
+        Scheme::Paper => (0.85, 0.88, 0.92),
+        Scheme::Night => (2.0, 1.75, 1.5),
+    }
+}
 
 /// Scale and cell size of the window, to turn points and cells into pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -163,7 +187,7 @@ pub struct TabBarSpec {
 }
 
 /// Adds the tab bar.
-pub fn tab_bar(ch: &mut Chrome, m: &Metrics, spec: &TabBarSpec) {
+pub fn tab_bar_scheme(ch: &mut Chrome, m: &Metrics, spec: &TabBarSpec, scheme: Scheme) {
     fill(ch, spec.bar, 0.0, colour(spec.paper, 1.0, 1.0), true);
     // A hairline where the bar meets the sheet.
     let hair = m.pt(0.5).max(1.0);
@@ -175,12 +199,13 @@ pub fn tab_bar(ch: &mut Chrome, m: &Metrics, spec: &TabBarSpec) {
         true,
     );
     for tab in &spec.tabs {
+        let (active, hover, inactive) = tab_factors(scheme);
         let k = if tab.active {
-            0.85
+            active
         } else if tab.hover {
-            0.88
+            hover
         } else {
-            0.92
+            inactive
         };
         fill(ch, tab.rect, m.pt(6.0), colour(spec.paper, k, 1.0), true);
         let mut x = tab.rect.x0 + m.pt(10.0);
@@ -216,6 +241,11 @@ pub fn tab_bar(ch: &mut Chrome, m: &Metrics, spec: &TabBarSpec) {
             text_centred(ch, m, &tab.close, "x", colour(spec.ink, 1.0, 0.6));
         }
     }
+}
+
+/// Adds the tab bar in the paper scheme.
+pub fn tab_bar(ch: &mut Chrome, m: &Metrics, spec: &TabBarSpec) {
+    tab_bar_scheme(ch, m, spec, Scheme::Paper);
 }
 
 // ---- search pill -------------------------------------------------------------------------
@@ -344,21 +374,23 @@ pub fn pill_layout(pane: &Rect, top: f32, m: &Metrics) -> PillLayout {
 }
 
 /// Adds the search pill. `hover` is the control under the pointer.
-pub fn search_pill(
+pub fn search_pill_scheme(
     ch: &mut Chrome,
     m: &Metrics,
     l: &PillLayout,
     s: &SearchPill,
     hover: Option<PillButton>,
+    scheme: Scheme,
 ) {
+    let (pill_bg, pill_raised) = pill_colours(scheme);
     fill(
         ch,
         l.pill,
         l.pill.h() / 2.0,
-        colour(PILL_BG, 1.0, 0.97),
+        colour(pill_bg, 1.0, 0.97),
         false,
     );
-    fill(ch, l.field, m.pt(5.0), colour(PILL_RAISED, 1.0, 1.0), false);
+    fill(ch, l.field, m.pt(5.0), colour(pill_raised, 1.0, 1.0), false);
     // The tail of a long query stays visible next to the caret.
     let text_x = l.field.x0 + m.pt(4.0);
     let ty = (l.field.y0 + (l.field.h() - m.cell_h) / 2.0).round();
@@ -428,7 +460,7 @@ pub fn search_pill(
         if on {
             fill(ch, *r, m.pt(5.0), colour(AMBER, 1.0, 1.0), false);
         } else if hover == Some(*b) {
-            fill(ch, *r, m.pt(5.0), colour(PILL_RAISED, 1.0, 1.0), false);
+            fill(ch, *r, m.pt(5.0), colour(pill_raised, 1.0, 1.0), false);
         }
         let col = if on {
             colour(ON_AMBER, 1.0, 1.0)
@@ -437,6 +469,17 @@ pub fn search_pill(
         };
         text_centred(ch, m, r, label, col);
     }
+}
+
+/// Adds the search pill in the paper scheme.
+pub fn search_pill(
+    ch: &mut Chrome,
+    m: &Metrics,
+    l: &PillLayout,
+    s: &SearchPill,
+    hover: Option<PillButton>,
+) {
+    search_pill_scheme(ch, m, l, s, hover, Scheme::Paper);
 }
 
 // ---- quick bar ---------------------------------------------------------------------------
@@ -533,6 +576,32 @@ pub fn quick_layout(window_w: f32, window_h: f32, m: &Metrics) -> QuickLayout {
 }
 
 /// Adds the quick bar with its vector icons (simple shapes, SPEC 3.9).
+pub fn quick_bar_scheme(
+    ch: &mut Chrome,
+    m: &Metrics,
+    l: &QuickLayout,
+    s: &QuickState,
+    hover: Option<QuickButton>,
+    scheme: Scheme,
+) {
+    let (pill_bg, pill_raised) = pill_colours(scheme);
+    fill(
+        ch,
+        l.pill,
+        l.pill.h() / 2.0,
+        colour(pill_bg, 1.0, 0.97),
+        false,
+    );
+    for (b, r) in &l.buttons {
+        if hover == Some(*b) {
+            fill(ch, *r, r.h() / 2.0, colour(pill_raised, 1.0, 1.0), false);
+        }
+        let [cx, cy] = r.centre();
+        draw_icon(ch, m, *b, *s, cx, cy);
+    }
+}
+
+/// Adds the quick bar in the paper scheme.
 pub fn quick_bar(
     ch: &mut Chrome,
     m: &Metrics,
@@ -540,20 +609,7 @@ pub fn quick_bar(
     s: &QuickState,
     hover: Option<QuickButton>,
 ) {
-    fill(
-        ch,
-        l.pill,
-        l.pill.h() / 2.0,
-        colour(PILL_BG, 1.0, 0.97),
-        false,
-    );
-    for (b, r) in &l.buttons {
-        if hover == Some(*b) {
-            fill(ch, *r, r.h() / 2.0, colour(PILL_RAISED, 1.0, 1.0), false);
-        }
-        let [cx, cy] = r.centre();
-        draw_icon(ch, m, *b, *s, cx, cy);
-    }
+    quick_bar_scheme(ch, m, l, s, hover, Scheme::Paper);
 }
 
 #[allow(clippy::too_many_lines, reason = "one arm per icon")]
@@ -697,11 +753,20 @@ pub fn banner_rect(area: &Rect, y: f32, chars: usize, m: &Metrics, centred: bool
 }
 
 /// Adds a banner (config errors and notices) whose top is `y`.
-pub fn banner(ch: &mut Chrome, m: &Metrics, area: &Rect, y: f32, text_: &str, kind: BannerKind) {
+pub fn banner_scheme(
+    ch: &mut Chrome,
+    m: &Metrics,
+    area: &Rect,
+    y: f32,
+    text_: &str,
+    kind: BannerKind,
+    scheme: Scheme,
+) {
+    let (pill_bg, _) = pill_colours(scheme);
     let text_ = text_.trim();
     let (r, cols) = banner_rect(area, y, text_.chars().count(), m, true);
     let bg = match kind {
-        BannerKind::Info => colour(PILL_BG, 1.0, 0.97),
+        BannerKind::Info => colour(pill_bg, 1.0, 0.97),
         BannerKind::Error => colour(0x4A_1F_18, 1.0, 0.97),
     };
     fill(ch, r, r.h() / 2.0, bg, false);
@@ -725,13 +790,19 @@ pub fn banner(ch: &mut Chrome, m: &Metrics, area: &Rect, y: f32, text_: &str, ki
     );
 }
 
+/// Adds a banner in the paper scheme.
+pub fn banner(ch: &mut Chrome, m: &Metrics, area: &Rect, y: f32, text_: &str, kind: BannerKind) {
+    banner_scheme(ch, m, area, y, text_, kind, Scheme::Paper);
+}
+
 /// Adds the link-target tip at the bottom left of `area` (Cmd-hover over a link).
-pub fn tip(ch: &mut Chrome, m: &Metrics, area: &Rect, text_: &str) {
+pub fn tip_scheme(ch: &mut Chrome, m: &Metrics, area: &Rect, text_: &str, scheme: Scheme) {
+    let (pill_bg, _) = pill_colours(scheme);
     let text_ = text_.trim();
     let h = (m.cell_h + m.pt(8.0)).round();
     let y = area.y1 - m.pt(8.0) - h;
     let (r, cols) = banner_rect(area, y, text_.chars().count(), m, false);
-    fill(ch, r, r.h() / 2.0, colour(PILL_BG, 1.0, 0.97), false);
+    fill(ch, r, r.h() / 2.0, colour(pill_bg, 1.0, 0.97), false);
     text(
         ch,
         r.x0 + m.pt(12.0),
@@ -743,9 +814,26 @@ pub fn tip(ch: &mut Chrome, m: &Metrics, area: &Rect, text_: &str) {
     );
 }
 
+/// Adds the link-target tip in the paper scheme.
+pub fn tip(ch: &mut Chrome, m: &Metrics, area: &Rect, text_: &str) {
+    tip_scheme(ch, m, area, text_, Scheme::Paper);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn night_chrome_factors_lift_the_pills_and_the_floating_pill() {
+        // Paper keeps the SPEC 3.9 factors; night lifts the tab pills (SPEC 1.1, D311).
+        assert_eq!(tab_factors(Scheme::Paper), (0.85, 0.88, 0.92));
+        assert_eq!(tab_factors(Scheme::Night), (2.0, 1.75, 1.5));
+        assert_eq!(pill_colours(Scheme::Paper), (PILL_BG, PILL_RAISED));
+        assert_eq!(pill_colours(Scheme::Night), (0x34_30_2C, 0x45_40_3B));
+        // The night pill is lighter than the near-black corner it sits on.
+        let corner = colour(PILL_BG, 1.0, 1.0)[0];
+        assert!(colour(NIGHT_PILL_BG, 1.0, 1.0)[0] > corner);
+    }
 
     const M: Metrics = Metrics {
         scale: 2.0,

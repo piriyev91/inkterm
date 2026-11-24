@@ -154,6 +154,7 @@ pub fn theme_default(path: &str, config: &Config) -> Val {
         "paper.color" | "colors.background" => {
             Val::Str(if lamp { "#EADBD0" } else { "#EFE6D6" }.to_owned())
         }
+        "paper.night_color" => Val::Str("#3A3A3A".to_owned()),
         "colors.foreground" | "colors.cursor" => Val::Str("#1A1210".to_owned()),
         "colors.selection" => Val::Str("#E8B45A".to_owned()),
         // Derived from `lamp.bottom.gates` at run time; 0 is the mock's floor.
@@ -166,11 +167,12 @@ pub fn theme_default(path: &str, config: &Config) -> Val {
 /// default).
 #[must_use]
 pub fn shown_value(row: &Row, config: &Config) -> (Val, bool) {
-    let Some(field) = row.field() else {
+    let key = row.active(config).key;
+    let Some(field) = rows::field_at(key) else {
         return (Val::None, false);
     };
     match (field.get)(config) {
-        Val::None => (theme_default(row.key, config), false),
+        Val::None => (theme_default(key, config), false),
         v => (v, true),
     }
 }
@@ -303,6 +305,7 @@ pub fn hex_srgb(r: f64, g: f64, b: f64) -> String {
 #[must_use]
 pub fn row_enabled(row: &Row, config: &Config) -> bool {
     row.deps.iter().all(|d| match d {
+        Dep::LampTheme => config.appearance.theme == Theme::Lamp,
         Dep::Lamp => config
             .lamp
             .enabled
@@ -317,6 +320,12 @@ pub fn row_enabled(row: &Row, config: &Config) -> bool {
 /// Everything the window draws for one row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RowView {
+    /// The key the row reads and writes now (the active scheme's key, D303).
+    pub key: &'static str,
+    /// The label now ("Paper colour" or "Night paper").
+    pub label: &'static str,
+    /// The hint now.
+    pub hint: &'static str,
     /// The value (the theme default for an unset optional key).
     pub value: Val,
     /// The file sets the key (the Default button is live).
@@ -496,11 +505,19 @@ impl Settings {
         }
     }
 
+    /// The key `row` reads and writes now: the active scheme's key for the colour row (D303).
+    /// Writes and the Default button of the window act on this key only.
+    #[must_use]
+    pub fn key_of(&self, row: &Row) -> &'static str {
+        row.active(&self.snap.config).key
+    }
+
     /// What to draw for `row`.
     #[must_use]
     pub fn row(&self, row: &Row) -> RowView {
         let (value, is_set) = shown_value(row, &self.snap.config);
-        let key = row.key;
+        let active = row.active(&self.snap.config);
+        let key = active.key;
         let diag_of = |sev: Severity| {
             let diags: &[Diagnostic] = match (&self.snap.access, sev) {
                 (Access::Schema { diags, .. }, Severity::Error) => diags,
@@ -515,6 +532,9 @@ impl Settings {
         let locked = !key.is_empty() && !self.editable(key);
         let dimmed = !row_enabled(row, &self.snap.config);
         RowView {
+            key,
+            label: active.label,
+            hint: active.hint,
             value,
             is_set,
             dimmed,
@@ -1041,6 +1061,108 @@ mod tests {
             assert_eq!(rig.s.snapshot().config.paper.color, Some(Color(0x10_20_30)));
             assert!(!rig.s.row(row("paper.color")).dimmed, "plain {plain}");
         }
+    }
+
+    #[test]
+    fn colour_row_edits_only_the_active_scheme_key() {
+        use crate::schema::Color;
+        let text =
+            "[appearance]\ntheme = \"lamp\"\nscheme = \"night\"\n[paper]\ncolor = \"#EADBD0\"\n";
+        let mut rig = Rig::new("night-key", Some(text));
+        let view = rig.s.row(row("paper.color"));
+        assert_eq!(view.key, "paper.night_color");
+        assert_eq!(view.label, "Night paper");
+        assert_eq!(view.hint, rows::NIGHT_HINT);
+        assert_eq!(view.value, Val::Str("#3A3A3A".into()));
+        assert!(!view.is_set, "the night key is unset in the file");
+        assert!(!view.dimmed, "the colour row is never dimmed");
+        // The inactive key is neither shown nor touched.
+        let key = rig.s.key_of(row("paper.color"));
+        assert_eq!(key, "paper.night_color");
+        let out = rig
+            .s
+            .apply(&Change::set(key, Val::Str("#102030".into())), None);
+        assert_eq!(out.error, None);
+        let loaded =
+            crate::parse::parse(&std::fs::read_to_string(&rig.file).unwrap(), None).unwrap();
+        assert_eq!(loaded.config.paper.night_color, Some(Color(0x10_20_30)));
+        assert_eq!(
+            loaded.config.paper.color,
+            Some(Color(0xEA_DB_D0)),
+            "paper key untouched"
+        );
+        // Default removes only the night key.
+        let out = rig
+            .s
+            .apply(&Change::remove(rig.s.key_of(row("paper.color"))), None);
+        assert_eq!(out.error, None);
+        let loaded =
+            crate::parse::parse(&std::fs::read_to_string(&rig.file).unwrap(), None).unwrap();
+        assert_eq!(loaded.config.paper.night_color, None);
+        assert_eq!(
+            loaded.config.paper.color,
+            Some(Color(0xEA_DB_D0)),
+            "paper key untouched"
+        );
+    }
+
+    #[test]
+    fn scheme_switch_rebinds_the_colour_row() {
+        let text = "[paper]\ncolor = \"#EADBD0\"\nnight_color = \"#202020\"\n";
+        let mut rig = Rig::new("scheme-switch", Some(text));
+        // Paper scheme (default): the paper key, the night key is not shown.
+        let view = rig.s.row(row("paper.color"));
+        assert_eq!((view.key, view.label), ("paper.color", "Paper colour"));
+        assert_eq!(view.value, Val::Str("#EADBD0".into()));
+        assert_eq!(rig.s.key_of(row("paper.color")), "paper.color");
+        // Switch to night through the Scheme row.
+        let out = rig.s.apply(
+            &Change::set("appearance.scheme", Val::Str("night".into())),
+            None,
+        );
+        assert_eq!(out.error, None);
+        let view = rig.s.row(row("paper.color"));
+        assert_eq!((view.key, view.label), ("paper.night_color", "Night paper"));
+        assert_eq!(view.value, Val::Str("#202020".into()));
+        assert!(view.is_set);
+        // Back to paper: its own value again.
+        rig.s.apply(
+            &Change::set("appearance.scheme", Val::Str("paper".into())),
+            None,
+        );
+        let view = rig.s.row(row("paper.color"));
+        assert_eq!(view.value, Val::Str("#EADBD0".into()));
+        assert_eq!(view.label, "Paper colour");
+    }
+
+    #[test]
+    fn scheme_row_dims_in_daylight_and_night_is_ignored_there() {
+        let rig = Rig::new(
+            "scheme-day",
+            Some("[appearance]\ntheme = \"daylight\"\nscheme = \"night\"\n"),
+        );
+        assert!(rig.s.row(row("appearance.scheme")).dimmed);
+        assert_eq!(rig.s.row(row("paper.color")).key, "paper.color");
+        assert!(!rig.s.row(row("paper.color")).dimmed);
+        let rig = Rig::new(
+            "scheme-lamp",
+            Some("[appearance]\ntheme = \"lamp\"\nscheme = \"night\"\n"),
+        );
+        assert!(!rig.s.row(row("appearance.scheme")).dimmed);
+    }
+
+    #[test]
+    fn light_night_colour_shows_the_caution_hint() {
+        let rig = Rig::new(
+            "night-light",
+            Some("[appearance]\nscheme = \"night\"\n[paper]\nnight_color = \"#E0E0E0\"\n"),
+        );
+        assert_eq!(rig.s.row(row("paper.color")).hint, rows::NIGHT_LIGHT_HINT);
+        let rig = Rig::new(
+            "night-dark",
+            Some("[appearance]\nscheme = \"night\"\n[paper]\nnight_color = \"#3A3A3A\"\n"),
+        );
+        assert_eq!(rig.s.row(row("paper.color")).hint, rows::NIGHT_HINT);
     }
 
     #[test]

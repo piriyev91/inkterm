@@ -5,7 +5,7 @@
 use super::geometry::Geometry;
 use super::ink::{InkLuma, InkStateMap, STATE_EMISSIVE};
 use super::lamp::{LampField, LightState};
-use super::look::{EffectiveLook, GateSet, InkStyle, RELAXED_GATES};
+use super::look::{EffectiveLook, GateSet, InkStyle, NIGHT_RELAXED_GATES, RELAXED_GATES};
 
 /// Minimum contrasts found per region, and the thresholds they are held to.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -82,6 +82,11 @@ pub fn thresholds(eff: &EffectiveLook, style: InkStyle) -> [f32; 4] {
         }
         GateSet::Relaxed => {
             let (g1, g2, g2w) = RELAXED_GATES;
+            let g2 = if worn { g2w } else { g2 };
+            return [g1, g1, g2, g2];
+        }
+        GateSet::NightRelaxed => {
+            let (g1, g2, g2w) = NIGHT_RELAXED_GATES;
             let g2 = if worn { g2w } else { g2 };
             return [g1, g1, g2, g2];
         }

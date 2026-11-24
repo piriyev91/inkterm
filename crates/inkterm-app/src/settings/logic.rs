@@ -28,10 +28,8 @@ pub(crate) mod palette {
     pub(crate) const DIMMED_ALPHA: f64 = 0.72;
 }
 
-#[cfg(test)]
 type Rgb = (u8, u8, u8);
 
-#[cfg(test)]
 fn linear(c: u8) -> f64 {
     let s = f64::from(c) / 255.0;
     if s <= 0.039_28 {
@@ -41,17 +39,21 @@ fn linear(c: u8) -> f64 {
     }
 }
 
-#[cfg(test)]
 fn luminance((r, g, b): Rgb) -> f64 {
     0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
 }
 
 /// WCAG contrast ratio of two colours.
-#[cfg(test)]
 pub(crate) fn contrast(a: Rgb, b: Rgb) -> f64 {
     let (la, lb) = (luminance(a), luminance(b));
     let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
     (hi + 0.05) / (lo + 0.05)
+}
+
+/// Whether a colour well's `swatch` needs an outline to be seen on the `window` background:
+/// the contrast is under 1.5:1.
+pub(crate) fn swatch_needs_outline(swatch: Rgb, window: Rgb) -> bool {
+    contrast(swatch, window) < 1.5
 }
 
 /// `fg` drawn at `alpha` over `bg`.
@@ -390,6 +392,15 @@ mod tests {
         assert_eq!(c.step(t0, 1), Some(1));
         assert_eq!(c.step(t0 + Duration::from_millis(10), 1), None);
         assert_eq!(c.release(1), Some(1));
+    }
+
+    #[test]
+    fn pale_swatch_gets_an_outline() {
+        use palette::*;
+        // The default paper swatch (#EADBD0) is nearly invisible on the window (about 1.05:1).
+        assert!(swatch_needs_outline((0xEA, 0xDB, 0xD0), PAPER));
+        assert!(!swatch_needs_outline(INK, PAPER));
+        assert!(!swatch_needs_outline(ACCENT, PAPER));
     }
 
     #[test]

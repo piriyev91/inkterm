@@ -50,6 +50,7 @@ impl Tuning {
         look.glow_in_shadow = self.glow_in_shadow.unwrap_or(preset.glow_in_shadow);
         look.glow_hysteresis = self.glow_hysteresis.unwrap_or(preset.glow_hysteresis);
         look.texture = self.paper_texture.unwrap_or(preset.texture);
+        look.paper_colour = self.paper_colour.or(preset.paper_colour);
     }
 }
 
@@ -127,6 +128,7 @@ fn tuning(c: &Config) -> Tuning {
         glow_hysteresis: differs(c.ink.glow_hysteresis, d.ink.glow_hysteresis)
             .then_some(c.ink.glow_hysteresis),
         paper_texture: differs(c.paper.texture, d.paper.texture).then_some(c.paper.texture),
+        paper_colour: c.paper.color.map(|colour| colour.0),
     }
 }
 
@@ -744,6 +746,43 @@ mod tests {
         let (_, o) = ConfigState::load(&with_config(&[], &file)).unwrap();
         assert_eq!(o.sound_pack, Pack::Typewriter);
         assert_eq!(crate::sound::SoundConfig::of(&o).pack, Pack::Typewriter);
+    }
+
+    #[test]
+    fn paper_colour_reaches_the_look_for_both_themes() {
+        use inkterm_render::model::color::hex;
+        // Exact comparison of the stored floats (the value is set, not computed).
+        let bits = |c: [f32; 3]| c.map(f32::to_bits);
+        let dir = TempDir::new("paper");
+        let file = dir.file("[paper]\ncolor = \"#102030\"\n");
+        let (_, o) = ConfigState::load(&with_config(&[], &file)).unwrap();
+        assert_eq!(o.tuning.paper_colour, Some(0x10_20_30));
+        for theme in [ThemeKind::Lamp, ThemeKind::Daylight] {
+            let mut look = Look::preset(o.preset);
+            look.theme = theme;
+            o.tuning.apply_look(&mut look, &Look::preset(o.preset));
+            assert_eq!(
+                bits(look.effective().theme.paper),
+                bits(hex(0x10_20_30)),
+                "{theme:?}"
+            );
+        }
+        // Without the key the theme's own paper stays.
+        let (_, d) = ConfigState::load(&with_config(&[], &dir.file(""))).unwrap();
+        assert_eq!(d.tuning.paper_colour, None);
+        for (theme, paper) in [
+            (ThemeKind::Lamp, 0xEA_DB_D0),
+            (ThemeKind::Daylight, 0xEF_E6_D6),
+        ] {
+            let mut look = Look::preset(d.preset);
+            look.theme = theme;
+            d.tuning.apply_look(&mut look, &Look::preset(d.preset));
+            assert_eq!(
+                bits(look.effective().theme.paper),
+                bits(hex(paper)),
+                "{theme:?}"
+            );
+        }
     }
 
     #[test]

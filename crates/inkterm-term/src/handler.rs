@@ -740,7 +740,15 @@ pub(crate) fn rebuild_primary(term: &Term<Listener>, st: &mut CoreState) {
     let saved = std::mem::take(&mut st.saved_marks);
     let anchors = std::mem::take(&mut st.saved_anchors);
     st.marks.retain(|m| m.screen != Screen::Primary);
-    let restored = logical::restore(term.grid(), &anchors);
+    // `trim()` runs right after this call and evicts the oldest history rows beyond the limit
+    // (none while the alternate screen is active). Restoring on the trimmed rows keeps a line
+    // whose head is evicted matchable.
+    let evicted = if term.mode().contains(TermMode::ALT_SCREEN) {
+        0
+    } else {
+        term.grid().history_size().saturating_sub(st.history_limit)
+    };
+    let restored = logical::restore(term.grid(), &anchors, evicted);
     for (mark, position) in saved.into_iter().zip(restored) {
         if let Some((index, col)) = position
             && let Some(meta) = st.tracker.get(index)

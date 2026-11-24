@@ -57,6 +57,8 @@ pub struct Tuning {
     pub glow_hysteresis: Option<f32>,
     /// `paper.texture`.
     pub paper_texture: Option<f32>,
+    /// `paper.color` as sRGB `0xRRGGBB`.
+    pub paper_colour: Option<u32>,
 }
 
 /// `[effects]` as the app needs it (FR-FX-7, section 3 of `docs/specs/clear-fall.md`).

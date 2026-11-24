@@ -38,12 +38,12 @@ use inkterm_config::settings::{
 use inkterm_config::store::{Change, Policy};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, sel};
+use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSAppearance, NSAppearanceCustomization as _,
     NSAppearanceNameAqua, NSApplication, NSBackingStoreType, NSColor, NSColorPanel, NSColorSpace,
-    NSControl, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventMask, NSEventType,
-    NSWindow, NSWindowDidResignKeyNotification, NSWindowStyleMask,
+    NSColorWell, NSControl, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventMask,
+    NSEventType, NSWindow, NSWindowDidResignKeyNotification, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSObjectNSDelayedPerforming as _, NSPoint, NSRect,
@@ -52,7 +52,7 @@ use objc2_foundation::{
 
 use self::build::{Controls, PART, RowUi, Ui, WINDOW, parse_hex, shown};
 use self::classes::{Look, Target};
-use self::logic::{Coalescer, Recorded, Recording};
+use self::logic::{Coalescer, Recorded, Recording, palette, swatch_needs_outline};
 
 thread_local! {
     /// The Settings `NSWindow` address (0 = none yet): the key-window test of the menu.
@@ -279,6 +279,29 @@ impl SettingsWindow {
     pub(crate) fn set_message(&self, key: &str, message: Option<String>) {
         self.inner.model.borrow_mut().set_message(key, message);
         self.inner.update_all();
+    }
+}
+
+/// Paints a colour well and, for a pale colour, its 1 px outline in ink (FR-SET-1, D304).
+fn paint_colour_well(w: &NSColorWell, rgb: (u8, u8, u8)) {
+    w.setColor(&classes::srgb(rgb, 1.0));
+    // A pale colour vanishes on the window: a 1 px outline in ink (FR-SET-1).
+    let width = if swatch_needs_outline(rgb, palette::PAPER) {
+        1.0
+    } else {
+        0.0
+    };
+    // SAFETY: the well is layer-backed (build.rs), so `layer` is its CALayer;
+    // `setBorderWidth:`, `setBorderColor:` and `CGColor` have these signatures,
+    // and the ink colour lives until the call returns.
+    unsafe {
+        let layer: Option<Retained<AnyObject>> = msg_send![w, layer];
+        if let Some(layer) = layer {
+            let _: () = msg_send![&*layer, setBorderWidth: width];
+            let ink = classes::srgb(palette::SECONDARY, 1.0);
+            let cg: *const std::ffi::c_void = msg_send![&*ink, CGColor];
+            let _: () = msg_send![&*layer, setBorderColor: cg];
+        }
     }
 }
 
@@ -526,7 +549,7 @@ impl Inner {
                 if let Val::Str(v) = &view.value
                     && let Some(rgb) = parse_hex(v)
                 {
-                    w.setColor(&classes::srgb(rgb, 1.0));
+                    paint_colour_well(w, rgb);
                 }
             }
             Controls::Text(f) => {

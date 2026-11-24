@@ -805,6 +805,8 @@ impl Inner {
                 w.setTag(rowtag);
                 wire(&w, target, sel!(rowChanged:));
                 size_constraint(&w, Some(44.0), Some(24.0));
+                // A layer, so that `update_row` can outline a pale colour (FR-SET-1).
+                w.setWantsLayer(true);
                 accessible(&w, row.label, help);
                 (Controls::Colour(w.clone()), vec![up!(w)])
             }

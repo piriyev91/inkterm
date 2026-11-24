@@ -5,13 +5,16 @@
 //! `cargo test -p inkterm-render --test t_contrast -- --nocapture` also prints the worked
 //! contrast table of SPEC 3.5 recomputed with the final colours (recorded in docs/STACK.md).
 
+use inkterm_render::model::color::hex;
 use inkterm_render::model::contrast::{GateReport, evaluate};
 use inkterm_render::model::geometry::Geometry;
 use inkterm_render::model::ink::{InkLuma, InkStateMap, STATE_EMISSIVE, best_state, next_state};
 use inkterm_render::model::lamp::{Follower, LampField, LampPose, LightState};
 use inkterm_render::model::look::{
-    BottomGates, EffectiveLook, InkStyle, LampModel, Look, Preset, ThemeKind, gates_floor,
+    BottomGates, EffectiveLook, GateSet, InkStyle, LampModel, LampParams, Look, NIGHT_INK, Preset,
+    Scheme, ThemeKind, gates_floor,
 };
+use inkterm_render::model::palette::NIGHT_INK_PALETTE;
 
 const COLS: u32 = 100;
 const ROWS: u32 = 30;
@@ -1015,4 +1018,256 @@ fn bottom_relaxed_gates_any_angle() {
         }
     }
     println!("bottom any angle: worst G2 {:.2} at {}", worst.0, worst.1);
+}
+
+// ---- Night scheme (SPEC 1.1, 2.4, 3; D298, D301, D307, D312) --------------------------------
+
+/// The default lamp in the night scheme (bottom model, `"mock"` floor).
+fn night_look() -> Look {
+    Look {
+        scheme: Scheme::Night,
+        ..Look::preset(Preset::Spec)
+    }
+}
+
+/// Night looks of the gate tests: the bottom model with each floor, and the fan model.
+fn night_looks() -> Vec<(String, Look)> {
+    let base = night_look();
+    let mut out = Vec::new();
+    for gates in [BottomGates::Mock, BottomGates::Midway, BottomGates::Strict] {
+        let mut look = base;
+        look.lamp.bottom.gates = gates;
+        out.push((format!("night bottom {}", gates.name()), look));
+    }
+    out.push((
+        "night fan".to_owned(),
+        Look {
+            lamp: LampParams {
+                model: LampModel::Fan,
+                ..base.lamp
+            },
+            ..base
+        },
+    ));
+    out
+}
+
+/// Section 3 of the night spec: contrast of the default ink and of the 16 palette inks at the
+/// lamp places of the bottom model (cursor and fixture under column 50, default lamp, 1x).
+/// Prints the table; asserts the default ink holds 7:1 in the lit area.
+#[test]
+fn night_contrast_table() {
+    let geo = geometry(1.0);
+    let eff = night_look().effective();
+    let field = LampField::new(&geo, &eff);
+    let light = LightState::single(LampPose::for_cursor(&geo, &eff, 50.0, 29.0));
+    let places: [(&str, (u32, u32)); 6] = [
+        ("centre (50,29)", (50, 29)),
+        ("pool (50,24)", (50, 24)),
+        ("mid (25,10)", (25, 10)),
+        ("top centre (50,0)", (50, 0)),
+        ("top-left (0,0)", (0, 0)),
+        ("low-left (0,29)", (0, 29)),
+    ];
+    let lv: Vec<f32> = places
+        .iter()
+        .map(|(_, (c, r))| field.light_v(&light, geo.cell_centre(*c, *r)))
+        .collect();
+    println!("\n## night paper and light (1x, fixture column 50)");
+    for ((name, _), l) in places.iter().zip(&lv) {
+        println!("{name:<20} L {l:.3}");
+    }
+    let off = Look {
+        lamp_enabled: Some(false),
+        ..night_look()
+    }
+    .effective();
+    let luma_fg = InkLuma::for_default_fg(&eff);
+    let mut inks: Vec<(String, u32)> = vec![("default".to_owned(), NIGHT_INK)];
+    inks.extend(
+        NIGHT_INK_PALETTE
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| (format!("{i}"), c)),
+    );
+    println!("| ink | centre | pool | mid | top centre | top-left | low-left | lamp off |");
+    println!("|---|---|---|---|---|---|---|---|");
+    let mut default_row = Vec::new();
+    for (name, rgb) in &inks {
+        let luma = InkLuma::for_ink(&eff, hex(*rgb));
+        let luma_off = InkLuma::for_ink(&off, hex(*rgb));
+        let cells: Vec<f32> = lv
+            .iter()
+            .map(|&l| luma.contrast_at(l, false, 1.0))
+            .collect();
+        let off_c = luma_off.contrast_at(1.0, false, 1.0);
+        println!(
+            "| {name} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} |",
+            cells[0], cells[1], cells[2], cells[3], cells[4], cells[5], off_c
+        );
+        if name == "default" {
+            default_row = cells;
+        }
+    }
+    let _ = luma_fg;
+    assert!(
+        default_row[0] >= 7.0 && default_row[2] >= 7.0,
+        "default ink at the centre and mid falloff: {default_row:?}"
+    );
+}
+
+/// Night relaxed gates (D312): the worst cell of the `"mock"` bottom model and of the fan model,
+/// every style, 1x and 2x, the centre and after a sweep. Measures the worst G1 and G2 (Worn
+/// apart, its G2 threshold is lower), asserts them against `NIGHT_RELAXED_GATES` and no emissive
+/// cell.
+#[test]
+fn night_relaxed_gates() {
+    use inkterm_render::model::look::NIGHT_RELAXED_GATES;
+    let (rg1, rg2, rg2_worn) = NIGHT_RELAXED_GATES;
+    // Worst (G1, G2) over the cases, Worn G2 kept apart.
+    let mut worst: [(f32, String, f32); 3] =
+        std::array::from_fn(|_| (f32::MAX, String::new(), 0.0));
+    for scale in [1.0, 2.0] {
+        let geo = geometry(scale);
+        for (name, base) in night_looks()
+            .into_iter()
+            .filter(|(n, _)| n == "night fan" || n.ends_with("mock"))
+        {
+            for style in InkStyle::ALL {
+                let eff = Look { style, ..base }.effective();
+                assert_eq!(eff.gates, GateSet::NightRelaxed, "{name}");
+                let r = static_report(&geo, &eff, COLS / 2, ROWS / 2);
+                let s = sweep_report(&geo, &eff, false);
+                print(&format!("{name} {style:?} @{scale}x centre"), &r);
+                print(&format!("{name} {style:?} @{scale}x swept"), &s);
+                assert_eq!(r.emissive_cells + s.emissive_cells, 0, "{name} {style:?}");
+                for rep in [&r, &s] {
+                    let g1 = rep
+                        .g1_fan
+                        .unwrap_or(f32::MAX)
+                        .min(rep.g1_else.unwrap_or(f32::MAX));
+                    let g2 = rep
+                        .g2_fan
+                        .unwrap_or(f32::MAX)
+                        .min(rep.g2_else.unwrap_or(f32::MAX));
+                    if g1 < worst[0].0 {
+                        worst[0] = (g1, name.clone(), scale);
+                    }
+                    if style == InkStyle::Worn {
+                        if g2 < worst[2].0 {
+                            worst[2] = (g2, name.clone(), scale);
+                        }
+                    } else if g2 < worst[1].0 {
+                        worst[1] = (g2, name.clone(), scale);
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "\n## night relaxed worst: G1 {:.2} ({} @{}x), G2 {:.2} ({} @{}x), Worn G2 {:.2} ({} @{}x)",
+        worst[0].0,
+        worst[0].1,
+        worst[0].2,
+        worst[1].0,
+        worst[1].1,
+        worst[1].2,
+        worst[2].0,
+        worst[2].1,
+        worst[2].2
+    );
+    assert!(worst[0].0 >= rg1, "G1 {} below {rg1}", worst[0].0);
+    assert!(worst[1].0 >= rg2, "G2 {} below {rg2}", worst[1].0);
+    assert!(
+        worst[2].0 >= rg2_worn,
+        "Worn G2 {} below {rg2_worn}",
+        worst[2].0
+    );
+}
+
+/// Night midway gates: 4.5:1 / 3.0:1 everywhere with the night floor 0.3059 (D312).
+#[test]
+fn night_midway_gates() {
+    let geo = geometry(2.0);
+    for (name, look) in night_looks()
+        .into_iter()
+        .filter(|(n, _)| n.ends_with("midway"))
+    {
+        let eff = look.effective();
+        assert_eq!(eff.gates, GateSet::Midway, "{name}");
+        println!("\n## {name}: floor {:.4}", eff.floor);
+        assert!(
+            (eff.floor - 0.3059).abs() / 0.3059 < 0.02,
+            "floor {}",
+            eff.floor
+        );
+        for style in InkStyle::ALL {
+            let eff = Look { style, ..look }.effective();
+            let r = static_report(&geo, &eff, COLS / 2, ROWS / 2);
+            let s = sweep_report(&geo, &eff, false);
+            print(&format!("{name} {style:?} centre"), &r);
+            print(&format!("{name} {style:?} swept"), &s);
+            assert!(r.pass() && s.pass(), "{name} {style:?}");
+            assert_eq!(r.emissive_cells + s.emissive_cells, 0);
+        }
+    }
+}
+
+/// Night strict gates: 7:1 / 4.5:1 everywhere with the night floor 0.6911 (D301, D312).
+#[test]
+fn night_strict_gates() {
+    let geo = geometry(2.0);
+    let (name, look) = night_looks()
+        .into_iter()
+        .find(|(n, _)| n.ends_with("strict"))
+        .expect("strict night look");
+    let eff = look.effective();
+    println!("\n## {name}: floor {:.4}", eff.floor);
+    assert!(
+        (eff.floor - 0.6911).abs() / 0.6911 < 0.02,
+        "floor {}",
+        eff.floor
+    );
+    for style in InkStyle::ALL {
+        let eff = Look { style, ..look }.effective();
+        let r = static_report(&geo, &eff, COLS / 2, ROWS / 2);
+        let s = sweep_report(&geo, &eff, false);
+        print(&format!("{name} {style:?} centre"), &r);
+        print(&format!("{name} {style:?} swept"), &s);
+        assert!(r.pass() && s.pass(), "{name} {style:?}");
+        assert_eq!(r.emissive_cells + s.emissive_cells, 0);
+    }
+}
+
+/// Plain mode in the night scheme: uniform `#3A3A3A` paper, light text, the 7:1 / 4.5:1 column.
+#[test]
+fn plain_night() {
+    let geo = geometry(2.0);
+    let eff = Look {
+        plain: true,
+        ..night_look()
+    }
+    .effective();
+    assert_eq!(eff.gates, GateSet::Table);
+    let r = static_report(&geo, &eff, COLS / 2, ROWS / 2);
+    print("plain night", &r);
+    assert!(r.pass(), "{r:?}");
+}
+
+/// Increase contrast in the night scheme: light >= 0.40 everywhere, default ink >= 4.5:1.
+#[test]
+fn increase_contrast_night() {
+    let geo = geometry(2.0);
+    let eff = Look {
+        increase_contrast: true,
+        ..night_look()
+    }
+    .effective();
+    let r = static_report(&geo, &eff, COLS / 2, ROWS / 2);
+    print("increase contrast night", &r);
+    let worst = r
+        .g1_fan
+        .unwrap_or(f32::MAX)
+        .min(r.g1_else.unwrap_or(f32::MAX));
+    assert!(worst >= 4.5, "worst G1 {worst}: {r:?}");
 }

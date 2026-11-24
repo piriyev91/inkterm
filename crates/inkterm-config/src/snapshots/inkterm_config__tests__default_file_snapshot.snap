@@ -1,5 +1,6 @@
 ---
 source: crates/inkterm-config/src/lib.rs
+assertion_line: 56
 expression: default_config_toml()
 ---
 # Inkterm configuration (SPEC 7).
@@ -44,6 +45,9 @@ new_tab_cwd = "inherit"
 [appearance]
 # Theme. One of: lamp | daylight.
 theme = "lamp"
+# Colour scheme of the lamp theme: paper (light paper, dark ink) or night (dark grey under the
+# lamp, black outside it, light ink); ignored in daylight. One of: paper | night.
+scheme = "paper"
 # Follow macOS: Light selects daylight, Dark selects lamp.
 follow_system = false
 # Plain mode: no legibility-reducing effect.
@@ -117,6 +121,9 @@ tilt = 0.0
 [paper]
 # Paper colour; theme default when absent (lamp #EADBD0, daylight #EFE6D6).
 # color = "#EADBD0"
+# Night scheme: the paper's grey where the lamp is brightest (default #3A3A3A); it falls off
+# toward black. Any colour is accepted; text contrast is guaranteed only for dark greys.
+# night_color = "#3A3A3A"
 # Paper texture strength. Range 0..2.
 texture = 1.0
 

@@ -466,3 +466,79 @@ fn preedit_is_drawn_underlined_at_its_cell() {
         );
     }
 }
+
+/// The renderer's paper per scheme (SPEC 1.2, D298, D302, D313): the paper scheme keeps
+/// `#EADBD0`, the night scheme uses the night albedo, lamp off the night colour itself,
+/// daylight ignores the scheme, and each colour key reaches only its own scheme.
+#[test]
+fn renderer_paper_per_scheme() {
+    use inkterm_render::model::color::{luminance, mul};
+    use inkterm_render::model::look::{NIGHT_PAPER, Scheme, ThemeKind, night_albedo};
+
+    let paper_scheme = Look::default().effective();
+    assert_eq!(paper_scheme.theme.paper, hex(0xEA_DB_D0));
+    assert!(!paper_scheme.night);
+
+    let night = Look {
+        scheme: Scheme::Night,
+        ..Look::default()
+    }
+    .effective();
+    assert!(night.night);
+    assert_eq!(
+        night.theme.paper,
+        night_albedo(hex(NIGHT_PAPER), night.light_colour)
+    );
+    let lit = luminance(mul(night.theme.paper, night.light_colour));
+    assert!((lit - luminance(hex(NIGHT_PAPER))).abs() / lit < 0.01);
+
+    let lamp_off = Look {
+        scheme: Scheme::Night,
+        plain: true,
+        ..Look::default()
+    }
+    .effective();
+    assert_eq!(lamp_off.theme.paper, hex(NIGHT_PAPER));
+
+    let day = Look {
+        theme: ThemeKind::Daylight,
+        ..Look::default()
+    };
+    assert_eq!(
+        Look {
+            scheme: Scheme::Night,
+            ..day
+        }
+        .effective(),
+        day.effective(),
+        "daylight ignores the scheme"
+    );
+
+    // `paper.color` reaches the paper scheme only; `paper.night_color` the night scheme only.
+    let paper_key = Look {
+        paper_colour: Some(0x20_30_40),
+        ..Look::default()
+    }
+    .effective();
+    assert_eq!(paper_key.theme.paper, hex(0x20_30_40));
+    let night_key = Look {
+        scheme: Scheme::Night,
+        night_paper: Some(0x20_30_40),
+        ..Look::default()
+    }
+    .effective();
+    assert_eq!(
+        night_key.theme.paper,
+        night_albedo(hex(0x20_30_40), night_key.light_colour)
+    );
+    let cross = Look {
+        scheme: Scheme::Night,
+        paper_colour: Some(0x20_30_40),
+        ..Look::default()
+    }
+    .effective();
+    assert_eq!(
+        cross.theme.paper, night.theme.paper,
+        "paper.color stays out of night"
+    );
+}

@@ -2,10 +2,10 @@
 //! model of SPEC 3.11. The same code builds the one-byte-per-cell map that pass B samples and
 //! drives the T-CONTRAST tests.
 
-use super::color::{Rgb, contrast, hex, luminance, mul};
+use super::color::{Rgb, contrast, luminance, mul};
 use super::geometry::Geometry;
 use super::lamp::{LampField, LightState};
-use super::look::{EffectiveLook, INK_BLACK, emissive_for_y};
+use super::look::{EffectiveLook, emissive_for_y};
 
 /// Byte value of a cell drawn with dark (lit) ink.
 pub const STATE_DARK: u8 = 0;
@@ -24,13 +24,16 @@ pub struct InkLuma {
     /// Bottom-model dim-paper tint (SPEC 3.3.2): paper luminance per unit of `L` gains
     /// `tint * m`, `m = clamp(1 - L, 0, 1)`, from `R x (1 + 0.10 m)`, `B x (1 - 0.20 m)`.
     pub tint: f32,
+    /// Night scheme (SPEC 2.1, D307): the paper responds to the light as `L^2`; the ink stays
+    /// linear. The dim-paper tint is off.
+    pub night: bool,
 }
 
 impl InkLuma {
     /// Luminances for the default foreground under the effective look.
     #[must_use]
     pub fn for_default_fg(eff: &EffectiveLook) -> Self {
-        Self::for_ink(eff, hex(INK_BLACK))
+        Self::for_ink(eff, eff.default_ink())
     }
 
     /// Luminances for an arbitrary ink colour.
@@ -41,18 +44,20 @@ impl InkLuma {
             paper: luminance(lit_paper),
             ink: luminance(mul(ink, eff.light_colour)),
             glow: luminance(emissive_for_y(ink, eff.emissive_y)),
-            tint: if eff.bottom {
+            tint: if eff.bottom && !eff.night {
                 0.2126 * 0.10 * lit_paper[0] - 0.0722 * 0.20 * lit_paper[2]
             } else {
                 0.0
             },
+            night: eff.night,
         }
     }
 
-    /// `Yp` for a `light * v` value (with the bottom model's dim-paper tint).
+    /// `Yp` for a `light * v` value (with the bottom model's dim-paper tint). Night: `L^2`.
     #[must_use]
     pub fn yp(&self, lv: f32) -> f32 {
-        (self.paper + self.tint * (1.0 - lv).clamp(0.0, 1.0)) * lv
+        let response = if self.night { lv * lv } else { lv };
+        (self.paper + self.tint * (1.0 - lv).clamp(0.0, 1.0)) * response
     }
 
     /// `C_dark` and `C_glow` at density 1.0 (SPEC 3.5).
@@ -322,7 +327,38 @@ impl InkStateMap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::look::Look;
+    use crate::model::look::{Look, Scheme};
+
+    #[test]
+    fn night_paper_responds_as_l_squared_and_ink_stays_linear() {
+        let eff = Look {
+            scheme: Scheme::Night,
+            ..Look::default()
+        }
+        .effective();
+        let luma = InkLuma::for_default_fg(&eff);
+        assert!(luma.night);
+        assert!(
+            luma.tint.abs() < f32::EPSILON,
+            "dim-paper tint is off at night"
+        );
+        for lv in [0.2f32, 0.5, 1.0, 1.5] {
+            let want = luma.paper * lv * lv;
+            assert!((luma.yp(lv) - want).abs() < 1e-7, "L {lv}");
+        }
+        // Light ink on dark paper: the lit ink is brighter than the lit paper.
+        assert!(luma.ink * 1.0 > luma.paper);
+        // The paper scheme keeps the linear response.
+        let paper = InkLuma::for_default_fg(
+            &Look {
+                plain: true,
+                ..Look::default()
+            }
+            .effective(),
+        );
+        assert!(!paper.night);
+        assert!((paper.yp(0.5) - paper.paper * 0.5).abs() < 1e-7);
+    }
 
     #[test]
     fn switch_point_matches_spec() {

@@ -1033,6 +1033,14 @@ pub static ROWS: &[Row] = &[
     Row::new(
         Advanced,
         "Shell integration",
+        "Inject shell integration",
+        "shell_integration.inject",
+        Toggle,
+    )
+    .hint("Zsh and bash; new shells only"),
+    Row::new(
+        Advanced,
+        "Shell integration",
         "Prompt marks",
         "shell_integration.prompt_marks",
         Toggle,

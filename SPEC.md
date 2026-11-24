@@ -1344,7 +1344,15 @@ Each requirement is testable; the test plan (section 10) references these IDs.
   (`Contents/Resources/shell-integration/`); `inkterm shell-integration <zsh|bash|fish>` prints
   one single-quoted `source` line to add to the rc file (bundle path, else the repository
   `assets/shell-integration/` of a development build) and exits 2 for an unknown shell (D94).
-  Nothing is injected automatically.
+  With `[shell_integration] inject = true` (the default, D266) a new zsh and a bare interactive
+  bash start with the integration and no rc edit: zsh through a `ZDOTDIR` folder that holds only
+  the bundled `.zshenv`, which restores the user's `ZDOTDIR` first and loads `inkterm.zsh` before
+  the first prompt through a one-shot precmd hook; bash through `--rcfile`. fish stays manual; a
+  login bash gets no injection (`login(1)` ignores `--rcfile`). The injection folder is read-only
+  and nothing is ever written into it: the user's history, completion dump and other files stay
+  in the user's `ZDOTDIR` or `HOME`. `inject = false` turns the injection off. If the user's
+  `.zshrc` assigns `precmd_functions=(...)` outright or removes the hook before the first prompt,
+  the integration silently never loads (the same limit as Ghostty and kitty).
 
 ### 4.8 Image protocols
 

@@ -44,6 +44,8 @@ mod secure_input;
 mod select;
 mod session_glue;
 mod settings;
+#[cfg(test)]
+mod shell_inject_pty;
 mod shortcuts;
 #[cfg(feature = "soak")]
 mod soak;

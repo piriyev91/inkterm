@@ -1,4 +1,4 @@
-ci fixtures FAIL run=RUN sha=SHA dirty=D t=Ns pass=6 fail=14 skip=4
+ci fixtures FAIL run=RUN sha=SHA dirty=D t=Ns pass=6 fail=16 skip=4
 stage fixture-pass PASS t=Ns passed=1 failed=0 ignored=0
 stage fixture-fail FAIL t=Ns passed=1 failed=1 ignored=0
 stage fixture-skip SKIP t=Ns reason=recipe
@@ -23,6 +23,8 @@ stage fixture-bench-mem PASS t=Ns pass=3 fail=0 info=1 mem=125.4MB peak=255.0MB 
 stage fixture-bench-peak FAIL t=Ns pass=2 fail=1 info=1 mem=126.0MB peak=312.5MB gpu=68.1MB runs=5 unsettled=2
 stage fixture-bench-nogpu PASS t=Ns pass=3 fail=0 info=1 mem=125.4MB peak=255.0MB gpu=n/a runs=5 unsettled=0
 stage fixture-bench-fewruns FAIL t=Ns reason=insufficient-runs pass=0 fail=1 info=0 runs=2
+stage fixture-silent-zdotdir FAIL t=Ns reason=unexpected-skip passed=1 failed=0 ignored=0
+stage fixture-silent-login FAIL t=Ns reason=unexpected-skip passed=1 failed=0 ignored=0
 fail fixture-fail test fx::fx::fails LOGS/fixture-fail.log:4
 fail fixture-silent skip skipped: LOGS/fixture-silent.log:3
 fail fixture-silent-tsq skip stroke_gpu: LOGS/fixture-silent-tsq.log:1
@@ -39,5 +41,5 @@ fail fixture-many-b test many-b::m::t1 LOGS/fixture-many-b.log:2
 fail fixture-many-b test many-b::m::t2 LOGS/fixture-many-b.log:3
 fail fixture-many-b test many-b::m::t3 LOGS/fixture-many-b.log:4
 fail fixture-many-b test many-b::m::t4 LOGS/fixture-many-b.log:5
-fail all more 61
+fail all more 63
 logs LOGS/

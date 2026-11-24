@@ -1,0 +1,8 @@
+# Inkterm shell integration: bashrc for an interactive, non-login bash that Inkterm starts
+# with `--rcfile` (written for Inkterm, no third-party code). It runs the user's ~/.bashrc and
+# then the integration, which lives one folder up.
+
+if [ -r "$HOME/.bashrc" ]; then
+    . "$HOME/.bashrc"
+fi
+. "${BASH_SOURCE[0]%/*}/../inkterm.bash"

@@ -1,6 +1,9 @@
 # Inkterm shell integration for zsh (written for Inkterm, no third-party code).
 #
-# Add to ~/.zshrc:   source "<path to>/inkterm.zsh"
+# Inkterm loads this file itself before the first prompt (shell_integration.inject: the one-shot
+# precmd hook in zsh/.zshenv). To load it by hand instead, add to ~/.zshrc:
+#   source "<path to>/inkterm.zsh"
+# (a second load is a no-op).
 #
 # Marks every prompt (OSC 133 A/B), command output (C) and command end with its exit status
 # (D;status), and reports the working directory (OSC 7). Active only inside Inkterm and only

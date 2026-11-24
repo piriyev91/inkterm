@@ -159,6 +159,7 @@ impl Win {
             env: super::pty_env(o),
             pane_id: id.0,
             locale: None,
+            inject: super::shell_injection(o),
         };
         let term = Terminal::spawn(size, terminal_config(o), &pty, wakeup)
             .map_err(|e| format!("cannot start the child process: {e}"))?;

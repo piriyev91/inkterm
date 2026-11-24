@@ -933,6 +933,8 @@ impl Default for Effects {
 /// `[shell_integration]` (FR-SH).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShellIntegration {
+    /// Inject the OSC 133 integration into new zsh and bare interactive bash shells (no rc file edit).
+    pub inject: bool,
     /// Notify when a command ran longer than this, s.
     pub notify_after_s: u32,
     /// Record OSC 133 prompt marks.
@@ -942,6 +944,7 @@ pub struct ShellIntegration {
 impl Default for ShellIntegration {
     fn default() -> Self {
         Self {
+            inject: true,
             notify_after_s: 30,
             prompt_marks: true,
         }
@@ -1401,6 +1404,8 @@ pub static FIELDS: &[Field] = &[
         "A figure sometimes walks into the dark corner; off while macOS Reduce Motion is on, in plain mode and in the daylight theme."),
     field!("effects"."result_mark" => effects.result_mark: Kind::Bool,
         "A small mark at the top-right of a pane when a command finishes (OSC 133 shell integration); off in plain mode."),
+    field!("shell_integration"."inject" => shell_integration.inject: Kind::Bool,
+        "Inject the OSC 133 shell integration into new zsh and bare interactive bash shells, so no rc file needs a line (login bash and fish are not injected); new shells only."),
     field!("shell_integration"."notify_after_s" => shell_integration.notify_after_s:
         int(0, 86_400),
         "Notify when a command in an unfocused pane ran longer than this, s; 0 = never."),

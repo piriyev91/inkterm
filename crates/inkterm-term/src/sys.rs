@@ -75,6 +75,79 @@ pub(crate) fn login_shell(account: Option<&Account>, env_shell: Option<&str>) ->
 /// Variables the core's `tty` sets unconditionally that must not reach the child.
 const STRIP_ENV: [&str; 2] = ["ALACRITTY_WINDOW_ID", "WINDOWID"];
 
+/// The shell integration injected into a child (`shell_integration.inject`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Injection {
+    /// zsh, through `ZDOTDIR` (its startup files are read from the injection folder).
+    Zsh,
+    /// A bare `bash` that runs interactively, through `--rcfile`.
+    Bash,
+}
+
+/// The last component of a program path.
+fn basename(program: &str) -> &str {
+    program.rsplit('/').next().unwrap_or(program)
+}
+
+/// The login shell the default command starts, as the directory service or `$SHELL` gives it.
+pub(crate) fn login_program() -> String {
+    let account = account();
+    let env_shell = std::env::var("SHELL").ok();
+    login_shell(account.as_ref(), env_shell.as_deref())
+}
+
+/// The zsh arguments that keep the injection: only interactive or login flags. `-c`, `-f`,
+/// `--no-rcs`, a script file or any other argument runs zsh as something else, so it gets none.
+fn zsh_args_allow_injection(args: &[String]) -> bool {
+    args.iter().all(|a| {
+        matches!(
+            a.as_str(),
+            "-i" | "-l" | "-il" | "-li" | "--login" | "--interactive"
+        )
+    })
+}
+
+/// The injection for this child, given the login shell it would start (used only without a
+/// profile command). Nothing is injected when the option is off, for a login bash (`login(1)`
+/// starts it as a login shell, which ignores `--rcfile` and reads only the profile files), for
+/// a zsh that runs a command, a script or without its startup files, and for a profile command
+/// that is neither zsh nor a bare bash.
+pub(crate) fn injection_for(options: &PtyOptions, login_shell: &str) -> Option<Injection> {
+    options.inject.as_ref()?;
+    match options.command.as_deref().filter(|c| !c.is_empty()) {
+        Some(command) => match basename(&command[0]) {
+            "zsh" => zsh_args_allow_injection(&command[1..]).then_some(Injection::Zsh),
+            "bash" if command.len() == 1 => Some(Injection::Bash),
+            _ => None,
+        },
+        None => (basename(login_shell) == "zsh").then_some(Injection::Zsh),
+    }
+}
+
+/// The injection for this child, looking up the login shell only when it is needed.
+fn injection(options: &PtyOptions) -> Option<Injection> {
+    options.inject.as_ref()?;
+    let login = if options.command.as_ref().is_none_or(Vec::is_empty) {
+        login_program()
+    } else {
+        String::new()
+    };
+    injection_for(options, &login)
+}
+
+/// The `bash --rcfile` file of the injection folder.
+fn bash_rcfile(options: &PtyOptions) -> Option<String> {
+    let inject = options.inject.as_ref()?;
+    Some(
+        inject
+            .scripts
+            .join("bash")
+            .join("bashrc")
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
 /// Program and arguments for the child. The command runs through `/usr/bin/env -u ...` so the
 /// core's `ALACRITTY_WINDOW_ID` / `WINDOWID` are removed. The default command is the login
 /// shell started through `login(1)` (a tty session, like Terminal.app), with argv[0]
@@ -97,7 +170,14 @@ pub(crate) fn command(options: &PtyOptions) -> (String, Vec<String>) {
                 "exec -- \"$0\" \"$@\"".to_owned(),
             ]);
         }
-        args.extend(command.iter().cloned());
+        let mut words = command.clone();
+        if injection(options) == Some(Injection::Bash)
+            && let Some(rcfile) = bash_rcfile(options)
+        {
+            // A bare `bash` (checked by `injection_for`): interactive and not a login shell.
+            words.extend(["--rcfile".to_owned(), rcfile]);
+        }
+        args.extend(words);
     } else {
         let account = account();
         let env_shell = std::env::var("SHELL").ok();
@@ -152,12 +232,38 @@ pub(crate) fn environment(options: &PtyOptions, lang_present: bool) -> HashMap<S
             env.insert(key.clone(), value.clone());
         }
     }
+    if let Some(kind) = injection(options)
+        && let Some(inject) = options.inject.as_ref()
+    {
+        env.insert("INKTERM_SHELL_INTEGRATION".to_owned(), "1".to_owned());
+        if kind == Injection::Zsh {
+            // The profile's ZDOTDIR (if any) is the user's, else the app's; the injected
+            // startup files restore it (empty = unset, which zsh reads as $HOME).
+            let orig = env
+                .get("ZDOTDIR")
+                .cloned()
+                .or_else(|| inject.zdotdir.clone())
+                .unwrap_or_default();
+            env.insert("INKTERM_ORIG_ZDOTDIR".to_owned(), orig);
+            env.insert(
+                "ZDOTDIR".to_owned(),
+                inject.scripts.join("zsh").to_string_lossy().into_owned(),
+            );
+            // The folder with inkterm.zsh, which the injected .zshenv loads before the first prompt.
+            env.insert(
+                "INKTERM_SHELL_INTEGRATION_DIR".to_owned(),
+                inject.scripts.to_string_lossy().into_owned(),
+            );
+        }
+    }
     env
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::ShellInjection;
+    use std::path::PathBuf;
 
     #[test]
     fn shell_fallback_order() {
@@ -251,5 +357,172 @@ mod tests {
         let (_, login) = command(&PtyOptions::default());
         assert_eq!(login[4], "/usr/bin/login");
         assert!(login.last().is_some_and(|s| s.starts_with('/')));
+    }
+
+    fn injected(command: Option<Vec<String>>, zdotdir: Option<&str>) -> PtyOptions {
+        PtyOptions {
+            command,
+            inject: Some(ShellInjection {
+                scripts: PathBuf::from("/app/Contents/Resources/shell-integration"),
+                zdotdir: zdotdir.map(str::to_owned),
+            }),
+            ..PtyOptions::default()
+        }
+    }
+
+    #[test]
+    fn zsh_injection_sets_zdotdir_and_keeps_the_original() {
+        let options = injected(Some(vec!["/bin/zsh".into()]), Some("/Users/u/zdot"));
+        let env = environment(&options, true);
+        assert_eq!(
+            env["ZDOTDIR"],
+            "/app/Contents/Resources/shell-integration/zsh"
+        );
+        assert_eq!(env["INKTERM_ORIG_ZDOTDIR"], "/Users/u/zdot");
+        assert_eq!(
+            env["INKTERM_SHELL_INTEGRATION_DIR"],
+            "/app/Contents/Resources/shell-integration"
+        );
+        assert_eq!(env["INKTERM_SHELL_INTEGRATION"], "1");
+        // The command itself is unchanged.
+        let (_, args) = command(&options);
+        assert_eq!(args[4..], ["--", "/bin/zsh"]);
+    }
+
+    #[test]
+    fn zsh_injection_marks_an_unset_zdotdir_as_empty() {
+        let options = injected(Some(vec!["zsh".into(), "-il".into()]), None);
+        let env = environment(&options, true);
+        assert_eq!(env["INKTERM_ORIG_ZDOTDIR"], "");
+        assert!(env["ZDOTDIR"].ends_with("/zsh"));
+    }
+
+    #[test]
+    fn a_profile_zdotdir_is_the_original_one() {
+        let mut options = injected(Some(vec!["/bin/zsh".into()]), Some("/app/zdot"));
+        options.env = vec![("ZDOTDIR".into(), "/profile/zdot".into())];
+        let env = environment(&options, true);
+        assert_eq!(env["INKTERM_ORIG_ZDOTDIR"], "/profile/zdot");
+    }
+
+    #[test]
+    fn login_zsh_is_injected_and_login_bash_is_not() {
+        let options = injected(None, None);
+        assert_eq!(injection_for(&options, "/bin/zsh"), Some(Injection::Zsh));
+        assert_eq!(
+            injection_for(&options, "/opt/homebrew/bin/zsh"),
+            Some(Injection::Zsh)
+        );
+        assert_eq!(injection_for(&options, "/bin/bash"), None);
+        assert_eq!(injection_for(&options, "/usr/local/bin/fish"), None);
+        let (_, args) = command(&options);
+        assert_eq!(args[4], "/usr/bin/login");
+    }
+
+    #[test]
+    fn opt_out_sets_nothing() {
+        let off = PtyOptions {
+            command: Some(vec!["/bin/zsh".into()]),
+            ..PtyOptions::default()
+        };
+        let env = environment(&off, true);
+        for key in [
+            "ZDOTDIR",
+            "INKTERM_ORIG_ZDOTDIR",
+            "INKTERM_SHELL_INTEGRATION",
+            "INKTERM_SHELL_INTEGRATION_DIR",
+        ] {
+            assert!(!env.contains_key(key), "{key} set without injection");
+        }
+        assert_eq!(injection_for(&off, "/bin/zsh"), None);
+        let (_, args) = command(&off);
+        assert_eq!(args[4..], ["--", "/bin/zsh"]);
+    }
+
+    #[test]
+    fn bare_bash_gets_an_rcfile_and_other_bash_commands_do_not() {
+        let options = injected(Some(vec!["bash".into()]), None);
+        let (_, args) = command(&options);
+        assert_eq!(
+            args[4..],
+            [
+                "--",
+                "bash",
+                "--rcfile",
+                "/app/Contents/Resources/shell-integration/bash/bashrc"
+            ]
+        );
+        let env = environment(&options, true);
+        assert_eq!(env["INKTERM_SHELL_INTEGRATION"], "1");
+        assert!(!env.contains_key("ZDOTDIR"));
+        for command_line in [
+            vec!["bash".into(), "-c".into(), "true".into()],
+            vec!["bash".into(), "-l".into()],
+        ] {
+            let options = injected(Some(command_line.clone()), None);
+            assert_eq!(injection_for(&options, ""), None, "{command_line:?}");
+            let (_, args) = command(&options);
+            assert!(!args.iter().any(|a| a == "--rcfile"), "{command_line:?}");
+        }
+    }
+
+    #[test]
+    fn zsh_injection_only_for_interactive_or_login_zsh() {
+        for command_line in [
+            vec!["zsh"],
+            vec!["/bin/zsh"],
+            vec!["zsh", "-i"],
+            vec!["zsh", "-l"],
+            vec!["zsh", "-il"],
+            vec!["zsh", "-li"],
+            vec!["zsh", "--login"],
+            vec!["zsh", "--interactive"],
+        ] {
+            let options = injected(
+                Some(command_line.iter().map(|s| (*s).into()).collect()),
+                None,
+            );
+            assert_eq!(
+                injection_for(&options, ""),
+                Some(Injection::Zsh),
+                "{command_line:?}"
+            );
+        }
+        for command_line in [
+            vec!["zsh", "-c", "x"],
+            vec!["zsh", "-lc", "x"],
+            vec!["zsh", "script.zsh"],
+            vec!["zsh", "-f"],
+            vec!["zsh", "--no-rcs"],
+            vec!["zsh", "-l", "-f"],
+            vec!["zsh", "-il", "-c", "x"],
+        ] {
+            let options = injected(
+                Some(command_line.iter().map(|s| (*s).into()).collect()),
+                None,
+            );
+            assert_eq!(injection_for(&options, ""), None, "{command_line:?}");
+            let env = environment(&options, true);
+            assert!(!env.contains_key("ZDOTDIR"), "{command_line:?}");
+            assert!(
+                !env.contains_key("INKTERM_SHELL_INTEGRATION"),
+                "{command_line:?}"
+            );
+            let (_, args) = command(&options);
+            assert_eq!(args[4..][1..], command_line[..], "{command_line:?}");
+        }
+    }
+
+    #[test]
+    fn a_non_shell_command_gets_nothing() {
+        let options = injected(Some(vec!["/bin/echo".into(), "zsh".into()]), Some("/x"));
+        assert_eq!(injection_for(&options, "/bin/zsh"), None);
+        let env = environment(&options, true);
+        assert!(!env.contains_key("ZDOTDIR"));
+        assert!(!env.contains_key("INKTERM_ORIG_ZDOTDIR"));
+        assert!(!env.contains_key("INKTERM_SHELL_INTEGRATION"));
+        assert!(!env.contains_key("INKTERM_SHELL_INTEGRATION_DIR"));
+        let (_, args) = command(&options);
+        assert_eq!(args[4..], ["--", "/bin/echo", "zsh"]);
     }
 }

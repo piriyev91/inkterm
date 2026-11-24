@@ -132,14 +132,18 @@ Cmd+Up / Cmd+Down previous / next prompt, Cmd+Shift+/ help.
 
 ## Shell integration
 
-Nothing is injected into your shell automatically. Print the line to add to your rc file and
-append it:
+Inkterm injects the integration automatically into zsh and into a bare `bash` (one started
+without arguments) that runs in a pane. Set `shell_integration.inject = false` in your config to
+opt out. Fish and a login bash are not injected: for those, and when injection is off, add the
+integration to your rc file yourself. Print the line to append with
+`inkterm shell-integration zsh`, `inkterm shell-integration bash` or
+`inkterm shell-integration fish`, or add it by hand:
 
 ```sh
-inkterm shell-integration zsh  >> ~/.zshrc
-inkterm shell-integration bash >> ~/.bashrc
-inkterm shell-integration fish >> ~/.config/fish/config.fish
+source '/Applications/Inkterm.app/Contents/Resources/shell-integration/inkterm.zsh'
 ```
+
+Adding the line while injection is on is safe: the script guards against a double load.
 
 From an installed app, run the binary inside the bundle, for example
 `/Applications/Inkterm.app/Contents/MacOS/inkterm shell-integration zsh`. The scripts live in

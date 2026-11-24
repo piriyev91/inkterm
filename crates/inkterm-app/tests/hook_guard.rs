@@ -49,3 +49,31 @@ fn default_build_has_no_mark_hook() {
         cfg!(feature = "e2e-hooks")
     );
 }
+
+/// The shell-integration e2e hook (`INKTERM_SI_E2E`, `src/win/shell_e2e.rs`) is compiled in only
+/// with the cargo feature `e2e-hooks`.
+#[test]
+fn default_build_has_no_shell_e2e_hook() {
+    let bin = std::fs::read(Path::new(env!("CARGO_BIN_EXE_inkterm"))).expect("read the binary");
+    let has = contains(&bin, b"INKTERM_SI_E2E");
+    assert_eq!(
+        has,
+        cfg!(feature = "e2e-hooks"),
+        "hook string present: {has}, feature e2e-hooks: {}",
+        cfg!(feature = "e2e-hooks")
+    );
+}
+
+/// The shell-integration test folder override (`INKTERM_SI_E2E_SCRIPTS`, `src/cli.rs`) is compiled
+/// in only with the cargo feature `e2e-hooks`.
+#[test]
+fn default_build_has_no_shell_e2e_scripts_hook() {
+    let bin = std::fs::read(Path::new(env!("CARGO_BIN_EXE_inkterm"))).expect("read the binary");
+    let has = contains(&bin, b"INKTERM_SI_E2E_SCRIPTS");
+    assert_eq!(
+        has,
+        cfg!(feature = "e2e-hooks"),
+        "hook string present: {has}, feature e2e-hooks: {}",
+        cfg!(feature = "e2e-hooks")
+    );
+}

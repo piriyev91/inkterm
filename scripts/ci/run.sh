@@ -21,9 +21,9 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
 # Profiles and stages (the single list; ci-meta reads it through --list / --excluded).
 # ---------------------------------------------------------------------------------------------
 
-FULL_STAGES="ci-meta ci-selftest fmt-check clippy test esc deny single-pane-guard net-guard fuzz-check wanderer-hook-guard e2e-fall e2e-lamp e2e-wanderer e2e-mark e2e-settings e2e-sound e2e-hotkey bench bench-wanderer bench-mark bench-stroke-gpu"
+FULL_STAGES="ci-meta ci-selftest fmt-check clippy test esc deny single-pane-guard net-guard fuzz-check wanderer-hook-guard e2e-fall e2e-lamp e2e-wanderer e2e-mark e2e-si e2e-settings e2e-sound e2e-hotkey bench bench-wanderer bench-mark bench-stroke-gpu"
 FAST_STAGES="fmt-check clippy-fast test-unit"
-FIXTURE_STAGES="fixture-pass fixture-fail fixture-skip fixture-skip-unlisted fixture-silent fixture-silent-tsq fixture-timestamps fixture-crash fixture-declared fixture-timeout fixture-leak fixture-env fixture-many fixture-many-b fixture-many-c fixture-notests fixture-silent-bare fixture-timestamps-bare fixture-bench-high fixture-bench-low fixture-bench-mem fixture-bench-peak fixture-bench-nogpu fixture-bench-fewruns"
+FIXTURE_STAGES="fixture-pass fixture-fail fixture-skip fixture-skip-unlisted fixture-silent fixture-silent-tsq fixture-timestamps fixture-crash fixture-declared fixture-timeout fixture-leak fixture-env fixture-many fixture-many-b fixture-many-c fixture-notests fixture-silent-bare fixture-timestamps-bare fixture-bench-high fixture-bench-low fixture-bench-mem fixture-bench-peak fixture-bench-nogpu fixture-bench-fewruns fixture-silent-zdotdir fixture-silent-login"
 
 # e2e-* / bench* recipes that are deliberately not stages (D251); ci-meta checks the rest.
 EXCLUDED_RECIPES="bench-cat:part of bench (throughput run, builds and measures the release binary)
@@ -51,7 +51,7 @@ stage_timeout() {
         deny | net-guard) echo 300 ;;
         single-pane-guard | fuzz-check) echo 900 ;;
         wanderer-hook-guard) echo 1800 ;;
-        e2e-fall | e2e-lamp | e2e-wanderer | e2e-mark | e2e-settings | e2e-hotkey) echo 600 ;;
+        e2e-fall | e2e-lamp | e2e-wanderer | e2e-mark | e2e-si | e2e-settings | e2e-hotkey) echo 600 ;;
         e2e-sound) echo 300 ;;
         bench) echo 1800 ;;
         bench-wanderer | bench-mark) echo 1200 ;;
@@ -65,7 +65,7 @@ stage_timeout() {
 # Stages that need a window-server (Aqua) session.
 stage_needs_gui() {
     case "$1" in
-        e2e-fall | e2e-lamp | e2e-wanderer | e2e-mark | e2e-settings | e2e-hotkey | bench | bench-wanderer | bench-mark) return 0 ;;
+        e2e-fall | e2e-lamp | e2e-wanderer | e2e-mark | e2e-si | e2e-settings | e2e-hotkey | bench | bench-wanderer | bench-mark) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -96,6 +96,14 @@ silent_skip_patterns() {
         fixture-silent) echo "${LIBTEST_PREFIX}skipped: no Metal adapter" ;;
         fixture-silent-bare) echo "${LIBTEST_PREFIX}skipped: no Metal adapter" ;;
         fixture-silent-tsq) echo "${LIBTEST_PREFIX}stroke_gpu: skipped, the adapter has no TIMESTAMP_QUERY" ;;
+        # The zsh injection tests (shell_inject_pty.rs) return early when the test environment is
+        # not `env -i`; ci runs every stage under `env -i`, so either skip there is a FAIL.
+        test | test-unit)
+            echo "${LIBTEST_PREFIX}skipped: ZDOTDIR is set in the test environment"
+            echo "${LIBTEST_PREFIX}skipped: the login shell is [^ ]+, not zsh"
+            ;;
+        fixture-silent-zdotdir) echo "${LIBTEST_PREFIX}skipped: ZDOTDIR is set in the test environment" ;;
+        fixture-silent-login) echo "${LIBTEST_PREFIX}skipped: the login shell is [^ ]+, not zsh" ;;
     esac
 }
 

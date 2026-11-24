@@ -284,6 +284,9 @@ result_mark = true
 
 # Shell integration (FR-SH).
 [shell_integration]
+# Inject the OSC 133 shell integration into new zsh and bare interactive bash shells, so no rc
+# file needs a line (login bash and fish are not injected); new shells only.
+inject = true
 # Notify when a command in an unfocused pane ran longer than this, s; 0 = never. Range
 # 0..86400.
 notify_after_s = 30

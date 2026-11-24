@@ -22,6 +22,7 @@ mod latency;
 mod mark;
 mod panes;
 mod quickbar;
+mod shell_e2e;
 mod tabbar;
 mod wanderer;
 
@@ -331,6 +332,30 @@ pub(crate) fn pty_env(o: &Options) -> Vec<(String, String)> {
     env
 }
 
+/// The shell injection of a new pane (`shell_integration.inject`): the integration folder of
+/// the bundle (or repository) and the app's own `ZDOTDIR`. `None` when the option is off, or
+/// when the injection files are missing (logged; the shell then starts without the integration).
+pub(crate) fn shell_injection(o: &Options) -> Option<inkterm_term::ShellInjection> {
+    if !o.shell_inject {
+        return None;
+    }
+    let Some(scripts) = crate::cli::injection_scripts() else {
+        tracing::warn!(
+            "shell integration: the injection files were not found; no shell is injected"
+        );
+        return None;
+    };
+    // The app's ZDOTDIR is passed on as it is: a value that is not UTF-8 is not injected.
+    let zdotdir = match std::env::var_os("ZDOTDIR") {
+        None => None,
+        Some(value) => match value.into_string() {
+            Ok(value) => Some(value),
+            Err(_) => return None,
+        },
+    };
+    Some(inkterm_term::ShellInjection { scripts, zdotdir })
+}
+
 /// The winit setting for `input.option_as_meta`: the Option keys that do not compose.
 pub(crate) fn option_as_alt(m: inkterm_input::OptionAsMeta) -> OptionAsAlt {
     use inkterm_input::OptionAsMeta as M;
@@ -603,6 +628,7 @@ impl Win {
             env: pty_env(opts),
             pane_id: first.0,
             locale: None,
+            inject: shell_injection(opts),
         };
         let bench = match &opts.bench_cat {
             Some(file) => Some(Bench {

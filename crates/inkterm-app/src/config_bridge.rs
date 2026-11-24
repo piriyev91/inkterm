@@ -314,6 +314,7 @@ pub(crate) fn effective_options(cli: &Options, r: &Resolved, inherit_command: bo
     o.effects = effects_of(&c.effects);
     o.prompt_marks = c.shell_integration.prompt_marks;
     o.notify_after_s = c.shell_integration.notify_after_s;
+    o.shell_inject = c.shell_integration.inject;
     o.images = image_config(&c.images);
     if !given(&["--cursor-blink"]) {
         o.cursor_blink = c.cursor.blink;

@@ -39,5 +39,12 @@ pub use snapshot::Snapshot;
 pub use terminal::Terminal;
 pub use types::*;
 
+/// The program the default command starts through `login(1)`: the user's login shell, from the
+/// directory service, else `$SHELL`, else `/bin/zsh`.
+#[must_use]
+pub fn login_shell_program() -> String {
+    sys::login_program()
+}
+
 /// Crate version, used for `XTVERSION` and `TERM_PROGRAM_VERSION`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -78,6 +78,7 @@ impl Win {
             best = [best, t].into_iter().flatten().min();
         };
         take(super::lamp_e2e::deadline(self));
+        take(super::shell_e2e::deadline(self));
         for id in self.visible_panes() {
             let Some((pane, _)) = self.slot_view(id) else {
                 continue;
@@ -510,6 +511,7 @@ impl Win {
             return;
         }
         super::lamp_e2e::tick(self);
+        super::shell_e2e::tick(self);
         let now = Instant::now();
         let visible = self.visible_panes();
         for &id in &visible {

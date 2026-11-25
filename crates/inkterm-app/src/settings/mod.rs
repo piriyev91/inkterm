@@ -7,33 +7,36 @@
 //! - this file: the window state [`Inner`], the control handlers and the public
 //!   [`SettingsWindow`] the app drives.
 //!
-//! One control change is one `inkterm_config::settings::Settings::apply`: re-read the file, edit
-//! the one key, replace the file atomically, load it once and hand the result to the app's
-//! reload path (`Deps::reload`). The window never holds a second configuration.
+//! One control change is one write job (`inkterm_config::settings::WriteJob`): the model prepares
+//! it, the writer thread ([`writer`]) runs it (re-read the file, edit the one key, replace it
+//! atomically, load it once), and the result comes back to the main thread, which hands it to the
+//! app's reload path (`Deps::reload`). The window never holds a second configuration.
 //!
 //! `unsafe` only for AppKit calls that need it, each with its SAFETY note.
 
 mod build;
+#[cfg(feature = "e2e-hooks")]
+pub(crate) mod burst;
 mod classes;
 pub(crate) mod logic;
 #[cfg(debug_assertions)]
 pub(crate) mod selftest;
 mod widgets;
+pub(crate) mod writer;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
-use std::time::Instant;
 
 use block2::RcBlock;
 use inkterm_config::keys::{Action, Chord, Mods};
-use inkterm_config::rows::{self, ButtonAction, Control, Options, Row, Section, TextKind};
+use inkterm_config::rows::{self, ButtonAction, Control, Dep, Options, Row, Section, TextKind};
 use inkterm_config::schema::{Config, Kind, Val};
 use inkterm_config::settings::{
-    Banner as ModelBanner, Notes, ReloadSink, RowView, Settings, Typed, effective_note, hex_srgb,
-    stepped, typed_number, validate_schemes, validate_separators,
+    Banner as ModelBanner, Notes, Refresh, ReloadSink, RowView, Settings, Typed, effective_note,
+    hex_srgb, stepped, typed_number, validate_schemes, validate_separators,
 };
 use inkterm_config::store::{Change, Policy};
 use objc2::rc::Retained;
@@ -53,6 +56,9 @@ use objc2_foundation::{
 use self::build::{Controls, PART, RowUi, Ui, WINDOW, parse_hex, shown};
 use self::classes::{DrawnButton, Look, Target};
 use self::logic::{Coalescer, Recorded, Recording, palette, swatch_needs_outline};
+use self::writer::{Completed, DEBOUNCE, Post, Tag, Writer, ends_preview};
+use inkterm_config::settings::Outcome;
+use objc2_foundation::{NSArray, NSRunLoopCommonModes};
 
 thread_local! {
     /// The Settings `NSWindow` address (0 = none yet): the key-window test of the menu.
@@ -69,6 +75,12 @@ pub(crate) fn is_settings_window(w: &NSWindow) -> bool {
 /// back with the answer.
 pub(crate) type ConfirmSheet = Box<dyn Fn(&NSWindow, Box<dyn FnOnce(bool)>)>;
 
+/// Shows a drag's value of a key in the terminal windows (the file is not written).
+pub(crate) type PreviewSink = Box<dyn Fn(&str, &Val)>;
+
+/// Ends a drag: `Some(reason)` when its write was refused or failed.
+pub(crate) type PreviewEnd = Box<dyn Fn(Option<String>)>;
+
 /// Everything the window needs from the app; closures so a test can stand in for each.
 pub(crate) struct Deps {
     /// The config file the window edits (`--config`, else the default location).
@@ -81,6 +93,10 @@ pub(crate) struct Deps {
     pub(crate) reload: ReloadSink,
     /// A key was written (clears the run-time overrides of lamp and theme keys).
     pub(crate) wrote: Box<dyn Fn(&str)>,
+    /// A drag moved a key to a value: the windows show it, the file is not written (FR-SET-4).
+    pub(crate) preview: PreviewSink,
+    /// A drag ended: `Some(reason)` when its write was refused or failed.
+    pub(crate) preview_end: PreviewEnd,
     /// Opens the config file in the default editor (`open_config_file`).
     pub(crate) open_config: Box<dyn Fn()>,
     /// Plays the sample with the pack and volume shown in the window.
@@ -89,6 +105,31 @@ pub(crate) struct Deps {
     pub(crate) suspend_hotkey: Box<dyn Fn(bool)>,
     /// Asks before `images.kitty_file_transfer` goes on; calls back with the answer.
     pub(crate) confirm_kitty: ConfirmSheet,
+    /// Posts a finished write to the event loop (the writer thread). `None`: writes run inline
+    /// (the debug self-test).
+    pub(crate) post: Option<Post>,
+}
+
+/// A value the window staged for the writer (P-3).
+#[derive(Debug, Clone, PartialEq)]
+struct Staged {
+    index: usize,
+    key: &'static str,
+    val: Val,
+    warning: Option<String>,
+    /// The value ends a drag: its completion ends the preview.
+    ends_drag: bool,
+    /// The colour pick's sequence number (0 for a slider release).
+    seq: u64,
+}
+
+/// The message of a write the model did not make.
+fn reason(outcome: &Outcome) -> String {
+    outcome
+        .error
+        .clone()
+        .filter(|e| !e.is_empty())
+        .unwrap_or_else(|| "the setting was not saved".to_owned())
 }
 
 /// The state of the window; shared by the app, the action target and the monitor.
@@ -103,7 +144,12 @@ struct Inner {
     section: Cell<Section>,
     notes: RefCell<Notes>,
     bindings: RefCell<BTreeMap<Chord, Action>>,
-    coalescer: RefCell<Coalescer<(usize, Val)>>,
+    /// The sequence number of the last colour pick (F3).
+    pick_seq: Cell<u64>,
+    /// The staged write of the debounce (P-3).
+    staged: RefCell<Coalescer<Staged>>,
+    /// The file writer (P-3): one worker thread, or inline.
+    writer: RefCell<Writer>,
     active_row: Cell<Option<usize>>,
     recording: RefCell<Recording>,
     recording_row: Cell<Option<usize>>,
@@ -118,6 +164,8 @@ struct Inner {
 /// The closures of [`Deps`] the window keeps.
 struct DepsRest {
     wrote: Box<dyn Fn(&str)>,
+    preview: PreviewSink,
+    preview_end: PreviewEnd,
     open_config: Box<dyn Fn()>,
     play_sample: Box<dyn Fn(inkterm_audio::Pack, f32)>,
     confirm_kitty: ConfirmSheet,
@@ -132,6 +180,47 @@ pub(crate) struct SettingsWindow {
 const FRAME_NAME: &str = "InktermSettings";
 
 impl SettingsWindow {
+    /// A finished write from the writer thread (`UserEvent::SettingsWrote`): applied here, on
+    /// the main thread.
+    pub(crate) fn write_done(&self, c: Completed) {
+        self.inner.write_done(c);
+    }
+
+    /// The P-5 burst hook (`INKTERM_PERF_SETTINGS_BURST`): one drag step of `key` through the
+    /// window's own path, a preview (`final_step` false) or the release. False when no row edits
+    /// `key`.
+    #[cfg(feature = "e2e-hooks")]
+    pub(crate) fn e2e_drag(&self, key: &str, val: Val, final_step: bool) -> bool {
+        let Some(index) = self.inner.index_of_key(key) else {
+            return false;
+        };
+        let colour = self
+            .inner
+            .row_ui(index)
+            .is_some_and(|ui| matches!(ui.row.control, Control::Colour));
+        if colour {
+            // A colour pick: previewed and staged; the release flushes the staged write now.
+            self.inner.panel_drag(index, val);
+            if final_step {
+                self.inner.cancel_flush();
+                self.inner.flush_staged();
+            }
+        } else {
+            self.inner.drag(index, val, final_step);
+        }
+        true
+    }
+
+    /// Quit: the staged write is queued, the queued writes finish (at most [`writer::SHUTDOWN_WAIT`]).
+    /// True when the writer finished.
+    pub(crate) fn shutdown(&self) -> bool {
+        self.inner.flush_staged();
+        self.inner
+            .writer
+            .borrow_mut()
+            .shutdown(writer::SHUTDOWN_WAIT)
+    }
+
     /// Builds the window (not shown).
     pub(crate) fn new(mtm: MainThreadMarker, deps: Deps) -> Self {
         let Deps {
@@ -140,10 +229,13 @@ impl SettingsWindow {
             last_good,
             reload,
             wrote,
+            preview,
+            preview_end,
             open_config,
             play_sample,
             suspend_hotkey,
             confirm_kitty,
+            post,
         } = deps;
         let footer = footer_path(&path);
         let model = Settings::new(path, policy, last_good.clone(), reload);
@@ -181,6 +273,8 @@ impl SettingsWindow {
             model: RefCell::new(model),
             deps: DepsRest {
                 wrote,
+                preview,
+                preview_end,
                 open_config,
                 play_sample,
                 confirm_kitty,
@@ -188,7 +282,12 @@ impl SettingsWindow {
             section: Cell::new(Section::General),
             notes: RefCell::new(Notes::default()),
             bindings: RefCell::new(bindings),
-            coalescer: RefCell::new(Coalescer::default()),
+            pick_seq: Cell::new(0),
+            staged: RefCell::new(Coalescer::default()),
+            writer: RefCell::new(match post {
+                Some(post) => Writer::thread(post),
+                None => Writer::Inline,
+            }),
             active_row: Cell::new(None),
             recording: RefCell::new(Recording::new(suspend_hotkey)),
             recording_row: Cell::new(None),
@@ -205,6 +304,7 @@ impl SettingsWindow {
         WINDOW_PTR.with(|p| p.set(Retained::as_ptr(&inner.window) as usize));
         inner.observe_resign();
         inner.show_section(Section::General);
+        inner.refill_profile_pops();
         inner.update_all();
         Self { inner }
     }
@@ -282,14 +382,56 @@ impl SettingsWindow {
     }
 }
 
-/// The text of a row follows the key it edits now (the colour row under each scheme).
-fn set_row_texts(ui: &RowUi, view: &RowView) {
-    ui.name.setStringValue(&NSString::from_str(view.label));
+/// The text of a row follows the key it edits now (the colour row under each scheme). True when
+/// a text changed.
+fn set_row_texts(ui: &RowUi, view: &RowView) -> bool {
+    let mut changed = set_str(&ui.name, view.label);
     if let Some(h) = &ui.hint {
-        h.setStringValue(&NSString::from_str(view.hint));
+        changed |= set_str(h, view.hint);
     }
     if let Some(k) = &ui.key_line {
-        k.setStringValue(&NSString::from_str(view.key));
+        changed |= set_str(k, view.key);
+    }
+    build::update_access(ui, view.label, view.hint, view.key);
+    changed
+}
+
+/// Sets `f`'s text when it shows another; true when it changed (P-1).
+fn set_str(f: &objc2_app_kit::NSTextField, text: &str) -> bool {
+    if f.stringValue().to_string() == text {
+        return false;
+    }
+    f.setStringValue(&NSString::from_str(text));
+    true
+}
+
+/// Sets `v`'s hidden flag when it differs; true when it changed (P-1).
+fn set_hidden(v: &objc2_app_kit::NSView, hidden: bool) -> bool {
+    if v.isHidden() == hidden {
+        return false;
+    }
+    v.setHidden(hidden);
+    true
+}
+
+/// Enables or disables `c` when it differs (P-1).
+fn set_enabled(c: &objc2_app_kit::NSControl, on: bool) {
+    if c.isEnabled() != on {
+        c.setEnabled(on);
+    }
+}
+
+/// Sets the title of `b` when it differs (P-1).
+fn set_title(b: &objc2_app_kit::NSButton, title: &str) {
+    if b.title().to_string() != title {
+        b.setTitle(&NSString::from_str(title));
+    }
+}
+
+/// Sets the alpha of `v` when it differs (P-1).
+fn set_alpha(v: &objc2_app_kit::NSView, alpha: f64) {
+    if v.alphaValue().to_bits() != alpha.to_bits() {
+        v.setAlphaValue(alpha);
     }
 }
 
@@ -309,7 +451,9 @@ fn show_select(row: &Row, popup: &NSPopUpButton, values: &RefCell<Vec<String>>, 
         vals.push(v.to_owned());
         vals.len() - 1
     };
-    popup.selectItemAtIndex(at.cast_signed());
+    if popup.indexOfSelectedItem() != at.cast_signed() {
+        popup.selectItemAtIndex(at.cast_signed());
+    }
 }
 
 /// Shows the chips of a swatch row and the custom chip (the file's colour when it is not one of
@@ -328,7 +472,7 @@ fn show_swatches(
     let rgb = parse_hex(v);
     custom.set(if hit.is_none() { rgb } else { None });
     for (i, c) in chips.iter().enumerate() {
-        c.setEnabled(interactive);
+        set_enabled(c, interactive);
         let is_custom = i == sw.len();
         let look = if is_custom {
             Look::Chip {
@@ -345,25 +489,48 @@ fn show_swatches(
     }
 }
 
+/// A `CGColorRef`: a pointer to the opaque `CGColor` struct. The Objective-C encoding must be
+/// `^{CGColor=}`; a plain `*const c_void` encodes as `^v` and makes `msg_send!` panic in debug.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+struct CgColorRef(*const std::ffi::c_void);
+// SAFETY: a CGColorRef is a pointer to the opaque struct CGColor.
+unsafe impl objc2::Encode for CgColorRef {
+    const ENCODING: objc2::Encoding =
+        objc2::Encoding::Pointer(&objc2::Encoding::Struct("CGColor", &[]));
+}
+// SAFETY: the reference encoding is a pointer to the encoding of the pointee above.
+unsafe impl objc2::RefEncode for CgColorRef {
+    const ENCODING_REF: objc2::Encoding =
+        objc2::Encoding::Pointer(&<Self as objc2::Encode>::ENCODING);
+}
+
 /// Paints a colour well and, for a pale colour, its 1 px outline in ink (FR-SET-1, D304).
 fn paint_colour_well(w: &NSColorWell, rgb: (u8, u8, u8)) {
-    w.setColor(&classes::srgb(rgb, 1.0));
-    // A pale colour vanishes on the window: a 1 px outline in ink (FR-SET-1).
-    let width = if swatch_needs_outline(rgb, palette::PAPER) {
+    let want = format!("#{:02X}{:02X}{:02X}", rgb.0, rgb.1, rgb.2);
+    if color_hex(&w.color()).as_deref() != Some(want.as_str()) {
+        w.setColor(&classes::srgb(rgb, 1.0));
+    }
+    // A pale colour vanishes on the window: a 1 px outline in ink (FR-SET-1). The outline is
+    // checked on every paint, so a colour the well already holds still gets it.
+    let width: f64 = if swatch_needs_outline(rgb, palette::PAPER) {
         1.0
     } else {
         0.0
     };
     // SAFETY: the well is layer-backed (build.rs), so `layer` is its CALayer;
-    // `setBorderWidth:`, `setBorderColor:` and `CGColor` have these signatures,
+    // `borderWidth`, `setBorderWidth:`, `setBorderColor:` and `CGColor` have these signatures,
     // and the ink colour lives until the call returns.
     unsafe {
         let layer: Option<Retained<AnyObject>> = msg_send![w, layer];
         if let Some(layer) = layer {
-            let _: () = msg_send![&*layer, setBorderWidth: width];
-            let ink = classes::srgb(palette::SECONDARY, 1.0);
-            let cg: *const std::ffi::c_void = msg_send![&*ink, CGColor];
-            let _: () = msg_send![&*layer, setBorderColor: cg];
+            let shown: f64 = msg_send![&*layer, borderWidth];
+            if shown.to_bits() != width.to_bits() {
+                let _: () = msg_send![&*layer, setBorderWidth: width];
+                let ink = classes::srgb(palette::SECONDARY, 1.0);
+                let cg: CgColorRef = msg_send![&*ink, CGColor];
+                let _: () = msg_send![&*layer, setBorderColor: cg];
+            }
         }
     }
 }
@@ -428,11 +595,22 @@ impl Inner {
     // ---- showing ----
 
     fn refresh(&self, last_good: &Config, notes: Notes) {
+        let notes_changed = *self.notes.borrow() != notes;
         *self.notes.borrow_mut() = notes;
         *self.bindings.borrow_mut() = last_good.keybindings();
-        self.model.borrow_mut().refresh(last_good);
-        self.refill_profile_pops();
-        self.update_all();
+        let change = self.model.borrow_mut().refresh(last_good);
+        // A redraw-worthy reload after a write of this window is a re-apply the own write did not need (P-5).
+        #[cfg(feature = "e2e-hooks")]
+        if change == Refresh::Changed
+            && crate::win::perf_counts::get(&crate::win::perf_counts::FILE_WRITES) > 0
+        {
+            crate::win::perf_counts::bump(&crate::win::perf_counts::OWN_WRITE_REAPPLY);
+        }
+        let pops_changed = self.refill_profile_pops();
+        // The echo of the window's own write draws nothing again (P-1).
+        if change == Refresh::Changed || notes_changed || pops_changed {
+            self.update_all();
+        }
     }
 
     fn show_section(&self, section: Section) {
@@ -444,6 +622,12 @@ impl Inner {
         }
         if let Some(doc) = ui.docs.get(i) {
             ui.scroll.setDocumentView(Some(doc));
+            // A row of this section changed height while it was not shown (P-1).
+            if let Some(dirty) = ui.dirty_fit.get(i)
+                && dirty.replace(false)
+            {
+                build::fit_document(ui, i);
+            }
             doc.scrollPoint(NSPoint::new(0.0, 0.0));
         }
     }
@@ -470,18 +654,43 @@ impl Inner {
 
     /// Redraws every row and the banner from the model.
     fn update_all(&self) {
+        #[cfg(feature = "e2e-hooks")]
+        crate::win::perf_counts::bump(&crate::win::perf_counts::UPDATE_ALL);
         let ui = self.ui();
         let model = self.model.borrow();
         let notes = self.notes.borrow();
+        let mut layout = false;
         for r in ui.rows.iter().flatten() {
             let view = model.row(r.row);
-            self.update_row(r, &view, &notes);
+            layout |= self.update_row(r, &view, &notes);
         }
         self.update_banner(model.banner());
-        // Notes, warnings and the banner change the height of rows: keep each document as tall
-        // as its rows.
-        for (doc, column) in ui.docs.iter().zip(&ui.columns) {
-            build::fit_document(doc, column);
+        self.fit_after_layout(layout);
+    }
+
+    /// The section on screen.
+    fn section_index(&self) -> usize {
+        Section::ALL
+            .iter()
+            .position(|s| *s == self.section.get())
+            .unwrap_or(0)
+    }
+
+    /// Rows changed their layout (notes, warnings, hints, profile buttons): the section on
+    /// screen is fitted now, the others when they are shown. Nothing changed: no fit (P-1).
+    fn fit_after_layout(&self, layout_changed: bool) {
+        if !layout_changed {
+            return;
+        }
+        let ui = self.ui();
+        let on_screen = self.section_index();
+        for (i, dirty) in ui.dirty_fit.iter().enumerate() {
+            if i == on_screen {
+                build::fit_document(ui, i);
+                dirty.set(false);
+            } else {
+                dirty.set(true);
+            }
         }
     }
 
@@ -496,15 +705,11 @@ impl Inner {
                 true,
             ),
         };
-        b.text.setStringValue(&NSString::from_str(&text));
-        b.revert.setHidden(!revert);
-        b.boxed.setHidden(!show);
+        set_str(&b.text, &text);
+        set_hidden(&b.revert, !revert);
+        set_hidden(&b.boxed, !show);
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one arm per control type of FR-SET-2"
-    )]
     /// The key row `index` reads and writes now: the active scheme's key for the colour row
     /// (D303), else the row's own.
     fn key_at(&self, index: usize) -> &'static str {
@@ -514,67 +719,84 @@ impl Inner {
         self.model.borrow().key_of(row)
     }
 
-    fn update_row(&self, ui: &RowUi, view: &RowView, notes: &Notes) {
+    /// Draws one row from its view. A setter runs only when the control shows another value
+    /// (P-1). Returns whether the row changed its layout: a text the document shows changed, or
+    /// the profile button was shown or hidden.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per control type of FR-SET-2"
+    )]
+    fn update_row(&self, ui: &RowUi, view: &RowView, notes: &Notes) -> bool {
         let row = ui.row;
         let interactive = !view.dimmed && !view.locked;
-        set_row_texts(ui, view);
-        ui.root.setAlphaValue(if view.dimmed {
-            logic::palette::DIMMED_ALPHA
-        } else {
-            1.0
-        });
+        let mut layout = set_row_texts(ui, view);
+        set_alpha(
+            &ui.root,
+            if view.dimmed {
+                logic::palette::DIMMED_ALPHA
+            } else {
+                1.0
+            },
+        );
         // The line under the key: a profile override, else a difference in effective value.
         let note = match &view.profile {
             Some(p) => Some(format!("Set in [profiles.{p}]")),
             None => effective_note(row.key, notes).map(str::to_owned),
         };
-        set_text(&ui.note, note.as_deref());
-        ui.profile_button.setHidden(view.profile.is_none());
-        set_text(&ui.warn, view.error.as_deref().or(view.warning.as_deref()));
+        layout |= set_text(&ui.note, note.as_deref());
+        layout |= set_hidden(&ui.profile_button, view.profile.is_none());
+        layout |= set_text(&ui.warn, view.error.as_deref().or(view.warning.as_deref()));
         if let Some(d) = &ui.default_button {
-            d.setEnabled(view.is_set && !view.locked && !view.dimmed);
+            set_enabled(d, view.is_set && !view.locked && !view.dimmed);
         }
         let skip_value =
             self.active_row.get() == rows::ROWS.iter().position(|r| std::ptr::eq(r, row));
         match &ui.controls {
             Controls::Toggle(s) => {
-                s.setEnabled(interactive);
-                if !skip_value {
-                    s.set_state(if view.value == Val::Bool(true) {
-                        NSControlStateValueOn
-                    } else {
-                        NSControlStateValueOff
-                    });
+                set_enabled(s, interactive);
+                let want = if view.value == Val::Bool(true) {
+                    NSControlStateValueOn
+                } else {
+                    NSControlStateValueOff
+                };
+                if !skip_value && s.state() != want {
+                    s.set_state(want);
                 }
             }
             Controls::Segmented(c) => {
-                c.setEnabled(interactive);
+                set_enabled(c, interactive);
                 if let (Control::Segmented(segs), Val::Str(v)) = (row.control, &view.value)
                     && let Some(i) = segs.iter().position(|s| s.1 == v)
+                    && c.selected_segment() != i.cast_signed()
                 {
                     c.set_selected_segment(i.cast_signed());
                 }
             }
             Controls::Slider { slider, field } => {
-                slider.setEnabled(interactive);
-                field.setEnabled(interactive);
+                set_enabled(slider, interactive);
+                set_enabled(field, interactive);
                 if let (Control::Slider(s), Some(x)) = (row.control, val_f64(&view.value)) {
                     if !skip_value {
-                        slider.setDoubleValue(x.clamp(f64::from(s.min), f64::from(s.max)));
+                        let at = x.clamp(f64::from(s.min), f64::from(s.max));
+                        if slider.doubleValue().to_bits() != at.to_bits() {
+                            slider.setDoubleValue(at);
+                        }
                     }
-                    field.setStringValue(&NSString::from_str(&shown(x, f64::from(s.step), s.unit)));
+                    set_str(field, &shown(x, f64::from(s.step), s.unit));
                 }
             }
             Controls::Number { field, stepper } => {
-                field.setEnabled(interactive);
-                stepper.setEnabled(interactive);
+                set_enabled(field, interactive);
+                set_enabled(stepper, interactive);
                 if let Some(x) = val_f64(&view.value) {
-                    field.setStringValue(&NSString::from_str(&format!("{}", x as i64)));
-                    stepper.setDoubleValue(x);
+                    set_str(field, &format!("{}", x as i64));
+                    if stepper.doubleValue().to_bits() != x.to_bits() {
+                        stepper.setDoubleValue(x);
+                    }
                 }
             }
             Controls::Select { popup, values } => {
-                popup.setEnabled(interactive);
+                set_enabled(popup, interactive);
                 if let Val::Str(v) = &view.value {
                     show_select(row, popup, values, v);
                 }
@@ -585,7 +807,7 @@ impl Inner {
                 }
             }
             Controls::Colour(w) => {
-                w.setEnabled(interactive);
+                set_enabled(w, interactive);
                 if let Val::Str(v) = &view.value
                     && let Some(rgb) = parse_hex(v)
                 {
@@ -593,35 +815,51 @@ impl Inner {
                 }
             }
             Controls::Text(f) => {
-                f.setEnabled(interactive);
+                set_enabled(f, interactive);
                 match &view.value {
-                    Val::Str(s) => f.setStringValue(&NSString::from_str(s)),
-                    Val::List(l) => f.setStringValue(&NSString::from_str(&l.join(", "))),
+                    Val::Str(s) => {
+                        set_str(f, s);
+                    }
+                    Val::List(l) => {
+                        set_str(f, &l.join(", "));
+                    }
                     _ => {}
                 }
             }
             Controls::Shortcut(b) => {
-                b.setEnabled(interactive);
+                set_enabled(b, interactive);
                 if self.recording_row.get().is_none()
                     && let Val::Str(s) = &view.value
                 {
-                    b.setTitle(&NSString::from_str(&chord_title(s)));
+                    set_title(b, &chord_title(s));
                 }
             }
             Controls::Button(b) => {
                 let open = matches!(row.control, Control::Button(ButtonAction::OpenConfig));
-                b.setEnabled(open || !view.dimmed);
+                set_enabled(b, open || !view.dimmed);
             }
         }
+        layout
     }
 
-    /// The profile pop-ups list the profiles of the file now.
-    fn refill_profile_pops(&self) {
+    /// The profile pop-ups list the profiles of the file now. Only a pop-up whose items differ
+    /// is refilled (its selection is reset by the refill); true when one was.
+    fn refill_profile_pops(&self) -> bool {
         let names = self.profile_names();
+        let mut changed = false;
         for r in self.ui().rows.iter().flatten() {
             if let (Controls::Select { popup, values }, Control::Select(Options::Profiles)) =
                 (&r.controls, r.row.control)
             {
+                // Items a missing profile added (show_select) come after the names.
+                let same = {
+                    let v = values.borrow();
+                    v.len() >= names.len() && v[..names.len()] == names[..]
+                };
+                if same {
+                    continue;
+                }
+                changed = true;
                 popup.removeAllItems();
                 for n in &names {
                     popup.addItemWithTitle(&NSString::from_str(n));
@@ -629,6 +867,7 @@ impl Inner {
                 values.borrow_mut().clone_from(&names);
             }
         }
+        changed
     }
 
     // ---- control handlers ----
@@ -708,7 +947,9 @@ impl Inner {
                 let Some(hex) = color_hex(&w.color()) else {
                     return;
                 };
-                self.drag(index, Val::Str(hex), false);
+                // A colour well pick is a colour panel change: previewed, and written on idle or
+                // at most every 125 ms (P-2, the same path as the "Custom" swatch panel).
+                self.panel_drag(index, Val::Str(hex));
                 return;
             }
             (Controls::Text(f), _) => {
@@ -736,59 +977,163 @@ impl Inner {
             }
             _ => return,
         };
-        self.commit(&Change::set(self.key_at(index), val), warning);
+        self.write_control(index, &ui.controls, val, warning);
+    }
+
+    /// A control's value: a text field or a toggle is written after the debounce (P-3); a pop-up
+    /// or a segmented control is written at once.
+    fn write_control(&self, index: usize, controls: &Controls, val: Val, warning: Option<String>) {
+        let key = self.key_at(index);
+        if matches!(
+            controls,
+            Controls::Toggle(_)
+                | Controls::Slider { .. }
+                | Controls::Number { .. }
+                | Controls::Text(_)
+        ) {
+            self.stage(Staged {
+                index,
+                key,
+                val,
+                warning,
+                ends_drag: false,
+                seq: 0,
+            });
+        } else {
+            self.commit(&Change::set(key, val), warning);
+        }
     }
 
     /// A text value the window refuses: the message under the row, the field back to the file.
     fn reject(&self, index: usize, message: &str) {
+        let mut layout = false;
         if let Some(ui) = self.row_ui(index) {
-            set_text(&ui.warn, Some(message));
+            layout |= set_text(&ui.warn, Some(message));
         }
         let model = self.model.borrow();
         if let Some(ui) = self.row_ui(index) {
             let view = model.row(ui.row);
             let notes = self.notes.borrow();
             // Keep the message: `update_row` would replace it with the model's.
-            self.update_row(ui, &view, &notes);
-            set_text(&ui.warn, Some(message));
+            layout |= self.update_row(ui, &view, &notes);
+            layout |= set_text(&ui.warn, Some(message));
         }
+        self.fit_after_layout(layout);
     }
 
     fn redraw_row(&self, index: usize) {
         if let Some(ui) = self.row_ui(index) {
             let model = self.model.borrow();
             let view = model.row(ui.row);
-            self.update_row(ui, &view, &self.notes.borrow());
+            let layout = self.update_row(ui, &view, &self.notes.borrow());
+            self.fit_after_layout(layout);
         }
     }
 
-    /// A drag step (slider, colour): at most one write per 100 ms, a trailing flush, and the
-    /// final write on release (FR-SET-4).
+    /// A drag step (slider, colour): previewed, not written. The release writes it at once.
     fn drag(&self, index: usize, val: Val, final_step: bool) {
-        let item = (index, val);
-        if final_step {
-            self.cancel_flush();
-            let write = self.coalescer.borrow_mut().release(item);
-            if let Some((i, v)) = write {
-                self.active_row.set(Some(i));
-                self.commit(&Change::set(self.key_at(i), v), None);
-                self.active_row.set(None);
-            }
+        let key = self.key_at(index);
+        if !final_step {
+            // A slider step is a preview only: the file is not written during the drag (P-2).
+            // The dragged row's number follows the knob; the other rows keep their text.
+            (self.deps.preview)(key, &val);
+            self.redraw_field(index, &val);
             return;
         }
-        let write = self.coalescer.borrow_mut().step(Instant::now(), item);
-        match write {
-            Some((i, v)) => self.commit(&Change::set(self.key_at(i), v), None),
-            None => self.schedule_flush(),
+        self.cancel_flush();
+        // A staged value of another key is written first, so the writes keep their order; a
+        // staged value of this key is superseded by the release.
+        let staged = self.staged.borrow_mut().take();
+        if let Some(s) = staged.filter(|s| s.key != key) {
+            self.submit_staged(s);
         }
+        let write = self.staged.borrow_mut().release(Staged {
+            index,
+            key,
+            val,
+            warning: None,
+            ends_drag: true,
+            seq: 0,
+        });
+        self.active_row.set(Some(index));
+        if let Some(s) = write {
+            self.submit_staged(s);
+        } else {
+            // Nothing to write, but the release still ends the preview and redraws (P-1).
+            (self.deps.preview_end)(None);
+            self.update_all();
+        }
+        self.active_row.set(None);
+    }
+
+    /// The text beside a slider's knob, set to `val` (only the dragged row changes).
+    fn redraw_field(&self, index: usize, val: &Val) {
+        let Some(ui) = self.row_ui(index) else {
+            return;
+        };
+        let Control::Slider(s) = ui.row.control else {
+            return;
+        };
+        if let (Controls::Slider { field, .. }, Some(x)) = (&ui.controls, val_f64(val)) {
+            set_str(field, &shown(x, f64::from(s.step), s.unit));
+        }
+    }
+
+    /// A colour panel pick: previewed at once, written once the panel has been idle for the
+    /// debounce; that write ends the preview (see [`Self::settled`]).
+    fn panel_drag(&self, index: usize, val: Val) {
+        let key = self.key_at(index);
+        (self.deps.preview)(key, &val);
+        let seq = self.pick_seq.get() + 1;
+        self.pick_seq.set(seq);
+        self.stage(Staged {
+            index,
+            key,
+            val,
+            warning: None,
+            ends_drag: true,
+            seq,
+        });
+    }
+
+    /// Stages a value for the debounced write (text fields, toggles, colour picks). A staged
+    /// value of another key is written first.
+    fn stage(&self, s: Staged) {
+        // The inline writer has no timer (the self-test rig): it writes at once.
+        if matches!(&*self.writer.borrow(), Writer::Inline) {
+            self.flush_staged();
+            self.submit_staged(s);
+            return;
+        }
+        let other = self
+            .staged
+            .borrow()
+            .pending()
+            .is_some_and(|p| p.key != s.key);
+        if other {
+            let displaced = self.staged.borrow_mut().take();
+            if let Some(d) = displaced {
+                self.submit_staged(d);
+            }
+        }
+        self.staged.borrow_mut().stage(s);
+        self.schedule_flush();
     }
 
     fn schedule_flush(&self) {
         let t = self.target();
+        // The timer runs in the common run-loop modes, so it also fires during mouse tracking.
+        // SAFETY: the run-loop mode constant of AppKit.
+        let modes = NSArray::from_slice(&[unsafe { NSRunLoopCommonModes }]);
         // SAFETY: `flushPending:` is implemented by the target, which this window owns.
         unsafe {
             objc2_foundation::NSObject::cancelPreviousPerformRequestsWithTarget(t);
-            t.performSelector_withObject_afterDelay(sel!(flushPending:), None, 0.12);
+            t.performSelector_withObject_afterDelay_inModes(
+                sel!(flushPending:),
+                None,
+                DEBOUNCE.as_secs_f64(),
+                &modes,
+            );
         }
     }
 
@@ -799,27 +1144,121 @@ impl Inner {
         };
     }
 
+    /// The debounce ran out: the staged value is written.
     fn flush_pending(&self) {
-        let write = self.coalescer.borrow_mut().flush(Instant::now());
-        if let Some((i, v)) = write {
-            self.commit(&Change::set(self.key_at(i), v), None);
+        let write = self.staged.borrow_mut().take();
+        match write {
+            Some(s) => self.submit_staged(s),
+            // The trailing flush always ends with a full redraw (P-1).
+            None => self.update_all(),
         }
     }
 
-    /// Writes one change and redraws.
-    fn commit(&self, change: &Change, warning: Option<String>) {
-        let key = change.path();
-        let outcome = self.model.borrow_mut().apply(change, warning);
-        tracing::info!(
-            key = %key,
-            outcome = if outcome.written { "written" } else if outcome.error.is_some() { "failed" } else { "refused" },
-            rebased = outcome.rebased,
-            "settings write"
-        );
-        if outcome.written {
-            (self.deps.wrote)(&key);
+    /// Writes the staged value now, without the debounce (the window closes, the app quits).
+    fn flush_staged(&self) {
+        let write = self.staged.borrow_mut().take();
+        if let Some(s) = write {
+            self.submit_staged(s);
         }
-        self.update_all();
+    }
+
+    /// Writes one change at once (pop-ups, segmented controls, swatches, Default). A staged
+    /// value goes first, so the writes keep their order.
+    fn commit(&self, change: &Change, warning: Option<String>) {
+        self.flush_staged();
+        self.submit(change, warning, false, 0);
+    }
+
+    fn submit_staged(&self, s: Staged) {
+        let change = Change::set(s.key, s.val);
+        self.submit(&change, s.warning, s.ends_drag, s.seq);
+    }
+
+    /// Hands one write to the writer (P-3). The model checks and prepares it here; a write it
+    /// refuses ends at once.
+    fn submit(&self, change: &Change, warning: Option<String>, ends_drag: bool, seq: u64) {
+        let tag = Tag {
+            ends_drag,
+            had_messages: self.model.borrow().has_messages(),
+            seq,
+        };
+        let prepared = self.model.borrow().begin(change, warning);
+        match prepared {
+            Ok(job) => {
+                let done = self.writer.borrow().submit(job, tag.clone());
+                if let Some(c) = done {
+                    self.write_done(c);
+                }
+            }
+            Err(outcome) => self.settled(&change.path(), &tag, false, Some(reason(&outcome))),
+        }
+    }
+
+    /// A finished write, on the main thread (`UserEvent::SettingsWrote`): the model takes the
+    /// result (the reload of the file just written goes out here) and the window settles.
+    fn write_done(&self, c: Completed) {
+        let Completed { tag, done } = c;
+        let key = done.key().to_owned();
+        let outcome = self.model.borrow_mut().finish(done);
+        #[cfg(feature = "e2e-hooks")]
+        if outcome.written {
+            crate::win::perf_counts::bump(&crate::win::perf_counts::FILE_WRITES);
+        }
+        let error = (!outcome.written).then(|| reason(&outcome));
+        self.settled(&key, &tag, outcome.written, error);
+    }
+
+    /// The end of a write: the written hook, a drag's preview end (with the reason when it was
+    /// refused), and the redraw. The preview stays until this runs, so the windows show the
+    /// dragged value until the write has completed.
+    fn settled(&self, key: &str, tag: &Tag, written: bool, error: Option<String>) {
+        if written {
+            (self.deps.wrote)(key);
+        }
+        if tag.ends_drag && error.is_some() {
+            self.active_row.set(None);
+        }
+        // A colour pick superseded by a newer one keeps the preview: that pick's write ends it (F3).
+        if ends_preview(tag, self.pick_seq.get()) {
+            (self.deps.preview_end)(error);
+        }
+        let messages = self.model.borrow().has_messages();
+        // A drag tick redraws its row and the rows that name its key (P-1); any other write
+        // redraws everything, as the rows of a pop-up or a toggle can depend on other keys.
+        match self.index_of_key(key) {
+            Some(index) if tag.ends_drag && written && !tag.had_messages && !messages => {
+                self.redraw_written(index, key);
+            }
+            _ => self.update_all(),
+        }
+    }
+
+    /// The row that edits `key`, if any row shows it now.
+    fn index_of_key(&self, key: &str) -> Option<usize> {
+        (0..rows::ROWS.len()).find(|&i| self.key_at(i) == key)
+    }
+
+    /// One written change: redraws only the row at `index` and the rows whose dependencies name
+    /// `key` (P-1).
+    fn redraw_written(&self, index: usize, key: &str) {
+        let ui = self.ui();
+        let model = self.model.borrow();
+        let notes = self.notes.borrow();
+        let mut layout = false;
+        for (i, r) in ui.rows.iter().enumerate() {
+            let Some(r) = r else { continue };
+            let depends = r
+                .row
+                .deps
+                .iter()
+                .any(|d| matches!(d, Dep::Key(k) if *k == key));
+            if i == index || depends {
+                let view = model.row(r.row);
+                layout |= self.update_row(r, &view, &notes);
+            }
+        }
+        self.update_banner(model.banner());
+        self.fit_after_layout(layout);
     }
 
     fn swatch_picked(&self, sender: &NSControl) {
@@ -853,7 +1292,7 @@ impl Inner {
         };
         let panel = NSColorPanel::sharedColorPanel(self.mtm);
         if let Some(hex) = color_hex(&panel.color()) {
-            self.drag(index, Val::Str(hex), false);
+            self.panel_drag(index, Val::Str(hex));
         }
     }
 
@@ -1069,6 +1508,8 @@ impl Inner {
         let block = RcBlock::new(move |_n: NonNull<NSNotification>| {
             if let Some(inner) = weak.upgrade() {
                 inner.end_recording(None);
+                // The window hides or loses focus: a staged write does not wait for the debounce.
+                inner.flush_staged();
             }
         });
         let centre = NSNotificationCenter::defaultCenter();
@@ -1103,14 +1544,13 @@ impl Drop for Inner {
     }
 }
 
-fn set_text(f: &objc2_app_kit::NSTextField, text: Option<&str>) {
-    if let Some(t) = text.filter(|t| !t.is_empty()) {
-        f.setStringValue(&NSString::from_str(t));
-        f.setHidden(false);
-    } else {
-        f.setStringValue(&NSString::from_str(""));
-        f.setHidden(true);
-    }
+/// Shows `text` in `f`, hidden when there is none. True when the shown text or its visibility
+/// changed.
+fn set_text(f: &objc2_app_kit::NSTextField, text: Option<&str>) -> bool {
+    let text = text.filter(|t| !t.is_empty()).unwrap_or("");
+    let mut changed = set_str(f, text);
+    changed |= set_hidden(f, text.is_empty());
+    changed
 }
 
 /// The chord as the shortcut field shows it.

@@ -26,6 +26,7 @@ use inkterm_render::text::FontWeight;
 
 use crate::cli::{CursorSkin, OnExit, Options, Tuning};
 use crate::convert::ColorPolicy;
+use crate::layout::window::TabBarMode;
 use crate::paste::Confirm;
 
 /// How long a config banner stays on the last row (longer than an ordinary notice).
@@ -55,6 +56,7 @@ impl Tuning {
         look.paper_colour = self.paper_colour.or(preset.paper_colour);
         look.scheme = self.scheme;
         look.night_paper = self.night_paper;
+        look.strike_animation = self.strike_animation;
     }
 }
 
@@ -132,9 +134,10 @@ fn tuning(c: &Config) -> Tuning {
         glow_hysteresis: differs(c.ink.glow_hysteresis, d.ink.glow_hysteresis)
             .then_some(c.ink.glow_hysteresis),
         paper_texture: differs(c.paper.texture, d.paper.texture).then_some(c.paper.texture),
-        paper_colour: c.paper.color.map(|colour| colour.0),
+        paper_colour: c.paper.color.or(c.colors.background).map(|colour| colour.0),
         scheme: Scheme::parse(c.appearance.scheme.name()).unwrap_or_default(),
         night_paper: c.paper.night_color.map(|colour| colour.0),
+        strike_animation: c.ink.strike_animation,
     }
 }
 
@@ -217,6 +220,24 @@ pub(crate) fn effective_options(cli: &Options, r: &Resolved, inherit_command: bo
     if !given(&["--desk-margin"]) {
         o.desk_margin = c.window.desk_margin.clamp(0.0, 40.0);
     }
+    o.padding_pt = c.window.padding.clamp(0.0, 100.0);
+    o.tab_bar = match c.window.tab_bar {
+        schema::TabBar::Auto => TabBarMode::Auto,
+        schema::TabBar::Always => TabBarMode::Always,
+        schema::TabBar::Never => TabBarMode::Never,
+    };
+    o.quick_bar = c.window.quick_bar;
+    o.line_height = c.font.line_height.clamp(0.8, 3.0);
+    o.letter_spacing = c.font.letter_spacing.clamp(-2.0, 10.0);
+    o.ligatures = c.font.ligatures;
+    o.scroll_multiplier = c.scroll.multiplier.clamp(1, 100) as f32;
+    o.alt_screen_arrows = c.scroll.alt_screen_arrows;
+    o.link_schemes.clone_from(&c.links.schemes);
+    o.detect_urls = c.links.detect_urls;
+    o.word_separators.clone_from(&c.selection.word_separators);
+    o.cursor_colour = c.colors.cursor.map(|colour| colour.0);
+    o.bell_visual = c.bell.visual;
+    o.selection_colour = c.colors.selection.map(|colour| colour.0);
     o.confirm_close_running = c.general.confirm_close_running;
     o.restore = c.window.restore;
     o.new_tab_home = c.window.new_tab_cwd == schema::NewTabCwd::Home;
@@ -330,6 +351,7 @@ pub(crate) fn effective_options(cli: &Options, r: &Resolved, inherit_command: bo
     o.prompt_marks = c.shell_integration.prompt_marks;
     o.notify_after_s = c.shell_integration.notify_after_s;
     o.shell_inject = c.shell_integration.inject;
+    o.editor_defaults = c.shell_integration.editor_defaults;
     o.images = image_config(&c.images);
     if !given(&["--cursor-blink"]) {
         o.cursor_blink = c.cursor.blink;
@@ -430,6 +452,23 @@ pub(crate) struct ConfigState {
     rx: Receiver<LoadResult>,
     watcher: Option<ConfigWatcher>,
     names: ProfileNames,
+    /// The text of the configuration in force (the last good reload, or the defaults as empty
+    /// text): the base of the preview overlay, so the overlay applies even while the file on disk
+    /// is missing or does not parse.
+    good_text: Option<String>,
+    /// The rejected-file banner was shown for the drag in progress.
+    announced: bool,
+    /// Preview edits of the Settings drag in progress (`section.key` to value). They are not in
+    /// the file until the drag's write (FR-SET-4 live preview).
+    preview: std::collections::BTreeMap<String, inkterm_config::schema::Val>,
+    /// The overlay changed since the windows last applied it.
+    preview_dirty: bool,
+    /// The file text with the overlay, parsed once per frame; `None` without an overlay.
+    preview_view: Option<Config>,
+    /// A Settings drag is in progress: reloads wait for its end.
+    dragging: bool,
+    /// The newest reload that arrived during the drag.
+    held: Option<LoadResult>,
 }
 
 impl ConfigState {
@@ -454,9 +493,16 @@ impl ConfigState {
             None => Ok(Loaded {
                 config: Config::default(),
                 warnings: Vec::new(),
+                text: String::new(),
             }),
         };
         let (tx, rx) = mpsc::channel();
+        // The defaults (a missing or rejected file) start from empty text.
+        let good_text = Some(
+            first
+                .as_ref()
+                .map_or_else(|_| String::new(), |l| l.text.clone()),
+        );
         let state = Self {
             cli: cli.clone(),
             live: LiveConfig::new(first),
@@ -465,9 +511,19 @@ impl ConfigState {
             rx,
             watcher: None,
             names: Arc::new(Mutex::new(Vec::new())),
+            good_text,
+            announced: false,
+            preview: std::collections::BTreeMap::new(),
+            preview_dirty: false,
+            preview_view: None,
+            dragging: false,
+            held: None,
         };
         state.publish_profiles();
         let opts = state.options_for(None, true)?;
+        for diag in state.live.banner() {
+            tracing::warn!("config: {diag}");
+        }
         for note in state.notes() {
             tracing::warn!("config: {note}");
         }
@@ -506,12 +562,26 @@ impl ConfigState {
         profile: Option<&str>,
         inherit_command: bool,
     ) -> Result<Options, String> {
-        let config = self.live.config();
+        let config = self.effective();
         let wanted = profile.or(self.cli.profile.as_deref());
         let resolved = config
             .resolve(wanted)
             .map_err(|e| format!("{e}; defined: {}", config.profile_names().join(", ")))?;
         Ok(effective_options(&self.cli, &resolved, inherit_command))
+    }
+
+    /// The options an open hotkey panel takes when `hotkey_window.profile` changes to `profile`
+    /// (D-FIX-06): only the profile's look and colours apply live to the open panel (the hint
+    /// reads "Look applies now"). Hotkey windows never run a profile command (`create_hotkey_win`
+    /// forces `command = None`), so the command and the shot never reach a panel.
+    ///
+    /// # Errors
+    /// No such profile (the message lists the defined ones).
+    pub(crate) fn hotkey_panel_options(&self, profile: &str) -> Result<Options, String> {
+        let mut o = self.options_for(Some(profile), false)?;
+        o.command = None;
+        o.shot = None;
+        Ok(o)
     }
 
     /// Starts watching the file; `wake` runs on the watcher thread after a reload result was
@@ -532,8 +602,20 @@ impl ConfigState {
     }
 
     /// The banner of the first load (errors that made the defaults start, or warnings), if any.
+    #[cfg(test)]
     pub(crate) fn banner(&self) -> Option<String> {
-        let (diags, notes) = (self.live.banner(), self.notes());
+        self.banner_with(&[])
+    }
+
+    /// As [`ConfigState::banner`], with `extra` notes (the window's grid notes, B-005) after the
+    /// configuration's own notes.
+    pub(crate) fn banner_with(&self, extra: &[String]) -> Option<String> {
+        let diags = self.live.banner();
+        let notes: Vec<String> = self
+            .notes()
+            .into_iter()
+            .chain(extra.iter().cloned())
+            .collect();
         (!diags.is_empty() || !notes.is_empty()).then(|| banner_text(diags, &notes))
     }
 
@@ -544,7 +626,15 @@ impl ConfigState {
 
     /// Applies the reloads queued by the watcher; `None` when there are none.
     pub(crate) fn poll(&mut self) -> Option<Reloaded> {
-        let results: Vec<LoadResult> = self.rx.try_iter().collect();
+        let fresh: Vec<LoadResult> = self.rx.try_iter().collect();
+        if self.dragging {
+            // A reload during a drag waits for its end; the newest one is applied then.
+            if let Some(last) = fresh.into_iter().last() {
+                self.held = Some(last);
+            }
+            return None;
+        }
+        let results: Vec<LoadResult> = self.held.take().into_iter().chain(fresh).collect();
         if results.is_empty() {
             return None;
         }
@@ -563,9 +653,19 @@ impl ConfigState {
     /// the last good configuration.
     pub(crate) fn apply(&mut self, result: LoadResult) -> Reloaded {
         let rejected = result.is_err();
+        // The text that was parsed is the configuration now in force: the base of the next
+        // preview (not the file on disk, which a later reload may already have replaced).
+        if let Ok(loaded) = &result {
+            self.good_text = Some(loaded.text.clone());
+            // A good file ends a rejected episode: its next rejection is announced again.
+            self.announced = false;
+        }
         let changed = self.live.apply(result);
         self.publish_profiles();
         let notes = self.notes();
+        for diag in self.live.banner() {
+            tracing::warn!("config: {diag}");
+        }
         for note in &notes {
             tracing::warn!("config: {note}");
         }
@@ -586,6 +686,95 @@ impl ConfigState {
     /// The configuration in force (the last good one).
     pub(crate) fn config(&self) -> &Config {
         self.live.config()
+    }
+
+    /// The configuration the windows show: the file's, or the file's with the drag's preview.
+    fn effective(&self) -> &Config {
+        self.preview_view
+            .as_ref()
+            .unwrap_or_else(|| self.live.config())
+    }
+
+    /// A Settings drag step: `path` (`section.key`) takes `val` in the preview only, the file is
+    /// not written, and reloads wait for [`ConfigState::end_preview`].
+    pub(crate) fn set_preview(&mut self, path: &str, val: inkterm_config::schema::Val) {
+        // Not reset here: a colour drag ends its preview at every write (mid-drag too), and
+        // the notice of a rejected file is given once per rejected episode (see `apply`).
+        self.dragging = true;
+        if self.preview.get(path) != Some(&val) {
+            self.preview.insert(path.to_owned(), val);
+            self.preview_dirty = true;
+        }
+    }
+
+    /// Whether the preview changed since the windows last applied it.
+    pub(crate) fn preview_dirty(&self) -> bool {
+        self.preview_dirty
+    }
+
+    /// Whether the preview holds a key whose change re-rasterises the glyphs (font size, window
+    /// padding, line height): those are applied at most every 125 ms during a drag (P-2).
+    pub(crate) fn preview_reraster(&self) -> bool {
+        self.preview.keys().any(|k| {
+            matches!(
+                k.as_str(),
+                "font.size"
+                    | "font.letter_spacing"
+                    | "font.embolden"
+                    | "font.line_height"
+                    | "window.padding"
+                    | "scrollback.lines"
+            )
+        })
+    }
+
+    /// The banner of the configuration in force, once per rejected episode while a drag runs on
+    /// a rejected file: the preview is then built on the last good configuration, and the user
+    /// must see why. Warnings and notes alone are not announced. Returns the text and whether
+    /// it is an error.
+    pub(crate) fn take_preview_notice(&mut self) -> Option<(String, bool)> {
+        if self.announced || !self.dragging || !self.banner_is_error() {
+            return None;
+        }
+        let text = self.banner_with(&[])?;
+        self.announced = true;
+        Some((text, self.banner_is_error()))
+    }
+
+    /// Parses the file text with the preview edits: once per frame, not per drag event. A text
+    /// that does not parse keeps the file's configuration.
+    pub(crate) fn rebuild_preview(&mut self) {
+        self.preview_dirty = false;
+        self.preview_view = None;
+        if self.preview.is_empty() {
+            return;
+        }
+        let mut text = self.good_text.clone().unwrap_or_default();
+        for (path, val) in &self.preview {
+            let Some((section, key)) = path.rsplit_once('.') else {
+                continue;
+            };
+            match inkterm_config::edit::set_key(&text, section, key, val) {
+                Ok(t) => text = t,
+                Err(e) => {
+                    tracing::warn!("settings preview: {path}: {e}");
+                    return;
+                }
+            }
+        }
+        match inkterm_config::parse(&text, None) {
+            Ok(loaded) => self.preview_view = Some(loaded.config),
+            Err(diags) => tracing::warn!("settings preview: {} diagnostics", diags.len()),
+        }
+    }
+
+    /// The drag ended (written, refused or cancelled): the preview goes and the windows show the
+    /// file again. A reload held during the drag is applied by the next [`ConfigState::poll`].
+    pub(crate) fn end_preview(&mut self) {
+        self.dragging = false;
+        self.preview.clear();
+        self.preview_dirty = false;
+        self.preview_view = None;
     }
 
     /// The config file in use (`--config`, else the default location).
@@ -683,6 +872,9 @@ fn effects_of(e: &schema::Effects) -> crate::cli::Effects {
 }
 
 #[cfg(test)]
+mod audit_a_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::cli::{Parsed, parse};
@@ -751,6 +943,22 @@ mod tests {
         // The default file gives the default limits.
         let (_, d) = ConfigState::load(&with_config(&[], &dir.file(""))).unwrap();
         assert_eq!(d.images, inkterm_term::ImageConfig::default());
+    }
+
+    #[test]
+    fn hotkey_profile_change_yields_the_new_profile_look() {
+        let dir = TempDir::new("hkprofile");
+        let file = dir.file(
+            "[font]\nsize = 14\n\n[profiles.quiet]\ncommand = [\"/bin/zsh\", \"-l\"]\n\
+             [profiles.quiet.font]\nsize = 19\n",
+        );
+        let (state, base) = ConfigState::load(&with_config(&[], &file)).unwrap();
+        assert!((base.font_size - 14.0).abs() < f32::EPSILON);
+        let panel = state.hotkey_panel_options("quiet").unwrap();
+        assert!((panel.font_size - 19.0).abs() < f32::EPSILON);
+        // The panel never takes the profile's command or shot (create_hotkey_win).
+        assert_eq!(panel.command, None);
+        assert!(state.hotkey_panel_options("missing").is_err());
     }
 
     #[test]
@@ -1228,5 +1436,268 @@ mod tests {
         .join();
         assert!(check_profile(&names, Some("default")).is_err());
         assert!(check_profile(&names, None).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use crate::cli::{Parsed, parse};
+    use inkterm_config::schema::Val;
+    use std::sync::{Arc, Mutex, mpsc};
+
+    const FILE: &str = "[font]\nsize = 15.0\n";
+
+    /// A state with no file behind it (`path` may be absent): the defaults, empty base text.
+    fn detached(path: Option<std::path::PathBuf>) -> ConfigState {
+        let cli = match parse(Vec::<String>::new()) {
+            Ok(Parsed::Run(o)) => *o,
+            other => panic!("{other:?}"),
+        };
+        let (tx, rx) = mpsc::channel();
+        ConfigState {
+            cli,
+            live: LiveConfig::new(Ok(inkterm_config::Loaded {
+                config: Config::default(),
+                warnings: Vec::new(),
+                text: String::new(),
+            })),
+            path,
+            tx,
+            rx,
+            watcher: None,
+            names: Arc::new(Mutex::new(Vec::new())),
+            good_text: Some(String::new()),
+            announced: false,
+            preview: std::collections::BTreeMap::new(),
+            preview_dirty: false,
+            preview_view: None,
+            dragging: false,
+            held: None,
+        }
+    }
+
+    /// A state loaded from a temp file that holds `FILE`.
+    fn load_at(dir: &tempfile::TempDir) -> (ConfigState, std::path::PathBuf) {
+        let path = dir.path().join("inkterm.toml");
+        std::fs::write(&path, FILE).unwrap();
+        let args = vec!["--config".to_owned(), path.display().to_string()];
+        let cli = match parse(args) {
+            Ok(Parsed::Run(o)) => *o,
+            other => panic!("{other:?}"),
+        };
+        let (state, _) = ConfigState::load(&cli).unwrap();
+        (state, path)
+    }
+
+    /// The font size the windows of the default profile get.
+    fn size(state: &ConfigState) -> f32 {
+        state.options_for(None, true).unwrap().font_size
+    }
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn a_drag_step_previews_without_a_file_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, path) = load_at(&dir);
+        state.set_preview("font.size", Val::Float(18.0));
+        assert!(state.preview_dirty());
+        // The parse happens once per frame, not per drag event.
+        state.rebuild_preview();
+        assert!(!state.preview_dirty());
+        assert!(near(size(&state), 18.0));
+        assert!(near(
+            state.options_for(None, false).unwrap().font_size,
+            18.0
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), FILE);
+    }
+
+    #[test]
+    fn a_stale_reload_mid_drag_is_held_and_the_preview_survives() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, path) = load_at(&dir);
+        state.set_preview("font.size", Val::Float(18.0));
+        state.rebuild_preview();
+        // The watcher delivers the file as it was before the drag (12 pt): held, not applied.
+        state
+            .tx
+            .send(inkterm_config::parse("[font]\nsize = 12.0\n", None))
+            .unwrap();
+        assert!(state.poll().is_none());
+        assert!(near(size(&state), 18.0));
+        // The release writes 18 pt; its reload arrives; the drag ends; the held reload is then
+        // superseded by the newer file and the windows show 18 pt.
+        std::fs::write(&path, "[font]\nsize = 18.0\n").unwrap();
+        state.tx.send(inkterm_config::load_file(&path)).unwrap();
+        state.end_preview();
+        assert!(state.poll().is_some());
+        assert!(near(size(&state), 18.0));
+        assert!(state.poll().is_none());
+    }
+
+    #[test]
+    fn a_cancelled_or_refused_drag_restores_the_file_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, path) = load_at(&dir);
+        state.set_preview("font.size", Val::Float(18.0));
+        state.rebuild_preview();
+        assert!(near(size(&state), 18.0));
+        // Cancel (or a refused write): no reload comes, the overlay goes, the file value is back.
+        state.end_preview();
+        assert!(state.poll().is_none());
+        assert!(near(size(&state), 15.0));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), FILE);
+    }
+
+    #[test]
+    fn a_fresh_install_without_a_file_previews_on_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("inkterm.toml");
+        let mut state = detached(Some(missing.clone()));
+        let before = state.options_for(None, true).unwrap();
+        state.set_preview("lamp.brightness", Val::Float(0.25));
+        state.rebuild_preview();
+        assert_ne!(state.options_for(None, true).unwrap(), before);
+        // The preview is not written: the file still does not exist.
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn a_rejected_file_previews_on_the_last_good_configuration_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, path) = load_at(&dir);
+        // The file is edited into something that does not parse: the reload is rejected.
+        let broken = "[font\nsize = ";
+        std::fs::write(&path, broken).unwrap();
+        state.tx.send(inkterm_config::parse(broken, None)).unwrap();
+        assert!(state.poll().is_some());
+        state.set_preview("font.size", Val::Float(18.0));
+        state.rebuild_preview();
+        // The overlay applies to the last good text (15 pt), not to the defaults.
+        assert!(near(size(&state), 18.0));
+        let notice = state.take_preview_notice();
+        assert!(
+            notice
+                .as_ref()
+                .is_some_and(|(text, error)| *error && !text.is_empty())
+        );
+        // Once per drag.
+        assert!(state.take_preview_notice().is_none());
+        state.end_preview();
+        assert!(near(size(&state), 15.0));
+    }
+
+    #[test]
+    fn every_re_raster_key_takes_the_slow_preview_cadence() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, _) = load_at(&dir);
+        for key in [
+            "font.size",
+            "font.letter_spacing",
+            "font.embolden",
+            "font.line_height",
+            "window.padding",
+            "scrollback.lines",
+        ] {
+            state.set_preview(key, Val::Float(1.0));
+            assert!(state.preview_reraster(), "{key}");
+            state.end_preview();
+        }
+    }
+
+    #[test]
+    fn only_the_re_raster_keys_take_the_slow_preview_cadence() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, _) = load_at(&dir);
+        state.set_preview("lamp.bottom.tilt", Val::Float(10.0));
+        assert!(!state.preview_reraster());
+        state.set_preview("font.size", Val::Float(18.0));
+        assert!(state.preview_reraster());
+    }
+
+    #[test]
+    fn a_text_that_does_not_parse_keeps_the_file_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, _) = load_at(&dir);
+        // A string where a number belongs does not parse: the preview falls back to the file.
+        state.set_preview("font.size", Val::Str("big".to_owned()));
+        state.rebuild_preview();
+        assert!(near(size(&state), 15.0));
+    }
+
+    /// A state loaded from a temp file that holds `text`.
+    fn load_text(dir: &tempfile::TempDir, text: &str) -> ConfigState {
+        let path = dir.path().join("inkterm.toml");
+        std::fs::write(&path, text).unwrap();
+        let args = vec!["--config".to_owned(), path.display().to_string()];
+        let cli = match parse(args) {
+            Ok(Parsed::Run(o)) => *o,
+            other => panic!("{other:?}"),
+        };
+        ConfigState::load(&cli).unwrap().0
+    }
+
+    #[test]
+    fn a_good_then_a_rejected_reload_in_one_batch_keeps_the_preview_base() {
+        // The good text was parsed; the file on disk is already the rejected one when the batch
+        // is applied. The preview must build on the parsed good text, not on the disk.
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, path) = load_at(&dir);
+        let broken = "[font\nsize = ";
+        std::fs::write(&path, broken).unwrap();
+        state
+            .tx
+            .send(inkterm_config::parse("[font]\nsize = 16.0\n", None))
+            .unwrap();
+        state.tx.send(inkterm_config::parse(broken, None)).unwrap();
+        assert!(state.poll().is_some());
+        state.set_preview("font.size", Val::Float(18.0));
+        state.rebuild_preview();
+        assert!(near(size(&state), 18.0));
+    }
+
+    #[test]
+    fn a_warning_alone_is_not_announced_at_drag_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = load_text(&dir, "[font]\nsize = 15.0\nno_such_key = 1\n");
+        // A good file with a warning: the banner shows it, the file is not rejected.
+        assert!(state.banner().is_some());
+        assert!(!state.banner_is_error());
+        state.set_preview("font.size", Val::Float(18.0));
+        assert!(state.take_preview_notice().is_none());
+    }
+
+    #[test]
+    fn a_rejected_file_is_announced_once_per_rejected_episode() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, path) = load_at(&dir);
+        let broken = "[font\nsize = ";
+        std::fs::write(&path, broken).unwrap();
+        state.tx.send(inkterm_config::parse(broken, None)).unwrap();
+        assert!(state.poll().is_some());
+        // The first drag write of a colour panel: announced.
+        state.set_preview("font.size", Val::Float(18.0));
+        state.rebuild_preview();
+        assert!(state.take_preview_notice().is_some());
+        // Each write ends the preview mid-drag; the next step does not announce it again.
+        state.end_preview();
+        state.set_preview("font.size", Val::Float(19.0));
+        state.rebuild_preview();
+        assert!(state.take_preview_notice().is_none());
+        state.end_preview();
+        // A good file ends the episode; the next rejection is announced again.
+        state
+            .tx
+            .send(inkterm_config::parse("[font]\nsize = 16.0\n", None))
+            .unwrap();
+        assert!(state.poll().is_some());
+        state.tx.send(inkterm_config::parse(broken, None)).unwrap();
+        assert!(state.poll().is_some());
+        state.set_preview("font.size", Val::Float(18.0));
+        assert!(state.take_preview_notice().is_some());
     }
 }

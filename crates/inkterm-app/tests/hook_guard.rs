@@ -77,3 +77,44 @@ fn default_build_has_no_shell_e2e_scripts_hook() {
         cfg!(feature = "e2e-hooks")
     );
 }
+
+/// The e2e test shell override (`INKTERM_TEST_SHELL`, D-FIX-22, `win/mod.rs` `test_shell`) is
+/// compiled in only with the cargo feature `e2e-hooks`: a release build spawns the login shell.
+#[test]
+fn default_build_has_no_test_shell_hook() {
+    let bin = std::fs::read(Path::new(env!("CARGO_BIN_EXE_inkterm"))).expect("read the binary");
+    let has = contains(&bin, b"INKTERM_TEST_SHELL");
+    assert_eq!(
+        has,
+        cfg!(feature = "e2e-hooks"),
+        "hook string present: {has}, feature e2e-hooks: {}",
+        cfg!(feature = "e2e-hooks")
+    );
+}
+
+/// The live-settings perf gate (P-5): the burst hook and its report switch are compiled in only
+/// with the cargo feature `e2e-hooks`.
+#[test]
+fn default_build_has_no_settings_burst_hook() {
+    let bin = std::fs::read(Path::new(env!("CARGO_BIN_EXE_inkterm"))).expect("read the binary");
+    let has = contains(&bin, b"INKTERM_PERF_SETTINGS_BURST");
+    assert_eq!(
+        has,
+        cfg!(feature = "e2e-hooks"),
+        "hook string present: {has}, feature e2e-hooks: {}",
+        cfg!(feature = "e2e-hooks")
+    );
+}
+
+/// `INKTERM_PERF_E2E` (the counter report of `win/mod.rs`) is compiled in only with `e2e-hooks`.
+#[test]
+fn default_build_has_no_perf_report_hook() {
+    let bin = std::fs::read(Path::new(env!("CARGO_BIN_EXE_inkterm"))).expect("read the binary");
+    let has = contains(&bin, b"INKTERM_PERF_E2E");
+    assert_eq!(
+        has,
+        cfg!(feature = "e2e-hooks"),
+        "hook string present: {has}, feature e2e-hooks: {}",
+        cfg!(feature = "e2e-hooks")
+    );
+}

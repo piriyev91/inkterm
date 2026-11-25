@@ -241,6 +241,8 @@ impl ImageCache {
                 shader_location: 1,
             },
         ];
+        #[cfg(feature = "e2e-hooks")]
+        crate::perf::note_creation();
         let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("image"),
             layout: Some(&layout),
@@ -278,6 +280,8 @@ impl ImageCache {
             bind_group_layouts: &[Some(&bgl_globals)],
             immediate_size: 0,
         });
+        #[cfg(feature = "e2e-hooks")]
+        crate::perf::note_creation();
         let pipe_clear = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("image_clear"),
             layout: Some(&layout_clear),

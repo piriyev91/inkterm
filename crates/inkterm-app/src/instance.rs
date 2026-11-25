@@ -160,10 +160,34 @@ pub(crate) fn resolve_cwd(cwd: Option<&Path>) -> Option<PathBuf> {
     if std::fs::metadata(cwd).is_ok_and(|m| m.is_dir()) {
         return Some(cwd.to_path_buf());
     }
-    tracing::warn!("open request: working directory is not a directory; using the home folder");
+    if let Some(notice) = cwd_notice(Some(cwd)) {
+        tracing::warn!("{notice}");
+    }
+    home_folder()
+}
+
+/// The home folder, when `HOME` is set to an absolute path.
+fn home_folder() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|h| h.is_absolute())
+}
+
+/// The notice for a requested working directory that is not an existing directory (B-018):
+/// the pane starts in the home folder instead. `None` when there is nothing to report.
+pub(crate) fn cwd_notice(cwd: Option<&Path>) -> Option<String> {
+    let cwd = cwd?;
+    if std::fs::metadata(cwd).is_ok_and(|m| m.is_dir()) {
+        return None;
+    }
+    let home = home_folder().map_or_else(
+        || "the default folder".to_owned(),
+        |h| h.display().to_string(),
+    );
+    Some(format!(
+        "working directory {} not found; using {home}",
+        cwd.display()
+    ))
 }
 
 type Sender = Box<dyn Fn(OpenRequest) + Send>;

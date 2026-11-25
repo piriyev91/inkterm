@@ -21,6 +21,8 @@ pub struct Loaded {
     pub config: Config,
     /// Warnings for the banner; empty for a clean file.
     pub warnings: Vec<Diagnostic>,
+    /// The text that was parsed (empty for a missing file): the base of the Settings preview.
+    pub text: String,
 }
 
 /// Result of a load: the configuration, or every diagnostic (at least one error) when the
@@ -63,6 +65,7 @@ pub fn parse(text: &str, file: Option<&Path>) -> LoadResult {
         Ok(Loaded {
             config,
             warnings: cx.diags,
+            text: text.to_owned(),
         })
     }
 }
@@ -91,6 +94,7 @@ pub fn load_or_default(path: &Path) -> LoadResult {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Loaded {
             config: Config::default(),
             warnings: Vec::new(),
+            text: String::new(),
         }),
         Err(e) => Err(vec![Diagnostic::unplaced(
             Some(path),
@@ -392,8 +396,11 @@ impl Cx<'_> {
                     self.error(&span, format!("`{path}`: {text} is not a finite number"));
                     return None;
                 };
-                if wide < f64::from(min) || wide > f64::from(max) {
-                    let clamped = if wide < f64::from(min) { min } else { max };
+                // Compare in f32: the schema bounds are f32, so a value that
+                // rounds to a bound (0.6, 0.3, ...) must not warn.
+                let v = wide as f32;
+                if v < min || v > max {
+                    let clamped = if v < min { min } else { max };
                     self.warn(
                         &span,
                         out_of_range_message(path, text, &show(min), &show(max), &show(clamped)),

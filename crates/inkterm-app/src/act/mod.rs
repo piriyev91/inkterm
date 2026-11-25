@@ -67,6 +67,7 @@ impl Win {
             | Action::CloseWindow
             | Action::NextTab
             | Action::PreviousTab
+            | Action::RenameTab
             | Action::GotoTab1
             | Action::GotoTab2
             | Action::GotoTab3

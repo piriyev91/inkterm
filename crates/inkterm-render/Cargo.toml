@@ -25,6 +25,8 @@ peniko.workspace = true
 # Single-pane shortcuts that address `PaneId::PRIMARY` (prototype, tests). Never enable it
 # in inkterm-app: its panes carry layout ids, so a shortcut would address an undrawn pane.
 single-pane = []
+# P-5 perf gate counters (GPU creations); enabled by inkterm-app `e2e-hooks` only.
+e2e-hooks = []
 
 [dev-dependencies]
 inkterm-render = { path = ".", features = ["single-pane"] }

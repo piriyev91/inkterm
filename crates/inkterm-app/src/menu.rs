@@ -234,6 +234,7 @@ pub const fn title(action: Action) -> &'static str {
         Action::EqualizePanes => "Equalize Panes",
         Action::NextTab => "Show Next Tab",
         Action::PreviousTab => "Show Previous Tab",
+        Action::RenameTab => "Rename Tab\u{2026}",
         Action::GotoTab1 => "Tab 1",
         Action::GotoTab2 => "Tab 2",
         Action::GotoTab3 => "Tab 3",
@@ -653,6 +654,7 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
                 Separator,
                 item(A::NextTab),
                 item(A::PreviousTab),
+                item(A::RenameTab),
                 Submenu(
                     "Select Tab",
                     vec![

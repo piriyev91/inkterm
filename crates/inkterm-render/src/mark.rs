@@ -220,9 +220,47 @@ pub fn scrollbar_track(sheet_x1: f32, grid_y: f32, grid_h: f32, scale: f32) -> R
     [right - TRACK_W_PT * scale, grid_y, right, grid_y + grid_h]
 }
 
+/// The overlay scrollbar stays at full strength this long after a scroll (SPEC 3.9, B-013).
+pub const SCROLLBAR_HOLD_MS: f64 = 1000.0;
+/// The overlay scrollbar fades out over this long after the hold (SPEC 3.9, B-013).
+pub const SCROLLBAR_FADE_MS: f64 = 300.0;
+
+/// Opacity of the overlay scrollbar (SPEC 3.9, B-013): 1 while the pane is scrolled back or
+/// within [`SCROLLBAR_HOLD_MS`] of a scroll, fading to 0 over [`SCROLLBAR_FADE_MS`], else 0.
+/// `since_scroll_ms`: milliseconds since the last scroll, `None` when the pane never scrolled.
+#[must_use]
+pub fn scrollbar_alpha(display_offset: usize, since_scroll_ms: Option<f64>) -> f32 {
+    if display_offset > 0 {
+        return 1.0;
+    }
+    match since_scroll_ms {
+        Some(t) if t < SCROLLBAR_HOLD_MS => 1.0,
+        Some(t) if t < SCROLLBAR_HOLD_MS + SCROLLBAR_FADE_MS => {
+            (1.0 - (t - SCROLLBAR_HOLD_MS) / SCROLLBAR_FADE_MS) as f32
+        }
+        _ => 0.0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrollbar_alpha_holds_then_fades_then_hides() {
+        assert!(
+            (scrollbar_alpha(5, None) - 1.0).abs() < 1e-6,
+            "scrolled back"
+        );
+        assert!((scrollbar_alpha(0, Some(0.0)) - 1.0).abs() < 1e-6);
+        assert!((scrollbar_alpha(0, Some(999.0)) - 1.0).abs() < 1e-6);
+        assert!(
+            (scrollbar_alpha(0, Some(1150.0)) - 0.5).abs() < 1e-6,
+            "mid fade"
+        );
+        assert!(scrollbar_alpha(0, Some(1300.0)).abs() < 1e-6);
+        assert!(scrollbar_alpha(0, None).abs() < 1e-6, "never scrolled");
+    }
 
     #[test]
     fn recorded_bounds_load() {

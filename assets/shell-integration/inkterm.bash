@@ -17,6 +17,30 @@ _inkterm_prompting=
 _inkterm_last=0
 _inkterm_armed=
 
+# Vim colours when the user has no vimrc (shell_integration.editor_defaults, once per shell):
+# VIMINIT sources the vimrc bundled in vim/ next to this file. Nothing is written, and nothing
+# is set when INKTERM_EDITOR_DEFAULTS is 0, VIMINIT is already set, or a vimrc of the user or a
+# neovim config (init.lua, init.vim) exists: vim and neovim would read those instead.
+if [[ ${INKTERM_EDITOR_DEFAULTS-1} != 0 && -z ${VIMINIT-} ]] \
+  && [[ ! -e $HOME/.vimrc && ! -e $HOME/.vim/vimrc && ! -e ${XDG_CONFIG_HOME:-$HOME/.config}/vim/vimrc ]] \
+  && [[ ! -e ${XDG_CONFIG_HOME:-$HOME/.config}/nvim/init.lua && ! -e ${XDG_CONFIG_HOME:-$HOME/.config}/nvim/init.vim ]]; then
+  # This file's folder: the path may be relative (sourced by name), so it is made absolute.
+  case ${BASH_SOURCE[0]} in
+    */*) _inkterm_vimdir=${BASH_SOURCE[0]%/*} ;;
+    *) _inkterm_vimdir=. ;;
+  esac
+  _inkterm_vimdir=$(CDPATH= cd -P -- "$_inkterm_vimdir" >/dev/null && pwd)/vim
+  if [[ -r $_inkterm_vimdir/vimrc ]]; then
+    # The path goes in a vim string literal: each ' is doubled, and fnameescape() makes it a safe
+    # file name for :source, whatever characters the folder has.
+    _inkterm_quote="''"
+    _inkterm_vimdir=${_inkterm_vimdir//\'/$_inkterm_quote}
+    export VIMINIT="execute 'source ' . fnameescape('$_inkterm_vimdir/vimrc')"
+    unset _inkterm_quote
+  fi
+fi
+unset _inkterm_vimdir
+
 # Percent-encodes $1 into _inkterm_url (byte-wise).
 _inkterm_urlenc() {
   local LC_ALL=C s=$1 out= c i

@@ -16,7 +16,7 @@
 use inkterm_input::{
     ALT_SCREEN_ARROWS_PER_NOTCH, MAX_WHEEL_NOTCHES, Modifiers, MouseButton, MouseEncoding,
     MouseEvent, MouseEventKind, MouseMode, MousePosition, WheelAction, WheelDirection,
-    alt_screen_wheel_arrows, encode_mouse, wheel_action,
+    alt_screen_wheel_arrows, alt_screen_wheel_arrows_per_notch, encode_mouse, wheel_action,
 };
 
 const MODES: [MouseMode; 4] = [
@@ -423,6 +423,31 @@ fn wheel_routing() {
             }
         }
     }
+}
+
+#[test]
+fn alt_screen_wheel_arrows_per_notch_uses_the_given_count() {
+    // scroll.multiplier 1, 3 and 5 (A-005): the count per notch, the notch cap unchanged.
+    for per_notch in [1_u32, 3, 5] {
+        assert_eq!(
+            alt_screen_wheel_arrows_per_notch(WheelDirection::Up, 2, per_notch, false),
+            b"\x1b[A".repeat(2 * per_notch as usize)
+        );
+        assert_eq!(
+            alt_screen_wheel_arrows_per_notch(WheelDirection::Down, u32::MAX, per_notch, true),
+            b"\x1bOB".repeat((MAX_WHEEL_NOTCHES * per_notch) as usize)
+        );
+    }
+    // The fixed-count function is the per-notch one with the default count.
+    assert_eq!(
+        alt_screen_wheel_arrows(WheelDirection::Left, 4, false),
+        alt_screen_wheel_arrows_per_notch(
+            WheelDirection::Left,
+            4,
+            ALT_SCREEN_ARROWS_PER_NOTCH,
+            false
+        )
+    );
 }
 
 #[test]

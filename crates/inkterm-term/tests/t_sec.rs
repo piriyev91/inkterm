@@ -139,6 +139,7 @@ fn sec4_link_scheme_filter() {
     let no_file = LinkPolicy {
         schemes: vec!["https".to_owned()],
         local_hosts: Vec::new(),
+        detect_urls: true,
     };
     assert_eq!(check_link("file:///etc/hosts", &no_file), None);
 }

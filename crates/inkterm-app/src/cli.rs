@@ -14,6 +14,8 @@ use inkterm_render::model::look::{
 use inkterm_render::model::palette::ColorMode;
 use inkterm_render::text::FontWeight;
 
+use crate::layout::window::TabBarMode;
+
 /// `cursor.skin` (SPEC 3.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CursorSkin {
@@ -63,7 +65,7 @@ impl SchemeArg {
 }
 
 /// Look parameters that only the configuration file sets (`None` = the preset's value).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Tuning {
     /// `lamp.reading_mode`.
     pub reading_mode: Option<bool>,
@@ -83,6 +85,26 @@ pub struct Tuning {
     pub scheme: Scheme,
     /// `paper.night_color` as sRGB `0xRRGGBB` (D302), `None` = the default grey.
     pub night_paper: Option<u32>,
+    /// `ink.strike_animation`: the struck-through text animates (off under Reduce Motion).
+    pub strike_animation: bool,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            reading_mode: None,
+            lamp_colour: None,
+            darkness: None,
+            glow_in_shadow: None,
+            glow_hysteresis: None,
+            paper_texture: None,
+            paper_colour: None,
+            scheme: Scheme::default(),
+            night_paper: None,
+            // The schema default (`ink.strike_animation = true`).
+            strike_animation: true,
+        }
+    }
 }
 
 /// `[effects]` as the app needs it (FR-FX-7, section 3 of `docs/specs/clear-fall.md`).
@@ -231,6 +253,8 @@ pub struct Options {
     pub notify_after_s: u32,
     /// `shell_integration.inject`: inject the integration into new zsh and bash shells.
     pub shell_inject: bool,
+    /// `shell_integration.editor_defaults`: the vim defaults of the injection (`INKTERM_EDITOR_DEFAULTS`).
+    pub editor_defaults: bool,
     /// `[images]` (file only; FR-IMG, SEC-5): protocol switch and limits of the image layer.
     pub images: inkterm_term::ImageConfig,
     /// `--cursor-blink on|off` (`cursor.blink`, default on; docs/DEVIATIONS.md D57).
@@ -273,6 +297,34 @@ pub struct Options {
     /// `--focus on|off`: pin the window's key status (screenshots on a locked screen, where
     /// the window never becomes key); `None` follows the window.
     pub focus: Option<bool>,
+    /// `window.padding`: sheet inner padding in points (SPEC 3.2).
+    pub padding_pt: f32,
+    /// `window.tab_bar` (SPEC 3.9).
+    pub tab_bar: TabBarMode,
+    /// `window.quick_bar`: the quick bar shown in new windows (D-FIX-01).
+    pub quick_bar: bool,
+    /// `font.line_height`: line height, times the size (SPEC 3.7).
+    pub line_height: f32,
+    /// `font.letter_spacing`: extra letter spacing, pt.
+    pub letter_spacing: f32,
+    /// `font.ligatures`: programming ligatures.
+    pub ligatures: bool,
+    /// `scroll.multiplier`: lines per wheel step.
+    pub scroll_multiplier: f32,
+    /// `scroll.alt_screen_arrows`: the wheel sends arrow keys on the alternate screen.
+    pub alt_screen_arrows: bool,
+    /// `links.schemes`: URL schemes that may be opened.
+    pub link_schemes: Vec<String>,
+    /// `links.detect_urls`: detect URLs in plain text.
+    pub detect_urls: bool,
+    /// `selection.word_separators`: characters that end a word for double-click selection.
+    pub word_separators: String,
+    /// `bell.visual`: the window flashes on a bell (SPEC 3.9).
+    pub bell_visual: bool,
+    /// `colors.cursor` as sRGB `0xRRGGBB` (`None` = the scheme's cursor colour).
+    pub cursor_colour: Option<u32>,
+    /// `colors.selection` as sRGB `0xRRGGBB` (`None` = the SPEC 3.9 highlighter).
+    pub selection_colour: Option<u32>,
 }
 
 impl Default for Options {
@@ -334,6 +386,7 @@ impl Default for Options {
             prompt_marks: true,
             notify_after_s: 30,
             shell_inject: true,
+            editor_defaults: true,
             images: inkterm_term::ImageConfig::default(),
             cursor_blink: true,
             cursor_blink_timeout: None,
@@ -353,6 +406,22 @@ impl Default for Options {
             reduce_motion: false,
             increase_contrast: false,
             focus: None,
+            padding_pt: 14.0,
+            tab_bar: TabBarMode::Auto,
+            quick_bar: false,
+            line_height: 1.25,
+            letter_spacing: 0.0,
+            ligatures: false,
+            scroll_multiplier: 3.0,
+            alt_screen_arrows: true,
+            link_schemes: ["http", "https", "mailto", "file"]
+                .map(String::from)
+                .to_vec(),
+            detect_urls: true,
+            word_separators: inkterm_config::schema::WORD_SEPARATORS.to_owned(),
+            bell_visual: true,
+            cursor_colour: None,
+            selection_colour: None,
         }
     }
 }
@@ -383,12 +452,14 @@ Every flag below overrides the same setting of the configuration file, also afte
 reload; settings without a flag come from the file.
 
       --font FAMILY          font family (fallback: Courier Prime, Menlo, system)
-      --font-size PT         font size in points (default 15)
+      --font-size PT         font size in points, 4..96 (default 15); exits 2 when the
+                             window would not fit the GPU texture limit
       --font-file PATH       load a font file (repeatable; select it with --font FAMILY)
       --font-weight W        regular | medium | semibold | bold (default medium); the
                              nearest real face is used, missing weight is synthesised
       --font-embolden PX     extra outline emboldening in points (1x pixels), 0..1
-      --cols N, --rows N     initial grid size (default 100 x 30)
+      --cols N, --rows N     initial grid size, 2..1000 x 1..500 (default 100 x 30);
+                             out of range, or too large for the GPU, exits 2
       --hold | --close       on child exit: always hold / always close (default: close
                              on status 0, otherwise hold until a key)
       --bench-cat FILE       run `cat FILE`, print MB/s and the longest frame gap, quit
@@ -439,7 +510,8 @@ S soft lamp, 1 / 2 / 9 / 0 lamp cone):
                                  ambient, drop, half_angle, edge, core_radius, band_height,
                                  spill, below_ratio, tail, flicker, follow_ms) or
                                  bottom.NAME (half_angle 20..90, edge,
-                                 tilt -30..30, live: Cmd+Option+, / .); repeatable
+                                 tilt -30..30, live: Cmd+Option+, / .); repeatable;
+                                 an out-of-range value exits 2
       --no-flicker               lamp flicker off
       --vignette V               vignette strength 0..1 (default: theme, lamp 0.55)
       --emissive-y Y             luminance of the glowing ink in shadow, 0.30..0.95
@@ -451,6 +523,21 @@ S soft lamp, 1 / 2 / 9 / 0 lamp cone):
   -V, --version              version
 
 Logs: ~/Library/Logs/Inkterm/inkterm.log (level from INKTERM_LOG, default info).";
+
+/// `--font-file PATH` must name a readable font file, checked before the window is created
+/// (a missing or non-font file is a usage error, exit 2, like the other argument errors).
+fn check_font_file(path: &Path) -> Result<(), String> {
+    let shown = path.display();
+    let meta = std::fs::metadata(path).map_err(|e| format!("--font-file {shown}: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("--font-file {shown}: not a file"));
+    }
+    let data = std::fs::read(path).map_err(|e| format!("--font-file {shown}: {e}"))?;
+    if inkterm_render::text::font_face_count(&data) == 0 {
+        return Err(format!("--font-file {shown}: not a font"));
+    }
+    Ok(())
+}
 
 fn number<T: std::str::FromStr>(flag: &str, v: Option<String>) -> Result<T, String> {
     let v = v.ok_or_else(|| format!("{flag} needs a value"))?;
@@ -580,6 +667,11 @@ fn look_flag(
             probe
                 .set(name, value)
                 .map_err(|e| format!("--lamp-set: {e}"))?;
+            if let Some((lo, hi)) = inkterm_render::model::look::LampParams::range(name)
+                && !(lo..=hi).contains(&value)
+            {
+                return Err(format!("--lamp-set {name} must be between {lo} and {hi}"));
+            }
             o.lamp_set.push((name.to_owned(), value));
         }
         "--no-flicker" => o.no_flicker = true,
@@ -772,8 +864,9 @@ pub fn parse_with_env(
                 o.font_size = size;
             }
             "--font-file" => {
-                o.font_files
-                    .push(PathBuf::from(it.next().ok_or("--font-file needs a path")?));
+                let path = PathBuf::from(it.next().ok_or("--font-file needs a path")?);
+                check_font_file(&path)?;
+                o.font_files.push(path);
             }
             "--font-weight" => o.font_weight = choice(&arg, it.next(), FontWeight::parse)?,
             "--font-embolden" => {
@@ -783,8 +876,20 @@ pub fn parse_with_env(
                 }
                 o.font_embolden = px;
             }
-            "--cols" => o.cols = number::<u16>(&arg, it.next())?.clamp(2, 1000),
-            "--rows" => o.rows = number::<u16>(&arg, it.next())?.clamp(1, 500),
+            "--cols" => {
+                let cols = number::<u16>(&arg, it.next())?;
+                if !(2..=1000).contains(&cols) {
+                    return Err("--cols must be between 2 and 1000".to_owned());
+                }
+                o.cols = cols;
+            }
+            "--rows" => {
+                let rows = number::<u16>(&arg, it.next())?;
+                if !(1..=500).contains(&rows) {
+                    return Err("--rows must be between 1 and 500".to_owned());
+                }
+                o.rows = rows;
+            }
             "--hold" => o.on_exit = OnExit::Hold,
             "--close" => o.on_exit = OnExit::Close,
             "--bench-cat" => {
@@ -1082,6 +1187,31 @@ mod tests {
         assert!(parse(["--lamp-half-angle".to_owned(), "20".to_owned()]).is_ok());
         assert!(parse(["--lamp-half-angle".to_owned(), "19".to_owned()]).is_err());
         assert!(parse(["--lamp-half-angle".to_owned(), "91".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn numeric_flags_reject_out_of_range_values() {
+        // B-019 / D-FIX-21: --lamp-set rejects what the dedicated flags reject.
+        assert!(parse(["--lamp-set".to_owned(), "follow_ms=500".to_owned()]).is_err());
+        assert!(parse(["--lamp-set".to_owned(), "bottom.half_angle=5".to_owned()]).is_err());
+        assert!(parse(["--lamp-set".to_owned(), "bottom.tilt=40".to_owned()]).is_err());
+        assert!(parse(["--lamp-set".to_owned(), "bottom.tilt=-30".to_owned()]).is_ok());
+        // B-016 / D-FIX-19: --cols / --rows reject out-of-range values (no silent clamp).
+        assert!(parse(["--cols".to_owned(), "1".to_owned()]).is_err());
+        assert!(parse(["--cols".to_owned(), "1001".to_owned()]).is_err());
+        assert!(parse(["--rows".to_owned(), "0".to_owned()]).is_err());
+        assert!(parse(["--rows".to_owned(), "501".to_owned()]).is_err());
+        assert!(
+            parse([
+                "--cols".to_owned(),
+                "2".to_owned(),
+                "--rows".to_owned(),
+                "500".to_owned()
+            ])
+            .is_ok()
+        );
+        // B-017: a missing --font-file is a usage error.
+        assert!(parse(["--font-file".to_owned(), "/nonexistent/none.ttf".to_owned()]).is_err());
     }
 
     #[test]

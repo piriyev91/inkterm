@@ -334,3 +334,41 @@ Machine as above (Apple M5), figures from the WP1e build runs.
 ## Hidden-mode measurements (D133)
 
 `--bench-hidden` (the `just bench` default) renders offscreen at 60 Hz without a CAMetalLayer present, because a hidden window has no drawable. Its idle-CPU numbers (blink, flicker) are therefore not the real budget measurement. The real blink and flicker budget check is the owner's visible run (`INKTERM_BENCH_GUI_FLAGS="" just bench`: an empty flag string, so the real present path is measured and `--render-occluded` is not used; steps in docs/TESTING.md "M6 budgets" and docs/m6/SIGNOFF.md step A). The hotkey-slide row is skipped in hidden mode.
+
+## Live settings (2026-11, P-4)
+
+Known: first Settings-driven frame after >2 s idle costs 21-68 ms (pre-warm deferred).
+
+## Live settings drag (2026-11, P-5 gate)
+
+Gate: `tests/tools/bench.sh`, rows "settings <key>" (run by `just bench`, inside the `bench` stage of `scripts/ci/run.sh`). Each row is one burst of `INKTERM_PERF_SETTINGS_BURST=<key>` (`crates/inkterm-app/src/settings/burst.rs`, `e2e-hooks` only): the Settings window is built but never shown (`--bench-hidden`), the key is dragged through 60 values over 1.0 s at 16.7 ms intervals through the window's own drag path (`SettingsWindow::e2e_drag`), then one release commit. The run uses a release binary built with `--features e2e-hooks` (`INKTERM_BENCH_E2E_TARGET`, default `target/bench-e2e`), `env -i`, a scratch HOME and TMPDIR, a 200x55 grid. The line `bench-settings-<key>` is echoed into the bench log (`settings-bursts=<n>` in the CI summary). Every field of the line is required: a missing or malformed field is a FAIL ("malformed line").
+
+- `p95_tick_ms`: main-thread time of each event and each `about_to_wait` during the burst (the preview and its apply included).
+- `p50/p95/max_frame_ms`: a frame is a redraw that rendered (`Win::redraw`; paced-out redraws are excluded). Its wall time runs from the start of `redraw` to the end of the GPU wait (the offscreen render of a hidden window, `device.poll(wait)`), so it includes encode and submit. The first frame of the burst is excluded. This is not a presented-drawable interval: a hidden window has no drawable.
+- `max_frame_index`, `max_frame_step`, `max_frame_phase`, `top3_frames`: where the slowest frames fell (index in the burst, drag step 0..59, `drag` or `release`).
+- `drain_ms`: release to the end of the preview (the write, the reload, the windows).
+- Counters: `update_all_per_commit`, `fit_document_calls`, `apply_look_per_preview` (look applies per applied preview; the release's own reload is not a preview and is left out), `scale_changed`, `atlas_or_pipeline_creations` (render pipelines and atlases created), `file_writes`, `own_write_reapply`. `scale_changed_frames` is the count of font-size applies (the re-raster frames of `font.size`).
+
+Budgets, drag keys (lamp.brightness, ink.darkness, paper.color, paper.texture): p95 tick <= 8 ms; p95 frame <= 16 ms; second-highest frame <= 16 ms; max frame <= 24 ms (the first frame excluded); drain <= 1200 ms; `update_all_per_commit`, `fit_document_calls`, `apply_look_per_preview` <= 1; `scale_changed` = 0; `atlas_or_pipeline_creations` = 0; `file_writes` = 1; `own_write_reapply` = 0. `font.size`: max frame <= 33 ms and at most 10 re-raster frames (`scale_changed_frames`). The budget form for the drag keys was approved by the coordinator: a lone spike above 16 ms is tolerated (see the note below); the second-highest frame and the p95 must still be within 16 ms. The re-raster keys apply at most every 125 ms during a drag (`PREVIEW_RERASTER_EVERY`): 8 gated applies in the 1.0 s burst plus the release apply, 9 frames.
+
+Why `update_all_per_commit` is 0 and not 1: a slider release redraws its own row (`redraw_written`) and skips the full `update_all`, which is the P-1 fast path. The budget is an upper bound (<= 1), so 0 passes; the other counters are exact.
+
+Known follow-up (P-4.2, not changed now): `set_look` (`crates/inkterm-render/src/content.rs`, ~L395) calls `invalidate_all()` on any look change, so every row is rebuilt. Colours and styles are baked into the row instances (`build_cell` reads `eff.default_ink`, style, scheme and night colours), so the rebuild is needed for those keys. Uniform-only keys (paper texture, lamp brightness, ambient) could skip it; this is left for a later change.
+
+Measured (2026-11-24, Apple M5 MacBook, macOS 27.0.1, release + `e2e-hooks`, `--bench-hidden --focus on --cols 200 --rows 55`). Three full runs of the current tree; ranges over the runs, median in brackets (all values in ms):
+
+| Key | p50 frame | p95 frame (<=16) | second-highest (<=16) | max frame (<=24; font.size <=33) | drain | p95 tick (<=8) | counters (all runs) | Result |
+|---|---|---|---|---|---|---|---|---|
+| lamp.brightness | 5.5-7.0 [6.1] | 9.4-11.5 [10.2] | 9.5-12.7 [10.3] | 11.4-15.4 [11.6] | 15.5-27.9 [17.0] | 0.32-0.55 | update_all 0, fit 0, look/preview 1.00, scale 0, gpu 0, writes 1, reapply 0 | PASS 3/3 |
+| ink.darkness | 5.2-8.3 [6.6] | 7.4-11.0 [10.1] | 8.0-13.6 [11.0] | 9.1-14.6 [11.0] | 15.7-21.0 [19.3] | 0.40-0.53 | same | PASS 3/3 |
+| paper.color | 5.5-7.5 [7.0] | 8.4-11.6 [9.8] | 9.6-11.9 [9.8] | 10.2-19.1 [11.7] | 16.4-24.2 [18.5] | 0.34-0.61 | same | PASS 3/3 (19.05 max in run 2, within 24) |
+| paper.texture | 5.1-6.6 [5.2] | 8.2-11.1 [10.1] | 8.7-13.0 [12.6] | 8.7-15.3 [13.5] | 16.6-19.4 [17.0] | 0.24-0.46 | same | PASS 3/3 |
+| font.size | 8.4-11.7 [8.7] | 15.4-25.1 [22.4] | 15.1-22.4 [17.3] | 15.4-25.1 [24.0] (budget 33) | 19.4-34.4 [28.3] | 0.07-0.08 | scale 9, gpu 18 (no budget), re-raster 9 | max PASS 3/3; re-raster 9 PASS 3/3 |
+
+Earlier five runs of the same tree with the single-frame bound (max <= 16 ms) put a max frame above 16 ms in 4 of 40 drag-key rows (ink 17.1, lamp 18.0, paper.texture 16.7, paper.color 16.1 ms). Those spikes are not correlated with the frame index, the drag step or the phase (the slowest frame of each key fell at a different index and step, and 23 of 25 slowest drag-key frames were in the drag phase; the two release-phase maxima were font.size's own re-raster). The amplitude is 9 to 16 ms against a p50 of 5 to 9 ms.
+
+Note (coordinator decision): lone spikes of 16-18 ms in the hidden offscreen runs, uncorrelated with the step or phase, are treated as OS scheduling jitter. The drag budget therefore judges the second-highest frame (<= 16 ms) and the max (<= 24 ms), with p95 <= 16 ms; a spike is still printed (`max_frame_index`, `top3_frames`) so a regression that repeats is visible.
+
+The 80x24 runs of the same bursts (information only, one run): lamp.brightness p50 4.1 / p95 4.6 / max 5.8 ms; ink.darkness 3.6 / 4.3 / 4.5; paper.color 3.9 / 4.3 / 4.4; paper.texture 3.7 / 4.4 / 4.6; font.size 12.5 / 19.9 / 19.9 ms.
+
+Before (P-1..P-3 not applied; the 2026-11 measurement, not re-run here): `update_all` 74 ms (p95 80, max 130) three times per write, 60 ticks drained in 5.9 s, terminal updates at about 10 Hz.

@@ -5,7 +5,7 @@
 use inkterm_term::{
     ClipboardKind, Direction, LinkPolicy, LinkSource, LinkTarget, MouseEncoding, MouseMode,
     NamedColor, Palette, Rgb, SearchQuery, TermEvent, TermSize, Terminal, TerminalConfig,
-    ViewportPoint,
+    ViewportPoint, check_link,
 };
 
 fn term(rows: u16, cols: u16) -> Terminal {
@@ -242,11 +242,13 @@ fn url_detection_follows_the_scheme_list() {
     let only_https = LinkPolicy {
         schemes: vec!["https".to_owned()],
         local_hosts: Vec::new(),
+        detect_urls: true,
     };
     assert!(t.detect_links(&only_https).is_empty());
     let none = LinkPolicy {
         schemes: Vec::new(),
         local_hosts: Vec::new(),
+        detect_urls: true,
     };
     assert!(t.detect_links(&none).is_empty());
 }
@@ -533,4 +535,34 @@ fn search_focus_and_counter_are_stable_across_new_output() {
     let s = t.snapshot();
     assert!(s.focused_match.is_some());
     assert!(s.display_offset > 0);
+}
+
+#[test]
+fn detect_urls_false_finds_no_plain_url_but_keeps_osc8() {
+    // `links.detect_urls = false`: plain text is no link; an explicit OSC 8 link still is.
+    let t = term(4, 80);
+    t.feed(b"see http://a.example now \x1b]8;;https://b.example\x07link\x1b]8;;\x07");
+    let off = LinkPolicy {
+        detect_urls: false,
+        ..LinkPolicy::default()
+    };
+    let links = t.detect_links(&off);
+    assert_eq!(links.len(), 1, "{links:?}");
+    assert_eq!(links[0].uri, "https://b.example");
+    assert!(matches!(links[0].source, LinkSource::Osc8));
+    assert_eq!(t.detect_links(&LinkPolicy::default()).len(), 2);
+}
+
+#[test]
+fn activation_rejects_a_scheme_removed_after_detection() {
+    // A link detected under the old policy is checked again against the current one at click.
+    let t = term(4, 80);
+    t.feed(b"http://a.example");
+    let links = t.detect_links(&LinkPolicy::default());
+    assert_eq!(links.len(), 1, "{links:?}");
+    let only_https = LinkPolicy {
+        schemes: vec!["https".to_owned()],
+        ..LinkPolicy::default()
+    };
+    assert_eq!(check_link(&links[0].uri, &only_https), None);
 }

@@ -86,8 +86,19 @@ pub(crate) struct Pane {
     /// The engine hook of the clear-screen letter fall is on for this pane (the effect is
     /// wanted and the pane is drawn, FR-FX-9; `win/fall.rs`).
     pub(crate) fall_on: bool,
-    /// Name of the child process (tab label fallback), looked up once.
-    pub(crate) proc_name: std::cell::OnceCell<String>,
+    /// Fallback title (D-FIX-13) `<process> — <cwd basename>`, set by `Win::refresh_title`;
+    /// the tab label reads it.
+    pub(crate) auto_title: String,
+    /// An OSC 133 mark reached this pane: the shell reports its commands (no title poll).
+    pub(crate) shell_marks_seen: bool,
+    /// Display offset at the last scrollbar tick, and when it last changed (B-013).
+    pub(crate) scroll_offset: usize,
+    pub(crate) scrolled_at: Option<Instant>,
+    /// Opacity of the overlay scrollbar at the last tick (B-013).
+    pub(crate) track_alpha: f32,
+    /// The foreground process name a background tab label shows, looked up at most once a second
+    /// (`win/tabbar.rs` `cached_process`).
+    pub(crate) label_cache: std::cell::RefCell<Option<(Instant, Option<String>)>>,
     /// The command-result mark of this pane (FR-MARK-6; `win/mark.rs` feeds it).
     pub(crate) mark: crate::mark::MarkDriver,
     /// What the lamp last targeted in this pane (cell as an absolute line, offset, alt flag,
@@ -162,6 +173,14 @@ impl Pane {
         self.lamp_reset = false;
     }
 
+    /// Replaces the link policy (live `[links]` reload). The links on screen are detected again
+    /// on the next hover or click.
+    pub(crate) fn set_link_policy(&mut self, policy: inkterm_term::LinkPolicy) {
+        self.link_policy = policy;
+        self.links = None;
+        self.hover_link = None;
+    }
+
     /// A pane around a freshly spawned terminal.
     pub(crate) fn new(
         term: Terminal,
@@ -192,7 +211,12 @@ impl Pane {
             fresh_layout: true,
             hidden: false,
             fall_on: false,
-            proc_name: std::cell::OnceCell::new(),
+            auto_title: crate::win::DEFAULT_TITLE.to_owned(),
+            shell_marks_seen: false,
+            scroll_offset: 0,
+            scrolled_at: None,
+            track_alpha: 0.0,
+            label_cache: std::cell::RefCell::new(None),
             mark: crate::mark::MarkDriver::default(),
             lamp_track: None,
             lamp_reset: false,

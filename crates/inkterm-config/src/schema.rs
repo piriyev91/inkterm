@@ -969,6 +969,8 @@ pub struct ShellIntegration {
     pub notify_after_s: u32,
     /// Record OSC 133 prompt marks.
     pub prompt_marks: bool,
+    /// Vim colours (syntax and the Inkterm scheme) when the user has no vimrc; needs `inject`.
+    pub editor_defaults: bool,
 }
 
 impl Default for ShellIntegration {
@@ -977,6 +979,7 @@ impl Default for ShellIntegration {
             inject: true,
             notify_after_s: 30,
             prompt_marks: true,
+            editor_defaults: true,
         }
     }
 }
@@ -1446,6 +1449,8 @@ pub static FIELDS: &[Field] = &[
         "Notify when a command in an unfocused pane ran longer than this, s; 0 = never."),
     field!("shell_integration"."prompt_marks" => shell_integration.prompt_marks: Kind::Bool,
         "Record OSC 133 prompt marks (jump to prompt, select output)."),
+    field!("shell_integration"."editor_defaults" => shell_integration.editor_defaults: Kind::Bool,
+        "Vim colours when you have no vimrc: syntax on and the Inkterm colour scheme, through VIMINIT; your own vimrc always wins; needs inject; new shells only."),
     field!("images"."enabled" => images.enabled: Kind::Bool, "Kitty, iTerm2 and sixel images."),
     field!("images"."kitty_file_transfer" => images.kitty_file_transfer: Kind::Bool,
         "Kitty graphics from files (t=f/t/s)."),

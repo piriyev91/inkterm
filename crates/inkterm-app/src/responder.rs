@@ -579,8 +579,21 @@ mod tests {
         assert!(!go("h", 4, "cmd+x"), "hide");
         assert!(!go("m", 46, "cmd+x"), "minimize");
         assert!(!go("`", 50, "cmd+x"), "cmd+`");
-        assert!(!go("a", 0, "shift+x"), "typing");
-        assert!(!go("a", 0, "opt+x"), "option typing");
+        // Shift alone and Option alone type a character: never a shortcut (D-FIX-16). The mods are
+        // built directly; the chord parser rejects such chords as bindings.
+        let shift_only = inkterm_config::keys::Mods {
+            shift: true,
+            ..Default::default()
+        };
+        assert!(
+            !routes_to_dispatcher("a", 0, shift_only, &b),
+            "shift typing"
+        );
+        let opt_only = inkterm_config::keys::Mods {
+            opt: true,
+            ..Default::default()
+        };
+        assert!(!routes_to_dispatcher("a", 0, opt_only, &b), "option typing");
         // A user rebinding moves the decision.
         let mut user = std::collections::BTreeMap::new();
         user.insert(

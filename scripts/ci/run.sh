@@ -21,7 +21,7 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
 # Profiles and stages (the single list; ci-meta reads it through --list / --excluded).
 # ---------------------------------------------------------------------------------------------
 
-FULL_STAGES="ci-meta ci-selftest fmt-check clippy test esc deny single-pane-guard net-guard fuzz-check wanderer-hook-guard e2e-fall e2e-lamp e2e-wanderer e2e-mark e2e-si e2e-settings e2e-sound e2e-hotkey bench bench-wanderer bench-mark bench-stroke-gpu"
+FULL_STAGES="ci-meta ci-selftest fmt-check clippy test esc deny single-pane-guard net-guard fuzz-check wanderer-hook-guard e2e-fall e2e-lamp e2e-wanderer e2e-mark e2e-si e2e-settings e2e-sound e2e-audit e2e-hotkey bench bench-wanderer bench-mark bench-stroke-gpu"
 FAST_STAGES="fmt-check clippy-fast test-unit"
 FIXTURE_STAGES="fixture-pass fixture-fail fixture-skip fixture-skip-unlisted fixture-silent fixture-silent-tsq fixture-timestamps fixture-crash fixture-declared fixture-timeout fixture-leak fixture-env fixture-many fixture-many-b fixture-many-c fixture-notests fixture-silent-bare fixture-timestamps-bare fixture-bench-high fixture-bench-low fixture-bench-mem fixture-bench-peak fixture-bench-nogpu fixture-bench-fewruns fixture-silent-zdotdir fixture-silent-login"
 
@@ -53,6 +53,7 @@ stage_timeout() {
         wanderer-hook-guard) echo 1800 ;;
         e2e-fall | e2e-lamp | e2e-wanderer | e2e-mark | e2e-si | e2e-settings | e2e-hotkey) echo 600 ;;
         e2e-sound) echo 300 ;;
+        e2e-audit) echo 900 ;;
         bench) echo 1800 ;;
         bench-wanderer | bench-mark) echo 1200 ;;
         bench-stroke-gpu) echo 900 ;;
@@ -65,7 +66,7 @@ stage_timeout() {
 # Stages that need a window-server (Aqua) session.
 stage_needs_gui() {
     case "$1" in
-        e2e-fall | e2e-lamp | e2e-wanderer | e2e-mark | e2e-si | e2e-settings | e2e-hotkey | bench | bench-wanderer | bench-mark) return 0 ;;
+        e2e-fall | e2e-lamp | e2e-wanderer | e2e-mark | e2e-si | e2e-settings | e2e-audit | e2e-hotkey | bench | bench-wanderer | bench-mark) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -453,6 +454,20 @@ leak_check() { # S log
     uid="$(id -u)"
     LEAKS=0
     LEAK_NAMES=()
+    # D-FIX-22: the stage runs with its own HOME (`$S/home`, set in the env -i block of the stage
+    # runner), never the user's. The run directory must name none of the user's real Inkterm
+    # config, data or log folders; a hit there means the app read or wrote under the real HOME.
+    # Only this stage's own log and its sandbox ($S): a hit in another stage is that stage's leak.
+    if [ -n "${HOME:-}" ] && [ "$S/home" != "$HOME" ] && [ -d "$S/home" ]; then
+        local hit
+        hit="$(grep -rlF -e "$HOME/.config/inkterm" -e "$HOME/Library/Application Support/Inkterm" \
+            -e "$HOME/Library/Logs/Inkterm" "$log" "$S" 2>/dev/null | head -1)"
+        if [ -n "$hit" ]; then
+            LEAKS=$((LEAKS + 1))
+            LEAK_NAMES+=("home")
+            echo "ci: leak home" >>"$log"
+        fi
+    fi
     [ -d "$S/tmp" ] || return 0
     local entries
     entries="$(ls -A "$S/tmp" 2>/dev/null)"
@@ -585,6 +600,9 @@ judge() { # name log rc
             # loadavg=<start>,<end> and cores=<n> from bench.sh's `bench-load:` line (D261).
             bl="$(grep -E '^bench-load: loadavg=[^ ]+ cores=[^ ]+$' "$log" | tail -1)"
             if [ -n "$bl" ]; then KEYS="$KEYS ${bl#bench-load: }"; fi
+            # bench-settings-<key> lines (P-5 live settings bursts, echoed by bench.sh) count as settings-bursts=<n>.
+            bl="$(grep -cE '^bench-settings-[^ ]+ p95_tick_ms=' "$log")"
+            if [ "$bl" -gt 0 ]; then KEYS="$KEYS settings-bursts=$bl"; fi
             # mem=<median>MB peak=<max>MB gpu=<MB> from bench.sh's `bench-mem:` line (D264).
             bl="$(grep -E '^bench-mem: mem=[0-9.]+MB peak=[0-9.]+MB gpu=([0-9.]+MB|n/a) runs=[0-9]+ unsettled=[0-9]+$' "$log" | tail -1)"
             if [ -n "$bl" ]; then KEYS="$KEYS ${bl#bench-mem: }"; fi

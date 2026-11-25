@@ -410,6 +410,30 @@ impl LampParams {
         "bottom.tilt",
     ];
 
+    /// The range `set` clamps the parameter `name` to (the bounds `clamp` applies), or `None`
+    /// for an unknown name.
+    #[must_use]
+    pub fn range(name: &str) -> Option<(f32, f32)> {
+        Some(match name {
+            "coverage" | "warmth" | "tail" => (0.0, 1.0),
+            "brightness" => (0.3, 1.6),
+            "ambient" => (0.05, 0.6),
+            "drop" => (0.0, 6.0),
+            "half_angle" => (40.0, 90.0),
+            "edge" | "bottom.edge" => (2.0, 30.0),
+            "core_radius" => (0.0, 8.0),
+            "band_height" => (0.0, 3.0),
+            "spill" => (0.0, 0.3),
+            "below_ratio" => (0.05, 0.15),
+            "flicker" => (0.0, 0.05),
+            "follow_ms" => (0.0, 400.0),
+            "unfocused_dim" => (0.5, 1.0),
+            "bottom.half_angle" => BOTTOM_HALF_ANGLE_RANGE,
+            "bottom.tilt" => BOTTOM_TILT_RANGE,
+            _ => return None,
+        })
+    }
+
     /// Sets one numeric parameter by its config name; the value is clamped to its range.
     ///
     /// # Errors
@@ -648,6 +672,8 @@ pub struct Look {
     pub lamp: LampParams,
     /// `appearance.plain`.
     pub plain: bool,
+    /// `ink.strike_animation`: the strike animation of struck-through text (SPEC 3.9).
+    pub strike_animation: bool,
     /// `appearance.vignette` override.
     pub vignette: Option<f32>,
     /// `ink.style`.
@@ -660,8 +686,8 @@ pub struct Look {
     pub glow_hysteresis: f32,
     /// `paper.texture`.
     pub texture: f32,
-    /// `paper.color` / `colors.background` (sRGB `0xRRGGBB`): replaces the theme's paper
-    /// albedo (the sheet and the default cell background); `None` = the theme's.
+    /// `paper.color`, else `colors.background` (paper scheme), as sRGB `0xRRGGBB`: replaces the
+    /// theme's paper albedo (the sheet and the default cell background); `None` = the theme's.
     pub paper_colour: Option<u32>,
     /// `appearance.scheme` (SPEC 3.10, D298): applies to the lamp theme only.
     pub scheme: Scheme,
@@ -866,6 +892,7 @@ impl Default for Look {
             reduce_motion: false,
             increase_contrast: false,
             emissive_y: None,
+            strike_animation: true,
         }
     }
 }
@@ -1056,7 +1083,7 @@ impl Look {
             } else {
                 0.0
             },
-            strike: !self.plain && !self.reduce_motion,
+            strike: self.strike_animation && !self.plain && !self.reduce_motion,
             crossfade_follow: self.reduce_motion,
             emissive_y: self.emissive_y.map(|y| y.clamp(0.30, 0.95)),
             bottom,

@@ -451,6 +451,8 @@ impl Tab {
     }
 
     pub fn equalise(&mut self) {
+        // D-FIX-17: equalising while zoomed ends the zoom first, so the change is visible.
+        self.zoomed = false;
         self.tree.equalise();
     }
 

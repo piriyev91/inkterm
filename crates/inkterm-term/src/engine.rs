@@ -185,7 +185,7 @@ fn core_config(config: &TerminalConfig, lines: usize) -> Config {
             (false, true) => Osc52::OnlyPaste,
             (false, false) => Osc52::Disabled,
         },
-        semantic_escape_chars: crate::types::WORD_SEPARATORS.to_owned(),
+        semantic_escape_chars: config.word_separators.clone(),
         ..Config::default()
     }
 }
@@ -630,6 +630,11 @@ impl Engine {
         }
     }
 
+    /// Rows scrolled back into history (0 = live view).
+    pub(crate) fn display_offset(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+
     pub(crate) fn scroll(&mut self, scroll: Scroll) {
         let s = match scroll {
             Scroll::Lines(n) => CoreScroll::Delta(n),
@@ -1009,6 +1014,10 @@ impl Engine {
     /// joined), skipping text that already is an OSC 8 link.
     pub(crate) fn detect_links(&mut self, policy: &LinkPolicy) -> Vec<DetectedLink> {
         let mut links = self.osc8_links(policy);
+        if !policy.detect_urls {
+            // `links.detect_urls = false`: plain-text URLs are not links; OSC 8 links stay.
+            return links;
+        }
         let schemes = crate::links::policy_schemes(policy);
         if self.urls.as_ref().is_none_or(|u| u.schemes != schemes) {
             let regex = crate::links::url_pattern(&schemes).and_then(|p| RegexSearch::new(&p).ok());

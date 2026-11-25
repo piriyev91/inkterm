@@ -148,6 +148,28 @@ fn bash_rcfile(options: &PtyOptions) -> Option<String> {
     )
 }
 
+/// Sets `FD_CLOEXEC` on every descriptor above stdio (SEC-11), so the child loses each inherited
+/// descriptor on exec (Metal's cache files, the other panes' PTY masters). `alacritty_terminal`
+/// spawns with `std::process::Command` and offers no pre-exec hook, so the flag is set in the
+/// parent right before the fork instead. The PTY pair of the new pane does not exist yet.
+#[allow(unsafe_code)]
+pub(crate) fn set_cloexec_above_stdio() {
+    let Ok(entries) = std::fs::read_dir("/dev/fd") else {
+        return;
+    };
+    let fds: Vec<libc::c_int> = entries
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|fd| *fd > 2)
+        .collect();
+    for fd in fds {
+        // SAFETY: fcntl only reads and changes the descriptor flags of the number given; a
+        // number that is not open fails with EBADF and is ignored.
+        unsafe {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+    }
+}
+
 /// Program and arguments for the child. The command runs through `/usr/bin/env -u ...` so the
 /// core's `ALACRITTY_WINDOW_ID` / `WINDOWID` are removed. The default command is the login
 /// shell started through `login(1)` (a tty session, like Terminal.app), with argv[0]
@@ -216,6 +238,18 @@ pub(crate) fn environment(options: &PtyOptions, lang_present: bool) -> HashMap<S
     let mut env = HashMap::new();
     env.insert("TERM".to_owned(), "xterm-256color".to_owned());
     env.insert("COLORTERM".to_owned(), "truecolor".to_owned());
+    // The vim defaults of the shell integration (vim/colors/inkterm.vim reads the scheme).
+    let scheme = if options.night_scheme {
+        "night"
+    } else {
+        "paper"
+    };
+    env.insert("INKTERM_SCHEME".to_owned(), scheme.to_owned());
+    let editor_defaults = if options.editor_defaults { "1" } else { "0" };
+    env.insert(
+        "INKTERM_EDITOR_DEFAULTS".to_owned(),
+        editor_defaults.to_owned(),
+    );
     env.insert("TERM_PROGRAM".to_owned(), "Inkterm".to_owned());
     env.insert("TERM_PROGRAM_VERSION".to_owned(), crate::VERSION.to_owned());
     env.insert("INKTERM_PANE_ID".to_owned(), options.pane_id.to_string());
@@ -437,6 +471,24 @@ mod tests {
         assert_eq!(injection_for(&off, "/bin/zsh"), None);
         let (_, args) = command(&off);
         assert_eq!(args[4..], ["--", "/bin/zsh"]);
+    }
+
+    /// The vim defaults variables are set for every pane, whatever the command, from the options.
+    #[test]
+    fn vim_defaults_variables_follow_the_options() {
+        let paper = PtyOptions::default();
+        let env = environment(&paper, true);
+        assert_eq!(env["INKTERM_SCHEME"], "paper");
+        assert_eq!(env["INKTERM_EDITOR_DEFAULTS"], "0");
+        let night = PtyOptions {
+            night_scheme: true,
+            editor_defaults: true,
+            command: Some(vec!["/bin/sh".into()]),
+            ..PtyOptions::default()
+        };
+        let env = environment(&night, true);
+        assert_eq!(env["INKTERM_SCHEME"], "night");
+        assert_eq!(env["INKTERM_EDITOR_DEFAULTS"], "1");
     }
 
     #[test]

@@ -6,6 +6,8 @@ mod a11y;
 mod act;
 mod app;
 mod apple_events;
+#[cfg(test)]
+mod audit_b_tests;
 mod carry;
 mod cli;
 mod close;
@@ -52,6 +54,9 @@ mod soak;
 mod sound;
 #[cfg(test)]
 mod t_sec_app;
+mod tab_editor;
+#[cfg(debug_assertions)]
+mod ui_selftest;
 mod wanderer;
 mod win;
 
@@ -95,6 +100,11 @@ fn main() -> ExitCode {
     #[cfg(debug_assertions)]
     if let Some(code) = settings::selftest::flag() {
         return code;
+    }
+    // Debug builds: `--ui-selftest` builds the paste sheet and the tab editor field (no window).
+    #[cfg(debug_assertions)]
+    if std::env::args().nth(1).as_deref() == Some("--ui-selftest") {
+        return ui_selftest::run();
     }
     let opts = match cli::parse(std::env::args().skip(1)) {
         Ok(Parsed::Run(o)) => *o,

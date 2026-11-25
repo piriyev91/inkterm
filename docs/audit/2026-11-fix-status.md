@@ -44,7 +44,7 @@ Test locations: `unit-B` = `crates/inkterm-app/src/audit_b_tests.rs`; `e2e-B` = 
 | B-005 | fixed | e2e-B `audit_b_005_documented_maximum_font_size_and_grid_start_without_aborting` |
 | B-007 | fixed | e2e-B `audit_b_007_child_inherits_no_descriptor_beyond_stdio` |
 | B-008 | fixed; the NSTextField editor is not automatable headless (verified in the test .app per the spec) | unit-B `bug_b_008_a_tab_can_be_renamed_from_the_ui`, `tab_rename_value_trims_and_empty_restores_the_automatic_title`, `tab_double_click_needs_the_same_tab_within_500_ms` |
-| B-009 | deferred (D-FIX-DEFER-B009, to the sidebar WP that builds the slot-transfer API) | unit-B `deferred_b_009_...` (ignored); seam test `tab_dropped_outside_its_window_goes_to_the_window_under_the_point_or_a_new_one` |
+| B-009 | fixed: drop onto another window, tear-off into a new window, the only tab of a window (tombstone pane; D-FIX-DEFER-B009) | unit-B `bug_b_009_a_tab_can_be_moved_to_another_window_from_the_ui` (grep guard), `bug_b_009_drop_targets_use_logical_points_skip_occluded_and_prefer_the_key_window`, `tab_dropped_outside_its_window_goes_to_the_window_under_the_point_or_a_new_one`, `the_tombstone_has_no_child_process_or_pty`; model tests in `layout/space.rs` (`a_moved_tab_keeps_its_status_and_joins_the_active_space`, `a_refused_move_leaves_both_windows_unchanged`, `a_window_opened_by_a_tab_move_holds_that_tab_and_its_statuses`, `the_only_tab_leaves_its_window_empty`, `restoring_a_taken_tab_keeps_the_order_and_the_shown_tab`) |
 | B-010 | fixed | unit-B `bug_b_010_shift_plus_a_letter_is_not_a_valid_chord`; `responder.rs` shift-only / option-only routing test |
 | B-011 | fixed | unit-B `bug_b_011_equalise_while_zoomed_has_a_visible_effect` |
 | B-013 | fixed | unit-B `bug_b_013_the_overlay_scrollbar_is_drawn` |
@@ -63,7 +63,7 @@ Test locations: `unit-B` = `crates/inkterm-app/src/audit_b_tests.rs`; `e2e-B` = 
 | B-029 | fixed | `sound.rs` `sound_button_mutes_typing_and_bell` |
 
 Counts (47 rows): fixed 41 (A-015, A-019, A-021, A-022, B-008 UI and B-021 are fixed but only nearest-covered, not
-automatable), rewritten-by-decision 4 (A-018 in part, A-023, B-001, B-023), deferred 2 (B-009, B-015).
+automatable), rewritten-by-decision 4 (A-018 in part, A-023, B-001, B-023), deferred 1 (B-015).
 
 Caveat: B-021 is listed fixed, but the review found that the new paste sheet sends an unrecognised selector
 (`setAllowsNonContiguousLayout:` on `NSTextView`) and will abort when it opens; see the gate report.

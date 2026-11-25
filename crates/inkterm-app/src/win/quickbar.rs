@@ -48,12 +48,26 @@ pub(crate) fn style_level(s: InkStyle) -> u8 {
 }
 
 impl Win {
+    /// The quick bar, centred on the pane area beside the sidebar (FR-SB-5). The layout is
+    /// computed for the pane area's width and moved right by the sidebar's width.
     fn quick_layout(&self) -> QuickLayout {
-        chrome::quick_layout(
-            self.geo.window_w as f32,
+        let side = self.model.sidebar_offset_px() as f32;
+        let mut l = chrome::quick_layout(
+            self.geo.window_w as f32 - side,
             self.geo.window_h as f32,
             &self.chrome_metrics(),
-        )
+        );
+        let shift =
+            |r: inkterm_render::model::geometry::Rect| inkterm_render::model::geometry::Rect {
+                x0: r.x0 + side,
+                x1: r.x1 + side,
+                ..r
+            };
+        l.pill = shift(l.pill);
+        for (_, r) in &mut l.buttons {
+            *r = shift(*r);
+        }
+        l
     }
 
     /// Whether a window px position is over the bar (the bar must be on).

@@ -238,6 +238,10 @@ impl Win {
     /// `Ime::Preedit`: the start of marked text releases a carried lamp (SPEC 3.3 Carry) and
     /// returns the viewport to the bottom like typing; the text is drawn inline at the cursor.
     pub(crate) fn ime_preedit_sel(&mut self, text: &str, cursor: Option<(usize, usize)>) {
+        // The sidebar has the keyboard (FR-SB-11): composition text is not for the terminal.
+        if self.sidebar_focus_active() {
+            return;
+        }
         if self.pane.carry.ime(text) {
             self.return_lamp();
         }
@@ -250,6 +254,14 @@ impl Win {
 
     /// `Ime::Commit`. Returns `true` when the app should finish (a held, exited pane).
     pub(crate) fn ime_commit(&mut self, text: &str) -> bool {
+        // The sidebar has the keyboard (FR-SB-11): committed text never reaches the PTY; one
+        // letter or digit is type-to-jump, anything else is dropped.
+        if self.sidebar_focus_active() {
+            if let Some(key) = crate::sidebar_keys::commit_focus_key(text) {
+                self.sidebar_focus_key(key);
+            }
+            return false;
+        }
         if self.pane.carry.ime(text) {
             self.return_lamp();
         }

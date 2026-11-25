@@ -24,10 +24,14 @@ pub struct Viewport {
     pub tab_bar: bool,
     /// Minimum sheet size (see [`super::min_pane_size`]).
     pub min_pane: (f64, f64),
+    /// Width of the sidebar at the window's left edge, in points (FR-SB-5). The pane area and
+    /// the tab bar start at its right edge; 0 when no sidebar is drawn.
+    pub sidebar_w: f64,
 }
 
 impl Viewport {
-    /// A viewport with no margin, no title strip, no tab bar and no minimum pane size.
+    /// A viewport with no margin, no title strip, no tab bar, no sidebar and no minimum pane
+    /// size.
     pub fn new(width: f64, height: f64, scale: f64) -> Self {
         Self {
             width,
@@ -37,6 +41,7 @@ impl Viewport {
             title_inset: 0.0,
             tab_bar: false,
             min_pane: (0.0, 0.0),
+            sidebar_w: 0.0,
         }
     }
 
@@ -69,10 +74,14 @@ impl Viewport {
         let w = to_px(self.width, s);
         let h = to_px(self.height, s);
         let m = to_px(self.desk_margin.clamp(0.0, 40.0), s);
+        // FR-SB-5 / D-SB-x: the sidebar is flush at the left edge; the tab bar and the sheets
+        // start at its inner edge, and the sheet keeps its desk margin from there.
+        let side = to_px(self.sidebar_w, s).clamp(0, w);
+        let avail = w - side;
         let inset = to_px(self.title_inset, s).min(h);
         let (bar, top) = if self.tab_bar {
             let tb = to_px(TAB_BAR_PT, s).min(h - inset);
-            (Some(PxRect::new(0, inset, w, tb)), inset + tb + m)
+            (Some(PxRect::new(side, inset, avail, tb)), inset + tb + m)
         } else if m > 0 {
             (None, inset + m)
         } else {
@@ -80,8 +89,13 @@ impl Viewport {
             (None, 0)
         };
         let top = top.min(h);
-        let m_x = m.min(w / 2);
-        let area = PxRect::new(m_x, top, (w - 2 * m_x).max(0), (h - top - m).max(0));
+        let m_x = m.min(avail / 2);
+        let area = PxRect::new(
+            side + m_x,
+            top,
+            (avail - 2 * m_x).max(0),
+            (h - top - m).max(0),
+        );
         (bar, area)
     }
 }

@@ -13,7 +13,8 @@ use crate::space::{Removal, Space, Workspaces};
 use crate::status::{self, Aggregate, Mark, StatusTracker, format_elapsed};
 use crate::view::{
     BUTTON_DRAW_PT, BUTTON_HIT_PT, Button, DISCLOSURE_PT, Disclosure, HANDLE_HIT_PT, HEADER_TITLE,
-    Header, INDENT_PT, ROW_GAP_PT, Rect, RowView, SidebarView, StripCell, row_height,
+    Header, INDENT_PT, ROW_GAP_PT, Rect, RowView, STRIP_CELL_MIN_PT, SidebarView, StripCell,
+    row_height,
 };
 
 /// The texts of a row, supplied by the app (tab titles, pane labels and cwds are app data).
@@ -41,10 +42,23 @@ pub struct ViewInput<'a> {
     pub title_inset: f64,
     /// The narrowest pane area that still fits: minimum pane width plus 20 columns (FR-SB-5).
     pub pane_area_min_w: f64,
+    /// The narrow-window state the caller already settled with [`settle_narrow`] (D-SB-v). `None`
+    /// computes it statelessly from `window_w` and `pane_area_min_w`, with no hysteresis.
+    pub narrow: Option<bool>,
     /// The requested scroll offset; clamped by the view.
     pub scroll: f64,
     /// The current time on the caller's origin, for elapsed text.
     pub now: Duration,
+}
+
+/// What [`Sidebar::apply`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Applied {
+    /// What the command closed, if anything.
+    pub removal: Removal,
+    /// Whether any state changed. `false` for a no-op, such as a status write that sets an
+    /// already-set flag, so the app can keep its cached view (FR-SB-16 R1).
+    pub changed: bool,
 }
 
 /// The sidebar state of one window: its spaces, statuses and overrides.
@@ -97,8 +111,9 @@ impl Sidebar {
     }
 
     /// Restores the sidebar from a session (FR-SB-3). Tabs are `(id, panes)` in flat order;
-    /// `active_tab` is the flat index written by [`Sidebar::capture`]. Returns the warnings of
-    /// the repair with the restored sidebar.
+    /// `active_tab` is the flat index written by [`Sidebar::capture`]. A tab the app skipped on
+    /// the D272 limits is passed with an empty pane list (D-SB-o) and is dropped silently. See
+    /// [`session::restore`] for the diagnostic.
     #[must_use]
     pub fn restore(
         tabs: &[(TabRef, Vec<PaneRef>)],
@@ -138,15 +153,56 @@ impl Sidebar {
         session::capture(&self.spaces, sidebar)
     }
 
-    /// Applies a command. Statuses of panes that left the window are dropped.
+    /// Applies a command. Statuses of panes that left the window are dropped. The result says
+    /// what the command closed and whether any state changed.
     ///
     /// # Errors
     /// The command names an unknown space, tab or pane, or it would break a pane limit or
     /// duplicate an id. The model is unchanged in that case.
-    pub fn apply(&mut self, command: Command) -> Result<Removal, Error> {
+    pub fn apply(&mut self, command: Command) -> Result<Applied, Error> {
+        let before = self.clone();
         let removal = self.dispatch(command)?;
         self.refresh();
-        Ok(removal)
+        Ok(Applied {
+            removal,
+            changed: *self != before,
+        })
+    }
+
+    /// Whether a new pane may be added to this tab, without changing anything (D272, D-SB-r).
+    /// The app asks before it spawns a PTY, so a refused split or tab never starts one.
+    ///
+    /// # Errors
+    /// No tab has this id, the tab holds 16 panes, or the window holds 64.
+    pub fn can_add_pane(&self, tab: TabRef) -> Result<(), Error> {
+        self.spaces.can_add_pane(tab)
+    }
+
+    /// Whether a new tab or a new space may get its one pane: the window has room (D272).
+    /// Covers `AddTab` and `AddSpace`, which the app asks before it spawns a PTY. Changes
+    /// nothing.
+    ///
+    /// # Errors
+    /// The window holds 64 panes.
+    pub fn can_add_tab(&self) -> Result<(), Error> {
+        self.spaces.can_add_tab()
+    }
+
+    /// Sets the status of a pane that moved into this window with its tab (B-009, D-SB-z):
+    /// the running start, the results and the unseen flags come with the pane unchanged.
+    ///
+    /// # Errors
+    /// The window holds no pane with this id. The sidebar is unchanged in that case.
+    pub fn import_status(
+        &mut self,
+        pane: PaneRef,
+        status: status::PaneStatus,
+    ) -> Result<(), Error> {
+        if self.spaces.tab_of_pane(pane).is_none() {
+            return Err(Error::UnknownPane(pane));
+        }
+        self.status.set(pane, status);
+        Ok(())
     }
 
     fn dispatch(&mut self, command: Command) -> Result<Removal, Error> {
@@ -163,6 +219,9 @@ impl Sidebar {
             Command::GotoSpace(n) => spaces.goto_space(n),
             Command::CloseSpace(space) => return spaces.close_space(space),
             Command::AddTab { space, tab, pane } => spaces.add_tab(space, tab, pane)?,
+            Command::MoveTabToNewSpace { tab, cwd } => {
+                spaces.move_tab_to_new_space(tab, cwd)?;
+            }
             Command::SelectTab(tab) => spaces.select_tab(tab)?,
             Command::CycleTab(dir) => spaces.cycle_tab(dir),
             Command::GotoTab(n) => spaces.goto_tab(n),
@@ -230,13 +289,22 @@ impl Sidebar {
         }
     }
 
+    /// How the sidebar is presented for this input: expanded, strip or hidden. Reads the model
+    /// and the config only; it builds no rows.
+    fn presentation_for(&self, input: &ViewInput<'_>) -> Presentation {
+        let width_cfg = clamp_width(self.width_pt.unwrap_or(input.config.width_pt));
+        let narrow = input
+            .narrow
+            .unwrap_or(input.window_w - width_cfg < input.pane_area_min_w);
+        presentation(input.config, self.shown, self.spaces.len(), narrow)
+    }
+
     /// The view of the sidebar for this frame.
     #[must_use]
     pub fn view(&self, input: &ViewInput<'_>, labels: &dyn Labels) -> SidebarView {
         let config = input.config;
         let width_cfg = clamp_width(self.width_pt.unwrap_or(config.width_pt));
-        let narrow = input.window_w - width_cfg < input.pane_area_min_w;
-        let presentation = presentation(config, self.shown, self.spaces.len(), narrow);
+        let presentation = self.presentation_for(input);
         let width = match presentation {
             Presentation::Expanded => width_cfg,
             Presentation::Strip => STRIP_WIDTH_PT,
@@ -312,22 +380,43 @@ impl Sidebar {
     /// sidebar is not expanded, the window is not seen, or no running pane row is in view.
     #[must_use]
     pub fn next_deadline(&self, input: &ViewInput<'_>, labels: &dyn Labels) -> Option<Duration> {
-        if !self.window_visible || !input.config.elapsed || input.config.detail != Detail::Standard
+        // Config, window and presentation first: a hidden, collapsed or occluded sidebar returns
+        // here without building a view (FR-SB-16 R2, R3).
+        if !self.window_visible
+            || !input.config.elapsed
+            || input.config.detail != Detail::Standard
+            || self.presentation_for(input) != Presentation::Expanded
         {
             return None;
         }
         let view = self.view(input, labels);
-        if view.presentation != Presentation::Expanded {
-            return None;
-        }
         view.rows
             .iter()
-            .filter_map(|row| match row.target {
-                RowTarget::Pane(pane) => self.status.pane(pane).running_since(),
-                _ => None,
-            })
+            .filter_map(|row| self.timed_pane(row.target))
+            .filter_map(|pane| self.status.pane(pane).running_since())
             .map(|since| status::next_elapsed_change(since, input.now))
             .min()
+    }
+
+    /// The pane whose running time a row shows: a pane row, or the only pane of a tab with
+    /// exactly one pane (D-SB-ak). A tab with 2+ panes shows its time on its pane rows.
+    fn timed_pane(&self, target: RowTarget) -> Option<PaneRef> {
+        match target {
+            RowTarget::Pane(pane) => Some(pane),
+            RowTarget::Tab(tab) => {
+                let panes = self.spaces.tab(tab)?.panes();
+                (panes.len() == 1).then(|| panes[0])
+            }
+            RowTarget::Space(_) => None,
+        }
+    }
+
+    /// The running time text of a pane, from the view's instant.
+    fn elapsed_text(&self, pane: PaneRef, input: &ViewInput<'_>) -> Option<String> {
+        self.status
+            .pane(pane)
+            .running_since()
+            .map(|since| format_elapsed(input.now.saturating_sub(since)))
     }
 
     /// Builds the rows top to bottom with absolute y positions (scroll not applied yet).
@@ -376,6 +465,11 @@ impl Sidebar {
             for tab in space.tabs() {
                 let tab_agg = self.aggregate(tab.panes().iter().copied());
                 let has_children = tab.panes().len() >= 2;
+                // A single-pane tab shows the running time on its own row (D-SB-ak).
+                let tab_elapsed = self
+                    .timed_pane(RowTarget::Tab(tab.id()))
+                    .filter(|_| standard && config.elapsed)
+                    .and_then(|pane| self.elapsed_text(pane, input));
                 rows.push(RowView {
                     target: RowTarget::Tab(tab.id()),
                     indent: INDENT_PT,
@@ -388,7 +482,7 @@ impl Sidebar {
                     plus: None,
                     mark: tab_agg.mark,
                     unseen: tab_agg.unseen,
-                    elapsed: None,
+                    elapsed: tab_elapsed,
                     exit_text: None,
                     active: self.spaces.is_shown(tab.id()),
                 });
@@ -398,10 +492,9 @@ impl Sidebar {
                 }
                 for pane in tab.panes() {
                     let status = self.status.pane(*pane);
-                    let elapsed = status
-                        .running_since()
-                        .filter(|_| standard && config.elapsed)
-                        .map(|since| format_elapsed(input.now.saturating_sub(since)));
+                    let elapsed = (standard && config.elapsed)
+                        .then(|| self.elapsed_text(*pane, input))
+                        .flatten();
                     let exit_text = match status.result() {
                         Some(Mark::Failed(code)) if standard => Some(code.to_string()),
                         _ => None,
@@ -455,6 +548,9 @@ impl Sidebar {
             })
             .collect();
         let shared = |letter: char| letters.iter().filter(|l| **l == letter).count() > 1;
+        // A strip cell holds the letter and the mark below it, so it is never shorter than
+        // `STRIP_CELL_MIN_PT` (the row height may be smaller).
+        let cell_h = row_h.max(STRIP_CELL_MIN_PT);
         self.spaces
             .spaces()
             .iter()
@@ -468,9 +564,9 @@ impl Sidebar {
                 StripCell {
                     rect: Rect::new(
                         0.0,
-                        input.title_inset + i as f64 * (row_h + ROW_GAP_PT),
+                        input.title_inset + i as f64 * (cell_h + ROW_GAP_PT),
                         width,
-                        row_h,
+                        cell_h,
                     ),
                     space: space.id(),
                     letter,

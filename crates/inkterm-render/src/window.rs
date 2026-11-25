@@ -83,6 +83,20 @@ pub struct ChromeRect {
     /// light floor (the tab bar of SPEC 3.9 on the sheet); unlit elements keep their colour
     /// (quick bar, search pill).
     pub lit: bool,
+    /// Per-element light floor (lit rectangles only): the lamp light here is raised to the
+    /// lowest value at which the colour reaches the required ratio against the lit background
+    /// behind it, so the element is not darkened by the falloff below that ratio.
+    pub floor: Option<ContrastFloor>,
+}
+
+/// A light floor of a lit rectangle (`ChromeRect::floor`): the element's light is raised to
+/// the lowest value that gives `ratio` against the background behind it at that pixel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContrastFloor {
+    /// Relative luminance of the background behind the element, unlit (linear RGB weights).
+    pub bg_luminance: f32,
+    /// The required WCAG contrast ratio (3.0 for marks).
+    pub ratio: f32,
 }
 
 /// A run of text of the chrome layer in the grid font (one monospace cell per character).
@@ -112,6 +126,9 @@ pub enum ChromeItem {
     Rect(ChromeRect),
     /// A text run.
     Text(ChromeText),
+    /// Clips the following elements to a window px rectangle (`None` ends the clip). Used for
+    /// scrolled lists so that a partly visible row never draws over the fixed header.
+    Clip(Option<Rect>),
 }
 
 /// The chrome layer of a frame: elements are drawn in order after the sheets, in window
@@ -138,6 +155,12 @@ impl Chrome {
     /// Adds a text run.
     pub fn text(&mut self, text: ChromeText) -> &mut Self {
         self.items.push(ChromeItem::Text(text));
+        self
+    }
+
+    /// Clips the elements added after this to `rect` (window px); `None` ends the clip.
+    pub fn clip(&mut self, rect: Option<Rect>) -> &mut Self {
+        self.items.push(ChromeItem::Clip(rect));
         self
     }
 

@@ -6,11 +6,24 @@ use crate::convert;
 use crate::layout::tree::PaneId;
 use crate::layout::window::Closed;
 use inkterm_term::{PromptMarkKind, TermEvent};
+use inkterm_workspace::Event;
 use std::time::Instant;
+
+/// Whether a terminal event can change a sidebar label or status (titles, cwd, marks, bell,
+/// exit). Cursor, mouse-pointer, image and clipboard events cannot, so they keep the view.
+fn label_event(ev: &TermEvent) -> bool {
+    !matches!(
+        ev,
+        TermEvent::CursorBlinkingChange
+            | TermEvent::MouseCursorDirty
+            | TermEvent::ImageDiscarded(_)
+            | TermEvent::ClipboardStore(..)
+    )
+}
 
 /// An OSC 133 mark (any of `A`, `B`, `C`, `D`): the shell reports its prompt and commands, so
 /// the fallback title needs no poll (B-002).
-pub(crate) fn shell_mark(ev: &TermEvent) -> bool {
+fn shell_mark(ev: &TermEvent) -> bool {
     matches!(ev, TermEvent::PromptMark(_))
 }
 
@@ -59,11 +72,20 @@ impl Win {
     }
 
     /// Events of the loaded pane `id`.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per terminal event; each arm is a single call into the window"
+    )]
     fn pane_events(&mut self, id: PaneId, on_exit: OnExit, in_active_tab: bool) -> Flow {
         self.pane.snapshot_due = true;
         let focused = self.model.focused() == id;
         let mut flow = Flow::Keep;
         for ev in self.pane.term.take_events() {
+            // Titles, bells, marks and cwd feed the sidebar's labels (FR-SB-7, D-SB-ad): an event
+            // rebuilds its view on the next draw. Output does not pass through here.
+            if label_event(&ev) {
+                self.sidebar_paint.mark_dirty();
+            }
             if shell_mark(&ev) {
                 self.pane.shell_marks_seen = true;
             }
@@ -76,7 +98,7 @@ impl Win {
                     tracing::trace!(title = %t, "title");
                     let t = convert::sanitize_title(&t);
                     if focused {
-                        self.window.set_title(&t);
+                        self.window.set_title(&self.window_title(&t));
                     }
                     self.pane.title = Some(t);
                     self.force_frame = true;
@@ -89,6 +111,7 @@ impl Win {
                     self.force_frame = true;
                 }
                 TermEvent::Bell => {
+                    self.sidebar_status(id, Event::Bell);
                     if !in_active_tab && self.model.window.note_bell(id) {
                         self.force_frame = true;
                     }
@@ -96,6 +119,7 @@ impl Win {
                 }
                 TermEvent::ChildExit(status) => {
                     tracing::info!(?status, pane = id.0, "child exited");
+                    self.sidebar_status(id, Event::ChildExit);
                     if let Some(b) = &self.bench {
                         return Flow::Bench(b.report(Instant::now()));
                     }
@@ -143,15 +167,22 @@ impl Win {
                     duration,
                     ran,
                 } => {
+                    self.sidebar_status(id, Event::CommandFinished { ran, status });
                     self.command_finished(status, duration, in_active_tab);
                     self.mark_finished(id, status, ran, in_active_tab);
                 }
-                TermEvent::Cwd { .. } => {
+                TermEvent::Cwd { host, path } => {
                     // The fallback title shows the folder (D-FIX-13).
                     if focused {
+                        // The focused pane's folder names its workspace (D-SB-m).
+                        self.sidebar_cwd(id, host, path);
                         self.refresh_title();
                         self.force_frame = true;
                     }
+                }
+                // Running state of the pane's command (FR-SB-7, D294): the sidebar's source.
+                TermEvent::CommandRunning { running } => {
+                    self.sidebar_status(id, Event::CommandRunning { running });
                 }
                 TermEvent::PromptMark(_)
                 | TermEvent::CursorBlinkingChange

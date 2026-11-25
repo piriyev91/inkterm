@@ -20,6 +20,10 @@ impl Win {
     /// the window ends at once and no clear is captured while it is not drawn (FR-FX-9).
     pub(crate) fn set_occluded(&mut self, occluded: bool) {
         self.occluded = occluded;
+        self.sidebar_visible(!occluded);
+        if !occluded {
+            self.occlusion_ended();
+        }
         if occluded {
             self.wan_hide();
         } else {
@@ -27,6 +31,18 @@ impl Win {
         }
         self.mark_sync();
         self.fall_sync();
+    }
+
+    /// The window is drawn again: every visible pane takes a snapshot and converts all its rows,
+    /// as the damage taken while occluded (D-SB-al) was not drawn.
+    fn occlusion_ended(&mut self) {
+        for id in self.visible_panes() {
+            self.with_pane(id, |w| {
+                w.pane.snapshot_due = true;
+                w.pane.reconvert = true;
+            });
+        }
+        self.force_frame = true;
     }
 
     /// Brings the engine hooks and the live falls in line with what is drawn and wanted:

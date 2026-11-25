@@ -13,6 +13,8 @@ use crate::macos;
 pub(crate) enum Scope {
     Pane,
     Tab,
+    /// The shown workspace of a window, with all its tabs (FR-SB-2, D274).
+    Workspace,
     Window,
     /// Quit: every window.
     App,
@@ -125,6 +127,31 @@ pub(crate) fn decide(
     ask(scope, programs)
 }
 
+/// The dialog scope of Cmd+W on one pane (D-SB-aa): a pane that is not the last of its tab
+/// closes alone; the last pane of a tab closes the tab; the last pane of the shown space's only
+/// tab escalates to the Workspace dialog, and of the window's only tab to the Window dialog.
+/// `window_tabs` counts every tab of the window, `space_tabs` those of the shown space.
+#[must_use]
+pub(crate) fn pane_scope(last_in_tab: bool, window_tabs: usize, space_tabs: usize) -> Scope {
+    match (last_in_tab, window_tabs, space_tabs) {
+        (false, _, _) => Scope::Pane,
+        (true, 1, _) => Scope::Window,
+        (true, _, 1) => Scope::Workspace,
+        (true, _, _) => Scope::Tab,
+    }
+}
+
+/// The dialog scope of closing a workspace: the window when it is the window's only one (it
+/// closes the window), else the workspace.
+#[must_use]
+pub(crate) fn workspace_scope(only_workspace: bool) -> Scope {
+    if only_workspace {
+        Scope::Window
+    } else {
+        Scope::Workspace
+    }
+}
+
 /// Asks (a modal alert, main thread) before `scope` closes over `programs`; `true` closes.
 /// Closes without asking when nothing runs or `enabled` is off.
 pub(crate) fn confirm(scope: Scope, programs: &[String], enabled: bool) -> bool {
@@ -160,6 +187,10 @@ pub(crate) fn texts(scope: Scope, programs: &[String]) -> (String, String) {
     let (message, what) = match scope {
         Scope::Pane => ("Do you want to close this pane?", "Closing this pane"),
         Scope::Tab => ("Do you want to close this tab?", "Closing this tab"),
+        Scope::Workspace => (
+            "Do you want to close this workspace?",
+            "Closing this workspace",
+        ),
         Scope::Window => ("Do you want to close this window?", "Closing this window"),
         Scope::App => ("Do you want to quit Inkterm?", "Quitting"),
     };
@@ -240,6 +271,25 @@ mod tests {
             (10, "a\u{200B}b\u{202E}c\u{2066}d\u{200F}e\u{FEFF}f"),
         )]));
         assert_eq!(running(&table, &ids(&[1])), ["abcdef"]);
+    }
+
+    #[test]
+    fn cmd_w_on_the_last_pane_names_the_tab_the_workspace_or_the_window() {
+        assert_eq!(pane_scope(false, 1, 1), Scope::Pane);
+        assert_eq!(pane_scope(false, 3, 3), Scope::Pane);
+        assert_eq!(pane_scope(true, 3, 3), Scope::Tab);
+        // One space, one tab: closing it closes the window (as before spaces).
+        assert_eq!(pane_scope(true, 1, 1), Scope::Window);
+        // D-SB-aa: the last pane of a shown space's only tab, with other spaces, asks about
+        // the workspace.
+        assert_eq!(pane_scope(true, 3, 1), Scope::Workspace);
+        assert_eq!(pane_scope(true, 3, 2), Scope::Tab);
+    }
+
+    #[test]
+    fn closing_the_only_workspace_names_the_window() {
+        assert_eq!(workspace_scope(true), Scope::Window);
+        assert_eq!(workspace_scope(false), Scope::Workspace);
     }
 
     #[test]

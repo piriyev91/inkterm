@@ -289,14 +289,14 @@ fn vp() -> Viewport {
 }
 
 #[test]
-fn sixteen_panes_per_window_across_tabs_then_a_notice() {
+fn sixty_four_panes_per_window_across_tabs_then_a_refusal() {
     let (mut ws, w, _) = window_with_tabs(1);
-    for _ in 0..15 {
+    for _ in 0..63 {
         let first = ws.window(w).unwrap().tabs().len();
         // Alternate: new tabs also count toward the window limit.
         assert!(ws.new_tab(w).is_some() || first > 0);
     }
-    // 16 tabs of one pane each: a split in any tab is refused (window limit, not tab limit).
+    // 64 tabs of one pane each: a split in any tab is refused (window limit, not tab limit).
     let total: usize = ws
         .window(w)
         .unwrap()
@@ -304,7 +304,7 @@ fn sixteen_panes_per_window_across_tabs_then_a_notice() {
         .iter()
         .map(|t| t.panes().len())
         .sum();
-    assert_eq!(total, 16);
+    assert_eq!(total, 64);
     assert_eq!(ws.split(w, Direction::Right, &vp()), None);
 }
 
@@ -380,8 +380,7 @@ fn bug_b_008_a_tab_can_be_renamed_from_the_ui() {
 }
 
 #[test]
-#[ignore = "DEFERRED B-009: needs the slot-transfer API (sidebar WP-SB6)"]
-fn deferred_b_009_a_tab_can_be_moved_to_another_window_from_the_ui() {
+fn bug_b_009_a_tab_can_be_moved_to_another_window_from_the_ui() {
     assert!(
         UI_SOURCES
             .iter()
@@ -609,19 +608,73 @@ fn tab_double_click_needs_the_same_tab_within_500_ms() {
 
 #[test]
 fn tab_dropped_outside_its_window_goes_to_the_window_under_the_point_or_a_new_one() {
-    use crate::win::tabbar::{DropTarget, tab_drop_target};
-    let frames = [(0.0, 0.0, 800.0, 600.0), (900.0, 0.0, 800.0, 600.0)];
+    use crate::win::tabbar::{DropFrame, DropTarget, pick_drop_target};
+    let frame = |x: f64, y: f64, key: bool| DropFrame {
+        rect: (x, y, 800.0, 600.0),
+        scale: 1.0,
+        usable: true,
+        key,
+    };
+    let frames = [frame(0.0, 0.0, false), frame(900.0, 0.0, false)];
     assert_eq!(
-        tab_drop_target(&frames, (950.0, 10.0)),
+        pick_drop_target(&frames, (950.0, 10.0)),
         DropTarget::Window(1)
     );
     assert_eq!(
-        tab_drop_target(&frames, (10.0, 10.0)),
+        pick_drop_target(&frames, (10.0, 10.0)),
         DropTarget::Window(0)
     );
     assert_eq!(
-        tab_drop_target(&frames, (1000.0, 700.0)),
+        pick_drop_target(&frames, (1000.0, 700.0)),
         DropTarget::NewWindow
     );
-    assert_eq!(tab_drop_target(&[], (1.0, 1.0)), DropTarget::NewWindow);
+    assert_eq!(pick_drop_target(&[], (1.0, 1.0)), DropTarget::NewWindow);
+}
+
+/// B-009 drop routing, the real rules (pure, no window): logical coordinates across scale
+/// factors, occluded windows never take a drop, the key window wins an overlap.
+#[test]
+fn bug_b_009_drop_targets_use_logical_points_skip_occluded_and_prefer_the_key_window() {
+    use crate::win::tabbar::{DropFrame, DropTarget, local_point, pick_drop_target};
+    let f = |rect, scale, usable, key| DropFrame {
+        rect,
+        scale,
+        usable,
+        key,
+    };
+    // A 2x window at physical (0,0) 1600x1200 (800x600 pt) and a 1x window at physical (2000,0).
+    let retina = f((0.0, 0.0, 1600.0, 1200.0), 2.0, true, false);
+    let plain = f((2000.0, 0.0, 800.0, 600.0), 1.0, true, false);
+    // A point 100 pt into the 2x window is physical (200, 200) there and at (200,200) on the desktop.
+    assert_eq!(
+        pick_drop_target(&[retina, plain], (200.0, 200.0)),
+        DropTarget::Window(0)
+    );
+    // The 1x window at physical (2100, 50): inside its frame.
+    assert_eq!(
+        pick_drop_target(&[retina, plain], (2100.0, 50.0)),
+        DropTarget::Window(1)
+    );
+    // An occluded window takes no drop: the point is then over no usable window.
+    let hidden = f((0.0, 0.0, 1600.0, 1200.0), 2.0, false, false);
+    assert_eq!(
+        pick_drop_target(&[hidden], (200.0, 200.0)),
+        DropTarget::NewWindow
+    );
+    // Overlap: the key window wins whatever the order.
+    let under = f((0.0, 0.0, 1600.0, 1200.0), 2.0, true, false);
+    let key = f((0.0, 0.0, 1600.0, 1200.0), 2.0, true, true);
+    assert_eq!(
+        pick_drop_target(&[under, key], (200.0, 200.0)),
+        DropTarget::Window(1)
+    );
+    assert_eq!(
+        pick_drop_target(&[under, key], (200.0, 200.0)),
+        DropTarget::Window(1)
+    );
+    // The tab slot under a point: logical round trip, physical result.
+    assert_eq!(
+        local_point((300.0, 140.0), (100.0, 100.0), 2.0),
+        (200.0, 40.0)
+    );
 }

@@ -87,6 +87,8 @@ pub(crate) enum Dispatch {
     Window(Action),
     /// A context-menu item on the clicked window.
     Context(ContextAction),
+    /// An item of a sidebar context menu on the clicked window.
+    Sidebar(crate::sidebar_menu::Cmd),
 }
 
 /// Routes a menu command (pure, so the table is tested without AppKit). Every id the menus
@@ -104,6 +106,7 @@ pub(crate) fn dispatch(cmd: &Command) -> Dispatch {
         // exhaustive table of actions.
         Command::Action(a) => Dispatch::Window(*a),
         Command::Context(c) => Dispatch::Context(*c),
+        Command::Sidebar(c) => Dispatch::Sidebar(*c),
         // Tabs arrive with P3; a profile tab opens a window until then, as `Tab` requests do.
         Command::Profile(ProfileTarget::Window | ProfileTarget::Tab, name) => {
             Dispatch::OpenWindow(Some(name.clone()))
@@ -171,6 +174,8 @@ pub(crate) struct Checks {
     pub(crate) plain: bool,
     /// View > Quick Bar.
     pub(crate) quick_bar: bool,
+    /// View > Show Sidebar: the sidebar is expanded in the window.
+    pub(crate) sidebar: bool,
 }
 
 /// Runs an application-level action (new window, quit, settings, ...) for a key shortcut: the
@@ -181,7 +186,7 @@ pub(crate) fn post_app_action(action: Action) -> bool {
     let command = Command::Action(action);
     if matches!(
         dispatch(&command),
-        Dispatch::Window(_) | Dispatch::Context(_)
+        Dispatch::Window(_) | Dispatch::Context(_) | Dispatch::Sidebar(_)
     ) {
         return false;
     }
@@ -202,8 +207,10 @@ struct Shared {
     menu: AppMenu,
     edit: Cell<EditEnabled>,
     selection: Cell<bool>,
+    /// What the key window has of workspaces (the workspace items' enabled state).
+    workspace: Cell<menu::WorkspaceMenu>,
     /// The state last written to the menu items (skips identical rewrites).
-    last: Cell<Option<(menu::KeyWindow, EditEnabled, bool)>>,
+    last: Cell<Option<(menu::KeyWindow, EditEnabled, bool, menu::WorkspaceMenu)>>,
 }
 
 impl Shared {
@@ -213,9 +220,10 @@ impl Shared {
             responder::key_window(),
             self.edit.get(),
             self.selection.get(),
+            self.workspace.get(),
         );
         if self.last.replace(Some(state)) != Some(state) {
-            self.menu.set_key_window(state.0, state.1, state.2);
+            self.menu.set_key_window(state.0, state.1, state.2, state.3);
         }
     }
 }
@@ -322,6 +330,7 @@ pub(crate) fn install(
         menu,
         edit: Cell::new(EditEnabled::from_bindings(&effective)),
         selection: Cell::new(false),
+        workspace: Cell::new(menu::WorkspaceMenu::default()),
         last: Cell::new(None),
     });
     let bindings = Rc::new(RefCell::new(effective));
@@ -357,10 +366,11 @@ impl MenuBar {
         self.shared.refresh();
     }
 
-    /// Tells the menu whether the focused window has a selection (Copy), and enables the items
-    /// for the key window.
-    pub(crate) fn sync_key_window(&self, selection: bool) {
+    /// Tells the menu whether the focused window has a selection (Copy) and what it has of
+    /// workspaces, and enables the items for the key window.
+    pub(crate) fn sync_key_window(&self, selection: bool, workspace: menu::WorkspaceMenu) {
         self.shared.selection.set(selection);
+        self.shared.workspace.set(workspace);
         self.shared.refresh();
     }
 
@@ -376,6 +386,7 @@ impl MenuBar {
         menu.set_checked(Action::ToggleTheme, checks.theme);
         menu.set_checked(Action::TogglePlain, checks.plain);
         menu.set_checked(Action::ToggleQuickBar, checks.quick_bar);
+        menu.set_checked(Action::ToggleSidebar, checks.sidebar);
         menu.set_checked(Action::SecureKeyboardEntry, self.secure.borrow().wanted());
     }
 
@@ -419,6 +430,31 @@ pub(crate) fn show_context(
     // on the main thread (checked above).
     unsafe { menu::show_context(&menu, view.as_ptr().cast_const(), x, y) };
     CONTEXT.with(|c| *c.borrow_mut() = None);
+}
+
+/// Pops the sidebar's context menu `items` over `window` at (`x`, `y`) logical points. Returns
+/// when the menu is dismissed; a chosen item arrives as [`UserEvent::Menu`] with `data` (only
+/// the window) attached. `false` when no menu could be shown (no view, not the main thread).
+pub(crate) fn show_sidebar_context(
+    window: &Window,
+    shortcuts: &Shortcuts,
+    items: &[crate::sidebar_menu::Entry],
+    data: ContextData,
+    (x, y): (f64, f64),
+) -> bool {
+    let Some(view) = responder::ns_view(window) else {
+        return false;
+    };
+    if MainThreadMarker::new().is_none() {
+        return false;
+    }
+    let menu = crate::sidebar_menu::build(shortcuts, items);
+    CONTEXT.with(|c| *c.borrow_mut() = Some(data));
+    // SAFETY: `view` is the live content view of `window` (borrowed for this call) and we are
+    // on the main thread (checked above).
+    unsafe { menu::show_context(&menu, view.as_ptr().cast_const(), x, y) };
+    CONTEXT.with(|c| *c.borrow_mut() = None);
+    true
 }
 
 /// Whether a mouse press is a context-menu click: a right press, or a Ctrl press (AppKit
@@ -490,6 +526,7 @@ mod tests {
             match dispatch(&cmd) {
                 Dispatch::Window(a) => assert_eq!(cmd, Command::Action(a)),
                 Dispatch::Context(c) => assert_eq!(cmd, Command::Context(c)),
+                Dispatch::Sidebar(c) => assert_eq!(cmd, Command::Sidebar(c)),
                 Dispatch::OpenWindow(p) => match &cmd {
                     Command::Action(Action::NewWindow) => assert_eq!(p, None),
                     Command::Profile(_, n) => assert_eq!(p.as_deref(), Some(n.as_str())),

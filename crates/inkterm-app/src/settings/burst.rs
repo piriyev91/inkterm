@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use inkterm_config::rows::{self, Control};
 use inkterm_config::schema::Val;
+use inkterm_config::settings::stepped;
 
 use crate::win::perf_counts;
 
@@ -224,7 +225,7 @@ impl Burst {
             "bench-settings-{} p50_tick_ms={:.2} p95_tick_ms={:.2} p50_frame_ms={:.2} p95_frame_ms={:.2} max_frame_ms={max_frame:.2} second_frame_ms={second_frame:.2} drain_ms={:.1} \
              max_frame_index={max_idx} max_frame_step={max_step} max_frame_phase={max_phase} top3_frames={top3} \
              update_all_per_commit={} fit_document_calls={} apply_look_per_preview={:.2} \
-             scale_changed={} atlas_or_pipeline_creations={} file_writes={} own_write_reapply={} \
+             scale_changed={} atlas_or_pipeline_creations={} file_writes={} own_write_reapply={} relayouts={} \
              previews_applied={applied} ticks={} frames={} scale_changed_frames={}",
             self.key,
             p50(&self.tick_ms),
@@ -239,6 +240,7 @@ impl Burst {
             inkterm_render::perf::count(),
             perf_counts::get(&perf_counts::FILE_WRITES),
             perf_counts::get(&perf_counts::OWN_WRITE_REAPPLY),
+            perf_counts::get(&perf_counts::RELAYOUT),
             self.tick_ms.len(),
             self.frames.len(),
             perf_counts::get(&perf_counts::SCALE_CHANGED),
@@ -257,11 +259,20 @@ fn values_for(key: &str) -> Option<Vec<Val>> {
     let row = rows::row_for(key)?;
     let last = (TICKS - 1) as f32;
     match &row.control {
-        Control::Slider(s) => Some(
-            (0..TICKS)
-                .map(|i| Val::Float(s.min + (s.max - s.min) * i as f32 / last))
-                .collect(),
-        ),
+        // Quantised to the row's step and key type (`stepped`, as the slider does): an integer
+        // key such as `sidebar.width` gets `Val::Int`; a float would not parse and the burst
+        // would measure nothing.
+        Control::Slider(s) => {
+            let kind = row.field()?.kind;
+            Some(
+                (0..TICKS)
+                    .map(|i| {
+                        let raw = f64::from(s.min + (s.max - s.min) * i as f32 / last);
+                        stepped(s, kind, raw)
+                    })
+                    .collect(),
+            )
+        }
         Control::Colour => Some(
             (0..TICKS)
                 .map(|i| Val::Str(mix("#f4ecd8", "#2c2a25", i as f32 / last)))
@@ -352,5 +363,32 @@ mod tests {
         assert!((first - 0.3).abs() < 1e-4 && (last - 1.6).abs() < 1e-4);
         assert!(values_for("no.such.key").is_none());
         assert!(values_for("ink.style").is_none());
+    }
+
+    #[test]
+    fn integer_sliders_sweep_integer_steps_within_their_range() {
+        let vals = values_for("sidebar.width").expect("a slider");
+        assert_eq!(vals.len(), TICKS);
+        for v in &vals {
+            let Val::Int(n) = v else {
+                panic!("sidebar.width previewed as {v:?}, not an integer");
+            };
+            assert!((160..=400).contains(n) && n % 10 == 0, "{n}");
+        }
+        assert_eq!(vals.first(), Some(&Val::Int(160)));
+        assert_eq!(vals.last(), Some(&Val::Int(400)));
+        // Every slider whose key is an integer sweeps integers; the others sweep floats.
+        for r in rows::ROWS.iter().filter(|r| r.present()) {
+            let Control::Slider(_) = r.control else {
+                continue;
+            };
+            let int = matches!(
+                r.field().map(|f| f.kind),
+                Some(inkterm_config::schema::Kind::Int { .. })
+            );
+            for v in values_for(r.key).expect("a slider") {
+                assert_eq!(matches!(v, Val::Int(_)), int, "{}: {v:?}", r.key);
+            }
+        }
     }
 }

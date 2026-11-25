@@ -23,7 +23,24 @@ struct ChromeVs {
     @location(1) col: vec4<f32>,
     @location(2) @interpolate(flat) rect: vec4<f32>,
     @location(3) @interpolate(flat) misc: vec4<f32>,
+    // Rectangles: light floor (background luminance, required ratio; ratio 0 = none). Glyphs
+    // ignore it.
+    @location(4) @interpolate(flat) fl: vec2<f32>,
 };
+
+// Relative luminance weights (linear RGB, WCAG).
+const CHROME_LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+
+// Light scalar of a lit rectangle with a floor (night status marks, the selected accent): the
+// lamp light `lb` of the element, raised to the lowest value at which its colour reaches
+// `ratio` against the lit background (`bg_y` unlit, times `lb`). Mirrors
+// `inkterm_render::chrome::floor_light`.
+fn contrast_floor_light(lb: f32, bg_y: f32, mark: vec3<f32>, ratio: f32) -> f32 {
+    let lc = dot(u.light_col.rgb, CHROME_LUMA);
+    let ym = dot(mark, CHROME_LUMA) * lc;
+    let need = (ratio * (lb * bg_y * lc + 0.05) - 0.05) / max(ym, 1e-6);
+    return clamp(max(lb, need), 0.0, 1.0);
+}
 
 @vertex
 fn vs_chrome(@builtin(vertex_index) vi: u32, inst: ChromeIn) -> ChromeVs {
@@ -42,6 +59,7 @@ fn vs_chrome(@builtin(vertex_index) vi: u32, inst: ChromeIn) -> ChromeVs {
     out.col = inst.col;
     out.rect = inst.rect;
     out.misc = inst.misc;
+    out.fl = inst.uv.xy;
     return out;
 }
 
@@ -60,11 +78,18 @@ fn fs_chrome(in: ChromeVs) -> @location(0) vec4<f32> {
         // Lit chrome (the tab bar paper) is lit with dim 1.0: over an unfocused (dimmed) sheet
         // the bar stays at full light on purpose, it is window chrome, not pane content.
         let l = floored(lamp_light(px, 1.0) * vignette(px));
-        colour = colour * u.light_col.rgb * l;
         // Night scheme (SPEC 2.2, D307): lit rectangles are lit by `L^2`; lit glyphs stay linear.
-        if (u.strike_n.w > 0.5 && in.misc.x < 0.5) {
-            colour = colour * l;
+        let night_rect = u.strike_n.w > 0.5 && in.misc.x < 0.5;
+        var lb = l;
+        if (night_rect) {
+            lb = l * l;
         }
+        var mm = lb;
+        if (night_rect && in.fl.y > 0.0) {
+            // Floored element (night marks, D296 follow-up): never darker than the contrast needs.
+            mm = contrast_floor_light(lb, in.fl.x, in.col.rgb, in.fl.y);
+        }
+        colour = colour * u.light_col.rgb * mm;
     }
     let a = in.col.a * cov;
     return vec4<f32>(finish(colour, px) * a, a);

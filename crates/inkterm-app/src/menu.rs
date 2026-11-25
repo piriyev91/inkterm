@@ -244,6 +244,22 @@ pub const fn title(action: Action) -> &'static str {
         Action::GotoTab7 => "Tab 7",
         Action::GotoTab8 => "Tab 8",
         Action::LastTab => "Last Tab",
+        Action::ToggleSidebar => "Show Sidebar",
+        Action::FocusSidebar => "Focus Sidebar",
+        Action::NewWorkspace => "New Workspace",
+        Action::CloseWorkspace => "Close Workspace",
+        Action::RenameWorkspace => "Rename Workspace\u{2026}",
+        Action::NextWorkspace => "Show Next Workspace",
+        Action::PreviousWorkspace => "Show Previous Workspace",
+        Action::GotoWorkspace1 => "Workspace 1",
+        Action::GotoWorkspace2 => "Workspace 2",
+        Action::GotoWorkspace3 => "Workspace 3",
+        Action::GotoWorkspace4 => "Workspace 4",
+        Action::GotoWorkspace5 => "Workspace 5",
+        Action::GotoWorkspace6 => "Workspace 6",
+        Action::GotoWorkspace7 => "Workspace 7",
+        Action::GotoWorkspace8 => "Workspace 8",
+        Action::LastWorkspace => "Last Workspace",
         Action::Copy => "Copy",
         Action::Paste => "Paste",
         Action::PasteEscaped => "Paste Escaped",
@@ -334,6 +350,61 @@ pub fn item_enabled(action: Action, key: KeyWindow) -> bool {
     key == KeyWindow::Terminal
         || WINDOWLESS.contains(&action)
         || (key == KeyWindow::Settings && SETTINGS_ACTIONS.contains(&action))
+}
+
+/// What the workspace and sidebar items need of the key window (FR-SB-4, FR-SB-11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WorkspaceMenu {
+    /// The key window has workspaces: false in the hotkey window (it has no sidebar and no
+    /// workspace actions).
+    pub available: bool,
+    /// The window has two or more workspaces: switching needs somewhere to go.
+    pub several: bool,
+    /// The sidebar can be shown here: `sidebar.mode` is not "never" and the window is not too
+    /// narrow for it.
+    pub can_show: bool,
+}
+
+/// The workspace and sidebar actions: off in a window without workspace actions.
+pub const WORKSPACE_ACTIONS: &[Action] = &[
+    Action::ToggleSidebar,
+    Action::FocusSidebar,
+    Action::NewWorkspace,
+    Action::CloseWorkspace,
+    Action::RenameWorkspace,
+    Action::NextWorkspace,
+    Action::PreviousWorkspace,
+    Action::GotoWorkspace1,
+    Action::GotoWorkspace2,
+    Action::GotoWorkspace3,
+    Action::GotoWorkspace4,
+    Action::GotoWorkspace5,
+    Action::GotoWorkspace6,
+    Action::GotoWorkspace7,
+    Action::GotoWorkspace8,
+    Action::LastWorkspace,
+];
+
+/// Whether a workspace item is enabled for the key window's workspaces; any other action is
+/// not decided here (`true`). Switching needs two workspaces.
+#[must_use]
+pub fn workspace_item_enabled(action: Action, state: WorkspaceMenu) -> bool {
+    if !WORKSPACE_ACTIONS.contains(&action) {
+        return true;
+    }
+    let switching = !matches!(
+        action,
+        Action::ToggleSidebar
+            | Action::FocusSidebar
+            | Action::NewWorkspace
+            | Action::CloseWorkspace
+            | Action::RenameWorkspace
+    );
+    let needs_sidebar = matches!(
+        action,
+        Action::ToggleSidebar | Action::FocusSidebar | Action::RenameWorkspace
+    );
+    state.available && (state.several || !switching) && (state.can_show || !needs_sidebar)
 }
 
 /// What the menu does while the Settings window is key: close it, and step its sections.
@@ -585,6 +656,7 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
             vec![
                 item(A::NewWindow),
                 item(A::NewTab),
+                item(A::NewWorkspace),
                 Entry::Profiles(ProfileTarget::Window),
                 Entry::Profiles(ProfileTarget::Tab),
                 Separator,
@@ -626,6 +698,8 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
                 Check(A::TogglePlain),
                 Check(A::ToggleLamp),
                 Check(A::ToggleQuickBar),
+                Check(A::ToggleSidebar),
+                item(A::FocusSidebar),
                 Separator,
                 item(A::NarrowLight),
                 item(A::WidenLight),
@@ -669,6 +743,25 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
                         item(A::LastTab),
                     ],
                 ),
+                Separator,
+                item(A::NextWorkspace),
+                item(A::PreviousWorkspace),
+                item(A::RenameWorkspace),
+                Submenu(
+                    "Select Workspace",
+                    vec![
+                        item(A::GotoWorkspace1),
+                        item(A::GotoWorkspace2),
+                        item(A::GotoWorkspace3),
+                        item(A::GotoWorkspace4),
+                        item(A::GotoWorkspace5),
+                        item(A::GotoWorkspace6),
+                        item(A::GotoWorkspace7),
+                        item(A::GotoWorkspace8),
+                        item(A::LastWorkspace),
+                    ],
+                ),
+                item(A::CloseWorkspace),
                 Separator,
                 item(A::NextPane),
                 item(A::PreviousPane),
@@ -778,6 +871,8 @@ pub enum Command {
     Context(ContextAction),
     /// New window or tab with the named profile.
     Profile(ProfileTarget, String),
+    /// An item of a sidebar context menu (FR-SB-8).
+    Sidebar(crate::sidebar_menu::Cmd),
 }
 
 const PROFILE_WINDOW: &str = "profile_window:";
@@ -790,6 +885,7 @@ pub fn menu_id(cmd: &Command) -> String {
     match cmd {
         Command::Action(a) => a.name().to_owned(),
         Command::Context(c) => format!("{CONTEXT}{}", c.name()),
+        Command::Sidebar(c) => crate::sidebar_menu::menu_id(c),
         Command::Profile(ProfileTarget::Window, n) => format!("{PROFILE_WINDOW}{n}"),
         Command::Profile(ProfileTarget::Tab, n) => format!("{PROFILE_TAB}{n}"),
     }
@@ -798,6 +894,9 @@ pub fn menu_id(cmd: &Command) -> String {
 /// The command of a `muda::MenuEvent` id; `None` for built-in items.
 #[must_use]
 pub fn decode(id: &str) -> Option<Command> {
+    if let Some(cmd) = crate::sidebar_menu::decode(id) {
+        return Some(Command::Sidebar(cmd));
+    }
     if let Some(n) = id.strip_prefix(PROFILE_WINDOW) {
         return Some(Command::Profile(ProfileTarget::Window, n.to_owned()));
     }
@@ -1042,13 +1141,20 @@ impl AppMenu {
         }
     }
 
-    /// Enables the items for the key window ([`item_enabled`], [`edit_item_enabled`]).
-    pub fn set_key_window(&self, key: KeyWindow, edit: EditEnabled, selection: bool) {
+    /// Enables the items for the key window ([`item_enabled`], [`edit_item_enabled`],
+    /// [`workspace_item_enabled`]).
+    pub fn set_key_window(
+        &self,
+        key: KeyWindow,
+        edit: EditEnabled,
+        selection: bool,
+        workspace: WorkspaceMenu,
+    ) {
         for (a, _, it) in &self.items {
-            it.set_enabled(item_enabled(*a, key));
+            it.set_enabled(item_enabled(*a, key) && workspace_item_enabled(*a, workspace));
         }
         for (a, it) in &self.checks {
-            it.set_enabled(item_enabled(*a, key));
+            it.set_enabled(item_enabled(*a, key) && workspace_item_enabled(*a, workspace));
         }
         if let Some(e) = &self.edit_menu {
             use muda::ContextMenu as _;
@@ -1268,6 +1374,80 @@ mod tests {
             ],
         );
         has("Help", &[item(A::Help)]);
+    }
+
+    #[test]
+    fn workspace_items_follow_the_key_windows_workspaces() {
+        let on = |a, available, several| {
+            let can_show = true;
+            workspace_item_enabled(
+                a,
+                WorkspaceMenu {
+                    available,
+                    several,
+                    can_show,
+                },
+            )
+        };
+        for a in WORKSPACE_ACTIONS {
+            // The hotkey window has none of them.
+            assert!(!on(*a, false, true), "{}", a.name());
+        }
+        // One workspace: New / Close / Rename / sidebar items work, switching has nowhere to go.
+        for a in [
+            Action::ToggleSidebar,
+            Action::FocusSidebar,
+            Action::NewWorkspace,
+            Action::CloseWorkspace,
+            Action::RenameWorkspace,
+        ] {
+            assert!(on(a, true, false), "{}", a.name());
+        }
+        for a in [
+            Action::NextWorkspace,
+            Action::PreviousWorkspace,
+            Action::GotoWorkspace1,
+            Action::LastWorkspace,
+        ] {
+            assert!(!on(a, true, false), "{}", a.name());
+            assert!(on(a, true, true), "{}", a.name());
+        }
+        // Other actions are not decided here.
+        assert!(on(Action::NewTab, false, false));
+        // A window that cannot show the sidebar (mode never, too narrow) disables the items
+        // that need it and keeps the rest.
+        let cannot = WorkspaceMenu {
+            available: true,
+            several: true,
+            can_show: false,
+        };
+        for a in [
+            Action::ToggleSidebar,
+            Action::FocusSidebar,
+            Action::RenameWorkspace,
+        ] {
+            assert!(!workspace_item_enabled(a, cannot), "{}", a.name());
+        }
+        for a in [
+            Action::NewWorkspace,
+            Action::CloseWorkspace,
+            Action::NextWorkspace,
+            Action::LastWorkspace,
+        ] {
+            assert!(workspace_item_enabled(a, cannot), "{}", a.name());
+        }
+    }
+
+    #[test]
+    fn the_workspace_actions_are_all_in_the_bar() {
+        let in_bar: HashSet<Action> = bar_actions().into_iter().collect();
+        for a in WORKSPACE_ACTIONS {
+            assert!(in_bar.contains(a), "{} has no menu item", a.name());
+        }
+        // Show Sidebar is a check item (FR-SB-11); the rest are plain items.
+        let bar = menu_bar();
+        let view = &bar.iter().find(|(t, _)| *t == "View").unwrap().1;
+        assert!(view.contains(&Entry::Check(Action::ToggleSidebar)));
     }
 
     #[test]

@@ -438,10 +438,24 @@ impl Win {
         }
     }
 
-    /// Final multiplier of a pane's sheet and of its lamp term (`PaneFocus::dim`).
+    /// Final multiplier of a pane's sheet and of its lamp term (`PaneFocus::dim`), then the
+    /// visual bell pulse (SPEC 3.9).
     fn pane_dim(&self, id: crate::layout::tree::PaneId) -> f32 {
         self.pane_focus
             .dim(super::rid(id), self.look.lamp.unfocused_dim)
+            * super::bell_boost(self.bell_pulse_start, Instant::now())
+    }
+
+    /// Ends the visual bell pulse once its 120 ms passed; true while it still runs.
+    fn bell_frame(&mut self) -> bool {
+        let Some(start) = self.bell_pulse_start else {
+            return false;
+        };
+        if start.elapsed() < super::BELL_PULSE {
+            return true;
+        }
+        self.bell_pulse_start = None;
+        false
     }
 
     /// Starts ink-map jobs for the visible panes, lit by the window's light. A job is started
@@ -505,6 +519,8 @@ impl Win {
         reason = "one frame: content, skin step, map, present or offscreen fallback, stats"
     )]
     pub(crate) fn redraw(&mut self) {
+        #[cfg(feature = "e2e-hooks")]
+        let t_frame = Instant::now();
         if self.occluded && !self.render_occluded {
             // No animation runs while occluded (SPEC 3.11); it resumes from here.
             self.was_animating = false;
@@ -562,7 +578,10 @@ impl Win {
         let fall = self.fall_frame(now);
         let wan = self.wan_frame(now);
         let mark_draw = self.mark_frame(now);
-        let animating = self.pane_focus.animating()
+        // The visual bell pulse runs its frames to its end (D-FIX-03).
+        let bell = self.bell_frame();
+        let animating = bell
+            || self.pane_focus.animating()
             || visible
                 .iter()
                 .any(|id| self.slot_view(*id).is_some_and(|(_, s)| s.animating()));
@@ -663,6 +682,11 @@ impl Win {
         };
         let now = Instant::now();
         self.last_frame = Some(now);
+        #[cfg(feature = "e2e-hooks")]
+        {
+            super::perf_counts::bump(&super::perf_counts::RENDERED);
+            super::perf_counts::note_frame(t_frame);
+        }
         self.force_frame = false;
         if let Some(probe) = &mut self.latency {
             probe.presented(now);
@@ -715,13 +739,20 @@ impl Win {
     }
 
     pub(crate) fn resized(&mut self, width: u32, height: u32) {
-        self.config.width = width.max(1);
-        self.config.height = height.max(1);
+        let (w, h) = crate::win::clamp_surface(
+            width,
+            height,
+            self.gpu.device.limits().max_texture_dimension_2d,
+        );
+        self.config.width = w;
+        self.config.height = h;
         self.surface.configure(&self.gpu.device, &self.config);
         self.relayout();
     }
 
     pub(crate) fn scale_changed(&mut self, scale: f32) {
+        #[cfg(feature = "e2e-hooks")]
+        super::perf_counts::bump(&super::perf_counts::SCALE_CHANGED);
         // HiDPI change: re-rasterise at the new backing scale (SPEC 5.6). Falling glyphs would
         // no longer match their atlas entries or sizes: the falls end (FR-FX-9).
         self.fall.end_all();

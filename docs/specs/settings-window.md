@@ -144,11 +144,13 @@ rows follow them under sub-headings in the artboard's style ("Paper and ink", "K
 | Theme (artboard) | `appearance.theme` | Segmented Lamp / Daylight | |
 | Follow system appearance (artboard) | `appearance.follow_system` | Toggle | |
 | Plain mode (artboard) | `appearance.plain` | Toggle | |
+| Scheme | `appearance.scheme` | Segmented Paper / Night (writes `paper` / `night`) | |
 | *"Paper and ink" (artboard)* | | | |
 | Paper texture (artboard) | `paper.texture` | Slider 0..2, step 0.1 | |
 | Ink (artboard) | `ink.style` | Segmented Fresh / Seasoned / Worn / Clean | |
 | Ink darkness (artboard) | `ink.darkness` | Slider 0.6..1.2, step 0.05 | |
 | Paper colour | `paper.color` | Colour + Default | |
+| Night paper | `paper.night_color` | Colour + Default | |
 | Vignette | `appearance.vignette` | Slider 0..1 + Default | |
 | Strike animation | `ink.strike_animation` | Toggle | |
 | *Sub-heading "Colours"* | | | |
@@ -250,6 +252,8 @@ Amended by `docs/specs/sound-pack.md` section 3 (D170).
 | Detect URLs in text | `links.detect_urls` | Toggle | |
 | Word separators | `selection.word_separators` | Text | |
 | *Sub-heading "Shell integration"* | | | |
+| Inject shell integration | `shell_integration.inject` | Toggle, hint "Zsh and bash started as interactive or login shells; new shells only" | |
+| Vim colours when you have no vimrc | `shell_integration.editor_defaults` | Toggle, hint "Highlights code in vim; your own vimrc always wins; new shells only", dimmed while `shell_integration.inject` is off | D-VIM-6 (docs/specs/vim-defaults.md) |
 | Prompt marks | `shell_integration.prompt_marks` | Toggle | |
 | Notify when a command takes longer than | `shell_integration.notify_after_s` | Number 0..86400 s | |
 | Show a mark when a command finishes | `effects.result_mark` | Toggle, hint "Needs shell integration" (result-mark annex FR-MARK-7, D205) | |

@@ -89,8 +89,8 @@ test:
     #!/usr/bin/env bash
     set -uo pipefail
     rc=0
-    cargo test --workspace --locked --offline --no-fail-fast || rc=1
-    cargo test -p inkterm-app --features soak --locked --offline --no-fail-fast --bin inkterm soak:: || rc=1
+    cargo test --workspace --locked --offline --no-fail-fast -- --nocapture || rc=1
+    cargo test -p inkterm-app --features soak --locked --offline --no-fail-fast --bin inkterm soak:: -- --nocapture || rc=1
     exit "$rc"
 
 # `just ci fast` stage (D251): the workspace line of `clippy` only.
@@ -99,7 +99,7 @@ clippy-fast:
 
 # `just ci fast` stage (D251): unit tests in src/ only (no tests/ targets, no doc tests).
 test-unit:
-    cargo test --workspace --locked --offline --lib --bins --no-fail-fast
+    cargo test --workspace --locked --offline --lib --bins --no-fail-fast -- --nocapture
 
 # T-ESC (SPEC 10): esctest2 in a PTY pane at 80x24 through the production path, compared with
 # tests/esctest/known-good.txt (must pass) and known-fail.txt. Also checks that no other crate
@@ -198,9 +198,10 @@ e2e-mark:
 # Shell integration without an rc edit (`shell_integration.inject`): the real binary, hidden, runs the default login
 # zsh with a temporary ZDOTDIR whose .zshrc has no Inkterm line; `true` and `false` at its real prompt
 # give result marks with status 0 and 1 in the log (needs a GUI session). The injection folder is read-only
-# in the test (a copy with no write bit); nothing may be written into it.
+# in the test (a copy with no write bit); nothing may be written into it. Also the vim defaults
+# (shell_integration.editor_defaults): a hidden window shows vim with at least four ink hues on paper and at night, and one without them.
 e2e-si:
-    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test shell_inject_e2e -- --ignored --test-threads=1
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test shell_inject_e2e --test vim_render_e2e -- --ignored --test-threads=1
 
 # T-BENCH mark_cost (FR-MARK-9): whole-window CPU of one OK mark (5 rounds, median, hidden RELEASE
 # binary with the e2e hook minus a no-mark baseline) against the 150 ms target; needs a GUI session.
@@ -232,6 +233,17 @@ e2e-settings:
 # (volume 1e-4), a down and an up through `Sounds::mech_event`; prints the latency probe.
 e2e-sound:
     cargo test --locked --offline -p inkterm-app --bin inkterm -- --ignored --nocapture mech_key_path_reaches_the_real_device
+
+# Functional audit (2026-11, docs/audit/): the real-binary tests of the Settings window (area A,
+# audit_e2e_settings.rs) and of every other user-facing feature (area B, audit_e2e_features.rs),
+# hidden windows and isolated state only (needs a GUI session). Tests of deferred items are named
+# `deferred_<id>_...` and carry `#[ignore = "DEFERRED <id>: ..."]` (DEVIATIONS.md); `--skip deferred_`
+# leaves them out, so the recipe stays green. Run one on its own with
+# `cargo test ... --test audit_e2e_features -- --ignored deferred_b_NNN`.
+# audit_e2e_settings.rs is created with one ignored placeholder test when it is not there yet.
+e2e-audit:
+    @if [ ! -f crates/inkterm-app/tests/audit_e2e_settings.rs ]; then printf '%s\n' '#[test]' '#[ignore]' 'fn placeholder() {}' > crates/inkterm-app/tests/audit_e2e_settings.rs; fi
+    cargo test --release --locked --offline --features e2e-hooks -p inkterm-app --test audit_e2e_settings --test audit_e2e_features -- --ignored --test-threads=1 --skip deferred_
 
 # Advisory checks (need the network); run and record at the end of every milestone.
 audit:
@@ -273,6 +285,10 @@ bundle:
         install -m 0644 "assets/shell-integration/zsh/$f" "$app/Contents/Resources/shell-integration/zsh/$f"
     done
     install -m 0644 assets/shell-integration/bash/bashrc "$app/Contents/Resources/shell-integration/bash/bashrc"
+    # shell_integration.editor_defaults: the vimrc and colour scheme that VIMINIT points at (vim/ next to inkterm.zsh).
+    mkdir -p "$app/Contents/Resources/shell-integration/vim/colors"
+    install -m 0644 assets/shell-integration/vim/vimrc "$app/Contents/Resources/shell-integration/vim/vimrc"
+    install -m 0644 assets/shell-integration/vim/colors/inkterm.vim "$app/Contents/Resources/shell-integration/vim/colors/inkterm.vim"
     codesign --force --sign - --timestamp=none "$app"
     codesign --verify --strict "$app"
     echo "bundle: $app $version ($(lipo -archs "$app/Contents/MacOS/inkterm"))"
@@ -323,6 +339,10 @@ dist:
         install -m 0644 "assets/shell-integration/zsh/$f" "$app/Contents/Resources/shell-integration/zsh/$f"
     done
     install -m 0644 assets/shell-integration/bash/bashrc "$app/Contents/Resources/shell-integration/bash/bashrc"
+    # shell_integration.editor_defaults: the vimrc and colour scheme that VIMINIT points at (vim/ next to inkterm.zsh).
+    mkdir -p "$app/Contents/Resources/shell-integration/vim/colors"
+    install -m 0644 assets/shell-integration/vim/vimrc "$app/Contents/Resources/shell-integration/vim/vimrc"
+    install -m 0644 assets/shell-integration/vim/colors/inkterm.vim "$app/Contents/Resources/shell-integration/vim/colors/inkterm.vim"
     codesign --force --sign - --options runtime --timestamp=none "$app"
     codesign --verify --deep --strict "$app"
     # D162 / SEC-7: the Settings window is native controls, no web view: WebKit is not linked.

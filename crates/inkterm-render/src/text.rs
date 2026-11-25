@@ -58,6 +58,14 @@ pub struct FontFamily {
     pub files: Vec<Arc<Vec<u8>>>,
 }
 
+/// Number of font faces the text system's database reads from `data` (0: not a font).
+#[must_use]
+pub fn font_face_count(data: &[u8]) -> usize {
+    let mut db = fontdb::Database::new();
+    db.load_font_source(fontdb::Source::Binary(Arc::new(data.to_vec())));
+    db.faces().count()
+}
+
 /// The bundled Courier Prime family (regular, bold, italic, bold italic; SIL OFL 1.1,
 /// `assets/ASSETS.md`), compiled into the binary so no runtime path is needed.
 #[must_use]

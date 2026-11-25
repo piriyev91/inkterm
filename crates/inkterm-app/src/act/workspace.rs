@@ -25,6 +25,10 @@ impl Win {
             }
             Action::NextTab => self.select_tab(|w| w.select_cycle(true)),
             Action::PreviousTab => self.select_tab(|w| w.select_cycle(false)),
+            Action::RenameTab => {
+                let index = self.model.window.active_index();
+                self.begin_tab_rename(index);
+            }
             Action::LastTab => self.select_tab(|w| w.select_number(9)),
             Action::GotoTab1 => self.select_tab(|w| w.select_number(1)),
             Action::GotoTab2 => self.select_tab(|w| w.select_number(2)),

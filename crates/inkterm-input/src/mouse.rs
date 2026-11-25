@@ -267,6 +267,18 @@ pub fn alt_screen_wheel_arrows(
     notches: u32,
     app_cursor: bool,
 ) -> Vec<u8> {
+    alt_screen_wheel_arrows_per_notch(direction, notches, ALT_SCREEN_ARROWS_PER_NOTCH, app_cursor)
+}
+
+/// Like [`alt_screen_wheel_arrows`], with `per_notch` arrow keys per notch instead of
+/// [`ALT_SCREEN_ARROWS_PER_NOTCH`] (`scroll.multiplier`, A-005). The notch cap still applies.
+#[must_use]
+pub fn alt_screen_wheel_arrows_per_notch(
+    direction: WheelDirection,
+    notches: u32,
+    per_notch: u32,
+    app_cursor: bool,
+) -> Vec<u8> {
     let final_byte = match direction {
         WheelDirection::Up => b'A',
         WheelDirection::Down => b'B',
@@ -274,6 +286,6 @@ pub fn alt_screen_wheel_arrows(
         WheelDirection::Left => b'D',
     };
     let arrow = [0x1b, if app_cursor { b'O' } else { b'[' }, final_byte];
-    let count = notches.min(MAX_WHEEL_NOTCHES) * ALT_SCREEN_ARROWS_PER_NOTCH;
+    let count = notches.min(MAX_WHEEL_NOTCHES) * per_notch;
     arrow.repeat(count as usize)
 }

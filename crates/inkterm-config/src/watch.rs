@@ -56,7 +56,9 @@ impl std::fmt::Debug for WatchNote {
 impl WatchNote {
     /// The window wrote `bytes` and reloads at once: the watcher's event for that write finds
     /// the same bytes as already delivered and skips it (FR-SET-4), so the file is loaded once
-    /// per write.
+    /// per write. The note is delivered when the window handles the write's completion (on the
+    /// main thread), so a main thread blocked for more than the watcher's debounce (200 ms) can
+    /// see the event first: that gives one benign duplicate reload of the same bytes.
     pub fn written(&self, bytes: &[u8]) {
         if let Ok(mut last) = self.0.lock() {
             *last = Some(bytes.to_vec());
@@ -270,7 +272,9 @@ impl LiveConfig {
     /// Applies a reload; returns whether the configuration changed.
     pub fn apply(&mut self, result: LoadResult) -> bool {
         match result {
-            Ok(Loaded { config, warnings }) => {
+            Ok(Loaded {
+                config, warnings, ..
+            }) => {
                 self.banner = warnings;
                 let changed = config != self.config;
                 self.config = config;

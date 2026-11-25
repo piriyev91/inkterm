@@ -159,7 +159,7 @@ fn bundled() -> bool {
     NSBundle::mainBundle().bundleIdentifier().is_some()
 }
 
-fn app_active() -> bool {
+pub(crate) fn app_active() -> bool {
     MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).isActive())
 }
 

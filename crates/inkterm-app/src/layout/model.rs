@@ -8,7 +8,7 @@ use super::min_pane_size;
 use super::tab::{Computed, Tab, TabId, Viewport};
 use super::tree::PaneId;
 use super::window::{Closed, TabBarMode, Window, WindowId};
-use inkterm_render::model::geometry::{Geometry, LayoutOpts, PADDING_PT, Rect};
+use inkterm_render::model::geometry::{Geometry, LayoutOpts, Rect};
 use inkterm_render::window::MAX_PANES;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -47,6 +47,8 @@ pub(crate) struct Metrics {
     pub cell_h: u32,
     pub desk_margin_pt: f64,
     pub title_inset_pt: f64,
+    /// `window.padding` in points.
+    pub padding_pt: f32,
 }
 
 /// Last size sent to a PTY: columns, rows, cell width, cell height.
@@ -133,6 +135,12 @@ impl Model {
         self.tab_bar.visible(self.window.tabs().len())
     }
 
+    /// Sets `window.tab_bar` for this window. The caller lays the window out again (the layout
+    /// depends on whether the bar is shown).
+    pub(crate) fn set_tab_bar_mode(&mut self, mode: TabBarMode) {
+        self.tab_bar = mode;
+    }
+
     pub(crate) fn viewport(&self) -> Viewport {
         let m = &self.metrics;
         let scale = m.scale.max(0.5);
@@ -150,7 +158,7 @@ impl Model {
         vp.min_pane = min_pane_size(
             f64::from(m.cell_w) / scale,
             f64::from(m.cell_h) / scale,
-            f64::from(PADDING_PT),
+            f64::from(m.padding_pt),
         );
         vp
     }
@@ -440,6 +448,7 @@ mod tests {
             cell_h: 38,
             desk_margin_pt: 0.0,
             title_inset_pt: 28.0,
+            padding_pt: 14.0,
         }
     }
 
@@ -449,6 +458,7 @@ mod tests {
             top_inset_pt: 28.0,
             font_pt: 14.0,
             fixture: true,
+            padding_pt: 14.0,
         }
     }
 

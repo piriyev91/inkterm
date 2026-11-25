@@ -126,6 +126,8 @@ impl Atlas {
     /// Empty atlas with custom page size and page limit (tests).
     #[must_use]
     pub fn with_size(bytes_per_texel: u32, size: u32, max_pages: u32) -> Self {
+        #[cfg(feature = "e2e-hooks")]
+        crate::perf::note_creation();
         Self {
             size,
             max_pages: max_pages.max(1),

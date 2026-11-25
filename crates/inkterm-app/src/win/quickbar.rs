@@ -22,6 +22,11 @@ pub(crate) struct Overlays {
     pub(crate) pill_hover: Option<PillButton>,
 }
 
+/// The sound button shows on when it is not muted and typing sounds or the bell sound are on.
+pub(crate) fn sound_shown_on(muted: bool, typing: bool, bell: bool) -> bool {
+    !muted && (typing || bell)
+}
+
 /// The next ink style of the quick bar's cycle button (clean, fresh, seasoned, worn).
 pub(crate) fn next_style(s: InkStyle) -> InkStyle {
     match s {
@@ -62,7 +67,11 @@ impl Win {
             lamp: self.eff().lamp_on,
             style: style_level(self.eff().style),
             daylight: self.look.theme == ThemeKind::Daylight,
-            sound: self.bell_audio,
+            sound: sound_shown_on(
+                self.sounds.session_muted(),
+                self.sounds.typing_on(),
+                self.bell_audio,
+            ),
             plain: self.look.plain,
         }
     }
@@ -102,12 +111,10 @@ impl Win {
             }
             Some(QuickButton::Theme) => self.run_shortcut(Action::ToggleTheme),
             Some(QuickButton::Sound) => {
-                self.bell_audio = !self.bell_audio;
-                self.show_notice(if self.bell_audio {
-                    " sound on "
-                } else {
-                    " sound off "
-                });
+                // D-FIX-25: a session master mute of the typing and bell sounds; no file write.
+                let muted = !self.sounds.session_muted();
+                self.sounds.set_session_muted(muted);
+                self.show_notice(if muted { " sound off " } else { " sound on " });
             }
             Some(QuickButton::Plain) => self.run_shortcut(Action::TogglePlain),
             Some(QuickButton::Config) => self.run_shortcut(Action::OpenSettings),
@@ -153,5 +160,13 @@ mod tests {
         }
         assert_eq!(seen, [1, 2, 3, 0]);
         assert_eq!(s, InkStyle::Clean);
+    }
+
+    #[test]
+    fn sound_button_shows_on_only_when_unmuted_and_a_sound_is_configured() {
+        assert!(sound_shown_on(false, true, false));
+        assert!(sound_shown_on(false, false, true));
+        assert!(!sound_shown_on(false, false, false));
+        assert!(!sound_shown_on(true, true, true));
     }
 }

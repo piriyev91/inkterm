@@ -24,12 +24,6 @@ use std::process::Command;
 
 /// Copies the shipped injection files to `dst` and removes every write bit (a read-only folder).
 fn read_only_scripts(dst: &Path) {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/shell-integration");
-    for file in ["inkterm.zsh", "inkterm.bash", "zsh/.zshenv", "bash/bashrc"] {
-        let to = dst.join(file);
-        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-        std::fs::copy(src.join(file), &to).unwrap();
-    }
     fn lock(path: &Path) {
         let meta = std::fs::symlink_metadata(path).unwrap();
         let mode = meta.permissions().mode() & !0o222;
@@ -39,6 +33,19 @@ fn read_only_scripts(dst: &Path) {
                 lock(&entry.unwrap().path());
             }
         }
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/shell-integration");
+    for file in [
+        "inkterm.zsh",
+        "inkterm.bash",
+        "zsh/.zshenv",
+        "bash/bashrc",
+        "vim/vimrc",
+        "vim/colors/inkterm.vim",
+    ] {
+        let to = dst.join(file);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(src.join(file), &to).unwrap();
     }
     lock(dst);
 }
@@ -71,6 +78,20 @@ fn snapshot(root: &Path) -> Vec<(std::path::PathBuf, u32, Option<std::time::Syst
 #[test]
 #[ignore = "needs a GUI session (a hidden window): just e2e-si"]
 fn login_zsh_reports_ok_and_fail_marks_without_an_rc_edit() {
+    fn unlock(path: &Path) {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        let bits = if meta.is_dir() { 0o700 } else { 0o600 };
+        std::fs::set_permissions(
+            path,
+            std::fs::Permissions::from_mode(meta.permissions().mode() | bits),
+        )
+        .unwrap();
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(path).unwrap() {
+                unlock(&entry.unwrap().path());
+            }
+        }
+    }
     let tmp = tempfile::Builder::new()
         .prefix("ik-si-e2e-")
         .tempdir()
@@ -135,19 +156,5 @@ fn login_zsh_reports_ok_and_fail_marks_without_an_rc_edit() {
         "no failure mark (status=Some(1)) in the log\n{log}"
     );
     // Make the temporary read-only folder removable again.
-    fn unlock(path: &Path) {
-        let meta = std::fs::symlink_metadata(path).unwrap();
-        let bits = if meta.is_dir() { 0o700 } else { 0o600 };
-        std::fs::set_permissions(
-            path,
-            std::fs::Permissions::from_mode(meta.permissions().mode() | bits),
-        )
-        .unwrap();
-        if meta.is_dir() {
-            for entry in std::fs::read_dir(path).unwrap() {
-                unlock(&entry.unwrap().path());
-            }
-        }
-    }
     unlock(&dir.join("scripts"));
 }

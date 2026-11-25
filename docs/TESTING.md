@@ -17,7 +17,9 @@ is unchanged and stays the SPEC 10 gate.
   `e2e-sound`, `e2e-hotkey`, `bench`, `bench-wanderer`, `bench-stroke-gpu`. `fast` (pre-commit hook):
   `fmt-check`, `clippy-fast`, `test-unit`. Stage names run only those stages (`just ci full e2e-fall`,
   header `subset=1`). Not in ci: `audit`, `soak*`, `vttest`, `fuzz*`, `check-long`, `latency-owner`,
-  `bench-cat`, `bench-proto`, `shots*`, `bundle`, `dist` (D251).
+  `bench-cat`, `bench-proto`, `shots*`, `bundle`, `dist` (D251). The audit e2e tests set
+  `INKTERM_TEST_SHELL=/bin/sh` (test-only, `e2e-hooks` builds only; the pane then runs no `login(1)`,
+  D-FIX-22). `test` and `test-unit` pass `-- --nocapture`, so the skip lines reach the log (D-FIX-07).
 - **Isolation (D252).** Every stage runs under `env -i` (stdin `/dev/null`, `PATH` = `CI_PATH`,
   default `/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin`, own `HOME` / `XDG_*` / `TMPDIR` under `/tmp/ikci.XXXXXX/<nn>`,
   `CARGO_NET_OFFLINE`, proxy variables pointing at a closed port), in its own process group with a hard

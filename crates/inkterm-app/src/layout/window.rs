@@ -223,6 +223,21 @@ impl Window {
     }
 }
 
+/// An open inline title edit of a tab (D-FIX-15): the tab and the text typed so far.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabRename {
+    pub tab: TabId,
+    pub text: String,
+}
+
+/// The custom title a rename commits (D-FIX-15): the trimmed text, or `None` when it is empty,
+/// which restores the automatic title.
+#[must_use]
+pub fn rename_value(text: &str) -> Option<&str> {
+    let t = text.trim();
+    (!t.is_empty()).then_some(t)
+}
+
 /// What closing a pane closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Closed {

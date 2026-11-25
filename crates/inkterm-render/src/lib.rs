@@ -38,3 +38,28 @@ pub mod stroke;
 pub mod text;
 pub mod wanderer;
 pub mod window;
+
+/// Counters of the e2e perf gate (`e2e-hooks`, P-5): GPU objects created at run time (the
+/// render pipelines and the atlas textures). Compiled out of every other build.
+#[cfg(feature = "e2e-hooks")]
+pub mod perf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Pipelines and atlas textures created (`create_render_pipeline` and atlas construction).
+    pub static GPU_CREATIONS: AtomicU64 = AtomicU64::new(0);
+
+    /// Counts one creation.
+    pub fn note_creation() {
+        GPU_CREATIONS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Zeroes the counter (the start of a measured burst).
+    pub fn reset() {
+        GPU_CREATIONS.store(0, Ordering::Relaxed);
+    }
+
+    /// The creations counted since the last reset.
+    pub fn count() -> u64 {
+        GPU_CREATIONS.load(Ordering::Relaxed)
+    }
+}

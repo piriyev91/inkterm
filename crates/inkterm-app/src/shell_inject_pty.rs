@@ -24,7 +24,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The files of the shipped injection folder the tests need (`zsh/` holds only `.zshenv`).
-const SHIPPED: [&str; 4] = ["inkterm.zsh", "inkterm.bash", "zsh/.zshenv", "bash/bashrc"];
+const SHIPPED: [&str; 6] = [
+    "inkterm.zsh",
+    "inkterm.bash",
+    "zsh/.zshenv",
+    "bash/bashrc",
+    "vim/vimrc",
+    "vim/colors/inkterm.vim",
+];
 
 fn shipped_scripts() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/shell-integration")
@@ -599,4 +606,149 @@ fn the_shipped_zsh_folder_holds_only_zshenv() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(names, [".zshenv"]);
+}
+
+/// The options of a shell that gets the vim defaults of the injection (`shell_integration.editor_defaults`),
+/// with a temporary `XDG_CONFIG_HOME` so that no vimrc of the real home is looked for.
+fn with_editor_defaults(mut options: PtyOptions, xdg: &Path) -> PtyOptions {
+    options.editor_defaults = true;
+    options
+        .env
+        .push(("XDG_CONFIG_HOME".into(), xdg.to_string_lossy().into_owned()));
+    options
+}
+
+/// False when the test environment already sets `VIMINIT`: the unset case cannot be tested then.
+fn viminit_unset_in_test_env() -> bool {
+    if std::env::var_os("VIMINIT").is_some() {
+        eprintln!("skipped: VIMINIT is set in the test environment (run with env -i)");
+        return false;
+    }
+    true
+}
+
+/// The `VIMINIT` a new shell exports, as the shell writes it to a file in `dir`.
+fn viminit_seen(options: &PtyOptions, dir: &Path) -> String {
+    let out = dir.join("viminit.txt");
+    let line = format!("printf '%s' \"$VIMINIT\" > '{}'", out.display());
+    let run = run(options, &[line], Duration::from_secs(30));
+    assert_eq!(run.statuses, [Some(0)], "{run:?}");
+    std::fs::read_to_string(&out).unwrap()
+}
+
+/// zsh exports `VIMINIT` for the bundled vimrc (in the folder `vim/` of the injection folder).
+#[test]
+fn zsh_viminit_points_at_the_bundled_vimrc() {
+    if !viminit_unset_in_test_env() {
+        return;
+    }
+    let scripts = ReadOnlyScripts::new();
+    let home = temp_dir("vim-zsh");
+    let xdg = temp_dir("vim-zsh-xdg");
+    let options = with_editor_defaults(profile_zsh(&scripts, home.path(), None), xdg.path());
+    let viminit = viminit_seen(&options, home.path());
+    let expected = scripts.path().canonicalize().unwrap().join("vim/vimrc");
+    assert_eq!(
+        viminit,
+        format!("execute 'source ' . fnameescape('{}')", expected.display())
+    );
+}
+
+/// bash exports `VIMINIT` for the bundled vimrc too (a bare interactive bash).
+#[test]
+fn bash_viminit_points_at_the_bundled_vimrc() {
+    if !viminit_unset_in_test_env() {
+        return;
+    }
+    let scripts = ReadOnlyScripts::new();
+    let home = temp_dir("vim-bash");
+    let xdg = temp_dir("vim-bash-xdg");
+    let options = with_editor_defaults(
+        profile_command(home.path(), &["bash"], Some(&scripts)),
+        xdg.path(),
+    );
+    let viminit = viminit_seen(&options, home.path());
+    let expected = scripts.path().canonicalize().unwrap().join("vim/vimrc");
+    assert_eq!(
+        viminit,
+        format!("execute 'source ' . fnameescape('{}')", expected.display())
+    );
+}
+
+/// With a vimrc of the user (`~/.vimrc`, `~/.vim/vimrc` or the XDG one) or with the option off,
+/// no `VIMINIT` is set. The user's own vimrc is then the one vim reads.
+#[test]
+fn zsh_viminit_stays_unset_for_a_user_vimrc_or_the_option_off() {
+    if !viminit_unset_in_test_env() {
+        return;
+    }
+    let scripts = ReadOnlyScripts::new();
+    let home = temp_dir("vim-zsh-user");
+    let xdg = temp_dir("vim-zsh-user-xdg");
+    std::fs::write(home.path().join(".vimrc"), "let g:user_rc = 1\n").unwrap();
+    let options = with_editor_defaults(profile_zsh(&scripts, home.path(), None), xdg.path());
+    assert_eq!(viminit_seen(&options, home.path()), "");
+    std::fs::remove_file(home.path().join(".vimrc")).unwrap();
+
+    std::fs::create_dir_all(xdg.path().join("vim")).unwrap();
+    std::fs::write(xdg.path().join("vim/vimrc"), "let g:user_rc = 1\n").unwrap();
+    assert_eq!(viminit_seen(&options, home.path()), "");
+    std::fs::remove_file(xdg.path().join("vim/vimrc")).unwrap();
+
+    let mut off = options;
+    off.editor_defaults = false;
+    assert_eq!(viminit_seen(&off, home.path()), "");
+}
+
+/// The same for bash: a user vimrc in `~/.vim/vimrc` and the option off set no `VIMINIT`.
+#[test]
+fn bash_viminit_stays_unset_for_a_user_vimrc_or_the_option_off() {
+    if !viminit_unset_in_test_env() {
+        return;
+    }
+    let scripts = ReadOnlyScripts::new();
+    let home = temp_dir("vim-bash-user");
+    let xdg = temp_dir("vim-bash-user-xdg");
+    std::fs::create_dir_all(home.path().join(".vim")).unwrap();
+    std::fs::write(home.path().join(".vim/vimrc"), "let g:user_rc = 1\n").unwrap();
+    let options = with_editor_defaults(
+        profile_command(home.path(), &["bash"], Some(&scripts)),
+        xdg.path(),
+    );
+    assert_eq!(viminit_seen(&options, home.path()), "");
+    std::fs::remove_file(home.path().join(".vim/vimrc")).unwrap();
+
+    let mut off = options;
+    off.editor_defaults = false;
+    assert_eq!(viminit_seen(&off, home.path()), "");
+}
+
+/// neovim reads `VIMINIT` too and then skips its own `init.lua` / `init.vim`: with either config
+/// present no `VIMINIT` is set (zsh and bash).
+#[test]
+fn a_neovim_config_leaves_viminit_unset() {
+    if !viminit_unset_in_test_env() {
+        return;
+    }
+    let scripts = ReadOnlyScripts::new();
+    let home = temp_dir("vim-nvim");
+    let xdg = temp_dir("vim-nvim-xdg");
+    std::fs::create_dir_all(xdg.path().join("nvim")).unwrap();
+    let zsh = with_editor_defaults(profile_zsh(&scripts, home.path(), None), xdg.path());
+    let bash = with_editor_defaults(
+        profile_command(home.path(), &["bash"], Some(&scripts)),
+        xdg.path(),
+    );
+    for name in ["init.lua", "init.vim"] {
+        std::fs::write(xdg.path().join("nvim").join(name), "\n").unwrap();
+        assert_eq!(viminit_seen(&zsh, home.path()), "", "zsh with nvim/{name}");
+        assert_eq!(
+            viminit_seen(&bash, home.path()),
+            "",
+            "bash with nvim/{name}"
+        );
+        std::fs::remove_file(xdg.path().join("nvim").join(name)).unwrap();
+    }
+    // Without a neovim config the bundled vimrc is exported again.
+    assert!(viminit_seen(&zsh, home.path()).contains("/vim/vimrc"));
 }

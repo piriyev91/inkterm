@@ -218,6 +218,12 @@ pub enum Dep {
     Lamp,
     /// The lamp model is the fan.
     Fan,
+    /// Plain mode is off (`appearance.plain`); plain mode draws no lamp.
+    NotPlain,
+    /// The scheme is not the night scheme (`appearance.scheme`).
+    NotNight,
+    /// `appearance.follow_system` is off: the file's theme is the one drawn.
+    ManualTheme,
     /// This boolean key is on.
     Key(&'static str),
 }
@@ -354,9 +360,17 @@ use Unit::{Degrees, Millis, Percent, Plain, Points};
 const LAMP: &[Dep] = &[Dep::Lamp];
 const LAMP_THEME: &[Dep] = &[Dep::LampTheme];
 const FAN: &[Dep] = &[Dep::Lamp, Dep::Fan];
+/// Brightness and ambient: the render ignores them in Daylight (forced values) and in plain mode.
+const LAMP_LIT: &[Dep] = &[Dep::Lamp, Dep::LampTheme, Dep::NotPlain];
+/// Glow in shadow: fan model only, and not under the night scheme.
+const GLOW: &[Dep] = &[Dep::Lamp, Dep::Fan, Dep::NotNight];
+const MANUAL_THEME: &[Dep] = &[Dep::ManualTheme];
+/// Hint of a row that is dimmed because `appearance.follow_system` picks the theme (D-FIX-10).
+pub const FOLLOW_SYSTEM_HINT: &str = "Follows the system appearance";
 const SOUND: &[Dep] = &[Dep::Key("sound.enabled")];
 const HOTKEY: &[Dep] = &[Dep::Key("hotkey_window.enabled")];
 const BLINK: &[Dep] = &[Dep::Key("cursor.blink")];
+const SHELL_INJECT: &[Dep] = &[Dep::Key("shell_integration.inject")];
 const CLIP_WRITE: &[Dep] = &[Dep::Key("clipboard.osc52_write")];
 const IMAGES: &[Dep] = &[Dep::Key("images.enabled")];
 
@@ -474,7 +488,8 @@ pub static ROWS: &[Row] = &[
         "Theme",
         "appearance.theme",
         Segmented(&[("Lamp", "lamp"), ("Daylight", "daylight")]),
-    ),
+    )
+    .dep(MANUAL_THEME),
     Row::new(
         Appearance,
         "",
@@ -635,7 +650,7 @@ pub static ROWS: &[Row] = &[
         "lamp.brightness",
         slider(0.3, 1.6, 0.05, Percent),
     )
-    .dep(LAMP),
+    .dep(LAMP_LIT),
     Row::new(
         LampSection,
         "",
@@ -725,7 +740,7 @@ pub static ROWS: &[Row] = &[
         "lamp.ambient",
         slider(0.05, 0.6, 0.01, Plain),
     )
-    .dep(LAMP),
+    .dep(LAMP_LIT),
     Row::new(
         LampSection,
         "Fine tuning",
@@ -733,7 +748,7 @@ pub static ROWS: &[Row] = &[
         "lamp.core_radius",
         slider(0.0, 8.0, 0.1, Plain),
     )
-    .dep(LAMP),
+    .dep(FAN),
     Row::new(
         LampSection,
         "Fine tuning",
@@ -749,7 +764,7 @@ pub static ROWS: &[Row] = &[
         "lamp.below_ratio",
         slider(0.05, 0.15, 0.01, Plain),
     )
-    .dep(LAMP),
+    .dep(FAN),
     Row::new(
         LampSection,
         "Fine tuning",
@@ -757,7 +772,7 @@ pub static ROWS: &[Row] = &[
         "lamp.tail",
         slider(0.0, 1.0, 0.01, Plain),
     )
-    .dep(LAMP),
+    .dep(FAN),
     Row::new(
         LampSection,
         "Fine tuning",
@@ -821,7 +836,7 @@ pub static ROWS: &[Row] = &[
         "ink.glow_in_shadow",
         Toggle,
     )
-    .dep(FAN),
+    .dep(GLOW),
     Row::new(
         LampSection,
         "Fan model",
@@ -829,7 +844,7 @@ pub static ROWS: &[Row] = &[
         "ink.glow_hysteresis",
         slider(1.0, 1.25, 0.01, Plain),
     )
-    .dep(FAN),
+    .dep(GLOW),
     // ---- Text ----
     Row::new(
         TextSection,
@@ -837,7 +852,8 @@ pub static ROWS: &[Row] = &[
         "Font",
         "font.family",
         Select(Options::Fonts),
-    ),
+    )
+    .hint("Applies to new windows"),
     Row::new(
         TextSection,
         "",
@@ -890,7 +906,8 @@ pub static ROWS: &[Row] = &[
         "Ligatures",
         "font.ligatures",
         Toggle,
-    ),
+    )
+    .hint("Needs a font with ligatures"),
     Row::new(
         TextSection,
         "Type details",
@@ -1003,6 +1020,7 @@ pub static ROWS: &[Row] = &[
         "hotkey_window.profile",
         Select(Options::Profiles),
     )
+    .hint("Look applies now")
     .dep(HOTKEY),
     // ---- Advanced ----
     Row::new(
@@ -1131,7 +1149,16 @@ pub static ROWS: &[Row] = &[
         "shell_integration.inject",
         Toggle,
     )
-    .hint("Zsh and bash; new shells only"),
+    .hint("Zsh and bash started as interactive or login shells; new shells only"),
+    Row::new(
+        Advanced,
+        "Shell integration",
+        "Vim colours when you have no vimrc",
+        "shell_integration.editor_defaults",
+        Toggle,
+    )
+    .hint("Highlights code in vim; your own vimrc always wins; new shells only")
+    .dep(SHELL_INJECT),
     Row::new(
         Advanced,
         "Shell integration",

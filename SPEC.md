@@ -1248,13 +1248,15 @@ Each requirement is testable; the test plan (section 10) references these IDs.
   Japanese, Chinese (Pinyin), Korean (2-Set) and the US-International dead-key layout MUST pass
   the manual matrix (section 10).
 - **FR-IN-4** Paste: Cmd+V; wrapped in bracketed-paste markers when mode 2004 is set; line
-  endings converted to CR; protection rules of section 8.
+  endings converted to CR outside bracketed paste; inside bracketed paste the text is sent
+  unchanged; protection rules of section 8.
 - **FR-IN-5** Mouse: when a mouse mode is active events go to the application; holding Shift
   always forces local selection. Exception: the lamp carry gesture and everything while the lamp
   is carried (3.3 Carry, 3.3.1). Scroll wheel: scrolls scrollback; on the alternate screen
   without mouse mode sends arrow keys (3 per notch, `scroll.alt_screen_arrows`).
 - **FR-IN-6** Drag and drop of files pastes shell-escaped paths separated by spaces; dropped text
   is pasted with the same protection as FR-IN-4.
+  Known limitation (D-FIX-DEFER-B015): dropped text is not accepted yet; dropped files paste as paths.
 - **FR-IN-7** Secure Keyboard Entry menu toggle (macOS `EnableSecureEventInput`), state shown in
   the menu and persisted.
 
@@ -1286,6 +1288,8 @@ Each requirement is testable; the test plan (section 10) references these IDs.
 - **FR-TAB-1** Tabs: new, close, next/previous, go to 1..9, reorder by drag, move tab to a new
   window by dragging out (SHOULD), rename (double-click), activity dot on background output,
   bell mark.
+  Known limitation (D-FIX-DEFER-B009): tabs reorder inside a window only; moving a tab to another
+  window by dragging out arrives with the sidebar slot-transfer API (WP-SB6).
 - **FR-SPL-1** Splits: split right / down, any depth; focus moves by direction; divider drag and
   keyboard resize; equalise; zoom (maximise) one pane and restore; close pane re-balances.
 - **FR-SPL-2** All panes of a window render in one surface; the lamp follows the focused pane.
@@ -2018,6 +2022,7 @@ Ad-hoc code signature only (`codesign -s -`), needed for Apple Silicon to run it
 | Zoom pane toggle | Cmd+Shift+Enter |
 | Equalise panes | Cmd+Ctrl+= |
 | Next / previous tab | Cmd+Shift+] / Cmd+Shift+[ (also Ctrl+Tab / Ctrl+Shift+Tab) |
+| Rename tab (inline editor; Enter commits, Escape cancels, empty restores the automatic title) | no shortcut: Window menu "Rename Tab…" or double-click the tab label |
 | Go to tab 1..8 / last tab | Cmd+1..8 / Cmd+9 |
 | Copy / paste | Cmd+C / Cmd+V |
 | Paste escaped (as one line) | Cmd+Opt+V |

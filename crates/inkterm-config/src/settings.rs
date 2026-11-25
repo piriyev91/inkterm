@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use crate::diag::{Diagnostic, Severity};
 use crate::parse::{LoadResult, load_file, load_or_default, out_of_range_message};
 use crate::rows::{self, Control, Dep, Row, Slider, Unit};
-use crate::schema::{Config, Kind, Theme, Val};
-use crate::store::{self, Change, Hooks, Policy, Refusal, SaveError};
+use crate::schema::{Config, Kind, Scheme, Theme, Val};
+use crate::store::{self, Change, Hooks, Policy, Refusal, SaveError, Saved};
 
 /// Whether the window may write.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -311,6 +311,9 @@ pub fn row_enabled(row: &Row, config: &Config) -> bool {
             .enabled
             .unwrap_or(config.appearance.theme == Theme::Lamp),
         Dep::Fan => config.lamp.model == crate::schema::LampModel::Fan,
+        Dep::NotPlain => !config.appearance.plain,
+        Dep::NotNight => config.appearance.scheme != Scheme::Night,
+        Dep::ManualTheme => !config.appearance.follow_system,
         Dep::Key(k) => rows::row_for(k)
             .and_then(Row::field)
             .is_some_and(|f| (f.get)(config) == Val::Bool(true)),
@@ -364,6 +367,84 @@ pub struct Outcome {
     pub error: Option<String>,
 }
 
+/// A write the window prepared (P-3). [`WriteJob::run`] does the file work (the edit, the
+/// atomic replace, the load) and may run on a worker thread; [`Settings::finish`] applies
+/// its result on the main thread.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WriteJob {
+    path: PathBuf,
+    policy: Policy,
+    change: Change,
+    /// The text the window last showed: the base of the rebase check.
+    base: Option<String>,
+    warning: Option<String>,
+}
+
+/// The result of a [`WriteJob`], for [`Settings::finish`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct WriteDone {
+    path: String,
+    warning: Option<String>,
+    /// The saved file and its load; the error when nothing was written.
+    result: Result<(Saved, LoadResult), SaveError>,
+}
+
+impl WriteDone {
+    /// The config key the write changed.
+    #[must_use]
+    pub fn key(&self) -> &str {
+        &self.path
+    }
+
+    /// A write that did not run to its end (the worker panicked): reported as an error under
+    /// `key`, nothing reloaded.
+    #[must_use]
+    pub fn failed(key: String, reason: String) -> Self {
+        Self {
+            path: key,
+            warning: None,
+            result: Err(SaveError::Io(reason)),
+        }
+    }
+}
+
+impl WriteJob {
+    /// The config key the write changes.
+    #[must_use]
+    pub fn key(&self) -> String {
+        self.change.path()
+    }
+
+    /// Runs the write with the real file system.
+    #[must_use]
+    pub fn run(self) -> WriteDone {
+        self.run_with(&mut store::Real)
+    }
+
+    /// Runs the write with `hooks` (tests): the edit, the atomic replace and the load of the
+    /// new file. Blocking file I/O, not for the main thread.
+    #[must_use]
+    pub fn run_with(self, hooks: &mut dyn Hooks) -> WriteDone {
+        let path = self.change.path();
+        let result = store::save(
+            &self.path,
+            &self.change,
+            self.base.as_deref(),
+            self.policy,
+            hooks,
+        )
+        .map(|saved| {
+            let loaded = load_file(&self.path);
+            (saved, loaded)
+        });
+        WriteDone {
+            path,
+            warning: self.warning,
+            result,
+        }
+    }
+}
+
 /// Gets the reload to the app: the load result of the file just written and its bytes. The app
 /// tells the watcher ([`crate::WatchNote::written`]), queues the result and wakes the event
 /// loop with `UserEvent::ConfigReloaded`.
@@ -384,6 +465,23 @@ pub struct Settings {
     banner: Option<Banner>,
     /// Calls of `load_file` made by writes (a write loads once).
     loads: u32,
+    /// A write went out and its echo from the watcher is not seen yet (P-1: an own write does
+    /// not redraw the window).
+    echo: bool,
+    /// A write rebased onto an outside edit that changed the configuration: the next refresh
+    /// redraws even when it is the echo of that write.
+    redraw: bool,
+}
+
+/// What [`Settings::refresh`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refresh {
+    /// The echo of the window's own write: nothing to redraw.
+    OwnWrite,
+    /// The file and the configuration in force are as the window shows them.
+    Unchanged,
+    /// The file, or the configuration in force, differs from what the window shows.
+    Changed,
 }
 
 impl std::fmt::Debug for Settings {
@@ -411,6 +509,8 @@ impl Settings {
             messages: BTreeMap::new(),
             banner: None,
             loads: 0,
+            echo: false,
+            redraw: false,
         };
         s.banner = s.banner_for_access();
         s
@@ -446,6 +546,12 @@ impl Settings {
         &self.snap
     }
 
+    /// Whether a row shows a message of a write or a typed value.
+    #[must_use]
+    pub fn has_messages(&self) -> bool {
+        !self.messages.is_empty()
+    }
+
     /// The banner, if any.
     #[must_use]
     pub fn banner(&self) -> Option<&Banner> {
@@ -474,14 +580,25 @@ impl Settings {
 
     /// Re-reads the file (an outside edit, or the app's reload). `last_good` is the
     /// configuration in force. Messages of rows stay until the next write.
-    pub fn refresh(&mut self, last_good: &Config) {
+    pub fn refresh(&mut self, last_good: &Config) -> Refresh {
         self.last_good.clone_from(last_good);
         let fresh = read_snapshot(&self.path, self.policy, &self.last_good);
         if fresh.text == self.snap.text && fresh.access == self.snap.access {
-            // Our own write coming back through the watcher: nothing to redraw.
+            // Our own write coming back through the watcher, or no change at all.
+            let echo = std::mem::take(&mut self.echo);
+            let redraw = std::mem::take(&mut self.redraw);
+            let same_config = fresh.config == self.snap.config;
             self.snap.config = fresh.config;
-            return;
+            return if !same_config || redraw {
+                Refresh::Changed
+            } else if echo {
+                Refresh::OwnWrite
+            } else {
+                Refresh::Unchanged
+            };
         }
+        self.echo = false;
+        self.redraw = false;
         self.snap = fresh;
         // An error-after-write banner stays (with its Revert) unless the file now cannot be
         // written at all.
@@ -490,6 +607,7 @@ impl Settings {
         if !keep {
             self.banner = self.banner_for_access();
         }
+        Refresh::Changed
     }
 
     /// Whether a change of `path` is allowed right now.
@@ -531,10 +649,17 @@ impl Settings {
         };
         let locked = !key.is_empty() && !self.editable(key);
         let dimmed = !row_enabled(row, &self.snap.config);
+        // A row the system appearance overrides says so in its hint (D-FIX-10).
+        let hint =
+            if self.snap.config.appearance.follow_system && row.deps.contains(&Dep::ManualTheme) {
+                rows::FOLLOW_SYSTEM_HINT
+            } else {
+                active.hint
+            };
         RowView {
             key,
             label: active.label,
-            hint: active.hint,
+            hint,
             value,
             is_set,
             dimmed,
@@ -549,29 +674,52 @@ impl Settings {
         }
     }
 
-    /// Writes one change: re-reads the file, edits, replaces it atomically, loads it once and
-    /// hands the result to the reload sink.
-    pub fn apply(&mut self, change: &Change, warning: Option<String>) -> Outcome {
+    /// Checks a change and prepares its write (P-3); the file is not touched. `Err` is the
+    /// outcome of a change the window may not make now (nothing is written).
+    ///
+    /// # Errors
+    /// A profile override, a locked row or a file that cannot be written.
+    pub fn begin(&self, change: &Change, warning: Option<String>) -> Result<WriteJob, Outcome> {
         let path = change.path();
-        let nothing = |error: String| Outcome {
-            written: false,
-            rebased: false,
-            error: Some(error),
-        };
-        if self.snap.profile_overrides.contains_key(&path) {
-            return nothing(String::new());
+        if self.snap.profile_overrides.contains_key(&path) || !self.editable(&path) {
+            return Err(Outcome {
+                written: false,
+                rebased: false,
+                error: Some(String::new()),
+            });
         }
-        if !self.editable(&path) {
-            return nothing(String::new());
+        Ok(WriteJob {
+            path: self.path.clone(),
+            policy: self.policy,
+            change: change.clone(),
+            base: self.snap.text.clone(),
+            warning,
+        })
+    }
+
+    /// Writes one change at once: [`Self::begin`], [`WriteJob::run_with`] with the model's
+    /// hooks, then [`Self::finish`].
+    pub fn apply(&mut self, change: &Change, warning: Option<String>) -> Outcome {
+        match self.begin(change, warning) {
+            Ok(job) => {
+                let done = job.run_with(self.hooks.as_mut());
+                self.finish(done)
+            }
+            Err(outcome) => outcome,
         }
-        let saved = match store::save(
-            &self.path,
-            change,
-            self.snap.text.as_deref(),
-            self.policy,
-            self.hooks.as_mut(),
-        ) {
-            Ok(s) => s,
+    }
+
+    /// Applies the result of a [`WriteJob`] on the main thread: the snapshot, the messages, the
+    /// banner, and the reload of the file just written (the watcher skips that write by its
+    /// bytes).
+    pub fn finish(&mut self, done: WriteDone) -> Outcome {
+        let WriteDone {
+            path,
+            warning,
+            result,
+        } = done;
+        let (saved, result) = match result {
+            Ok(pair) => pair,
             Err(e) => {
                 self.messages.insert(path.clone(), e.to_string());
                 match &e {
@@ -581,11 +729,14 @@ impl Settings {
                     }
                     _ => {}
                 }
-                return nothing(e.to_string());
+                return Outcome {
+                    written: false,
+                    rebased: false,
+                    error: Some(e.to_string()),
+                };
             }
         };
         self.loads += 1;
-        let result = load_file(&self.path);
         self.undo = Some((saved.old.clone(), saved.new.clone()));
         match &result {
             Ok(loaded) => {
@@ -636,6 +787,12 @@ impl Settings {
         if let Some(w) = warning.or(existing) {
             self.messages.insert(path, w);
         }
+        // An outside edit kept by the rebase: redraw when it changed what the window shows.
+        if saved.rebased {
+            let outside = crate::parse::parse(&saved.old, None).ok().map(|l| l.config);
+            self.redraw = outside.as_ref() != Some(&self.snap.config);
+        }
+        self.echo = true;
         (self.reload)(result, saved.new.as_bytes());
         Outcome {
             written: true,
@@ -979,6 +1136,42 @@ mod tests {
     }
 
     #[test]
+    fn refresh_tells_the_own_write_echo_from_an_outside_edit() {
+        let mut rig = Rig::new("refresh-kind", Some("# mine\n[bell]\nvisual = true\n"));
+        let cfg = Config::default();
+        assert_eq!(rig.s.refresh(&cfg), Refresh::Unchanged);
+        let out = rig
+            .s
+            .apply(&Change::set("bell.visual", Val::Bool(false)), None);
+        assert!(out.written);
+        // The watcher echoes our own write once, then nothing is new.
+        assert_eq!(rig.s.refresh(&cfg), Refresh::OwnWrite);
+        assert_eq!(rig.s.refresh(&cfg), Refresh::Unchanged);
+        // An outside edit redraws.
+        std::fs::write(&rig.file, "# mine\n[bell]\nvisual = true\n").unwrap();
+        assert_eq!(rig.s.refresh(&cfg), Refresh::Changed);
+    }
+
+    #[test]
+    fn rebased_outside_profile_then_own_write_is_changed() {
+        let mut rig = Rig::new("rebase-kind", Some("# mine\n[bell]\nvisual = true\n"));
+        let cfg = Config::default();
+        // The outside edit adds a profile; our write lands before the watcher fires.
+        std::fs::write(
+            &rig.file,
+            "# mine\n[bell]\nvisual = true\n[profiles.work.font]\nsize = 15\n",
+        )
+        .unwrap();
+        let out = rig
+            .s
+            .apply(&Change::set("bell.visual", Val::Bool(false)), None);
+        assert!(out.written && out.rebased);
+        // The window has not shown the profile: its echo is a change, not an own write.
+        assert_eq!(rig.s.refresh(&cfg), Refresh::Changed);
+        assert_eq!(rig.s.refresh(&cfg), Refresh::Unchanged);
+    }
+
+    #[test]
     fn syntax_error_disables_everything_and_is_not_written() {
         let mut rig = Rig::new("syntax", Some("[lamp\nx = \n"));
         assert!(matches!(rig.s.snapshot().access, Access::Syntax(_)));
@@ -1008,6 +1201,88 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&rig.file).unwrap(),
             "# mine\n[bell]\nvisual = false # keep\n"
+        );
+    }
+
+    #[test]
+    fn begin_run_finish_is_apply() {
+        // P-3: the worker runs the job, the window applies its result: the same file, one
+        // reload with the written bytes, and the model shows the new value.
+        let mut rig = Rig::new("split", Some("# mine\n[bell]\nvisual = true # keep\n"));
+        let job = rig
+            .s
+            .begin(&Change::set("bell.visual", Val::Bool(false)), None)
+            .expect("editable");
+        assert_eq!(job.key(), "bell.visual");
+        assert_eq!(rig.s.loads(), 0, "begin does not touch the file");
+        assert!(rig.seen.borrow().is_empty());
+        let done = job.run();
+        assert_eq!(done.key(), "bell.visual");
+        assert!(rig.seen.borrow().is_empty(), "the reload waits for finish");
+        let out = rig.s.finish(done);
+        assert!(out.written);
+        assert_eq!(out.error, None);
+        assert_eq!(rig.s.loads(), 1);
+        let seen = rig.seen.borrow();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].1, std::fs::read(&rig.file).unwrap());
+        assert!(!seen[0].0.as_ref().unwrap().config.bell.visual);
+        assert!(!rig.s.snapshot().config.bell.visual);
+        assert_eq!(
+            std::fs::read_to_string(&rig.file).unwrap(),
+            "# mine\n[bell]\nvisual = false # keep\n"
+        );
+    }
+
+    #[test]
+    fn queued_writes_finish_in_order_last_one_wins() {
+        // Two writes of one key prepared before either ran (the window's queue): run and finish
+        // in submission order; the file keeps the last value and each reload carries its bytes.
+        let mut rig = Rig::new("queued", Some("[lamp]\nbrightness = 0.5\n"));
+        let first = rig
+            .s
+            .begin(&Change::set("lamp.brightness", Val::Float(0.6)), None)
+            .expect("editable");
+        let second = rig
+            .s
+            .begin(&Change::set("lamp.brightness", Val::Float(0.7)), None)
+            .expect("editable");
+        let done_first = first.run();
+        let done_second = second.run();
+        assert!(rig.s.finish(done_first).written);
+        assert!(rig.s.finish(done_second).written);
+        let seen = rig.seen.borrow();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[1].1, std::fs::read(&rig.file).unwrap());
+        assert!(
+            std::fs::read_to_string(&rig.file)
+                .unwrap()
+                .contains("brightness = 0.7")
+        );
+    }
+
+    #[test]
+    fn a_failed_run_is_reported_by_finish_and_not_reloaded() {
+        // The policy refuses the file (another owner): the job reports the refusal, finish shows
+        // it under the row, and nothing is reloaded.
+        let mut rig = Rig::new("failed", Some("[bell]\nvisual = true\n"));
+        let uid = std::fs::metadata(rig.file.parent().unwrap()).unwrap().uid();
+        // The snapshot was read with the owner's policy; the job carries the one of its run.
+        rig.s.policy = Policy {
+            uid: uid.wrapping_add(1),
+        };
+        let job = rig
+            .s
+            .begin(&Change::set("bell.visual", Val::Bool(false)), None)
+            .expect("editable");
+        let done = job.run();
+        let out = rig.s.finish(done);
+        assert!(!out.written);
+        assert!(out.error.is_some_and(|e| !e.is_empty()));
+        assert!(rig.s.has_messages());
+        assert_eq!(
+            std::fs::read_to_string(&rig.file).unwrap(),
+            "[bell]\nvisual = true\n"
         );
     }
 

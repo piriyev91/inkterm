@@ -2,7 +2,6 @@
 //! drag coalescing (FR-SET-4), and the shortcut recorder's key mapping and rules (FR-SET-2).
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
 
 use inkterm_config::keys::{Action, Chord, ChordKey, Mods};
 
@@ -73,11 +72,12 @@ pub(crate) fn sidebar_over_paper() -> Rgb {
     blend(palette::SIDEBAR, palette::PAPER, palette::SIDEBAR_ALPHA)
 }
 
-/// At most one write per [`Self::EVERY`] while a control is dragged, plus the final one
-/// (FR-SET-4). `V` is what is written.
+/// The window's staged write (P-3): the newest value waits for the debounce (or for its drag's
+/// release) before the writer takes it. Only the newest value is kept, so a drag or a fast
+/// typist writes once. `V` is what is written; `written` is the last value taken, which lets a
+/// release skip a write the file already has.
 #[derive(Debug)]
 pub(crate) struct Coalescer<V> {
-    last: Option<Instant>,
     written: Option<V>,
     pending: Option<V>,
 }
@@ -85,7 +85,6 @@ pub(crate) struct Coalescer<V> {
 impl<V> Default for Coalescer<V> {
     fn default() -> Self {
         Self {
-            last: None,
             written: None,
             pending: None,
         }
@@ -93,35 +92,25 @@ impl<V> Default for Coalescer<V> {
 }
 
 impl<V: Clone + PartialEq> Coalescer<V> {
-    /// The gap between writes of a drag (FR-SET-4).
-    pub(crate) const EVERY: Duration = Duration::from_millis(100);
-
-    /// A drag step to `v` at `now`: `Some(v)` when it is to be written now, else it waits.
-    pub(crate) fn step(&mut self, now: Instant, v: V) -> Option<V> {
-        let due = self
-            .last
-            .is_none_or(|t| now.duration_since(t) >= Self::EVERY);
-        if due {
-            self.last = Some(now);
-            self.written = Some(v.clone());
-            self.pending = None;
-            Some(v)
-        } else {
-            self.pending = Some(v);
-            None
-        }
+    /// Stages `v` as the newest value (it replaces a staged one).
+    pub(crate) fn stage(&mut self, v: V) {
+        self.pending = Some(v);
     }
 
-    /// The value that waited for its turn (the trailing flush of a drag that stopped moving).
-    pub(crate) fn flush(&mut self, now: Instant) -> Option<V> {
+    /// The staged value, if any.
+    pub(crate) fn pending(&self) -> Option<&V> {
+        self.pending.as_ref()
+    }
+
+    /// Takes the staged value to write now.
+    pub(crate) fn take(&mut self) -> Option<V> {
         let v = self.pending.take()?;
-        self.last = Some(now);
         self.written = Some(v.clone());
         Some(v)
     }
 
-    /// Release (or a step that is not a drag) at `v`: the final write, unless that value is
-    /// already in the file. The next drag starts afresh.
+    /// The release of a drag at `v`: the final write, unless nothing is staged and `v` is the
+    /// value already taken. The next drag starts afresh.
     pub(crate) fn release(&mut self, v: V) -> Option<V> {
         let skip = self.pending.is_none() && self.written.as_ref() == Some(&v);
         *self = Self::default();
@@ -357,40 +346,26 @@ mod tests {
     }
 
     #[test]
-    fn set_drag_coalescing() {
-        let t0 = Instant::now();
+    fn staged_writes_keep_only_the_newest_value() {
+        // Many drag steps staged: one take writes the newest value, once.
         let mut c = Coalescer::<u32>::default();
-        let mut writes = Vec::new();
-        // 100 drag steps, 5 ms apart (a 0.5 s drag).
         for i in 0..100u32 {
-            let now = t0 + Duration::from_millis(u64::from(i) * 5);
-            if let Some(v) = c.step(now, i) {
-                writes.push(v);
-            }
+            c.stage(i);
         }
-        // At most one write per 100 ms: steps 0, 20, 40, 60, 80.
-        assert_eq!(writes, [0, 20, 40, 60, 80]);
-        // The release writes the final value once; a second release of it writes nothing.
-        assert_eq!(c.release(99), Some(99));
-        assert_eq!(
-            c.release(99),
-            Some(99),
-            "a fresh drag has written nothing yet"
-        );
-        // Nothing waits and the last step was written: the release adds no write.
+        assert_eq!(c.pending(), Some(&99));
+        assert_eq!(c.take(), Some(99));
+        assert_eq!(c.take(), None, "nothing waits after the take");
+        // The release writes the final value unless it is already the file's.
+        assert_eq!(c.release(99), None, "already taken and nothing waits");
         let mut c = Coalescer::<u32>::default();
-        assert_eq!(c.step(t0, 5), Some(5));
-        assert_eq!(c.release(5), None, "already in the file");
-        // The trailing flush writes what waited, once.
+        assert_eq!(c.release(7), Some(7), "a fresh drag writes its release");
+        // A staged value of the release is superseded by it: one write.
         let mut c = Coalescer::<u32>::default();
-        assert_eq!(c.step(t0, 1), Some(1));
-        assert_eq!(c.step(t0 + Duration::from_millis(10), 2), None);
-        assert_eq!(c.flush(t0 + Duration::from_millis(120)), Some(2));
-        assert_eq!(c.flush(t0 + Duration::from_millis(130)), None);
-        // A value that waited is written at release even when it equals the last written one.
+        c.stage(1);
+        assert_eq!(c.release(2), Some(2));
+        // A value staged and then released at the same value is still written (it waits).
         let mut c = Coalescer::<u32>::default();
-        assert_eq!(c.step(t0, 1), Some(1));
-        assert_eq!(c.step(t0 + Duration::from_millis(10), 1), None);
+        c.stage(1);
         assert_eq!(c.release(1), Some(1));
     }
 

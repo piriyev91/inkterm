@@ -106,13 +106,15 @@ mostly in the first stage that builds each profile; the timeouts allow for it.
 | 13 | `e2e-lamp` | T-LAMP real path, hidden (D245) | gui | 600 s | 45 s |
 | 14 | `e2e-wanderer` | T-WAN real path, hidden, `e2e-hooks` | gui | 600 s | 45 s |
 | 15 | `e2e-mark` | T-MARK `mark_idle` real path, hidden, `e2e-hooks` (`docs/specs/result-mark.md` D208) | gui | 600 s | 30 s (unverified) |
-| 16 | `e2e-settings` | T-SET offscreen `NSWindow` | gui | 600 s | 20 s |
-| 17 | `e2e-sound` | real audio engine on the real device at volume 1e-4 (no device: FAIL) | - | 300 s | 10 s |
-| 18 | `e2e-hotkey` | D119 hotkey panel lifecycle (shows a real panel for about 2 s) | gui, visible | 600 s | 30 s (default SKIP) |
-| 19 | `bench` | T-BENCH, `tests/tools/bench.sh` in its default hidden mode; the max frame gap row is load-gated (D261, section 16) | gui | 1800 s | 6-9 min |
-| 20 | `bench-wanderer` | T-BENCH `wan_cpu` (FR-WAN-8), release; an honest FAIL until the M9 WP2 GPU port (D195 status, section 16) | gui | 1200 s | 3-4 min |
-| 21 | `bench-mark` | T-BENCH `mark_cost` (FR-MARK-9, D241), release, hidden, median of 5 rounds against 150 ms | gui | 1200 s | 2-4 min (unverified) |
-| 22 | `bench-stroke-gpu` | T-BENCH `stroke_gpu` (FR-MARK-9), headless Metal; its early-return skip lines are FAIL, except unusable timestamps: SKIP with `proxy=` (5) | - | 900 s | 1 min |
+| 16 | `e2e-si` | shell integration without an rc edit: real binary, hidden, default login zsh with a temporary `ZDOTDIR` (`shell_integration.inject`), `e2e-hooks` | gui | 600 s | 30 s (unverified) |
+| 17 | `e2e-settings` | T-SET offscreen `NSWindow` | gui | 600 s | 20 s |
+| 18 | `e2e-sound` | real audio engine on the real device at volume 1e-4 (no device: FAIL) | - | 300 s | 10 s |
+| 19 | `e2e-audit` | functional audit 2026-11 real path, hidden, `e2e-hooks`, release: `audit_e2e_settings` + `audit_e2e_features`, `--skip deferred_` (deferred items stay out; `docs/audit/`) | gui | 900 s | 1-2 min (unverified) |
+| 20 | `e2e-hotkey` | D119 hotkey panel lifecycle (shows a real panel for about 2 s) | gui, visible | 600 s | 30 s (default SKIP) |
+| 21 | `bench` | T-BENCH, `tests/tools/bench.sh` in its default hidden mode; the max frame gap row is load-gated (D261, section 16); the settings drag rows (P-5, `docs/PERF.md` "Live settings drag") run a second release binary built with `e2e-hooks` (`target/bench-e2e`) | gui | 1800 s | 6-9 min |
+| 22 | `bench-wanderer` | T-BENCH `wan_cpu` (FR-WAN-8), release; an honest FAIL until the M9 WP2 GPU port (D195 status, section 16) | gui | 1200 s | 3-4 min |
+| 23 | `bench-mark` | T-BENCH `mark_cost` (FR-MARK-9, D241), release, hidden, median of 5 rounds against 150 ms | gui | 1200 s | 2-4 min (unverified) |
+| 24 | `bench-stroke-gpu` | T-BENCH `stroke_gpu` (FR-MARK-9), headless Metal; its early-return skip lines are FAIL, except unusable timestamps: SKIP with `proxy=` (5) | - | 900 s | 1 min |
 
 Estimated total, warm: about 21-32 minutes with `e2e-mark` and `bench-mark` (unverified).
 
@@ -154,7 +156,7 @@ A new recipe running `scripts/ci/meta.sh`; it fails (with one `fail` line per fi
 1. **Recipe coverage.** A recipe from `just --summary` whose name starts with `e2e-` or `bench`
    is neither a `full` stage nor on the exclusion list in `scripts/ci/run.sh` (today `bench-cat`,
    `bench-proto`, each with a one-line reason). Today the justfile has `e2e-fall`, `e2e-hotkey`,
-   `e2e-lamp`, `e2e-settings`, `e2e-sound`, `e2e-wanderer`, `bench`, `bench-cat`, `bench-proto`,
+   `e2e-audit`, `e2e-lamp`, `e2e-settings`, `e2e-sound`, `e2e-wanderer`, `bench`, `bench-cat`, `bench-proto`,
    `bench-stroke-gpu`, `bench-wanderer` (verified: `just --summary`); `e2e-mark` and `bench-mark`
    (`docs/specs/result-mark.md` D208) are `full` stages since M9 WP1e (verified:
    `scripts/ci/run.sh` `FULL_STAGES`).

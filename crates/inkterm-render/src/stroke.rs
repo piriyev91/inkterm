@@ -724,6 +724,8 @@ impl StrokeLayer {
                         stencil: wgpu::StencilState| {
             let buffers: Vec<Option<wgpu::VertexBufferLayout<'_>>> =
                 buffers.iter().cloned().map(Some).collect();
+            #[cfg(feature = "e2e-hooks")]
+            crate::perf::note_creation();
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pl_cov),
@@ -828,6 +830,8 @@ impl StrokeLayer {
             stencil(cover, cover),
         );
         let full = |label, bgl: &wgpu::BindGroupLayout, fs, format| {
+            #[cfg(feature = "e2e-hooks")]
+            crate::perf::note_creation();
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout(label, bgl)),
@@ -1542,6 +1546,8 @@ impl Figures {
             return;
         }
         // A new atlas starts empty: the wanderer's bitmap and the marks are drawn again.
+        #[cfg(feature = "e2e-hooks")]
+        crate::perf::note_creation();
         self.atlas = Some(Atlas::new(&self.device, layout));
         self.generation += 1;
         self.wan = None;

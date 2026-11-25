@@ -24,7 +24,12 @@ use inkterm_render::window::PaneId as RPaneId;
 use inkterm_term::{PtyOptions, TermSize, Terminal};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How often the fallback title of a focused pane without OSC 133 marks is looked at again.
+const TITLE_POLL: Duration = Duration::from_secs(1);
+/// Step of the overlay scrollbar fade (B-013): about 60 frames per second.
+const SCROLLBAR_FRAME: Duration = Duration::from_millis(16);
 
 /// The renderer's id of a layout pane.
 pub(crate) fn rid(id: PaneId) -> RPaneId {
@@ -154,12 +159,14 @@ impl Win {
             let _ = proxy.send_event(UserEvent::Wakeup);
         };
         let pty = PtyOptions {
-            command: None,
+            command: super::test_shell(None),
             cwd,
             env: super::pty_env(o),
             pane_id: id.0,
             locale: None,
             inject: super::shell_injection(o),
+            night_scheme: o.tuning.scheme == inkterm_render::model::look::Scheme::Night,
+            editor_defaults: o.editor_defaults,
         };
         let term = Terminal::spawn(size, terminal_config(o), &pty, wakeup)
             .map_err(|e| format!("cannot start the child process: {e}"))?;
@@ -176,7 +183,8 @@ impl Win {
             ),
             inkterm_term::LinkPolicy {
                 local_hosts: macos::host_name().into_iter().collect(),
-                ..inkterm_term::LinkPolicy::default()
+                schemes: o.link_schemes.clone(),
+                detect_urls: o.detect_urls,
             },
         );
         let mut skin = Skin::new();
@@ -239,10 +247,127 @@ impl Win {
         self.window.request_redraw();
     }
 
-    /// The window title follows the focused pane (OSC 0/2, else the default).
-    pub(crate) fn refresh_title(&self) {
-        let t = self.pane.title.as_deref().unwrap_or(super::DEFAULT_TITLE);
-        self.window.set_title(t);
+    /// The title poll (B-002): while this window is focused and its focused pane shows no OSC 0/2
+    /// title and has no OSC 133 mark, the fallback title is recomputed once a second. A changed
+    /// title asks for one frame; an unchanged one draws nothing.
+    pub(crate) fn poll_title(&mut self, now: Instant) {
+        if self.title_poll_due().is_none_or(|due| now < due) {
+            return;
+        }
+        self.title_poll_at = now + TITLE_POLL;
+        let before = self.pane.auto_title.clone();
+        self.refresh_title();
+        if self.pane.auto_title != before {
+            self.force_frame = true;
+            self.window.request_redraw();
+        }
+    }
+
+    /// Overlay scrollbar tick (B-013): notes each pane's scroll (a change of its display offset)
+    /// and its opacity. `true` when a visible pane's opacity changed, so a frame is requested;
+    /// an unchanged opacity draws nothing.
+    pub(crate) fn scrollbar_tick(&mut self, now: Instant) -> bool {
+        // Only the panes on screen: a hidden pane draws no track, and its offset is read again
+        // when it is shown.
+        let visible = self.visible_panes();
+        let mut changed = false;
+        for id in visible.iter().copied() {
+            let Some(p) = self.pane_mut(id) else { continue };
+            let Some(offset) = p.term.try_display_offset() else {
+                continue;
+            };
+            if offset != p.scroll_offset {
+                p.scroll_offset = offset;
+                p.scrolled_at = Some(now);
+            }
+            let since = p
+                .scrolled_at
+                .map(|t| now.saturating_duration_since(t).as_secs_f64() * 1000.0);
+            let alpha = inkterm_render::mark::scrollbar_alpha(offset, since);
+            if (alpha - p.track_alpha).abs() > 1e-4 {
+                p.track_alpha = alpha;
+                changed |= visible.contains(&id);
+            }
+        }
+        if changed {
+            self.force_frame = true;
+            self.window.request_redraw();
+        }
+        changed
+    }
+
+    /// When the overlay scrollbar next changes: the end of the hold of a pane scrolled back to
+    /// the live view, then one step per fade frame. `None` when nothing is shown or fading.
+    pub(crate) fn scrollbar_deadline(&self, now: Instant) -> Option<Instant> {
+        self.visible_panes()
+            .into_iter()
+            .filter_map(|id| self.pane_ref(id))
+            .filter(|p| p.scroll_offset == 0)
+            .filter_map(|p| {
+                let at = p.scrolled_at?;
+                let since = now.saturating_duration_since(at).as_secs_f64() * 1000.0;
+                if since < inkterm_render::mark::SCROLLBAR_HOLD_MS {
+                    Some(
+                        at + Duration::from_secs_f64(
+                            inkterm_render::mark::SCROLLBAR_HOLD_MS / 1000.0,
+                        ),
+                    )
+                } else if since
+                    < inkterm_render::mark::SCROLLBAR_HOLD_MS
+                        + inkterm_render::mark::SCROLLBAR_FADE_MS
+                {
+                    Some(now + SCROLLBAR_FRAME)
+                } else {
+                    None
+                }
+            })
+            .min()
+    }
+
+    /// The overlay scrollbars of the visible panes (B-013), at their last ticked opacity.
+    pub(crate) fn scrollbar_chrome(&self, ch: &mut inkterm_render::window::Chrome) {
+        for id in self.visible_panes() {
+            let (Some(p), Some((geo, _))) = (self.pane_ref(id), self.slot_geo(id)) else {
+                continue;
+            };
+            let track = inkterm_render::mark::scrollbar_track(
+                geo.sheet.x1,
+                geo.grid_y,
+                geo.rows as f32 * geo.cell_h,
+                geo.scale,
+            );
+            inkterm_render::chrome::scrollbar(ch, track, p.track_alpha);
+        }
+    }
+
+    /// When the next title poll is due, if this window needs one (for the event loop wait).
+    pub(crate) fn title_poll_due(&self) -> Option<Instant> {
+        (self.focused && self.pane.title.is_none() && !self.pane.shell_marks_seen)
+            .then_some(self.title_poll_at)
+    }
+
+    /// The window title follows the focused pane (OSC 0/2, else the fallback of D-FIX-13:
+    /// `<foreground process> — <cwd basename>`, the process alone when the folder is unknown,
+    /// `DEFAULT_TITLE` when the process is). Called on OSC 7, focus change and tab rename.
+    pub(crate) fn refresh_title(&mut self) {
+        let term = &self.pane.term;
+        let process = term
+            .foreground_job()
+            .or_else(|| term.child_pid())
+            .and_then(macos::process_name);
+        let hosts: Vec<String> = macos::host_name().into_iter().collect();
+        let folder = crate::session_glue::pane_cwd(term, &hosts).and_then(|p| {
+            std::path::Path::new(&p)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        });
+        self.pane.auto_title = match (process, folder) {
+            (Some(p), Some(f)) => crate::convert::sanitize_title(&format!("{p} \u{2014} {f}")),
+            (Some(p), None) => crate::convert::sanitize_title(&p),
+            (None, _) => super::DEFAULT_TITLE.to_owned(),
+        };
+        let title = self.pane.title.as_deref().unwrap_or(&self.pane.auto_title);
+        self.window.set_title(title);
     }
 
     /// Applies a relayout: geometry and skin of every visible pane, PTY sizes.
@@ -296,12 +421,16 @@ impl Win {
         self.model.metrics.cell_w = m.cell_w;
         self.model.metrics.cell_h = m.cell_h;
         self.model.metrics.desk_margin_pt = f64::from(self.opts_layout.desk_margin);
-        let opts = super::layout_opts(&self.opts_layout, self.font_size, self.eff().bottom);
+        let fixture = self.eff().bottom;
+        self.laid_out_fixture = fixture;
+        let opts = super::layout_opts(&self.opts_layout, self.font_size, fixture);
         self.model.relayout(opts)
     }
 
     /// Lays the tabs out and applies it.
     pub(crate) fn relayout_panes(&mut self) {
+        #[cfg(feature = "e2e-hooks")]
+        super::perf_counts::bump(&super::perf_counts::RELAYOUT);
         let r = self.layout_now();
         self.apply_relayout(&r);
         self.mark_sync();

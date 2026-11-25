@@ -15,7 +15,7 @@ use crate::shortcuts::Route;
 use inkterm_config::keys::Action;
 use inkterm_input::{
     MouseButton, MouseEvent, MouseEventKind, MousePosition, WheelAction, WheelDirection,
-    alt_screen_wheel_arrows, encode_key, encode_mouse, wheel_action,
+    alt_screen_wheel_arrows_per_notch, encode_key, encode_mouse, wheel_action,
 };
 use inkterm_render::model::ink::STATE_DARK;
 use inkterm_render::skin::{LampTarget, Transition};
@@ -101,7 +101,11 @@ impl Win {
         else {
             return false;
         };
-        macos::open_link(&link.target);
+        // SEC-4 at activation: the scheme is checked against the pane's current policy, so a
+        // reload that removes a scheme stops links already on screen.
+        if let Some(target) = inkterm_term::check_link(&link.uri, &self.pane.link_policy) {
+            macos::open_link(&target);
+        }
         true
     }
 
@@ -241,17 +245,24 @@ impl Win {
     }
 
     pub(crate) fn write(&self, bytes: &[u8]) {
+        let _ = self.try_write(bytes);
+    }
+
+    /// [`Win::write`] that reports a refused write (the PTY queue is full) to the caller.
+    pub(crate) fn try_write(&self, bytes: &[u8]) -> Result<(), inkterm_term::QueueFull> {
         // Nothing reaches the PTY while the search overlay has the input (keys, paste, drops,
         // Cmd+K, mouse reports).
         if self.pane.search.is_some() {
-            return;
+            return Ok(());
         }
         if self.loaded == self.model.focused() {
             self.wan_input.set(Some(std::time::Instant::now()));
         }
-        if self.pane.term.write_input(bytes).is_err() {
+        let queued = self.pane.term.write_input(bytes);
+        if queued.is_err() {
             tracing::warn!("input queue full; key dropped");
         }
+        queued
     }
 
     /// Key press. Returns `true` if the app should quit.
@@ -703,7 +714,7 @@ impl Win {
     fn wheel_in(&mut self, delta: MouseScrollDelta) {
         // Positive = towards history (wheel away from the user).
         let lines = match delta {
-            MouseScrollDelta::LineDelta(_, y) => y * 3.0,
+            MouseScrollDelta::LineDelta(_, y) => y * self.opts_layout.scroll_multiplier,
             MouseScrollDelta::PixelDelta(p) => p.y as f32 / self.geo.cell_h,
         };
         let modes = self.pane.term.input_modes();
@@ -714,7 +725,7 @@ impl Win {
         let action = wheel_action(
             mouse.filter(|_| !shift && !held),
             modes.alt_screen && !held,
-            true,
+            self.opts_layout.alt_screen_arrows,
         );
         match action {
             WheelAction::Scrollback => {
@@ -724,22 +735,31 @@ impl Win {
                 }
             }
             WheelAction::Arrows => {
-                let n = self.pane.mouse.wheel.take(lines, 3.0);
+                let n = self
+                    .pane
+                    .mouse
+                    .wheel
+                    .take(lines, self.opts_layout.scroll_multiplier);
                 if n != 0 {
                     let dir = if n > 0 {
                         WheelDirection::Up
                     } else {
                         WheelDirection::Down
                     };
-                    self.write(&alt_screen_wheel_arrows(
+                    self.write(&alt_screen_wheel_arrows_per_notch(
                         dir,
                         n.unsigned_abs(),
+                        arrows_per_notch(self.opts_layout.scroll_multiplier),
                         modes.app_cursor,
                     ));
                 }
             }
             WheelAction::Report => {
-                let n = self.pane.mouse.wheel.take(lines, 3.0);
+                let n = self
+                    .pane
+                    .mouse
+                    .wheel
+                    .take(lines, self.opts_layout.scroll_multiplier);
                 let b = if n > 0 {
                     MouseButton::WheelUp
                 } else {
@@ -751,6 +771,13 @@ impl Win {
             }
         }
     }
+}
+
+/// Arrow keys per wheel notch on the alternate screen: `scroll.multiplier` rounded, at least 1
+/// (A-005). The default multiplier 3 gives the three arrows of FR-IN-5. Reports stay one per
+/// notch whatever the multiplier.
+fn arrows_per_notch(multiplier: f32) -> u32 {
+    (multiplier.round() as u32).max(1)
 }
 
 /// Pointer routing across the panes, dividers and the tab bar of a window (hit test by rect).
@@ -907,8 +934,14 @@ impl Win {
         if self.model.in_tab_bar(pos.x, pos.y) {
             match (button, self.model.tab_hit(pos.x, pos.y)) {
                 (B::Left, Some(TabHit::Select(i))) => {
+                    let now = Instant::now();
+                    let double = super::tabbar::is_double_click(self.last_tab_click, i, now);
+                    self.last_tab_click = Some((i, now));
                     self.select_tab(|w| w.select(i));
                     self.tab_drag = Some(i);
+                    if double {
+                        self.begin_tab_rename(i);
+                    }
                 }
                 (B::Left, Some(TabHit::Close(i)))
                 | (B::Middle, Some(TabHit::Select(i) | TabHit::Close(i))) => {
@@ -944,6 +977,26 @@ impl Win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alt_screen_arrows_per_notch_follow_the_multiplier() {
+        // scroll.multiplier 1, 3 (default: three arrows, as before) and 5 (A-005).
+        assert_eq!(arrows_per_notch(1.0), 1);
+        assert_eq!(arrows_per_notch(3.0), 3);
+        assert_eq!(arrows_per_notch(5.0), 5);
+        // Below 1 never sends zero arrows.
+        assert_eq!(arrows_per_notch(0.0), 1);
+        for (multiplier, arrows) in [(1.0_f32, 1_usize), (3.0, 3), (5.0, 5)] {
+            let bytes = alt_screen_wheel_arrows_per_notch(
+                WheelDirection::Up,
+                2,
+                arrows_per_notch(multiplier),
+                false,
+            );
+            // Two notches, three bytes per arrow key.
+            assert_eq!(bytes.len(), 2 * arrows * 3, "multiplier {multiplier}");
+        }
+    }
 
     #[derive(Default)]
     struct Spy(u32);

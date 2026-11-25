@@ -26,6 +26,7 @@ use crate::paste;
 use crate::responder::{self, Edit};
 use crate::session_glue::{self, Saver};
 use crate::win::{Outcome, Win};
+use inkterm_config::schema::Val;
 use inkterm_render::chrome::BannerKind;
 use std::collections::HashMap;
 use std::path::Path;
@@ -37,7 +38,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::window::WindowId;
 
 /// Messages from other threads to the event loop.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum UserEvent {
     /// A pane has a new snapshot or events.
     Wakeup,
@@ -61,15 +62,38 @@ pub enum UserEvent {
     Hotkey { id: Option<u32>, at: Instant },
     /// A bell found the audio device unusable: ring the system beep instead (`sound.rs`).
     BellFallback,
+    /// The inline tab editor ended (B-008): Enter commits `text`; Escape and focus loss cancel.
+    TabRenameEnd {
+        window: WindowId,
+        generation: u64,
+        commit: bool,
+        text: String,
+    },
+    /// A Settings write finished on the writer thread: the window applies it here (the reload
+    /// hand-off, the preview end of a drag, the banner) (P-3).
+    SettingsWrote(Box<crate::settings::writer::Completed>),
     /// The Settings window wrote this config key (after its `ConfigReloaded`): the run-time
     /// override of a lamp or theme key goes in every window (FR-SET-4).
-    SettingsWrote(String),
+    SettingsKeyWritten(String),
     /// The Settings shortcut recorder started (`true`) or stopped (`false`) recording: the
     /// global hotkey is released while it records (FR-SET-2).
     SettingsRecording(bool),
+    /// A Settings drag moved `key` to `value`: the windows show it, the file is not written
+    /// during the drag (FR-SET-4 live preview).
+    SettingsPreview { key: String, value: Val },
+    /// The Settings drag ended: `Some(reason)` when its write was refused or failed (the file
+    /// value is shown again and the reason is banner text), `None` otherwise.
+    SettingsPreviewEnd(Option<String>),
 }
 
 pub(crate) use crate::instance::OpenRequest;
+
+/// The shortest gap between two applications of a Settings preview (one frame at 60 Hz).
+const PREVIEW_EVERY: Duration = Duration::from_millis(16);
+
+/// The shortest gap while the preview re-rasterises the glyphs (font size, padding, line height):
+/// about 20 to 30 ms a frame, so at most ten a second (P-2).
+const PREVIEW_RERASTER_EVERY: Duration = Duration::from_millis(125);
 
 /// Environment variable of the automation hook (a comma separated list of layout actions).
 pub(crate) const SETUP_ENV: &str = "INKTERM_SETUP_ACTIONS";
@@ -217,6 +241,13 @@ pub struct App {
     hotkey_selftest: Option<selftest::SelfTest>,
     /// The Settings window: created on the first Cmd+, and kept (FR-SET-1).
     settings: Option<crate::settings::SettingsWindow>,
+    /// A preview of a Settings drag waits for the next frame (`apply_preview`).
+    preview_pending: bool,
+    /// When the windows last applied a preview.
+    preview_last: Option<Instant>,
+    /// The P-5 perf gate burst (`INKTERM_PERF_SETTINGS_BURST`, `e2e-hooks` only).
+    #[cfg(feature = "e2e-hooks")]
+    perf_burst: Option<crate::settings::burst::Burst>,
     /// Slide timings collected for the self-test summary.
     slide_log: Vec<hotkey_panel::SlideStats>,
     /// A bulk output burst is running or just ended: when the PTYs have been quiet for
@@ -273,6 +304,11 @@ impl App {
             hotkey_win: None,
             hotkey_selftest: selftest::SelfTest::from_env(started),
             settings: None,
+            preview_pending: false,
+            preview_last: None,
+            #[cfg(feature = "e2e-hooks")]
+            #[cfg(feature = "e2e-hooks")]
+            perf_burst: crate::settings::burst::Burst::from_env(Instant::now()),
             slide_log: Vec::new(),
             #[cfg(feature = "soak")]
             soak: crate::soak::Soak::from_env(),
@@ -340,7 +376,8 @@ impl App {
             Vec<(PaneId, crate::layout::session::PaneState)>,
         )>,
     ) -> Result<(), String> {
-        let cwd = crate::instance::resolve_cwd(cwd.or(opts.cwd.as_deref()));
+        let raw = cwd.or(opts.cwd.as_deref());
+        let cwd = crate::instance::resolve_cwd(raw);
         let mut r = Win::new(el, opts, &self.proxy, self.started, cwd.as_deref())?;
         r.profile = profile;
         r.sounds = std::rc::Rc::clone(&self.sounds);
@@ -348,7 +385,13 @@ impl App {
             session_glue::apply_frame(el, &r.window, window.frame, window.fullscreen);
             r.restore_layout(window, &panes)?;
         }
-        if let Some(banner) = self.config.as_ref().and_then(ConfigState::banner) {
+        // Grid notes (B-005) join the configuration notes in the banner.
+        let grid_notes = std::mem::take(&mut r.grid_notes);
+        if let Some(banner) = self
+            .config
+            .as_ref()
+            .and_then(|c| c.banner_with(&grid_notes))
+        {
             // The configuration in force has errors or warnings (a rejected file, or one with
             // clamped values): every new window shows them until a good reload clears them.
             let kind = if self
@@ -361,6 +404,11 @@ impl App {
                 BannerKind::Info
             };
             r.show_banner(&banner, config_bridge::BANNER_FOR, kind);
+        }
+        // B-018: a working directory that is missing is said on screen for 4 s; the pane starts
+        // in the home folder.
+        if let Some(notice) = crate::instance::cwd_notice(raw) {
+            r.show_notice_for(&notice, std::time::Duration::from_secs(4));
         }
         r.sync_palette();
         // Automation hook (debug builds, `--shot-after` runs only): layout actions run once on
@@ -803,7 +851,10 @@ impl App {
         {
             w.hotkey_hide(None);
         }
-        crate::macos::activate_app();
+        // A hidden automation run neither activates the app nor shows the window (D133).
+        if !self.opts.bench_hidden {
+            crate::macos::activate_app();
+        }
         let notes = self.settings_notes();
         let Some(state) = self.config.as_ref() else {
             return;
@@ -827,13 +878,34 @@ impl App {
             let wrote = {
                 let proxy = proxy.clone();
                 Box::new(move |key: &str| {
-                    let _ = proxy.send_event(UserEvent::SettingsWrote(key.to_owned()));
+                    let _ = proxy.send_event(UserEvent::SettingsKeyWritten(key.to_owned()));
+                })
+            };
+            let post = {
+                let proxy = proxy.clone();
+                Box::new(move |done: crate::settings::writer::Completed| {
+                    let _ = proxy.send_event(UserEvent::SettingsWrote(Box::new(done)));
                 })
             };
             let suspend = {
                 let proxy = proxy.clone();
                 Box::new(move |on: bool| {
                     let _ = proxy.send_event(UserEvent::SettingsRecording(on));
+                })
+            };
+            let preview = {
+                let proxy = proxy.clone();
+                Box::new(move |key: &str, value: &Val| {
+                    let _ = proxy.send_event(UserEvent::SettingsPreview {
+                        key: key.to_owned(),
+                        value: value.clone(),
+                    });
+                })
+            };
+            let preview_end = {
+                let proxy = proxy.clone();
+                Box::new(move |error: Option<String>| {
+                    let _ = proxy.send_event(UserEvent::SettingsPreviewEnd(error));
                 })
             };
             let config_path = path.clone();
@@ -846,6 +918,8 @@ impl App {
                 last_good: last_good.clone(),
                 reload,
                 wrote,
+                preview,
+                preview_end,
                 open_config: Box::new(move || {
                     if let Err(e) = menu_glue::open_settings_file(Some(&config_path)) {
                         tracing::warn!(error = %e, "open config file");
@@ -854,10 +928,11 @@ impl App {
                 play_sample: Box::new(move |pack, volume| sounds.play_sample(pack, volume)),
                 suspend_hotkey: suspend,
                 confirm_kitty: Box::new(move |w, done| crate::settings::kitty_sheet(mtm, w, done)),
+                post: Some(post),
             };
             self.settings = Some(crate::settings::SettingsWindow::new(mtm, deps));
         }
-        if let Some(sw) = &self.settings {
+        if let (Some(sw), false) = (&self.settings, self.opts.bench_hidden) {
             sw.show(&last_good, notes);
         }
         self.sync_menu(true);
@@ -939,11 +1014,32 @@ impl App {
             self.drop_hotkey_win();
             return;
         }
+        // A changed profile applies its look to the open panel now, without a new shell (D-FIX-06).
+        let changed = self
+            .hotkey_win
+            .and_then(|id| self.wins.get(&id))
+            .is_some_and(|w| w.profile.as_deref() != Some(settings.profile.as_str()));
+        let look = match self.config.as_ref() {
+            Some(c) if changed => match c.hotkey_panel_options(&settings.profile) {
+                Ok(o) => Some(o),
+                Err(e) => {
+                    tracing::warn!("hotkey window: {e}");
+                    None
+                }
+            },
+            _ => None,
+        };
         match self.hotkey_win.and_then(|id| self.wins.get_mut(&id)) {
             Some(w) => {
                 if let Some(p) = w.hotkey.as_mut() {
                     p.height = settings.height;
                     p.hide_on_blur = settings.hide_on_blur;
+                }
+                if let Some(o) = look {
+                    for note in w.apply_options(&o) {
+                        tracing::info!("hotkey window: {note}");
+                    }
+                    w.profile = Some(settings.profile.clone());
                 }
             }
             None => {
@@ -1157,8 +1253,14 @@ impl App {
 
     fn fail(&mut self, el: &ActiveEventLoop, msg: String) {
         tracing::error!("{msg}");
+        // A usage error (a command-line value the window cannot take, B-005) exits 2 like the
+        // other flag errors.
+        let (msg, code) = match msg.strip_prefix(crate::win::USAGE_ERROR) {
+            Some(usage) => (usage.to_owned(), 2),
+            None => (msg, 1),
+        };
         self.error = Some(msg);
-        self.exit_code = 1;
+        self.exit_code = code;
         el.exit();
     }
 
@@ -1180,8 +1282,24 @@ impl App {
         let soak = self.soak_deadline();
         let wanderer = self.wins.values().filter_map(Win::wan_deadline).min();
         let mark = self.wins.values().filter_map(Win::mark_deadline).min();
+        let title = self.wins.values().filter_map(Win::title_poll_due).min();
+        let now = Instant::now();
+        let preview = self
+            .preview_pending
+            .then(|| self.preview_last.map(|t| t + self.preview_gap()))
+            .flatten();
+        #[cfg(feature = "e2e-hooks")]
+        let burst = self.perf_burst.as_ref().and_then(|b| b.next_due(now));
+        #[cfg(not(feature = "e2e-hooks"))]
+        let burst = None;
+        let scroll = self
+            .wins
+            .values()
+            .filter_map(|w| w.scrollbar_deadline(now))
+            .min();
         [
             shot, exit, paced, skin, session, relief, prewarm, selftest, soak, wanderer, mark,
+            title, scroll, preview, burst,
         ]
         .into_iter()
         .flatten()
@@ -1287,6 +1405,12 @@ impl App {
     fn soak_tick(&mut self, _el: &ActiveEventLoop) {}
 
     fn finish(&mut self, el: &ActiveEventLoop) {
+        // A staged Settings write is queued and the queued writes finish before the process ends.
+        if let Some(sw) = &self.settings
+            && !sw.shutdown()
+        {
+            tracing::warn!("settings: a config write may not have finished at quit");
+        }
         if !el.exiting() {
             for r in self.wins.values() {
                 tracing::info!(frames = r.frames, "session end");
@@ -1394,7 +1518,25 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
+        #[cfg(feature = "e2e-hooks")]
+        let t_event = Instant::now();
         match event {
+            UserEvent::TabRenameEnd {
+                window,
+                generation,
+                commit,
+                text,
+            } => {
+                if let Some(r) = self.wins.get_mut(&window)
+                    && r.is_tab_editor(generation)
+                {
+                    if commit {
+                        r.commit_tab_rename(&text);
+                    } else {
+                        r.cancel_tab_rename();
+                    }
+                }
+            }
             UserEvent::Wakeup => {
                 self.burst.wakeup(Instant::now());
                 self.pane_events(el);
@@ -1424,7 +1566,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::BellFallback => crate::macos::beep(),
-            UserEvent::SettingsWrote(key) => {
+            UserEvent::SettingsWrote(done) => {
+                if let Some(sw) = &self.settings {
+                    sw.write_done(*done);
+                }
+            }
+            UserEvent::SettingsKeyWritten(key) => {
                 // After the `ConfigReloaded` of the same write: the written value is what every
                 // window shows, even when the file value did not change (FR-SET-4).
                 for w in self.wins.values_mut() {
@@ -1440,12 +1587,21 @@ impl ApplicationHandler<UserEvent> for App {
                     self.apply_hotkey(el);
                 }
             }
+            UserEvent::SettingsPreview { key, value } => {
+                if let Some(state) = self.config.as_mut() {
+                    state.set_preview(&key, value);
+                    self.preview_pending = true;
+                }
+            }
+            UserEvent::SettingsPreviewEnd(error) => self.end_preview(el, error),
             UserEvent::Accessibility => {
                 for r in self.wins.values_mut() {
                     r.accessibility_changed();
                 }
             }
         }
+        #[cfg(feature = "e2e-hooks")]
+        self.burst_timed(t_event);
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -1478,6 +1634,9 @@ impl ApplicationHandler<UserEvent> for App {
                 r.scale_changed(scale_factor as f32);
             }
             WindowEvent::Focused(f) => {
+                if f {
+                    crate::win::app_activated();
+                }
                 r.focus(f);
                 if r.is_hotkey() {
                     r.hotkey_note_focus(f);
@@ -1540,8 +1699,20 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        #[cfg(feature = "e2e-hooks")]
+        let t_event = Instant::now();
         self.hotkey_housekeeping();
         self.refresh_ptys();
+        let now = Instant::now();
+        self.apply_preview(now);
+        #[cfg(feature = "e2e-hooks")]
+        self.burst_poll(el);
+        for w in self.wins.values_mut() {
+            w.poll_title(now);
+            w.scrollbar_tick(now);
+        }
+        #[cfg(feature = "e2e-hooks")]
+        self.burst_timed(t_event);
         match self.next_deadline() {
             Some(t) => el.set_control_flow(ControlFlow::WaitUntil(t)),
             None => el.set_control_flow(ControlFlow::Wait),
@@ -1553,10 +1724,173 @@ impl ApplicationHandler<UserEvent> for App {
         // Quit, the last window of a run that ends with it never writes: see `session_enabled`).
         let wins = &mut self.wins;
         self.saver.flush(|| snapshot(wins));
+        // A staged Settings write and the queued ones finish here too: the Dock's Quit, logout and
+        // AppleScript quit end the loop without `finish` (F1). Safe to call twice.
+        if let Some(sw) = &self.settings
+            && !sw.shutdown()
+        {
+            tracing::warn!("settings: a config write may not have finished at exit");
+        }
         // Dropping the terminal asks its thread to hang up the child; it never blocks here.
         self.a11y_observer = None;
         self.responders.clear();
         self.wins.clear();
+    }
+}
+
+impl App {
+    /// The Settings drag ended: the preview goes, a held reload is applied, the windows show the
+    /// file again, and a refused write shows its reason.
+    fn end_preview(&mut self, el: &ActiveEventLoop, error: Option<String>) {
+        self.preview_pending = false;
+        if let Some(state) = self.config.as_mut() {
+            state.end_preview();
+        }
+        self.sync_app_options();
+        self.config_reloaded(el);
+        self.apply_windows();
+        if let Some(reason) = error {
+            self.show_config_banner(&reason, true);
+        }
+        #[cfg(feature = "e2e-hooks")]
+        self.burst_finish(el);
+    }
+
+    /// The P-5 burst steps due now (`INKTERM_PERF_SETTINGS_BURST`): opens Settings, starts the
+    /// counters, drags the key, releases it. Only with `e2e-hooks`.
+    #[cfg(feature = "e2e-hooks")]
+    fn burst_poll(&mut self, el: &ActiveEventLoop) {
+        use crate::settings::burst::Act;
+        let Some(mut burst) = self.perf_burst.take() else {
+            return;
+        };
+        for act in burst.poll(Instant::now(), self.settings.is_some()) {
+            match act {
+                Act::Open => self.open_settings_window(),
+                Act::Start => crate::win::perf_counts::reset(),
+                Act::Drag { value, final_step } => {
+                    if let Some(sw) = &self.settings {
+                        sw.e2e_drag(burst.key(), value, final_step);
+                    }
+                }
+                Act::Timeout => {
+                    eprintln!("{}", burst.failed("drain-timeout"));
+                    el.exit();
+                }
+            }
+        }
+        self.perf_burst = Some(burst);
+    }
+
+    /// Records the main-thread time `t0 ..` of an event (`frame`: a window draw) while the burst runs.
+    #[cfg(feature = "e2e-hooks")]
+    fn burst_timed(&mut self, t0: Instant) {
+        if let Some(burst) = self.perf_burst.as_mut() {
+            burst.record_tick(t0.elapsed());
+        }
+    }
+
+    /// The release of the burst ended its preview: prints the report and leaves.
+    #[cfg(feature = "e2e-hooks")]
+    fn burst_finish(&mut self, el: &ActiveEventLoop) {
+        if let Some(line) = self
+            .perf_burst
+            .as_mut()
+            .and_then(|b| b.finish(Instant::now()))
+        {
+            eprintln!("{line}");
+            el.exit();
+        }
+    }
+
+    /// Shows `text` as the config banner of every open window.
+    fn show_config_banner(&mut self, text: &str, error: bool) {
+        let kind = if error {
+            BannerKind::Error
+        } else {
+            BannerKind::Info
+        };
+        for w in self.wins.values_mut() {
+            w.show_banner(&format!(" {text} "), config_bridge::BANNER_FOR, kind);
+        }
+    }
+
+    /// The app's options follow the configuration the windows show (the drag's preview
+    /// included), so a window opened during a drag starts from it. Keeps the shot option.
+    fn sync_app_options(&mut self) {
+        let Some(state) = self.config.as_ref() else {
+            return;
+        };
+        let shot = self.opts.shot.take();
+        match state.options_for(None, true) {
+            Ok(o) => self.opts = o,
+            Err(e) => tracing::warn!("config: {e}; keeping the previous settings"),
+        }
+        self.opts.shot = shot;
+    }
+
+    /// Applies the configuration the windows show (the file's, or the drag's preview) to every
+    /// open window. A window whose options do not change gets no frame.
+    fn apply_windows(&mut self) {
+        let Some(state) = self.config.as_ref() else {
+            return;
+        };
+        for win in self.wins.values_mut() {
+            let inherit = win.profile.is_none();
+            match state.options_for(win.profile.as_deref(), inherit) {
+                Ok(mut o) => {
+                    // The command and directory only matter when a pane starts.
+                    o.command.clone_from(&win.opts_layout.command);
+                    o.cwd.clone_from(&win.opts_layout.cwd);
+                    if win.opts_layout == o {
+                        continue;
+                    }
+                    let _ = win.apply_options(&o);
+                    win.force_frame = true;
+                    win.window.request_redraw();
+                }
+                Err(e) => tracing::warn!("config: {e}; keeping the window's settings"),
+            }
+        }
+    }
+
+    /// The gap between two applications of the preview: a frame, or 125 ms for re-raster keys.
+    fn preview_gap(&self) -> Duration {
+        match self.config.as_ref() {
+            Some(state) if state.preview_reraster() => PREVIEW_RERASTER_EVERY,
+            _ => PREVIEW_EVERY,
+        }
+    }
+
+    /// Re-parses the preview at most once per frame (`PREVIEW_EVERY`) and applies it to the
+    /// windows; a preview that waits keeps its wake-up in `next_deadline`.
+    fn apply_preview(&mut self, now: Instant) {
+        if !self.preview_pending {
+            return;
+        }
+        if self
+            .preview_last
+            .is_some_and(|t| now.duration_since(t) < self.preview_gap())
+        {
+            return;
+        }
+        self.preview_pending = false;
+        self.preview_last = Some(now);
+        let Some(state) = self.config.as_mut() else {
+            return;
+        };
+        if !state.preview_dirty() {
+            return;
+        }
+        state.rebuild_preview();
+        #[cfg(feature = "e2e-hooks")]
+        crate::win::perf_counts::bump(&crate::win::perf_counts::PREVIEW_APPLIED);
+        let notice = state.take_preview_notice();
+        self.sync_app_options();
+        self.apply_windows();
+        if let Some((text, error)) = notice {
+            self.show_config_banner(&text, error);
+        }
     }
 }
 

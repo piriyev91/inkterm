@@ -5,7 +5,7 @@
 //! geometry (`inkterm_render::lottie`) and handed to the renderer as a `FigureDraw` per pane
 //! (`WP1c`, `WP1e`).
 
-use super::{DEFAULT_TITLE, Win, rid};
+use super::{Win, rid};
 use crate::layout::tree::PaneId;
 use crate::mark::{Gate, MarkKind, Started};
 use inkterm_render::lottie::{self, Clip, ColourMode, Place};
@@ -192,9 +192,9 @@ impl Win {
         let strip = (strip_pt * s).round();
         let mut obstacles: Vec<Rect4> = Vec::new();
         if strip > 0.0 {
-            // The window title is the loaded (focused) pane's title or the default
+            // The window title is the loaded (focused) pane's title or its cached fallback
             // (`refresh_title`); no AppKit call and no allocation per mark frame.
-            let title = self.pane.title.as_deref().unwrap_or(DEFAULT_TITLE);
+            let title = self.pane.title.as_deref().unwrap_or(&self.pane.auto_title);
             obstacles.push(self.gfx.title.borrow_mut().get(title, geo.window_w, s));
             let [y0, y1] = STRIP_OBSTACLE_PT.map(|v| v * s);
             obstacles.push([0.0, y0, LIGHTS_PT * s, y1]);

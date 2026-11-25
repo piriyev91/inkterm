@@ -149,6 +149,13 @@ pub fn visible(text: &str) -> String {
     out
 }
 
+/// The banner for a paste whose PTY write was refused (B-022: more than 16 MiB were waiting);
+/// `None` when the bytes were queued.
+#[must_use]
+pub fn refused_notice(queued: Result<(), inkterm_term::QueueFull>) -> Option<&'static str> {
+    queued.err().map(|_| "Paste not sent: larger than 16 MiB")
+}
+
 /// C0 (including DEL) and C1 controls.
 fn is_control(c: char) -> bool {
     matches!(c, '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}')
@@ -317,5 +324,14 @@ mod tests {
             Some("foo[31mbar"),
             "open: first line, controls removed, never the PTY"
         );
+    }
+
+    #[test]
+    fn oversized_paste_yields_a_notice() {
+        assert_eq!(
+            refused_notice(Err(inkterm_term::QueueFull)),
+            Some("Paste not sent: larger than 16 MiB")
+        );
+        assert_eq!(refused_notice(Ok(())), None);
     }
 }

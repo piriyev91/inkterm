@@ -198,7 +198,9 @@ impl Win {
         if self.pane.snap.display_offset > 0 {
             self.pane.term.scroll(Scroll::Bottom);
         }
-        self.write(&bytes);
+        if let Some(notice) = paste::refused_notice(self.try_write(&bytes)) {
+            self.show_notice(notice);
+        }
     }
 
     /// Selects everything, history included (Cmd+A).

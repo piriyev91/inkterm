@@ -1,12 +1,14 @@
 //! Small AppKit calls: system beep (BEL-1), key repeat instead of the accent chooser (KEY-4),
 //! the close confirmation alert (FR-PTY-5) and the foreground program's name.
 
+use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly as _};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle, NSApplication,
-    NSCursor, NSFont, NSLineBreakMode, NSMutableParagraphStyle, NSScrollView, NSTextView, NSView,
+    NSCursor, NSFont, NSLineBreakMode, NSMutableParagraphStyle, NSScrollView, NSTextField,
+    NSTextView, NSView,
 };
 use objc2_foundation::{NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString, NSUserDefaults};
 
@@ -31,6 +33,21 @@ pub fn effective_uid() -> u32 {
 /// `SystemBeep` bell of `WezTerm`).
 pub fn beep() {
     objc2_app_kit::NSBeep();
+}
+
+/// Sets the Dock tile's badge text, or clears it with `None` (D-FIX-18).
+pub fn set_dock_badge(text: Option<&str>) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let label = text.map(NSString::from_str);
+    // SAFETY: `dockTile` returns the application's NSDockTile, and `setBadgeLabel:` takes an
+    // NSString or nil; both objects are alive for the call.
+    unsafe {
+        let dock: Retained<AnyObject> = msg_send![&*app, dockTile];
+        let _: () = msg_send![&*dock, setBadgeLabel: label.as_deref()];
+    }
 }
 
 unsafe extern "C" {
@@ -78,35 +95,108 @@ pub fn confirm_close(message: &str, info: &str) -> bool {
     alert.runModal() == NSAlertFirstButtonReturn
 }
 
-/// The SEC-3 paste confirmation: shows the text (control characters already made visible,
-/// long text cut to its first lines) and asks. Returns `true` to paste.
+/// Width of the paste sheet's text box in points (D-FIX-23).
+const PASTE_VIEW_WIDTH: f64 = 480.0;
+/// Height of the paste sheet's text box in points; longer text scrolls (D-FIX-23).
+const PASTE_VIEW_MAX_H: f64 = 300.0;
+/// Width taken by the vertical scroller inside the paste sheet's box, in points.
+const PASTE_SCROLLER_PT: f64 = 20.0;
+
+/// `"1 line"`, `"2 lines"`: the count with its noun in the singular for one.
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The paste sheet's read-only text (D-FIX-23): the FULL text in a fixed-size view. It is not
+/// sized to its text (a huge paste would lay out every line); non-contiguous layout lays out only
+/// the glyphs that are on screen.
+fn paste_text_view(mtm: MainThreadMarker, text: &str) -> Retained<NSTextView> {
+    let frame = NSRect::new(
+        NSPoint::new(0.0, 0.0),
+        NSSize::new(PASTE_VIEW_WIDTH - PASTE_SCROLLER_PT, PASTE_VIEW_MAX_H),
+    );
+    let view = NSTextView::initWithFrame(NSTextView::alloc(mtm), frame);
+    let font =
+        NSFont::userFixedPitchFontOfSize(11.0).unwrap_or_else(|| NSFont::systemFontOfSize(11.0));
+    view.setEditable(false);
+    view.setSelectable(true);
+    view.setDrawsBackground(false);
+    view.setHorizontallyResizable(false);
+    view.setVerticallyResizable(true);
+    // `setAllowsNonContiguousLayout:` is an NSLayoutManager selector (not NSTextView's): send it
+    // to the view's layout manager, which exists once the text container does.
+    // SAFETY: main-thread AppKit calls on the view created above; the manager is kept by it.
+    unsafe {
+        let lm: Option<Retained<AnyObject>> = msg_send![&*view, layoutManager];
+        if let Some(lm) = lm {
+            let _: () = msg_send![&*lm, setAllowsNonContiguousLayout: true];
+        }
+    }
+    view.setFont(Some(&font));
+    // SAFETY: the text container of a view created on the main thread; character wrapping only.
+    unsafe {
+        if let Some(container) = view.textContainer() {
+            container.setLineBreakMode(NSLineBreakMode::ByCharWrapping);
+            container.setWidthTracksTextView(true);
+        }
+    }
+    view.setString(&NSString::from_str(text));
+    view
+}
+
+/// The SEC-3 paste confirmation (D-FIX-23): the FULL text, control characters already made
+/// visible, in a fixed 480 x 300 pt scrollable read-only box with a summary line above it.
+/// Returns `true` to paste.
 #[must_use]
 pub fn confirm_paste(message: &str, preview: &str) -> bool {
-    use std::fmt::Write as _;
-    const MAX_LINES: usize = 24;
-    const MAX_CHARS: usize = 2000;
     let Some(mtm) = MainThreadMarker::new() else {
         return false;
     };
-    let mut shown: String = preview
-        .lines()
-        .take(MAX_LINES)
-        .collect::<Vec<_>>()
-        .join("\n");
-    if shown.chars().count() > MAX_CHARS {
-        shown = shown.chars().take(MAX_CHARS).collect();
-    }
-    let lines = preview.lines().count();
-    if lines > MAX_LINES || preview.chars().count() > MAX_CHARS {
-        let _ = write!(shown, "\n\u{2026} ({lines} lines in all)");
-    }
+    paste_sheet(mtm, message, preview).runModal() == NSAlertFirstButtonReturn
+}
+
+/// The paste sheet of [`confirm_paste`], built but not run (the debug `--ui-selftest` builds it
+/// to catch a wrong selector or encoding before a real paste does).
+pub(crate) fn paste_sheet(
+    mtm: MainThreadMarker,
+    message: &str,
+    preview: &str,
+) -> Retained<NSAlert> {
+    let summary = format!(
+        "{}, {}",
+        plural(preview.lines().count(), "line", "lines"),
+        plural(preview.chars().count(), "character", "characters")
+    );
+    let text_view = paste_text_view(mtm, preview);
+    let box_h = PASTE_VIEW_MAX_H;
+    let scroll = NSScrollView::initWithFrame(
+        NSScrollView::alloc(mtm),
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(PASTE_VIEW_WIDTH, box_h)),
+    );
+    scroll.setHasVerticalScroller(true);
+    scroll.setDrawsBackground(false);
+    scroll.setDocumentView(Some(&text_view));
+    let label = NSTextField::labelWithString(&NSString::from_str(&summary), mtm);
+    label.sizeToFit();
+    let gap = 6.0;
+    let label_h = label.frame().size.height;
+    label.setFrameOrigin(NSPoint::new(0.0, box_h + gap));
+    let holder = NSView::initWithFrame(
+        NSView::alloc(mtm),
+        NSRect::new(
+            NSPoint::new(0.0, 0.0),
+            NSSize::new(PASTE_VIEW_WIDTH, box_h + gap + label_h),
+        ),
+    );
+    holder.addSubview(&scroll);
+    holder.addSubview(&label);
     let alert = NSAlert::new(mtm);
     alert.setAlertStyle(NSAlertStyle::Warning);
     alert.setMessageText(&NSString::from_str(message));
-    alert.setInformativeText(&NSString::from_str(&shown));
+    alert.setAccessoryView(Some(&holder));
     alert.addButtonWithTitle(&NSString::from_str("Paste"));
     alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-    alert.runModal() == NSAlertFirstButtonReturn
+    alert
 }
 
 /// The OSC 52 clipboard read confirmation (SEC-2), naming the program and the window.
@@ -482,5 +572,18 @@ mod tests {
         );
         assert_eq!(split_ipc_info("Command:\nonly"), ("only", ""));
         assert_eq!(split_ipc_info("no label"), ("no label", ""));
+    }
+}
+
+#[cfg(test)]
+mod paste_summary_tests {
+    use super::plural;
+
+    #[test]
+    fn paste_summary_uses_the_singular_for_one() {
+        assert_eq!(plural(1, "line", "lines"), "1 line");
+        assert_eq!(plural(2, "line", "lines"), "2 lines");
+        assert_eq!(plural(0, "character", "characters"), "0 characters");
+        assert_eq!(plural(1, "character", "characters"), "1 character");
     }
 }

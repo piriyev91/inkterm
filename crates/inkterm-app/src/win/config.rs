@@ -99,10 +99,10 @@ fn clear_override_in(
 }
 
 impl Win {
-    /// Applies `new` to the running window. The font family and the initial grid size need a
-    /// restart (the returned note says so, for the banner); everything else (look, lamp,
-    /// cursor, font size and weight, colours, scrollback, behaviour, key bindings) applies at
-    /// once.
+    /// Applies `new` to the running window. The font family needs a restart (the returned note
+    /// says so, for the banner); the grid size applies to new windows; everything else (look,
+    /// lamp, cursor, font size and weight, colours, scrollback, behaviour, key bindings) applies
+    /// at once.
     #[must_use]
     pub(crate) fn apply_options(&mut self, new: &Options) -> Vec<&'static str> {
         let mut notes = Vec::new();
@@ -137,6 +137,7 @@ impl Win {
         }
         self.copy_on_select = new.copy_on_select;
         self.bell_audio = new.bell_audio;
+        self.apply_window_options(&old, new);
         let mut look_changed =
             old.colors != new.colors || differs(old.desk_margin, new.desk_margin);
         self.mode = new.colors;
@@ -200,6 +201,7 @@ impl Win {
             self.force_frame = true;
             self.window.request_redraw();
         }
+        self.apply_cell_spacing(&old, new);
         if differs(old.font_size, new.font_size) {
             // A window zoomed by hand keeps its size; Cmd+0 returns to the new one.
             let zoomed = differs(self.font_size, self.base_font_size);
@@ -211,7 +213,69 @@ impl Win {
             }
         }
         tracing::info!("config applied to the window");
+        #[cfg(feature = "e2e-hooks")]
+        super::perf_counts::report();
         notes
+    }
+
+    /// `font.line_height`, `font.letter_spacing` and `font.ligatures` (SPEC 3.7): the cell size
+    /// changes, so the grid is laid out again.
+    fn apply_cell_spacing(&mut self, old: &Options, new: &Options) {
+        if differs(old.line_height, new.line_height)
+            || differs(old.letter_spacing, new.letter_spacing)
+            || old.ligatures != new.ligatures
+        {
+            if let Err(e) = self
+                .renderer
+                .set_cell_spacing(new.line_height, new.letter_spacing)
+            {
+                tracing::error!("font spacing: {e}");
+            }
+            self.renderer.set_ligatures(new.ligatures);
+            // The cell size changed: the grid is laid out again, as for a font-size change.
+            let scale = self.window.scale_factor() as f32;
+            self.scale_changed(scale);
+        }
+    }
+
+    /// The window-level options: links, colours, the quick and tab bars and the window padding
+    /// (SPEC 3.2, 3.9, D-FIX-01, D-FIX-02, D-FIX-04).
+    fn apply_window_options(&mut self, old: &Options, new: &Options) {
+        if old.link_schemes != new.link_schemes || old.detect_urls != new.detect_urls {
+            // A live reload replaces the link policy of every pane (SEC-4 applies at click).
+            for p in self.all_panes_mut() {
+                let policy = inkterm_term::LinkPolicy {
+                    schemes: new.link_schemes.clone(),
+                    detect_urls: new.detect_urls,
+                    ..p.link_policy.clone()
+                };
+                p.set_link_policy(policy);
+            }
+            self.window.request_redraw();
+        }
+        if old.cursor_colour != new.cursor_colour || old.selection_colour != new.selection_colour {
+            self.renderer.set_cursor_colour(new.cursor_colour);
+            self.renderer.set_selection_colour(new.selection_colour);
+            self.sync_palette();
+            self.force_frame = true;
+            self.window.request_redraw();
+        }
+        if old.quick_bar != new.quick_bar {
+            // `window.quick_bar` is the state of every open window (D-FIX-01).
+            self.overlays.quick = new.quick_bar;
+            self.force_frame = true;
+            self.window.request_redraw();
+        }
+        if old.tab_bar != new.tab_bar {
+            self.model.set_tab_bar_mode(new.tab_bar);
+            self.relayout();
+        }
+        if differs(old.padding_pt, new.padding_pt) {
+            // The grid moves inside the unchanged window: rebuild the geometry as a font-size
+            // change does.
+            let scale = self.window.scale_factor() as f32;
+            self.scale_changed(scale);
+        }
     }
 
     /// What the file and the command line say about the keys a shortcut can change at run
@@ -245,6 +309,7 @@ impl Win {
     /// value changed). Keys other than the lamp and theme keys have no run-time override.
     pub(crate) fn clear_runtime_override(&mut self, key: &str) {
         let file = self.file_look();
+        let before = self.look;
         let Some(model_changed) = clear_override_in(
             &mut self.look,
             &mut self.base_lamp,
@@ -254,6 +319,10 @@ impl Win {
         ) else {
             return;
         };
+        if self.look == before {
+            // The effective value did not change (the file already shows it): no frame (P-2).
+            return;
+        }
         if model_changed {
             // The pose and the cursor shape depend on the model.
             let eff = self.eff();
@@ -398,5 +467,24 @@ mod tests {
             clear_override_in(&mut b, &mut base_b, &mut set_b, &file, "font.size"),
             None
         );
+    }
+
+    #[test]
+    fn clearing_a_key_the_file_already_shows_leaves_the_look_unchanged() {
+        // `clear_runtime_override` skips the frame when this holds (P-2 item 6).
+        let file = file();
+        let mut look = Look::default();
+        let before = look;
+        let (mut base, mut set) = (file.base_lamp, Vec::new());
+        assert_eq!(
+            clear_override_in(&mut look, &mut base, &mut set, &file, "lamp.enabled"),
+            Some(false)
+        );
+        assert_eq!(look, before);
+        assert_eq!(
+            clear_override_in(&mut look, &mut base, &mut set, &file, "lamp.bottom.tilt"),
+            Some(false)
+        );
+        assert_eq!(look, before);
     }
 }

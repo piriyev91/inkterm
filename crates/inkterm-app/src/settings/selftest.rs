@@ -28,6 +28,8 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSDictionary, NSString};
 
+mod audit;
+
 use super::build::Controls;
 use super::logic::Recorded;
 use super::{Deps, SettingsWindow};
@@ -43,6 +45,10 @@ struct Spy {
     kitty_asked: Cell<u32>,
     /// What the confirmation sheet answers.
     kitty_answer: Cell<bool>,
+    /// The drag previews: `(key, value)` in order.
+    previews: RefCell<Vec<(String, inkterm_config::schema::Val)>>,
+    /// The drag ends: `None` when the write was made, `Some(reason)` when it was not.
+    preview_ends: RefCell<Vec<Option<String>>>,
 }
 
 fn rig(dir: &Path, text: &str, spy: &Rc<Spy>) -> Result<(SettingsWindow, PathBuf), String> {
@@ -71,6 +77,14 @@ fn rig(dir: &Path, text: &str, spy: &Rc<Spy>) -> Result<(SettingsWindow, PathBuf
             let s = Rc::clone(s);
             Box::new(move |k| s.wrote.borrow_mut().push(k.to_owned()))
         },
+        preview: {
+            let s = Rc::clone(s);
+            Box::new(move |k, v| s.previews.borrow_mut().push((k.to_owned(), v.clone())))
+        },
+        preview_end: {
+            let s = Rc::clone(s);
+            Box::new(move |e| s.preview_ends.borrow_mut().push(e))
+        },
         open_config: {
             let s = Rc::clone(s);
             Box::new(move || s.opened.set(s.opened.get() + 1))
@@ -90,6 +104,8 @@ fn rig(dir: &Path, text: &str, spy: &Rc<Spy>) -> Result<(SettingsWindow, PathBuf
                 done(s.kitty_answer.get());
             })
         },
+        // The checks read the file right after a control fires: the writes run inline.
+        post: None,
     };
     Ok((SettingsWindow::new(mtm, deps), path))
 }
@@ -492,6 +508,155 @@ fn exercise(dir: &Path) -> Result<Vec<Check>, String> {
         hex.len() == 7 && hex != naive && plain == naive,
         || format!("p3 {hex} srgb {plain}"),
     );
+
+    // The colour well (FR-SET-1): a pale pick gets its 1 px outline even when the well already
+    // holds that colour when the row is painted; a dark pick has none.
+    {
+        use objc2::runtime::AnyObject;
+        use objc2::{msg_send, rc::Retained};
+        use objc2_app_kit::NSColor;
+        let border = |w: &objc2_app_kit::NSColorWell| -> f64 {
+            // SAFETY: the well is layer-backed (build.rs); `layer` and `borderWidth` are plain
+            // CALayer reads.
+            unsafe {
+                let layer: Option<Retained<AnyObject>> = msg_send![w, layer];
+                layer.map_or(-1.0, |l| msg_send![&*l, borderWidth])
+            }
+        };
+        let (cw, _cpath) = rig(&dir.join("colour"), START, &spy)?;
+        let well = match cw
+            .inner
+            .row_ui(row_index("colors.foreground"))
+            .map(|r| &r.controls)
+        {
+            Some(Controls::Colour(w)) => Some(w.clone()),
+            _ => None,
+        };
+        if let Some(w) = well {
+            let pale = super::logic::palette::PAPER;
+            w.setColor(&NSColor::colorWithSRGBRed_green_blue_alpha(
+                f64::from(pale.0) / 255.0,
+                f64::from(pale.1) / 255.0,
+                f64::from(pale.2) / 255.0,
+                1.0,
+            ));
+            fire(&w);
+            // The panel's trailing write (P-2): the pick is written on idle, then drawn.
+            cw.inner.flush_pending();
+            let pale_width = border(&w);
+            w.setColor(&NSColor::colorWithSRGBRed_green_blue_alpha(
+                0.0, 0.0, 0.0, 1.0,
+            ));
+            fire(&w);
+            cw.inner.flush_pending();
+            let dark_width = border(&w);
+            expect(
+                &mut out,
+                "colour_well_pale_pick_has_outline",
+                (pale_width - 1.0).abs() < 1e-9 && dark_width.abs() < 1e-9,
+                || format!("pale border {pale_width}, dark border {dark_width}"),
+            );
+        } else {
+            expect(&mut out, "colour_well_pale_pick_has_outline", false, || {
+                "no colour well for colors.foreground".to_owned()
+            });
+        }
+    }
+
+    // A slider drag (P-2): a step previews only, the file keeps its value; the release writes
+    // once and ends the preview; a refused release ends it with the reason.
+    {
+        let (dw, dpath) = rig(&dir.join("drag"), START, &spy)?;
+        let idx = row_index("font.size");
+        let before = spy.wrote.borrow().len();
+        dw.inner
+            .drag(idx, inkterm_config::schema::Val::Float(18.0), false);
+        let previewed = spy.previews.borrow().last().is_some_and(|(k, v)| {
+            k == "font.size" && *v == inkterm_config::schema::Val::Float(18.0)
+        });
+        let untouched = spy.wrote.borrow().len() == before
+            && std::fs::read_to_string(&dpath).unwrap_or_default() == START;
+        expect(
+            &mut out,
+            "drag_step_previews_without_a_file_write",
+            previewed && untouched,
+            || format!("previewed {previewed}, written {untouched}"),
+        );
+        let writes_before = spy.wrote.borrow().len();
+        dw.inner
+            .drag(idx, inkterm_config::schema::Val::Float(18.0), true);
+        let wrote_once = spy.wrote.borrow()[writes_before..]
+            .iter()
+            .filter(|k| *k == "font.size")
+            .count()
+            == 1
+            && std::fs::read_to_string(&dpath)
+                .unwrap_or_default()
+                .contains("size = 18");
+        let ended_ok = spy.preview_ends.borrow().last() == Some(&None);
+        expect(
+            &mut out,
+            "drag_release_writes_once_and_ends_the_preview",
+            wrote_once && ended_ok,
+            || {
+                format!(
+                    "written once {wrote_once}, ended without error {ended_ok}; wrote {:?}; file {:?}",
+                    spy.wrote.borrow(),
+                    std::fs::read_to_string(&dpath).unwrap_or_default()
+                )
+            },
+        );
+        // A value the file cannot take: the write is refused, the preview ends with the reason.
+        dw.inner.drag(idx, inkterm_config::schema::Val::None, true);
+        let failed = spy
+            .preview_ends
+            .borrow()
+            .last()
+            .is_some_and(|e| e.as_deref().is_some_and(|r| !r.is_empty()));
+        expect(
+            &mut out,
+            "refused_release_ends_the_preview_with_the_reason",
+            failed,
+            || format!("ends {:?}", spy.preview_ends.borrow().last()),
+        );
+    }
+
+    // A profile an outside edit adds, then our own write before the watcher fires: the profile
+    // pop-ups list it (P-1: the refill follows the names, not the kind of the refresh).
+    {
+        let (pw, ppath) = rig(&dir.join("profile-pops"), START, &spy)?;
+        let mut text_now = std::fs::read_to_string(&ppath).unwrap_or_default();
+        text_now.push_str("[profiles.zz.font]\nsize = 13\n");
+        std::fs::write(&ppath, text_now).map_err(|e| e.to_string())?;
+        pw.inner.commit(
+            &inkterm_config::store::Change::set(
+                "bell.visual",
+                inkterm_config::schema::Val::Bool(false),
+            ),
+            None,
+        );
+        let cfg =
+            inkterm_config::load_file(&ppath).map_or_else(|_| Config::default(), |l| l.config);
+        pw.refresh(&cfg, Notes::default());
+        let listed =
+            pw.inner
+                .ui()
+                .rows
+                .iter()
+                .flatten()
+                .any(|r| match (&r.controls, r.row.control) {
+                    (Controls::Select { values, .. }, Control::Select(rows::Options::Profiles)) => {
+                        values.borrow().iter().any(|v| v == "zz")
+                    }
+                    _ => false,
+                });
+        expect(
+            &mut out,
+            "profile_popup_lists_the_outside_profile",
+            listed,
+            || "the outside profile is missing from the pop-ups".to_owned(),
+        );
+    }
 
     // The switch and the segments, in the design colours: sampled pixels of an offscreen draw.
     {
@@ -964,6 +1129,25 @@ pub(crate) fn flag() -> Option<ExitCode> {
             Err(e) => {
                 eprintln!("inkterm: --settings-selftest: {e}");
                 ExitCode::from(2)
+            }
+        }),
+        "--audit-settings-selftest" => Some(match audit::exercise(dir) {
+            Ok(checks) => {
+                let mut failed = 0;
+                for (name, r) in &checks {
+                    match r {
+                        Ok(()) => println!("PASS {name}"),
+                        Err(why) => {
+                            failed += 1;
+                            println!("FAIL {name}: {why}");
+                        }
+                    }
+                }
+                ExitCode::from(u8::try_from(failed.min(100)).unwrap_or(100))
+            }
+            Err(e) => {
+                eprintln!("inkterm: --audit-settings-selftest: {e}");
+                ExitCode::from(101)
             }
         }),
         "--render-settings" => Some(match render_all(dir) {

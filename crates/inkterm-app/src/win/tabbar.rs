@@ -8,6 +8,7 @@ use crate::layout::tab::Tab;
 use crate::macos;
 use inkterm_render::chrome::{self, Metrics, TabBarSpec, TabSpec};
 use inkterm_render::model::geometry::Rect;
+use inkterm_render::model::look::Scheme;
 use inkterm_render::window::Chrome;
 use std::time::Instant;
 
@@ -55,10 +56,6 @@ pub(crate) fn never_focused_label(
 }
 
 /// Where a tab released outside its window goes (B-009).
-#[allow(
-    dead_code,
-    reason = "B-009 seam, deferred (D-FIX-DEFER-B009): wired with the sidebar slot-transfer API (WP-SB6)"
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DropTarget {
     /// Into the window at this index of the frame list.
@@ -67,24 +64,100 @@ pub(crate) enum DropTarget {
     NewWindow,
 }
 
-/// The target of a tab dropped at `point` (physical px from the frame list's origin) given the
-/// frames `(x, y, width, height)` of the other windows: the first frame holding the point, else
-/// a new window (B-009).
-#[allow(
-    dead_code,
-    reason = "B-009 seam, deferred (D-FIX-DEFER-B009): wired with the sidebar slot-transfer API (WP-SB6)"
-)]
+/// A window as a drop target of a tab (B-009): its frame in screen physical px, its scale
+/// factor, whether it may take a tab now (not occluded, not minimised), and whether it has the
+/// keys (the topmost window of the drop, in the absence of a z-order).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DropFrame {
+    pub(crate) rect: (f64, f64, f64, f64),
+    pub(crate) scale: f64,
+    pub(crate) usable: bool,
+    pub(crate) key: bool,
+}
+
+/// A scale factor that is never zero, so the conversions below divide safely.
+fn scale_or_one(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+/// The window a tab dropped at screen physical `point` goes to (B-009). Each frame and the point
+/// are taken to logical points with the frame's own scale factor, so a drop on a window of
+/// another scale factor lands where it is drawn. Only usable frames take a drop; among those
+/// holding the point the key window wins, else the first in `frames` (the caller sorts them, so
+/// the choice is deterministic). No such frame: a new window (a tear-off).
 #[must_use]
-pub(crate) fn tab_drop_target(
-    window_frames: &[(f64, f64, f64, f64)],
-    point: (f64, f64),
-) -> DropTarget {
-    window_frames
-        .iter()
-        .position(|&(x, y, w, h)| {
-            point.0 >= x && point.0 < x + w && point.1 >= y && point.1 < y + h
-        })
-        .map_or(DropTarget::NewWindow, DropTarget::Window)
+pub(crate) fn pick_drop_target(frames: &[DropFrame], point: (f64, f64)) -> DropTarget {
+    let holds = |f: &DropFrame| {
+        let s = scale_or_one(f.scale);
+        let (x, y, w, h) = f.rect;
+        let (px, py) = (point.0 / s, point.1 / s);
+        px >= x / s && px < (x + w) / s && py >= y / s && py < (y + h) / s
+    };
+    let mut first = None;
+    for (i, f) in frames.iter().enumerate() {
+        if !f.usable || !holds(f) {
+            continue;
+        }
+        if f.key {
+            return DropTarget::Window(i);
+        }
+        first.get_or_insert(i);
+    }
+    first.map_or(DropTarget::NewWindow, DropTarget::Window)
+}
+
+/// The point inside a window's content, in its physical px, for a screen point `point` and the
+/// content origin `origin` (both physical, the window's scale): taken to logical points and back.
+#[must_use]
+pub(crate) fn local_point(point: (f64, f64), origin: (f64, f64), scale: f64) -> (f64, f64) {
+    let s = scale_or_one(scale);
+    (
+        (point.0 / s - origin.0 / s) * s,
+        (point.1 / s - origin.1 / s) * s,
+    )
+}
+
+/// Whether a tab press at `press` has become a drag at `at`: 4 pt of movement (B-009), in
+/// physical px at the window's scale factor.
+#[must_use]
+pub(crate) fn tab_drag_started(press: (f64, f64), at: (f64, f64), scale: f64) -> bool {
+    const THRESHOLD_PT: f64 = 4.0;
+    let (dx, dy) = (at.0 - press.0, at.1 - press.1);
+    dx.hypot(dy) >= THRESHOLD_PT * scale_or_one(scale)
+}
+
+/// Whether the in-bar reorder may run at `at`: a tab press (`press`) becomes a drag only after
+/// 4 pt of movement, so a click (press and release within 4 pt) never reorders. Once started
+/// (`press` cleared) the drag stays started, even if the pointer returns near the press.
+pub(crate) fn tab_reorder_allowed(
+    press: &mut Option<(f64, f64)>,
+    at: (f64, f64),
+    scale: f64,
+) -> bool {
+    match *press {
+        None => true,
+        Some(p) if tab_drag_started(p, at, scale) => {
+            *press = None;
+            true
+        }
+        Some(_) => false,
+    }
+}
+
+/// The activity or bell dot of a tab on a scheme (D295): the bell dot wins over the activity dot.
+#[must_use]
+pub(crate) fn tab_dot(scheme: Scheme, bell: bool, activity: bool) -> Option<u32> {
+    if bell {
+        Some(chrome::tab_dot_ink(scheme, true))
+    } else if activity {
+        Some(chrome::tab_dot_ink(scheme, false))
+    } else {
+        None
+    }
 }
 
 /// The narrowest title editor, in points (B-008).
@@ -114,6 +187,8 @@ impl Win {
             Some(t) => t.to_owned(),
             None => self.tab_label(tab),
         };
+        // A row rename open in the sidebar ends first: its pending commit would take this text.
+        self.sidebar_rename = None;
         self.close_tab_editor();
         self.tab_rename = Some(crate::layout::window::TabRename {
             tab: id,
@@ -138,21 +213,27 @@ impl Win {
         else {
             return false;
         };
-        let Some(ptr) = crate::responder::ns_view(&self.window) else {
-            return false;
-        };
         let scale = self.window.scale_factor();
         let r = cell.rect;
         let (x, y_top) = (f64::from(r.x) / scale, f64::from(r.y) / scale);
         let (w, h) = (f64::from(r.w) / scale, f64::from(r.h) / scale);
+        self.open_editor_at((x, y_top, w.max(TAB_EDITOR_MIN_PT), h), text)
+    }
+
+    /// Opens the editor over `(x, y_top, w, h)` (view points, `y_top` from the top of the view)
+    /// showing `text`, under a new generation. Shared by the tab bar and the sidebar rows.
+    pub(super) fn open_editor_at(&mut self, at: (f64, f64, f64, f64), text: &str) -> bool {
+        let Some(ptr) = crate::responder::ns_view(&self.window) else {
+            return false;
+        };
         // SAFETY: winit's AppKit content view of this window, alive while the window is; this is
         // the main thread's event loop.
         let view: &objc2_app_kit::NSView = unsafe { ptr.cast().as_ref() };
         let rect = crate::tab_editor::editor_rect(
-            x,
-            y_top,
-            w.max(TAB_EDITOR_MIN_PT),
-            h,
+            at.0,
+            at.1,
+            at.2,
+            at.3,
             view.bounds().size.height,
             view.isFlipped(),
         );
@@ -177,7 +258,7 @@ impl Win {
     }
 
     /// Removes the inline editor, if one is open.
-    fn close_tab_editor(&mut self) {
+    pub(super) fn close_tab_editor(&mut self) {
         if let Some(editor) = self.tab_editor.take() {
             editor.close();
         }
@@ -187,6 +268,10 @@ impl Win {
     /// when no rename was open (D-FIX-15).
     pub(crate) fn commit_tab_rename(&mut self, text: &str) -> bool {
         self.close_tab_editor();
+        // The one editor also serves the sidebar rows (FR-SB-9, D-SB-w).
+        if let Some(open) = self.sidebar_rename.take() {
+            return self.commit_sidebar_rename(open, text);
+        }
         let Some(edit) = self.tab_rename.take() else {
             return false;
         };
@@ -194,6 +279,9 @@ impl Win {
             .model
             .window
             .rename(edit.tab, crate::layout::window::rename_value(text));
+        // A tab label changed: the sidebar's view and its cached deadline follow (FR-SB-16 R1, R3).
+        self.model.sidebar_rev += 1;
+        self.sidebar_paint.mark_dirty();
         self.force_frame = true;
         self.window.request_redraw();
         renamed
@@ -202,7 +290,7 @@ impl Win {
     /// Escape, or focus lost, in the rename field: drops the edit and keeps the title (D-FIX-15).
     pub(crate) fn cancel_tab_rename(&mut self) -> bool {
         self.close_tab_editor();
-        let was_open = self.tab_rename.take().is_some();
+        let was_open = self.tab_rename.take().is_some() | self.sidebar_rename.take().is_some();
         if was_open {
             self.force_frame = true;
             self.window.request_redraw();
@@ -211,7 +299,7 @@ impl Win {
     }
 
     /// Label of a tab: its rename, else the focused pane's OSC 0/2 title, else the process.
-    fn tab_label(&self, tab: &Tab) -> String {
+    pub(crate) fn tab_label(&self, tab: &Tab) -> String {
         if let Some(t) = tab.title() {
             return t.to_owned();
         }
@@ -245,6 +333,7 @@ impl Win {
     pub(crate) fn chrome(&self) -> Chrome {
         let mut ch = Chrome::new();
         let m = self.chrome_metrics();
+        self.sidebar_chrome(&mut ch, &m);
         self.tab_bar_chrome(&mut ch, &m);
         self.scrollbar_chrome(&mut ch);
         self.quick_chrome(&mut ch, &m);
@@ -258,19 +347,14 @@ impl Win {
             return;
         };
         let active = self.model.window.active_index();
+        let scheme = self.eff().scheme();
         let tabs = self
             .model
             .tab_cells()
             .into_iter()
             .filter_map(|cell| {
                 let tab = self.model.window.tabs().get(cell.index)?;
-                let dot = if tab.bell {
-                    Some(chrome::RED)
-                } else if tab.activity {
-                    Some(chrome::AMBER)
-                } else {
-                    None
-                };
+                let dot = tab_dot(scheme, tab.bell, tab.activity);
                 Some(TabSpec {
                     rect: px_rect(cell.rect),
                     close: px_rect(cell.close),
@@ -321,6 +405,22 @@ mod label_tests {
     }
 
     #[test]
+    fn the_tab_reorder_waits_for_four_points() {
+        // Scale 2: 4 pt = 8 px.
+        let mut press = Some((100.0, 10.0));
+        // A click (movement within 4 pt) never reorders and keeps waiting.
+        assert!(!tab_reorder_allowed(&mut press, (100.0, 10.0), 2.0));
+        assert!(!tab_reorder_allowed(&mut press, (106.0, 10.0), 2.0));
+        assert!(press.is_some());
+        // 4 pt or more starts the drag, which then stays started near the press too.
+        assert!(tab_reorder_allowed(&mut press, (108.0, 10.0), 2.0));
+        assert_eq!(press, None);
+        assert!(tab_reorder_allowed(&mut press, (101.0, 10.0), 2.0));
+        // No press recorded (a drag already started): allowed.
+        assert!(tab_reorder_allowed(&mut None, (0.0, 0.0), 2.0));
+    }
+
+    #[test]
     fn background_tab_shows_its_process_name_not_the_default_title() {
         // A pane never focused in this window still has the default title: the process name
         // stands in, and the process is not asked when a title was computed.
@@ -333,5 +433,45 @@ mod label_tests {
             never_focused_label("vim — src", || panic!("not asked")),
             "vim — src"
         );
+    }
+}
+
+#[cfg(test)]
+mod dot_tests {
+    //! D295: the tab bar's activity and bell dots use the AA inks of the scheme's palette.
+
+    use super::*;
+
+    #[test]
+    fn paper_dots_are_the_d295_inks() {
+        assert_eq!(
+            tab_dot(Scheme::Paper, true, false),
+            Some(0x008A_2216),
+            "bell: red"
+        );
+        assert_eq!(
+            tab_dot(Scheme::Paper, false, true),
+            Some(0x006A_4A12),
+            "activity: yellow"
+        );
+    }
+
+    #[test]
+    fn the_bell_wins_over_the_activity_and_no_flag_means_no_dot() {
+        assert_eq!(
+            tab_dot(Scheme::Paper, true, true),
+            tab_dot(Scheme::Paper, true, false)
+        );
+        assert_eq!(tab_dot(Scheme::Paper, false, false), None);
+        assert_eq!(tab_dot(Scheme::Night, false, false), None);
+    }
+
+    #[test]
+    fn night_dots_differ_from_paper_and_are_not_the_old_fixed_colours() {
+        let night_bell = tab_dot(Scheme::Night, true, false);
+        assert!(night_bell.is_some());
+        assert_ne!(night_bell, tab_dot(Scheme::Paper, true, false));
+        assert_ne!(tab_dot(Scheme::Paper, true, false), Some(chrome::RED));
+        assert_ne!(tab_dot(Scheme::Paper, false, true), Some(chrome::AMBER));
     }
 }

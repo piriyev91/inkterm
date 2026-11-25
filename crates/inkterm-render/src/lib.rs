@@ -22,6 +22,7 @@
 pub mod atlas;
 pub mod boxdraw;
 pub mod chrome;
+mod chrome_sidebar;
 pub mod content;
 pub mod fall;
 pub mod fall_gpu;

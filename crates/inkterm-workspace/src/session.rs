@@ -262,16 +262,19 @@ pub struct Restored {
     pub active_tab: usize,
     /// The sidebar state, with its width clamped.
     pub sidebar: Option<SidebarState>,
-    /// One line per repaired problem, from the limits and from [`repair`].
+    /// At most one diagnostic line for the whole restore: the first problem, with a count of
+    /// the others. Empty when nothing was repaired.
     pub warnings: Vec<String>,
 }
 
 /// Rebuilds the spaces from a saved session.
 ///
-/// `tabs` are `(id, panes)` in flat order, one entry per saved tab. The caller must give
-/// unique ids: a repeated [`TabRef`] drops that tab and a repeated [`PaneRef`] drops the
-/// pane from its later place, both with a warning and listed in `dropped_panes`. A tab
-/// with no pane is dropped too.
+/// `tabs` are `(id, panes)` in flat order, one entry per saved tab, so the space indices of
+/// `session` address this list directly. The app skips a tab that would pass a D272 limit by
+/// passing it with an empty pane list (D-SB-o); such a placeholder keeps the indices aligned
+/// and is dropped without a diagnostic. The caller must give unique ids: a repeated [`TabRef`]
+/// drops that tab and a repeated [`PaneRef`] drops the pane from its later place, both listed
+/// in `dropped_panes`. A tab that ends with no pane is dropped too.
 #[must_use]
 pub fn restore(
     tabs: &[(TabRef, Vec<PaneRef>)],
@@ -311,18 +314,31 @@ pub fn restore(
         })
         .collect();
     let workspaces = Workspaces::from_parts(parts, repaired.active_space);
-    let mut warnings = limited.warnings;
-    warnings.extend(repaired.warnings);
+    let mut problems = limited.warnings;
+    problems.extend(repaired.warnings);
     if repaired.spaces.is_empty() {
         // Nothing to restore: the caller decides whether to open a window.
-        warnings.push("session: window has no tabs".to_owned());
+        problems.push("session: window has no tabs".to_owned());
     }
     Restored {
         workspaces,
         dropped_panes: limited.dropped,
         active_tab: repaired.active_tab,
         sidebar: repaired.sidebar,
-        warnings,
+        warnings: one_diagnostic(problems),
+    }
+}
+
+/// One diagnostic per restore: the first problem, with a count of the others. Tabs skipped by
+/// the app on the limits (empty pane lists, D-SB-o) are not problems and never reach this.
+fn one_diagnostic(problems: Vec<String>) -> Vec<String> {
+    let mut problems = problems.into_iter();
+    let Some(first) = problems.next() else {
+        return Vec::new();
+    };
+    match problems.len() {
+        0 => vec![first],
+        more => vec![format!("{first} (and {more} more)")],
     }
 }
 
@@ -335,9 +351,9 @@ struct Limited {
     warnings: Vec<String>,
 }
 
-/// Drops repeated ids, then cuts panes over the limits (16 per tab, 64 per window, in flat
-/// order). A tab left with no pane is removed, and the flat indices of the session are
-/// remapped.
+/// Drops placeholders and repeated ids, then cuts panes over the limits (16 per tab, 64 per
+/// window, in flat order). A tab left with no pane is removed, and the flat indices and the
+/// shown space of the session are remapped.
 fn apply_pane_limits(
     tabs: &[(TabRef, Vec<PaneRef>)],
     session: &SpacesSession,
@@ -353,6 +369,12 @@ fn apply_pane_limits(
     let mut warnings = Vec::new();
     for (tab, panes) in tabs {
         offered.extend(panes.iter().copied());
+        if panes.is_empty() {
+            // A tab the app skipped on the limits (D-SB-o): a placeholder that keeps the flat
+            // indices aligned. It is dropped without a diagnostic.
+            remap.push(None);
+            continue;
+        }
         if !seen_tabs.insert(*tab) {
             warnings.push(format!(
                 "session: tab {} listed twice; dropped with its panes",
@@ -411,30 +433,55 @@ fn apply_pane_limits(
             flat
         }
     };
-    let spaces = session
-        .spaces
-        .iter()
-        .map(|space| SpaceState {
-            name: space.name.clone(),
-            tabs: space
-                .tabs
-                .iter()
-                .map(|&flat| map(flat))
-                .filter(|&flat| flat != usize::MAX)
-                .collect(),
-            active_tab: map(space.active_tab),
-            expanded: space.expanded,
-        })
-        .collect();
+    let (spaces, active_space) = remap_spaces(session, map);
     Limited {
         tabs: kept_tabs,
         session: SpacesSession {
             spaces,
-            active_space: session.active_space,
+            active_space,
             sidebar: session.sidebar,
         },
         active_tab: map(active_tab),
         dropped,
         warnings,
     }
+}
+
+/// The saved spaces with their tab indices remapped by `map`, and the new shown space. A
+/// space whose every tab was skipped or cut goes silently (the cut is reported by the caller).
+fn remap_spaces(session: &SpacesSession, map: impl Fn(usize) -> usize) -> (Vec<SpaceState>, usize) {
+    let mut spaces: Vec<SpaceState> = Vec::with_capacity(session.spaces.len());
+    // The new position of each saved space, `None` for a space that went with its tabs.
+    let mut space_map: Vec<Option<usize>> = Vec::with_capacity(session.spaces.len());
+    for space in &session.spaces {
+        let tabs: Vec<usize> = space
+            .tabs
+            .iter()
+            .map(|&flat| map(flat))
+            .filter(|&flat| flat != usize::MAX)
+            .collect();
+        if tabs.is_empty() && !space.tabs.is_empty() {
+            space_map.push(None);
+            continue;
+        }
+        space_map.push(Some(spaces.len()));
+        spaces.push(SpaceState {
+            name: space.name.clone(),
+            tabs,
+            active_tab: map(space.active_tab),
+            expanded: space.expanded,
+        });
+    }
+    // The shown space keeps its place. When it went, the space that takes its position is
+    // shown (or the last one); an index that was already out of range stays for `repair`.
+    let active_space = match space_map.get(session.active_space) {
+        Some(Some(index)) => *index,
+        Some(None) => space_map[..session.active_space]
+            .iter()
+            .flatten()
+            .count()
+            .min(spaces.len().saturating_sub(1)),
+        None => session.active_space,
+    };
+    (spaces, active_space)
 }

@@ -617,3 +617,59 @@ fn audit_a_vim_defaults_row_dims_with_shell_injection() {
     );
     assert!(!r.s.row(row).dimmed);
 }
+
+#[test]
+fn sidebar_rows_dim_with_the_mode_and_the_detail() {
+    // FR-SB-13: collapse, width and detail dim while the mode is never; the running time also
+    // dims while the detail is minimal.
+    let mut r = rig("");
+    for key in [
+        "sidebar.mode",
+        "sidebar.collapsed",
+        "sidebar.width",
+        "sidebar.detail",
+        "sidebar.elapsed",
+    ] {
+        assert!(!dimmed(&r, key), "{key} is enabled by default");
+    }
+    r.s.apply(
+        &Change::set("sidebar.detail", Val::Str("minimal".into())),
+        None,
+    );
+    assert!(dimmed(&r, "sidebar.elapsed"), "minimal detail dims elapsed");
+    assert!(!dimmed(&r, "sidebar.detail"));
+    r.s.apply(
+        &Change::set("sidebar.detail", Val::Str("standard".into())),
+        None,
+    );
+    assert!(!dimmed(&r, "sidebar.elapsed"));
+    r.s.apply(&Change::set("sidebar.mode", Val::Str("never".into())), None);
+    for key in [
+        "sidebar.collapsed",
+        "sidebar.width",
+        "sidebar.detail",
+        "sidebar.elapsed",
+    ] {
+        assert!(dimmed(&r, key), "{key} is enabled while the mode is never");
+    }
+    assert!(!dimmed(&r, "sidebar.mode"), "the mode row never dims");
+    r.s.apply(
+        &Change::set("sidebar.mode", Val::Str("always".into())),
+        None,
+    );
+    assert!(!dimmed(&r, "sidebar.width"));
+}
+
+#[test]
+fn sidebar_width_slider_writes_the_clamped_step() {
+    let mut r = rig("");
+    let row = rows::row_for("sidebar.width").unwrap();
+    let Control::Slider(s) = row.control else {
+        panic!("sidebar.width is a slider");
+    };
+    assert_eq!((s.min, s.max), (160.0, 400.0));
+    let out =
+        r.s.apply(&Change::set("sidebar.width", Val::Int(300)), None);
+    assert!(out.written, "{:?}", out.error);
+    assert_eq!(load_file(&r.file).unwrap().config.sidebar.width, 300);
+}

@@ -224,8 +224,31 @@ pub enum Dep {
     NotNight,
     /// `appearance.follow_system` is off: the file's theme is the one drawn.
     ManualTheme,
+    /// The sidebar can show: `sidebar.mode` is not `never` (FR-SB-13).
+    SidebarShown,
+    /// The sidebar rows carry text: `sidebar.detail` is not `minimal` (FR-SB-13).
+    SidebarStandard,
     /// This boolean key is on.
     Key(&'static str),
+}
+
+impl Dep {
+    /// Whether a change of `key` (`section.key`) can change this dependency, so the row that
+    /// carries it must be redrawn (P-1: only the written row and its dependants are redrawn).
+    #[must_use]
+    pub fn watches(&self, key: &str) -> bool {
+        match self {
+            Self::LampTheme => key == "appearance.theme",
+            Self::Lamp => matches!(key, "lamp.enabled" | "appearance.theme"),
+            Self::Fan => key == "lamp.model",
+            Self::NotPlain => key == "appearance.plain",
+            Self::NotNight => key == "appearance.scheme",
+            Self::ManualTheme => key == "appearance.follow_system",
+            Self::SidebarShown => key == "sidebar.mode",
+            Self::SidebarStandard => key == "sidebar.detail",
+            Self::Key(k) => *k == key,
+        }
+    }
 }
 
 /// One row of the window.
@@ -367,6 +390,12 @@ const GLOW: &[Dep] = &[Dep::Lamp, Dep::Fan, Dep::NotNight];
 const MANUAL_THEME: &[Dep] = &[Dep::ManualTheme];
 /// Hint of a row that is dimmed because `appearance.follow_system` picks the theme (D-FIX-10).
 pub const FOLLOW_SYSTEM_HINT: &str = "Follows the system appearance";
+/// The sidebar rows other than the mode: nothing to set while the sidebar never shows.
+const SIDEBAR_SHOWN: &[Dep] = &[Dep::SidebarShown];
+/// Running time is a standard-detail row part; minimal shows marks only.
+const SIDEBAR_STANDARD: &[Dep] = &[Dep::SidebarShown, Dep::SidebarStandard];
+/// Hint of `window.tab_bar` (FR-SB-5, D297).
+pub const TAB_BAR_HINT: &str = "Hidden while the sidebar is open";
 const SOUND: &[Dep] = &[Dep::Key("sound.enabled")];
 const HOTKEY: &[Dep] = &[Dep::Key("hotkey_window.enabled")];
 const BLINK: &[Dep] = &[Dep::Key("cursor.blink")];
@@ -409,7 +438,8 @@ pub static ROWS: &[Row] = &[
         "Tab bar",
         "window.tab_bar",
         Segmented(&[("Auto", "auto"), ("Always", "always"), ("Never", "never")]),
-    ),
+    )
+    .hint(TAB_BAR_HINT),
     Row::new(
         General,
         "",
@@ -432,6 +462,54 @@ pub static ROWS: &[Row] = &[
         "selection.copy_on_select",
         Toggle,
     ),
+    // ---- General > Sidebar (FR-SB-13) ----
+    Row::new(
+        General,
+        "Sidebar",
+        "Show sidebar",
+        "sidebar.mode",
+        Select(Options::Fixed(&[
+            ("Auto", "auto"),
+            ("Always", "always"),
+            ("Never", "never"),
+        ])),
+    )
+    .hint("Auto shows it with two or more workspaces"),
+    Row::new(
+        General,
+        "Sidebar",
+        "Collapse to",
+        "sidebar.collapsed",
+        Segmented(&[("Strip", "strip"), ("Hidden", "hidden")]),
+    )
+    .hint("What Cmd+B leaves of the sidebar")
+    .dep(SIDEBAR_SHOWN),
+    Row::new(
+        General,
+        "Sidebar",
+        "Width",
+        "sidebar.width",
+        slider(160.0, 400.0, 10.0, Points),
+    )
+    .hint("Dragging the edge resizes one window only")
+    .dep(SIDEBAR_SHOWN),
+    Row::new(
+        General,
+        "Sidebar",
+        "Detail",
+        "sidebar.detail",
+        Segmented(&[("Standard", "standard"), ("Minimal", "minimal")]),
+    )
+    .hint("Minimal shows status marks only")
+    .dep(SIDEBAR_SHOWN),
+    Row::new(
+        General,
+        "Sidebar",
+        "Show running time",
+        "sidebar.elapsed",
+        Toggle,
+    )
+    .dep(SIDEBAR_STANDARD),
     Row::new(
         General,
         "Windows",
@@ -1279,6 +1357,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sidebar_keys_have_rows_in_one_group_after_the_ungrouped_rows() {
+        // FR-SB-13: five rows, none file-only, one contiguous "Sidebar" group of General.
+        let keys = [
+            "sidebar.mode",
+            "sidebar.collapsed",
+            "sidebar.width",
+            "sidebar.detail",
+            "sidebar.elapsed",
+        ];
+        for k in keys {
+            assert!(!FILE_ONLY.contains(&k), "{k} is still file only");
+            let row = row_for(k).unwrap_or_else(|| panic!("{k}: no row"));
+            assert_eq!((row.section, row.group), (General, "Sidebar"), "{k}");
+        }
+        let at: Vec<usize> = keys
+            .iter()
+            .map(|k| ROWS.iter().position(|r| r.key == *k).unwrap())
+            .collect();
+        assert!(at.windows(2).all(|w| w[1] == w[0] + 1), "not contiguous");
+        // The group starts after every ungrouped row and the tab bar row (and its hint).
+        let tab_bar = ROWS.iter().position(|r| r.key == "window.tab_bar").unwrap();
+        assert!(tab_bar < at[0]);
+        assert!(
+            ROWS[..at[0]]
+                .iter()
+                .filter(|r| r.section == General)
+                .all(|r| r.group.is_empty())
+        );
+        assert_eq!(ROWS[tab_bar].hint, TAB_BAR_HINT);
+    }
+
+    #[test]
+    fn sidebar_width_slider_is_the_spec_range_and_reaches_the_default() {
+        let Control::Slider(s) = row_for("sidebar.width").unwrap().control else {
+            panic!("sidebar.width is a slider");
+        };
+        assert_eq!((s.min, s.max, s.unit), (160.0, 400.0, Points));
+        let (lo, hi) = schema_range(field_at("sidebar.width").unwrap().kind).unwrap();
+        assert_eq!((lo, hi), (160.0, 400.0));
+        // The default 220 pt is a step of the slider.
+        assert!(((220.0 - s.min) / s.step).fract().abs() < 1e-6);
+    }
+
+    #[test]
+    fn dependencies_name_the_keys_that_change_them() {
+        assert!(Dep::SidebarShown.watches("sidebar.mode"));
+        assert!(!Dep::SidebarShown.watches("sidebar.detail"));
+        assert!(Dep::SidebarStandard.watches("sidebar.detail"));
+        assert!(Dep::Key("sound.enabled").watches("sound.enabled"));
+        assert!(!Dep::Key("sound.enabled").watches("sound.volume"));
+        let elapsed = row_for("sidebar.elapsed").unwrap();
+        assert!(elapsed.deps.iter().any(|d| d.watches("sidebar.detail")));
+        assert!(elapsed.deps.iter().any(|d| d.watches("sidebar.mode")));
     }
 
     #[test]

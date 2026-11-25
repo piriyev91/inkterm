@@ -1,11 +1,15 @@
-//! Workspace actions: tabs, panes and windows (SPEC 6, FR-TAB-1, FR-SPL-1). The window's
-//! operations live in [`crate::win`] (`panes.rs`); this maps the configured actions to them.
+//! Workspace actions: tabs, panes, windows and workspaces (SPEC 6, FR-TAB-1, FR-SPL-1,
+//! FR-SB-11). The window's operations live in [`crate::win`] (`panes.rs`, `sidebar_focus.rs`);
+//! this maps the configured actions to them.
 
 use crate::layout::RESIZE_STEP_PT;
 use crate::layout::geom::Direction;
+use crate::layout::space::TabNav;
 use crate::shortcuts::Shortcut;
+use crate::sidebar_keys::{RenameTabAt, rename_tab_at, workspace_nav};
 use crate::win::Win;
 use inkterm_config::keys::Action;
+use inkterm_workspace::RowTarget;
 
 impl Win {
     /// Workspace actions. Returns `false` for an action that is not one of them.
@@ -23,21 +27,54 @@ impl Win {
                     self.close_requested = true;
                 }
             }
-            Action::NextTab => self.select_tab(|w| w.select_cycle(true)),
-            Action::PreviousTab => self.select_tab(|w| w.select_cycle(false)),
-            Action::RenameTab => {
-                let index = self.model.window.active_index();
-                self.begin_tab_rename(index);
+            Action::NextTab => self.select_tab(TabNav::Cycle(true)),
+            Action::PreviousTab => self.select_tab(TabNav::Cycle(false)),
+            Action::RenameTab => match rename_tab_at(
+                self.sidebar_expanded(),
+                self.model.sidebar.workspaces().shown_tab(),
+            ) {
+                // The tab bar is hidden while the sidebar is expanded: the shown tab's row.
+                RenameTabAt::Row(tab) => {
+                    self.sidebar_begin_rename(RowTarget::Tab(tab));
+                }
+                RenameTabAt::Bar | RenameTabAt::Nothing => {
+                    let index = self.model.window.active_index();
+                    self.begin_tab_rename(index);
+                }
+            },
+            Action::LastTab => self.select_tab(TabNav::Number(9)),
+            Action::GotoTab1 => self.select_tab(TabNav::Number(1)),
+            Action::GotoTab2 => self.select_tab(TabNav::Number(2)),
+            Action::GotoTab3 => self.select_tab(TabNav::Number(3)),
+            Action::GotoTab4 => self.select_tab(TabNav::Number(4)),
+            Action::GotoTab5 => self.select_tab(TabNav::Number(5)),
+            Action::GotoTab6 => self.select_tab(TabNav::Number(6)),
+            Action::GotoTab7 => self.select_tab(TabNav::Number(7)),
+            Action::GotoTab8 => self.select_tab(TabNav::Number(8)),
+            Action::NewWorkspace => {
+                if self.workspace_actions_enabled() {
+                    self.new_workspace();
+                }
             }
-            Action::LastTab => self.select_tab(|w| w.select_number(9)),
-            Action::GotoTab1 => self.select_tab(|w| w.select_number(1)),
-            Action::GotoTab2 => self.select_tab(|w| w.select_number(2)),
-            Action::GotoTab3 => self.select_tab(|w| w.select_number(3)),
-            Action::GotoTab4 => self.select_tab(|w| w.select_number(4)),
-            Action::GotoTab5 => self.select_tab(|w| w.select_number(5)),
-            Action::GotoTab6 => self.select_tab(|w| w.select_number(6)),
-            Action::GotoTab7 => self.select_tab(|w| w.select_number(7)),
-            Action::GotoTab8 => self.select_tab(|w| w.select_number(8)),
+            Action::CloseWorkspace => self.close_shown_workspace(),
+            Action::RenameWorkspace => self.rename_workspace(),
+            Action::ToggleSidebar => self.toggle_sidebar(),
+            Action::FocusSidebar => self.focus_sidebar(),
+            Action::NextWorkspace
+            | Action::PreviousWorkspace
+            | Action::GotoWorkspace1
+            | Action::GotoWorkspace2
+            | Action::GotoWorkspace3
+            | Action::GotoWorkspace4
+            | Action::GotoWorkspace5
+            | Action::GotoWorkspace6
+            | Action::GotoWorkspace7
+            | Action::GotoWorkspace8
+            | Action::LastWorkspace => {
+                if let Some(nav) = workspace_nav(action) {
+                    self.select_workspace(nav);
+                }
+            }
             Action::SplitRight => self.split(Direction::Right),
             Action::SplitDown => self.split(Direction::Down),
             Action::FocusPaneLeft => {

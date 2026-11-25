@@ -23,11 +23,19 @@ mod mark;
 mod panes;
 mod quickbar;
 mod shell_e2e;
+pub(crate) mod sidebar;
+#[cfg(feature = "e2e-hooks")]
+mod sidebar_e2e;
+mod sidebar_focus;
+pub(crate) mod sidebar_glue;
+mod sidebar_input;
+mod sidebar_menu;
+mod sidebar_rename;
 pub(crate) mod tabbar;
 mod wanderer;
 
 pub(crate) use events::Outcome;
-pub(crate) use panes::{Slot, rid};
+pub(crate) use panes::{Adopted, Slot, Taken, rid};
 
 use crate::a11y;
 use crate::app::UserEvent;
@@ -341,6 +349,9 @@ pub(crate) struct Win {
     /// chrome took (its release is swallowed).
     pub(crate) hover_pane: Option<PaneId>,
     pub(crate) tab_drag: Option<usize>,
+    /// Where the tab press that set `tab_drag` landed (px) until the pointer has moved 4 pt:
+    /// the in-bar reorder waits for it (B-009); `None` once the drag started.
+    pub(crate) tab_press: Option<(f64, f64)>,
     /// The open inline tab rename (D-FIX-15).
     pub(crate) tab_rename: Option<crate::layout::window::TabRename>,
     /// The last press on a tab label: its index and time (double-click, D-FIX-15).
@@ -349,6 +360,8 @@ pub(crate) struct Win {
     pub(crate) tab_editor: Option<crate::tab_editor::TabEditor>,
     /// Generation of the last editor opened (see `is_tab_editor`).
     pub(crate) tab_editor_gen: u64,
+    /// The open inline rename of a sidebar row (FR-SB-9); its field is `tab_editor`.
+    pub(crate) sidebar_rename: Option<crate::sidebar_rename::Open>,
     /// When the focused pane's fallback title is next looked at (`poll_title`, B-002).
     pub(crate) title_poll_at: Instant,
     pub(crate) region_icon: Option<CursorIcon>,
@@ -445,6 +458,11 @@ pub(crate) struct Win {
     pub(crate) grid_notes: Vec<String>,
     /// `Some` for the hotkey window (FR-HK): its panel state (`hotkey_panel.rs`).
     pub(crate) hotkey: Option<crate::hotkey_panel::Panel>,
+    /// The app's feed of the window's sidebar model (`Model::sidebar`): the `[sidebar]` values,
+    /// the cached deadline and the output gate (`win/sidebar_glue.rs`, FR-SB-7, FR-SB-16).
+    pub(crate) sidebar: sidebar_glue::SidebarFeed,
+    /// The sidebar's cached view and its dirty state (`win/sidebar.rs`, FR-SB-16 R1, R2).
+    pub(crate) sidebar_paint: sidebar::SidebarPaint,
     /// The clear-screen letter fall of this window (`win/fall.rs`).
     pub(crate) fall: crate::fall::FallDriver,
     /// Where Reduce Motion is read for the fall (FR-FX-7): the system setting in production.
@@ -727,7 +745,7 @@ impl Win {
         started: Instant,
         cwd: Option<&std::path::Path>,
     ) -> Result<Self, String> {
-        Self::new_with(el, opts, proxy, started, cwd, None)
+        Self::new_with(el, opts, proxy, started, cwd, None, &mut None)
     }
 
     /// As [`Win::new`]; `panel` makes a borderless, initially hidden window of that size (the
@@ -743,6 +761,7 @@ impl Win {
         started: Instant,
         cwd: Option<&std::path::Path>,
         panel: Option<PanelSpec>,
+        adopt: &mut Option<panes::Adopted>,
     ) -> Result<Self, String> {
         let t0 = Instant::now();
         let assumed_scale = el
@@ -817,6 +836,10 @@ impl Win {
                 .with_resizable(false)
                 .with_visible(false)
                 .with_inner_size(LogicalSize::new(p.width_pt, p.height_pt));
+        }
+        if let Some(a) = &adopt {
+            // A window opened by a tab move appears where the tab was dropped (B-009).
+            attrs = attrs.with_position(a.position);
         }
         let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
         window.set_ime_allowed(true);
@@ -916,6 +939,20 @@ impl Win {
             },
             o.tab_bar,
         );
+        // A window opened by a tab move starts with that tab; its focused pane is the loaded one
+        // and no shell is spawned for it (B-009).
+        // The taken tab stays in `adopt` until the last step that can fail has passed, so a
+        // failed start hands it back to the caller with its PTYs.
+        let first = match adopt.as_ref() {
+            Some(a) => {
+                let first = a.taken.tab.focused();
+                model
+                    .adopt_window(a.taken.tab.clone(), &a.taken.statuses)
+                    .map_err(|e| e.to_string())?;
+                first
+            }
+            None => first,
+        };
         let lo = layout_opts(o, font_size, eff.bottom);
         let geo = model.relayout(lo).geos.first().map_or_else(
             || Geometry::fit_with(config.width, config.height, scale, m.cell_w, m.cell_h, lo),
@@ -938,21 +975,6 @@ impl Win {
         let mut pane_focus = PaneFocus::new();
         pane_focus.set_focused(rid(first), None, &eff);
 
-        let term_size = term_size(&geo);
-        let wakeup_proxy = proxy.clone();
-        let wakeup = move || {
-            let _ = wakeup_proxy.send_event(UserEvent::Wakeup);
-        };
-        let pty = PtyOptions {
-            command: test_shell(opts.command.clone()),
-            cwd: cwd.map(std::path::Path::to_path_buf),
-            env: pty_env(opts),
-            pane_id: first.0,
-            locale: None,
-            inject: shell_injection(opts),
-            night_scheme: opts.tuning.scheme == inkterm_render::model::look::Scheme::Night,
-            editor_defaults: opts.editor_defaults,
-        };
         let bench = match &opts.bench_cat {
             Some(file) => Some(Bench {
                 bytes: std::fs::metadata(file)
@@ -965,32 +987,60 @@ impl Win {
             }),
             None => None,
         };
-        let term = Terminal::spawn(term_size, terminal_config(opts), &pty, wakeup)
-            .map_err(|e| format!("cannot start the child process: {e}"))?;
-        tracing::info!(
-            cols = geo.cols,
-            rows = geo.rows,
-            scale,
-            startup_ms = started.elapsed().as_millis(),
-            "pane started"
-        );
-        let pane = Pane::new(
-            term,
-            CursorBlink::new(
-                BlinkConfig {
-                    enabled: opts.cursor_blink,
-                    idle_timeout: opts.cursor_blink_timeout,
-                    half_period: opts.blink_half_period,
-                    ..BlinkConfig::default()
+        let mut adopted_rest = Vec::new();
+        let pane = if let Some(a) = adopt.take() {
+            let panes::Taken { mut slots, .. } = a.taken;
+            let loaded = panes::take_slot(&mut slots, first)
+                .ok_or("the adopted tab has no slot for its focused pane")?;
+            adopted_rest = slots;
+            let mut pane = loaded.pane;
+            pane.snapshot_due = true;
+            pane.reconvert = true;
+            pane.term.focus_changed(false);
+            pane
+        } else {
+            let term_size = term_size(&geo);
+            let wakeup_proxy = proxy.clone();
+            let wakeup = move || {
+                let _ = wakeup_proxy.send_event(UserEvent::Wakeup);
+            };
+            let pty = PtyOptions {
+                command: test_shell(opts.command.clone()),
+                cwd: cwd.map(std::path::Path::to_path_buf),
+                env: pty_env(opts),
+                pane_id: first.0,
+                locale: None,
+                inject: shell_injection(opts),
+                night_scheme: opts.tuning.scheme == inkterm_render::model::look::Scheme::Night,
+                editor_defaults: opts.editor_defaults,
+            };
+            let term = Terminal::spawn(term_size, terminal_config(opts), &pty, wakeup)
+                .map_err(|e| format!("cannot start the child process: {e}"))?;
+            tracing::info!(
+                cols = geo.cols,
+                rows = geo.rows,
+                scale,
+                startup_ms = started.elapsed().as_millis(),
+                "pane started"
+            );
+            Pane::new(
+                term,
+                CursorBlink::new(
+                    BlinkConfig {
+                        enabled: opts.cursor_blink,
+                        idle_timeout: opts.cursor_blink_timeout,
+                        half_period: opts.blink_half_period,
+                        ..BlinkConfig::default()
+                    },
+                    Instant::now(),
+                ),
+                inkterm_term::LinkPolicy {
+                    local_hosts: macos::host_name().into_iter().collect(),
+                    schemes: opts.link_schemes.clone(),
+                    detect_urls: opts.detect_urls,
                 },
-                Instant::now(),
-            ),
-            inkterm_term::LinkPolicy {
-                local_hosts: macos::host_name().into_iter().collect(),
-                schemes: opts.link_schemes.clone(),
-                detect_urls: opts.detect_urls,
-            },
-        );
+            )
+        };
         let mut pane = pane;
         pane.fresh_layout = false;
         let motion = Box::new(a11y::SystemMotion {
@@ -1019,10 +1069,12 @@ impl Win {
             },
             hover_pane: None,
             tab_drag: None,
+            tab_press: None,
             tab_rename: None,
             last_tab_click: None,
             tab_editor: None,
             tab_editor_gen: 0,
+            sidebar_rename: None,
             title_poll_at: Instant::now(),
             region_icon: None,
             swallow_release: false,
@@ -1095,10 +1147,18 @@ impl Win {
             wan_output: std::cell::Cell::new(None),
             gfx: mark::MarkGfx::default(),
             mark_frames: 0,
+            sidebar: sidebar_glue::SidebarFeed::new(opts.bench_hidden),
+            sidebar_paint: sidebar::SidebarPaint::default(),
         };
+        for (id, slot) in adopted_rest {
+            win.insert_slot(id, slot);
+        }
         win.fall_sync();
         win.wan_sync();
         win.wan_force_due();
+        // A new window is visible; it is key when it is bench-hidden or pinned key (D-SB-s).
+        win.sidebar_visible(true);
+        win.sidebar_key(opts.bench_hidden || opts.focus == Some(true));
         Ok(win)
     }
 
@@ -1113,6 +1173,8 @@ impl Win {
         #[cfg(feature = "e2e-hooks")]
         perf_counts::bump(&perf_counts::APPLY_LOOK);
         self.sync_palette();
+        // The sidebar takes the scheme and the contrast of the look (FR-SB-6).
+        self.sidebar_paint.mark_dirty();
         // Plain mode or the daylight theme switch the visitor off (FR-WAN-4/5).
         self.wan_sync();
         // Lamp off or plain mode ends a carry (SPEC 3.3 Carry "Ends immediately").
@@ -1251,12 +1313,15 @@ impl Win {
     pub(crate) fn focus(&mut self, focused: bool) {
         let focused = self.pinned_focus.unwrap_or(focused);
         self.focused = focused;
+        self.sidebar_key(focused);
         // Focus events (mode 1004) through the core, ordered with its replies; only the
         // focused pane of the window has the keys.
         self.pane.term.focus_changed(focused);
         // Losing key status dims the scene to 70% over 200 ms and stops the flicker; it ends
         // a carry (SPEC 3.3 Carry "Ends immediately").
         if !focused {
+            self.sidebar_cancel_drags();
+            self.cancel_sidebar_rename();
             self.wan_hide();
             self.end_carry();
             // A key released while another window has the keys is silent (FR-SND-7).

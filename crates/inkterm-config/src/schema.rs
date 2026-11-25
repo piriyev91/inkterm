@@ -1047,6 +1047,65 @@ impl Default for HotkeyWindow {
     }
 }
 
+config_enum! {
+    /// `sidebar.mode` (FR-SB-4): when the sidebar is shown.
+    SidebarMode default Auto {
+        /// Shown with two or more workspaces.
+        Auto = "auto",
+        /// Always shown.
+        Always = "always",
+        /// Never shown.
+        Never = "never",
+    }
+}
+
+config_enum! {
+    /// `sidebar.collapsed` (FR-SB-5): what Cmd+B collapses to.
+    SidebarCollapsed default Strip {
+        /// A 40 pt strip with one cell per workspace.
+        Strip = "strip",
+        /// Zero width.
+        Hidden = "hidden",
+    }
+}
+
+config_enum! {
+    /// `sidebar.detail` (FR-SB-7): how much a row shows.
+    SidebarDetail default Standard {
+        /// Labels, directory, running time and exit status.
+        Standard = "standard",
+        /// Status marks only.
+        Minimal = "minimal",
+    }
+}
+
+/// `[sidebar]` (FR-SB-13). Window-level: profiles cannot override it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sidebar {
+    /// When the sidebar is shown.
+    pub mode: SidebarMode,
+    /// What Cmd+B collapses to.
+    pub collapsed: SidebarCollapsed,
+    /// Width in points.
+    pub width: u16,
+    /// How much a row shows.
+    pub detail: SidebarDetail,
+    /// Running time beside running commands.
+    pub elapsed: bool,
+}
+
+impl Default for Sidebar {
+    fn default() -> Self {
+        Self {
+            mode: SidebarMode::Auto,
+            collapsed: SidebarCollapsed::Strip,
+            width: 220,
+            detail: SidebarDetail::Standard,
+            elapsed: true,
+        }
+    }
+}
+
 /// The whole configuration file (SPEC 7).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -1054,6 +1113,8 @@ pub struct Config {
     pub general: General,
     /// `[window]`.
     pub window: Window,
+    /// `[sidebar]`.
+    pub sidebar: Sidebar,
     /// `[appearance]`.
     pub appearance: Appearance,
     /// `[lamp]` and `[lamp.bottom]`.
@@ -1107,6 +1168,7 @@ impl Default for Config {
         Self {
             general: General::default(),
             window: Window::default(),
+            sidebar: Sidebar::default(),
             appearance: Appearance::default(),
             lamp: Lamp::default(),
             paper: Paper::default(),
@@ -1177,6 +1239,10 @@ impl Field {
 pub const SECTIONS: &[(&str, &str)] = &[
     ("general", "General behaviour."),
     ("window", "New windows and the sheet layout (SPEC 3.2)."),
+    (
+        "sidebar",
+        "Workspace sidebar (FR-SB-13). Window-level: profiles cannot override it.",
+    ),
     ("appearance", "Theme and plain mode (SPEC 3.10, 3.11)."),
     (
         "lamp",
@@ -1280,6 +1346,16 @@ pub static FIELDS: &[Field] = &[
         "Restore windows, tabs, splits and working directories at launch."),
     field!("window"."new_tab_cwd" => window.new_tab_cwd: Kind::Enum(NewTabCwd::NAMES),
         "Working directory of a new tab: the focused pane's or home."),
+    field!("sidebar"."mode" => sidebar.mode: Kind::Enum(SidebarMode::NAMES),
+        "When the sidebar shows: auto (two or more workspaces), always or never."),
+    field!("sidebar"."collapsed" => sidebar.collapsed: Kind::Enum(SidebarCollapsed::NAMES),
+        "What Cmd+B collapses to: strip (a 40 pt status rail) or hidden."),
+    field!("sidebar"."width" => sidebar.width: int(160, 400),
+        "Width in points. Dragging the edge changes this window only."),
+    field!("sidebar"."detail" => sidebar.detail: Kind::Enum(SidebarDetail::NAMES),
+        "standard (labels, directory, running time) or minimal (status marks only)."),
+    field!("sidebar"."elapsed" => sidebar.elapsed: Kind::Bool,
+        "Show the running time beside running commands."),
     field!("appearance"."theme" => appearance.theme: Kind::Enum(Theme::NAMES), "Theme."),
     field!("appearance"."scheme" => appearance.scheme: Kind::Enum(Scheme::NAMES),
         "Colour scheme of the lamp theme: paper (light paper, dark ink) or night (dark grey under the lamp, black outside it, light ink); ignored in daylight."),
@@ -1528,6 +1604,40 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn sidebar_defaults_are_the_spec_defaults() {
+        let s = Config::default().sidebar;
+        assert_eq!(s.mode, SidebarMode::Auto);
+        assert_eq!(s.collapsed, SidebarCollapsed::Strip);
+        assert_eq!(s.width, 220);
+        assert_eq!(s.detail, SidebarDetail::Standard);
+        assert!(s.elapsed);
+    }
+
+    #[test]
+    fn sidebar_values_parse_clamp_and_reject_unknown_names() {
+        let l = crate::parse::parse(
+            "[sidebar]\nmode = \"always\"\ncollapsed = \"hidden\"\nwidth = 900\n\
+             detail = \"minimal\"\nelapsed = false\n",
+            None,
+        )
+        .expect("accepted");
+        let s = &l.config.sidebar;
+        assert_eq!(s.mode, SidebarMode::Always);
+        assert_eq!(s.collapsed, SidebarCollapsed::Hidden);
+        assert_eq!(s.width, 400);
+        assert_eq!(s.detail, SidebarDetail::Minimal);
+        assert!(!s.elapsed);
+        assert_eq!(l.warnings.len(), 1, "the clamped width is located");
+        assert!(l.warnings[0].message.contains("sidebar.width"));
+
+        let narrow = crate::parse::parse("[sidebar]\nwidth = 100\n", None).expect("accepted");
+        assert_eq!(narrow.config.sidebar.width, 160);
+        assert!(crate::parse::parse("[sidebar]\nmode = \"sometimes\"\n", None).is_err());
+        assert!(crate::parse::parse("[sidebar]\ncollapsed = \"strip \"\n", None).is_err());
+        assert!(crate::parse::parse("[sidebar]\nelapsed = 1\n", None).is_err());
     }
 
     #[test]

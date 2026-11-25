@@ -104,7 +104,7 @@ mod imp {
                         win.focus_pane(id);
                     }
                 }
-                Step::SelectFirst => win.select_tab(|w| w.select(0)),
+                Step::SelectFirst => win.select_tab(crate::layout::space::TabNav::Index(0)),
             }
             eprintln!(
                 "lamp e2e: switch to={} focus_fade={}",

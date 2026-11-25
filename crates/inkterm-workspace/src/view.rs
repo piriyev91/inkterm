@@ -19,6 +19,9 @@ pub const BUTTON_HIT_PT: f64 = 22.0;
 pub const ROW_MIN_PT: f64 = 22.0;
 /// Padding added to the cell height for a row, in points.
 pub const ROW_PAD_PT: f64 = 6.0;
+/// Smallest height of a collapsed strip cell, in points: 2 pt margin, the letter (19 pt), 2 pt
+/// gap and the status mark (9 pt), so a marked cell never overlaps its letter (FR-SB-5, FR-SB-7).
+pub const STRIP_CELL_MIN_PT: f64 = 32.0;
 /// Gap above each space row after the first, in points.
 pub const ROW_GAP_PT: f64 = 4.0;
 /// Width of the resize handle's hit area, centred on the sidebar's right edge (points).

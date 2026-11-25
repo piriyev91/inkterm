@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use inkterm_term::Terminal;
+use inkterm_workspace::session::Captured;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Fullscreen, Window as WinitWindow};
@@ -129,26 +130,43 @@ impl Saver {
     }
 }
 
-/// The session of the open windows, oldest window first (`windows` pair each window's layout
-/// with its panes' profile and folder).
+/// The session of the open windows, oldest window first. `windows` pair each window's layout
+/// with its panes' profile, folder and name, and its sidebar capture (spaces, names, shown
+/// tab, overrides; FR-SB-3).
 pub(crate) fn capture(
-    mut windows: Vec<(Window, std::collections::HashMap<PaneId, PaneState>)>,
+    mut windows: Vec<(
+        Window,
+        std::collections::HashMap<PaneId, PaneState>,
+        Captured,
+    )>,
 ) -> Session {
-    windows.sort_by_key(|(w, _)| w.id);
+    windows.sort_by_key(|(w, _, _)| w.id);
     let mut ws = Workspace::new();
     let mut info = std::collections::HashMap::new();
-    for (w, panes) in windows {
+    let mut spaces = std::collections::HashMap::new();
+    for (w, panes, captured) in windows {
         info.extend(panes);
+        spaces.insert(w.id, captured);
         ws.push_window(w);
     }
-    Session::capture(&ws, |p| info.get(&p).cloned().unwrap_or_default())
+    Session::capture(
+        &ws,
+        |p| info.get(&p).cloned().unwrap_or_default(),
+        |id| spaces.get(&id).cloned(),
+    )
 }
 
 /// Reads the saved session and builds its windows with ids from the app's counter. `None`
-/// (logged) when there is nothing usable: missing, corrupt, another version, empty.
+/// (logged) when there is nothing usable: missing, corrupt, another version, empty. The repair
+/// warnings of one restore are logged in one line.
 pub(crate) fn load_restored(path: &Path) -> Option<Restored> {
     let session = Session::load(path)?;
     let restored = session.restore_with(crate::layout::model::alloc_id);
+    if let Some(r) = &restored
+        && !r.warnings.is_empty()
+    {
+        tracing::warn!(problems = %r.warnings.join("; "), "session: repaired on load");
+    }
     if restored.is_none() {
         tracing::warn!("session: nothing usable to restore, starting fresh");
     }
@@ -301,6 +319,7 @@ mod tests {
     use super::*;
     use crate::layout::geom::Direction::{Down, Right};
     use crate::layout::tab::Viewport;
+    use crate::layout::window::WindowId;
     use std::collections::HashMap;
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -347,13 +366,23 @@ mod tests {
         PaneState {
             profile: None,
             cwd: Some(format!("/Users/me/project-{}", p.0)),
+            name: None,
         }
     }
 
     #[test]
     fn t_layout_session_2w_5t_nested_round_trip() {
         let ws = two_windows();
-        let s1 = Session::capture(&ws, info);
+        // The sidebar of each window as the app builds it: one space per window here.
+        let sidebars: HashMap<WindowId, Captured> = ws
+            .windows()
+            .iter()
+            .map(|w| {
+                let sidebar = crate::layout::space::sidebar_from_window(w).unwrap();
+                (w.id, sidebar.capture())
+            })
+            .collect();
+        let s1 = Session::capture(&ws, info, |id| sidebars.get(&id).cloned());
         assert_eq!(s1.windows.len(), 2);
         assert_eq!(s1.windows.iter().map(|w| w.tabs.len()).sum::<usize>(), 5);
         let tmp = scratch("roundtrip");
@@ -381,7 +410,7 @@ mod tests {
             .workspace
             .windows()
             .iter()
-            .map(|w| (w.clone(), by_id.clone()))
+            .map(|w| (w.clone(), by_id.clone(), restored.sidebars[&w.id].capture()))
             .collect();
         let s2 = capture(windows);
         assert_eq!(s2, s1, "layout, sizes, folders, frames survive");
@@ -410,7 +439,7 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         let path = dir.join("session.json");
         let ws = two_windows();
-        let s1 = Session::capture(&ws, info);
+        let s1 = Session::capture(&ws, info, |_| None);
         let mut s2 = s1.clone();
         s2.windows.pop();
         let t0 = Instant::now();

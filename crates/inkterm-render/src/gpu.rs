@@ -612,6 +612,9 @@ pub struct Renderer {
     chrome_buf: wgpu::Buffer,
     chrome_cap: usize,
     chrome_words: Vec<f32>,
+    /// Chrome instance runs with their scissor (window px `[x0, y0, x1, y1]`, `None` = whole
+    /// window), in draw order; one run per clip scope (`ChromeItem::Clip`).
+    chrome_runs: Vec<(std::ops::Range<u32>, Option<[f32; 4]>)>,
     look: Option<(EffectiveLook, ColorMode)>,
     selection_colour: Option<u32>,
     cursor_colour: Option<u32>,
@@ -1141,6 +1144,7 @@ impl Renderer {
             chrome_buf,
             chrome_cap,
             chrome_words: Vec::new(),
+            chrome_runs: Vec::new(),
             look: None,
             selection_colour: None,
             cursor_colour: None,
@@ -1812,20 +1816,36 @@ impl Renderer {
 
     /// Lays the chrome out as instance words (16 `f32` each) in `chrome_words`; returns the
     /// instance count. Text glyphs are rasterised into the shared coverage atlas.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one pass over the chrome items: rects, glyphs and clip runs"
+    )]
     fn layout_chrome(&mut self, chrome: &Chrome) -> usize {
         self.chrome_words.clear();
+        self.chrome_runs.clear();
+        let mut run_start = 0_u32;
+        let mut clip: Option<[f32; 4]> = None;
         let m = self.glyphs.text.metrics();
         let style = InkStyle::Clean;
         for item in &chrome.items {
             match item {
+                ChromeItem::Clip(rect) => {
+                    let count = (self.chrome_words.len() / CHROME_WORDS) as u32;
+                    if count > run_start {
+                        self.chrome_runs.push((run_start..count, clip));
+                    }
+                    run_start = count;
+                    clip = rect.map(|r| [r.x0, r.y0, r.x1, r.y1]);
+                }
                 ChromeItem::Rect(r) => {
                     self.chrome_words.extend_from_slice(&[
                         r.rect.x0,
                         r.rect.y0,
                         r.rect.w(),
                         r.rect.h(),
-                        0.0,
-                        0.0,
+                        // uv slot of rectangles: the light floor (background luminance, ratio).
+                        r.floor.map_or(0.0, |f| f.bg_luminance),
+                        r.floor.map_or(0.0, |f| f.ratio),
                         0.0,
                         0.0,
                         r.colour[0],
@@ -1897,6 +1917,10 @@ impl Renderer {
                     }
                 }
             }
+        }
+        let count = (self.chrome_words.len() / CHROME_WORDS) as u32;
+        if count > run_start {
+            self.chrome_runs.push((run_start..count, clip));
         }
         self.chrome_words.len() / CHROME_WORDS
     }
@@ -2724,7 +2748,20 @@ impl Renderer {
                 pass.set_bind_group(0, b, &[]);
                 pass.set_bind_group(1, c, &[]);
                 pass.set_vertex_buffer(0, self.chrome_buf.slice(..));
-                pass.draw(0..4, 0..n_chrome as u32);
+                for (range, clip) in &self.chrome_runs {
+                    // Scissor of the clip scope, inside the window; a run whose clip is empty
+                    // after clamping (starts at or past the edge) draws nothing.
+                    let Some((x, y, w, h)) = crate::chrome::clip_scissor(
+                        clip.unwrap_or([0.0, 0.0, win_w as f32, win_h as f32]),
+                        win_w,
+                        win_h,
+                    ) else {
+                        continue;
+                    };
+                    pass.set_scissor_rect(x, y, w, h);
+                    pass.draw(0..4, range.clone());
+                }
+                pass.set_scissor_rect(0, 0, win_w, win_h);
             }
         }
         if let Some(t) = ts {

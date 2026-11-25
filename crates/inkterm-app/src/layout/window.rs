@@ -1,7 +1,9 @@
 //! Windows and their tabs (FR-WIN-1, FR-TAB-1) at the data level, plus the workspace that
 //! owns all windows and hands out ids.
 
-use inkterm_render::window::MAX_PANES;
+use std::ops::Range;
+
+use inkterm_workspace::space::{MAX_PANES_PER_TAB, MAX_PANES_PER_WINDOW};
 use serde::{Deserialize, Serialize};
 
 use super::geom::Direction;
@@ -50,6 +52,39 @@ impl Frame {
             && self.width > 0.0
             && self.height > 0.0
     }
+}
+
+/// The flat index the next (`forward`) or previous tab inside `scope` has, wrapping within it,
+/// when the tab at `current` is shown. `None` when the scope holds fewer than two tabs.
+#[must_use]
+pub(crate) fn cycle_target(scope: &Range<usize>, current: usize, forward: bool) -> Option<usize> {
+    let n = scope.len();
+    if n < 2 {
+        return None;
+    }
+    // A shown tab outside the scope (a caller bug) cycles from the scope's first tab.
+    let at = current
+        .checked_sub(scope.start)
+        .filter(|i| *i < n)
+        .unwrap_or(0);
+    let j = if forward {
+        (at + 1) % n
+    } else {
+        (at + n - 1) % n
+    };
+    Some(scope.start + j)
+}
+
+/// The flat index of tab `number` (1-based; 9 is the last) inside `scope`. `None` when the scope
+/// has no such tab or `number` is not 1..=9.
+#[must_use]
+pub(crate) fn number_target(scope: &Range<usize>, number: usize) -> Option<usize> {
+    let at = match number {
+        1..=8 => number - 1,
+        9 => scope.len().checked_sub(1)?,
+        _ => return None,
+    };
+    (at < scope.len()).then_some(scope.start + at)
 }
 
 /// One window: an ordered list of tabs, one of them active.
@@ -144,26 +179,31 @@ impl Window {
         true
     }
 
-    /// Next (`forward`) or previous tab, wrapping.
+    /// Next (`forward`) or previous tab, wrapping over every tab of the window.
     pub fn select_cycle(&mut self, forward: bool) -> bool {
-        let n = self.tabs.len();
-        if n < 2 {
-            return false;
+        self.select_cycle_in(&(0..self.tabs.len()), forward)
+    }
+
+    /// Next or previous tab inside `scope` (the flat index range of one workspace), wrapping
+    /// within it (FR-SB-1: tab actions address the shown workspace only).
+    pub fn select_cycle_in(&mut self, scope: &Range<usize>, forward: bool) -> bool {
+        match cycle_target(scope, self.active, forward) {
+            Some(j) => self.select(j),
+            None => false,
         }
-        let j = if forward {
-            (self.active + 1) % n
-        } else {
-            (self.active + n - 1) % n
-        };
-        self.select(j)
     }
 
     /// Cmd+1..8 select tabs 1..8 (`number` is 1-based); Cmd+9 selects the last tab.
     pub fn select_number(&mut self, number: usize) -> bool {
-        match number {
-            1..=8 => self.select(number - 1),
-            9 => self.select(self.tabs.len().saturating_sub(1)),
-            _ => false,
+        self.select_number_in(&(0..self.tabs.len()), number)
+    }
+
+    /// Cmd+1..9 inside `scope` (the flat index range of one workspace): tab `number` of the
+    /// scope, or its last tab for 9. `false` when the scope has no such tab.
+    pub fn select_number_in(&mut self, scope: &Range<usize>, number: usize) -> bool {
+        match number_target(scope, number) {
+            Some(j) => self.select(j),
+            None => false,
         }
     }
 
@@ -182,6 +222,30 @@ impl Window {
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
         self.active = self.index_of(active).unwrap_or(0);
+        true
+    }
+
+    /// Puts the tabs in `order` (a permutation of the window's tab ids); the active tab stays
+    /// active. `false`, with nothing changed, when `order` is not a permutation. Used to mirror
+    /// the sidebar's `flat_tabs()` after a workspace or cross-workspace move.
+    pub fn arrange(&mut self, order: &[TabId]) -> bool {
+        let same_set = order.len() == self.tabs.len()
+            && order.iter().all(|id| self.index_of(*id).is_some())
+            && order
+                .iter()
+                .enumerate()
+                .all(|(i, id)| !order[..i].contains(id));
+        if !same_set {
+            return false;
+        }
+        let active = self.tabs.get(self.active).map(|t| t.id);
+        let mut old = std::mem::take(&mut self.tabs);
+        for id in order {
+            if let Some(at) = old.iter().position(|t| t.id == *id) {
+                self.tabs.push(old.swap_remove(at));
+            }
+        }
+        self.active = active.and_then(|id| self.index_of(id)).unwrap_or(0);
         true
     }
 
@@ -247,6 +311,10 @@ pub enum Closed {
     Tab(TabId),
     /// The tab was the window's last one: the window closed.
     Window(WindowId),
+    /// The last pane of a workspace closed; the close dialog escalates to the workspace
+    /// (D-SB-aa). The model closes a workspace through its last tab (`Closed::Tab`); the window
+    /// glue handles this variant like a closed tab should a close path produce it.
+    Space,
 }
 
 /// Result of [`Workspace::move_tab`].
@@ -327,10 +395,12 @@ impl Workspace {
 
     /// Split the focused pane of the active tab of `window` toward `dir` (right/down in the
     /// default bindings); refused when the panes would fall below the minimum size or the window
-    /// already holds [`MAX_PANES`] panes.
+    /// already holds `MAX_PANES_PER_WINDOW` panes, or the tab holds `MAX_PANES_PER_TAB`.
     pub fn split(&mut self, window: WindowId, dir: Direction, vp: &Viewport) -> Option<PaneId> {
-        if Self::window_pane_count(self.window(window)?) >= MAX_PANES
-            || !self.window(window)?.active_tab()?.can_split(dir, vp)
+        let w = self.window(window)?;
+        if Self::window_pane_count(w) >= MAX_PANES_PER_WINDOW
+            || w.active_tab()?.panes().len() >= MAX_PANES_PER_TAB
+            || !w.active_tab()?.can_split(dir, vp)
         {
             return None;
         }
@@ -369,7 +439,7 @@ impl Workspace {
 
     /// Move a tab into another window at `index` (activated there; within its own window
     /// this is a reorder). An emptied source window closes. `None` when the tab or the
-    /// target window does not exist, or the move would pass [`MAX_PANES`] there.
+    /// target window does not exist, or the move would pass `MAX_PANES_PER_WINDOW` there.
     pub fn move_tab(&mut self, tab: TabId, to: WindowId, index: usize) -> Option<TabMoved> {
         let from = self.find_tab(tab)?;
         if self.windows[from].id == to {
@@ -380,7 +450,7 @@ impl Workspace {
             });
         }
         let moving = self.windows[from].tab(tab)?.panes().len();
-        if Self::window_pane_count(self.window(to)?) + moving > MAX_PANES {
+        if Self::window_pane_count(self.window(to)?) + moving > MAX_PANES_PER_WINDOW {
             return None;
         }
         let t = self.windows[from].remove_tab(tab)?;

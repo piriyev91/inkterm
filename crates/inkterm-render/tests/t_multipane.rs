@@ -442,6 +442,7 @@ fn chrome_rects_and_text_are_drawn_after_the_sheets() {
         radius: 20.0,
         colour: [0.013, 0.0091, 0.0075, 1.0],
         lit: false,
+        floor: None,
     });
     chrome.rect(ChromeRect {
         rect: Rect {
@@ -453,6 +454,7 @@ fn chrome_rects_and_text_are_drawn_after_the_sheets() {
         radius: 6.0,
         colour: [0.5, 0.4, 0.3, 0.8],
         lit: true,
+        floor: None,
     });
     chrome.text(ChromeText {
         x: 120.0,
@@ -1399,6 +1401,10 @@ fn tabbar_night() {
         },
     );
     assert_eq!(w.eff.scheme(), Scheme::Night);
+    // D295: the dots take the night palette (activity yellow 3, bell red 1).
+    let mut spec = spec;
+    spec.tabs[1].dot = Some(inkterm_render::chrome::tab_dot_ink(Scheme::Night, false));
+    spec.tabs[2].dot = Some(inkterm_render::chrome::tab_dot_ink(Scheme::Night, true));
     let img = render_tabbar(&mut w, &spec, Scheme::Night);
 
     // (b) the bar is dark, and dark in absolute terms (mean over the whole strip).
@@ -1441,10 +1447,298 @@ fn tabbar_night() {
             "{colour} dot visible on its pill ({gap})"
         );
         let (r, g, b) = (dot[0], dot[1], dot[2]);
+        // The dots are lit (D296): the lamp darkens them, so only the hue is checked.
         match colour {
-            "amber" => assert!(r > b + 100, "amber dot {dot:?}"),
-            _ => assert!(r > g + 60, "red dot {dot:?}"),
+            "amber" => assert!(r > b + 40, "amber dot {dot:?}"),
+            _ => assert!(r > g + 30, "red dot {dot:?}"),
         }
     }
     golden("tabbar_night", &img);
+}
+
+// ---- render gallery (not a gate) ------------------------------------------------------------
+
+/// The sidebar of the gallery: synthetic names only, one row per state. `hover` is the row
+/// under the pointer; `ic` turns Increase Contrast on.
+fn gallery_sidebar(
+    w: &Window,
+    scheme: Scheme,
+    ic: bool,
+    hover: Option<usize>,
+) -> inkterm_render::chrome::SidebarSpec {
+    use inkterm_render::chrome::{SidebarBody, SidebarHeader, SidebarRow, SidebarSpec, StatusMark};
+    let row = |i: usize, label: &str, active: bool| {
+        let y0 = 25.0 + 25.0 * i as f32;
+        SidebarRow {
+            rect: Rect {
+                x0: 0.0,
+                y0,
+                x1: 220.0,
+                y1: y0 + 25.0,
+            },
+            indent: 0.0,
+            disclosure: None,
+            label: label.to_owned(),
+            secondary: None,
+            plus: None,
+            close: Rect {
+                x0: 190.0,
+                y0: y0 + 3.0,
+                x1: 208.0,
+                y1: y0 + 21.0,
+            },
+            mark: None,
+            unseen: false,
+            elapsed: None,
+            exit_text: None,
+            active,
+            current: false,
+        }
+    };
+    let mut rows = vec![row(0, "api-server", false), row(1, "docs", false)];
+    rows[1].secondary = Some("app".to_owned());
+    let mut build = row(2, "build", false);
+    build.mark = Some(StatusMark::Failed(1));
+    build.exit_text = Some("1".to_owned());
+    rows.push(build);
+    rows.push(row(3, "tests", true));
+    let mut deploy = row(4, "deploy", false);
+    deploy.mark = Some(StatusMark::Bell);
+    rows.push(deploy);
+    let mut worker = row(5, "worker", false);
+    worker.mark = Some(StatusMark::Running);
+    worker.elapsed = Some("0:42".to_owned());
+    rows.push(worker);
+    let mut lint = row(6, "lint", false);
+    lint.unseen = true;
+    rows.push(lint);
+    let mut cache = row(7, "cache", false);
+    cache.mark = Some(StatusMark::Ok);
+    rows.push(cache);
+    // The active workspace: bold label only, no pill, no accent.
+    rows[0].current = true;
+    rows[0].disclosure = Some((
+        Rect {
+            x0: 0.0,
+            y0: 29.5,
+            x1: 16.0,
+            y1: 45.5,
+        },
+        true,
+    ));
+    SidebarSpec {
+        scheme,
+        paper: srgb_u32(w.eff.theme.paper),
+        ink: srgb_u32(w.eff.default_ink()),
+        increase_contrast: ic,
+        rect: Rect {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 220.0,
+            y1: w.size.1 as f32 / SCALE,
+        },
+        body: SidebarBody::Expanded {
+            header: SidebarHeader {
+                rect: Rect {
+                    x0: 0.0,
+                    y0: 0.0,
+                    x1: 220.0,
+                    y1: 25.0,
+                },
+                title: "Workspaces".to_owned(),
+                plus: Rect {
+                    x0: 190.0,
+                    y0: 3.0,
+                    x1: 208.0,
+                    y1: 21.0,
+                },
+            },
+            rows,
+            hover,
+        },
+    }
+}
+
+/// The collapsed strip with eight cells: letters, a shared-letter digit, marks and the
+/// shown cell.
+fn gallery_strip(w: &Window, scheme: Scheme) -> inkterm_render::chrome::SidebarSpec {
+    use inkterm_render::chrome::{SidebarBody, SidebarCell, SidebarSpec, StatusMark};
+    let letters = ['a', '1', 'd', 'b', '2', 'c', 'e', 'f'];
+    let marks = [
+        Some(StatusMark::Ok),
+        Some(StatusMark::Failed(2)),
+        None,
+        Some(StatusMark::Running),
+        None,
+        Some(StatusMark::Bell),
+        None,
+        Some(StatusMark::Ok),
+    ];
+    let cells = (0..8)
+        .map(|i| SidebarCell {
+            rect: Rect {
+                x0: 0.0,
+                y0: 44.0 * i as f32,
+                x1: 40.0,
+                y1: 44.0 * i as f32 + 40.0,
+            },
+            letter: letters[i],
+            mark: marks[i],
+            active: i == 0,
+        })
+        .collect();
+    SidebarSpec {
+        scheme,
+        paper: srgb_u32(w.eff.theme.paper),
+        ink: srgb_u32(w.eff.default_ink()),
+        increase_contrast: false,
+        rect: Rect {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 40.0,
+            y1: w.size.1 as f32 / SCALE,
+        },
+        body: SidebarBody::Strip { cells },
+    }
+}
+
+/// Render gallery, not a gate: the sidebar in the lamp (light) and night (dark) schemes,
+/// expanded (normal, hover, selected, failed, running, unseen, bell, OK rows) and as the
+/// collapsed strip, plus a list scrolled 10 pt so the top row is half hidden under the
+/// header. Written to `INKTERM_GALLERY_DIR`.
+///
+/// Needs a Metal GPU adapter, like the golden tests; without one it prints and returns.
+/// Run: `INKTERM_GALLERY_DIR=<dir> cargo test -p inkterm-render --test t_multipane gallery -- --ignored --nocapture`
+#[test]
+#[ignore = "render gallery: writes PNGs to INKTERM_GALLERY_DIR (needs a GPU)"]
+#[allow(
+    clippy::too_many_lines,
+    reason = "gallery: one render per state, kept in one place"
+)]
+fn gallery() {
+    use inkterm_render::chrome::{TabBarSpec, TabSpec, sidebar, tab_bar, tab_dot_ink};
+    let Ok(dir) = std::env::var("INKTERM_GALLERY_DIR") else {
+        eprintln!("INKTERM_GALLERY_DIR is not set; nothing written");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("gallery dir");
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; gallery skipped");
+        return;
+    };
+    let save = |name: &str, img: &RgbaImage| {
+        img.save(dir.join(format!("{name}.png"))).expect("save png");
+    };
+    let variants = [
+        ("lamp", Look::default(), Scheme::Paper),
+        (
+            "night",
+            Look {
+                scheme: Scheme::Night,
+                ..Look::default()
+            },
+            Scheme::Night,
+        ),
+    ];
+    for (name, look, scheme) in variants {
+        let mut ws = Window::new(&gpu, Split::Two, look, 1, &[(20, 8), (31, 8)]);
+        let mut c = Chrome::new();
+        sidebar(
+            &mut c,
+            &chrome_metrics(),
+            &gallery_sidebar(&ws, scheme, false, Some(1)),
+        );
+        save(&format!("sidebar_{name}_expanded"), &ws.render(&c));
+        let mut c = Chrome::new();
+        sidebar(&mut c, &chrome_metrics(), &gallery_strip(&ws, scheme));
+        save(&format!("sidebar_{name}_strip"), &ws.render(&c));
+        if scheme == Scheme::Paper {
+            let mut scrolled = gallery_sidebar(&ws, scheme, false, None);
+            if let inkterm_render::chrome::SidebarBody::Expanded { rows, .. } = &mut scrolled.body {
+                for row in rows.iter_mut() {
+                    row.rect.y0 -= 10.0;
+                    row.rect.y1 -= 10.0;
+                    row.close.y0 -= 10.0;
+                    row.close.y1 -= 10.0;
+                }
+            }
+            let mut c = Chrome::new();
+            sidebar(&mut c, &chrome_metrics(), &scrolled);
+            save("sidebar_lamp_scrolled_half_row", &ws.render(&c));
+        }
+    }
+    // Narrow window: the last tab runs past the bar's right edge; it is clipped to the bar.
+    let mut ws = Window::new(&gpu, Split::Two, Look::default(), 1, &[(20, 8), (31, 8)]);
+    let w_pt = ws.size.0 as f32 / SCALE;
+    let narrow = TabBarSpec {
+        bar: Rect {
+            x0: 0.0,
+            y0: 60.0,
+            x1: w_pt,
+            y1: 120.0,
+        },
+        paper: srgb_u32(ws.eff.theme.paper),
+        ink: srgb_u32(ws.eff.default_ink()),
+        tabs: vec![
+            TabSpec {
+                rect: Rect {
+                    x0: 0.0,
+                    y0: 66.0,
+                    x1: w_pt * 0.45,
+                    y1: 114.0,
+                },
+                close: Rect {
+                    x0: w_pt * 0.45 - 40.0,
+                    y0: 66.0,
+                    x1: w_pt * 0.45 - 8.0,
+                    y1: 114.0,
+                },
+                label: "zsh - inkterm".to_owned(),
+                active: true,
+                hover: false,
+                dot: None,
+            },
+            TabSpec {
+                rect: Rect {
+                    x0: w_pt * 0.5,
+                    y0: 66.0,
+                    x1: w_pt * 0.95,
+                    y1: 114.0,
+                },
+                close: Rect {
+                    x0: w_pt * 0.95 - 40.0,
+                    y0: 66.0,
+                    x1: w_pt * 0.95 - 8.0,
+                    y1: 114.0,
+                },
+                label: "cargo test --workspace".to_owned(),
+                active: false,
+                hover: false,
+                dot: Some(tab_dot_ink(Scheme::Paper, false)),
+            },
+            TabSpec {
+                rect: Rect {
+                    x0: w_pt * 0.97,
+                    y0: 66.0,
+                    x1: w_pt * 1.4,
+                    y1: 114.0,
+                },
+                close: Rect {
+                    x0: w_pt * 1.4 - 40.0,
+                    y0: 66.0,
+                    x1: w_pt * 1.4 - 8.0,
+                    y1: 114.0,
+                },
+                label: "deploy-production".to_owned(),
+                active: false,
+                hover: false,
+                dot: None,
+            },
+        ],
+    };
+    let mut c = Chrome::new();
+    tab_bar(&mut c, &chrome_metrics(), &narrow);
+    save("tabbar_narrow_window", &ws.render(&c));
+    eprintln!("gallery written to {}", dir.display());
 }

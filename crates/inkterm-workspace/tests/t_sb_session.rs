@@ -411,8 +411,134 @@ fn t_sb_session_pane_limits_are_applied_on_load() {
         restored.workspaces.tab(t(6)).is_none(),
         "a tab with no room is dropped"
     );
+    assert_eq!(
+        restored.warnings.len(),
+        1,
+        "one diagnostic per restore: {:?}",
+        restored.warnings
+    );
+    assert!(restored.warnings[0].starts_with("session: tab 5"));
+    assert!(restored.warnings[0].ends_with("(and 2 more)"));
+}
+
+/// T-SB-SESSION: tabs the app skipped on the limits are passed as empty pane lists (D-SB-o).
+/// They keep the saved indices aligned, are dropped silently, and the shown tab survives.
+#[test]
+fn t_sb_session_skipped_placeholders_keep_indices_aligned_and_are_silent() {
+    // Flat tabs 0..4; tabs 1 and 3 were skipped by the app, so they are empty placeholders.
+    let tabs = vec![
+        (t(1), vec![p(1)]),
+        (t(2), vec![]),
+        (t(3), vec![p(3), p(4)]),
+        (t(4), vec![]),
+        (t(5), vec![p(5)]),
+    ];
+    let session = SpacesSession {
+        spaces: vec![SpaceState {
+            name: None,
+            tabs: vec![0, 1, 2, 3, 4],
+            active_tab: 4,
+            expanded: true,
+        }],
+        active_space: 0,
+        sidebar: None,
+    };
+    let restored = restore(&tabs, &session, 4);
+    assert_eq!(restored.workspaces.flat_tabs(), vec![t(1), t(3), t(5)]);
+    assert_eq!(restored.workspaces.shown_tab(), Some(t(5)));
+    assert_eq!(
+        restored.active_tab, 2,
+        "the flat index counts the kept tabs"
+    );
+    assert!(restored.dropped_panes.is_empty(), "nothing was cut");
+    assert!(restored.warnings.is_empty(), "{:?}", restored.warnings);
+}
+
+/// T-SB-SESSION: a shown tab that was skipped falls back to the space's first kept tab.
+#[test]
+fn t_sb_session_skipped_shown_tab_falls_back_silently() {
+    let tabs = vec![(t(1), vec![p(1)]), (t(2), vec![]), (t(3), vec![p(3)])];
+    let session = SpacesSession {
+        spaces: vec![SpaceState {
+            name: None,
+            tabs: vec![0, 1, 2],
+            active_tab: 1,
+            expanded: true,
+        }],
+        active_space: 0,
+        sidebar: None,
+    };
+    let restored = restore(&tabs, &session, 1);
+    assert_eq!(restored.workspaces.shown_tab(), Some(t(1)));
+    assert_eq!(restored.active_tab, 0);
+    assert!(restored.warnings.is_empty(), "{:?}", restored.warnings);
+}
+
+/// T-SB-SESSION: a space whose every tab was skipped goes silently, and the shown space moves
+/// to the space that takes its position.
+#[test]
+fn t_sb_session_space_of_skipped_tabs_goes_and_the_shown_space_moves() {
+    let tabs = vec![(t(1), vec![]), (t(2), vec![]), (t(3), vec![p(3)])];
+    let session = SpacesSession {
+        spaces: vec![
+            SpaceState {
+                name: Some("Skipped".to_owned()),
+                tabs: vec![0, 1],
+                active_tab: 0,
+                expanded: true,
+            },
+            SpaceState {
+                name: None,
+                tabs: vec![2],
+                active_tab: 2,
+                expanded: true,
+            },
+        ],
+        active_space: 0,
+        sidebar: None,
+    };
+    let restored = restore(&tabs, &session, 0);
+    assert_eq!(restored.workspaces.len(), 1);
+    assert_eq!(restored.workspaces.active_index(), 0);
+    assert_eq!(restored.workspaces.shown_tab(), Some(t(3)));
+    assert_eq!(restored.active_tab, 0);
+    assert!(restored.warnings.is_empty(), "{:?}", restored.warnings);
+}
+
+/// T-SB-SESSION: an old v1 file (no spaces) whose tab was skipped keeps its saved tab. The
+/// saved flat index 2 names t3, which is index 1 once the skipped t2 is gone.
+#[test]
+fn t_sb_session_old_v1_file_with_a_skipped_tab_keeps_the_saved_tab() {
+    let old = r#"{"active_tab":2,"tabs":[{"n":1},{"n":2},{"n":3}]}"#;
+    let record: WindowRecord = serde_json::from_str(old).expect("old file parses");
+    let tabs = vec![(t(1), vec![p(1)]), (t(2), vec![]), (t(3), vec![p(3)])];
+    let restored = restore(&tabs, &record.spaces, record.active_tab);
+    assert_eq!(restored.workspaces.flat_tabs(), vec![t(1), t(3)]);
+    assert_eq!(restored.workspaces.shown_tab(), Some(t(3)));
+    assert_eq!(restored.active_tab, 1);
+    assert!(restored.warnings.is_empty(), "{:?}", restored.warnings);
+}
+
+/// T-SB-SESSION: the restore gives one diagnostic line, the first problem and a count.
+#[test]
+fn t_sb_session_several_problems_give_one_diagnostic() {
+    let tabs = vec![(t(1), vec![p(1)]), (t(1), vec![p(2)])];
+    let session = SpacesSession {
+        spaces: vec![SpaceState {
+            name: None,
+            tabs: vec![0, 1, 7],
+            active_tab: 0,
+            expanded: true,
+        }],
+        active_space: 0,
+        sidebar: None,
+    };
+    let restored = restore(&tabs, &session, 0);
+    assert_eq!(restored.workspaces.flat_tabs(), vec![t(1)]);
+    assert_eq!(restored.warnings.len(), 1, "{:?}", restored.warnings);
+    assert!(restored.warnings[0].contains("listed twice"));
     assert!(
-        restored.warnings.iter().any(|w| w.contains("D272")),
+        restored.warnings[0].ends_with("(and 2 more)"),
         "{:?}",
         restored.warnings
     );

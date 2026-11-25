@@ -1,6 +1,5 @@
 ---
 source: crates/inkterm-config/src/lib.rs
-assertion_line: 56
 expression: default_config_toml()
 ---
 # Inkterm configuration (SPEC 7).
@@ -40,6 +39,21 @@ quick_bar = false
 restore = true
 # Working directory of a new tab: the focused pane's or home. One of: inherit | home.
 new_tab_cwd = "inherit"
+
+# Workspace sidebar (FR-SB-13). Window-level: profiles cannot override it.
+[sidebar]
+# When the sidebar shows: auto (two or more workspaces), always or never. One of: auto |
+# always | never.
+mode = "auto"
+# What Cmd+B collapses to: strip (a 40 pt status rail) or hidden. One of: strip | hidden.
+collapsed = "strip"
+# Width in points. Dragging the edge changes this window only. Range 160..400.
+width = 220
+# standard (labels, directory, running time) or minimal (status marks only). One of: standard
+# | minimal.
+detail = "standard"
+# Show the running time beside running commands.
+elapsed = true
 
 # Theme and plain mode (SPEC 3.10, 3.11).
 [appearance]
@@ -367,6 +381,20 @@ profile = "default"
 # "cmd+7" = "goto_tab_7"
 # "cmd+8" = "goto_tab_8"
 # "cmd+9" = "last_tab"
+# "cmd+b" = "toggle_sidebar"
+# "cmd+shift+e" = "focus_sidebar"
+# "cmd+shift+n" = "new_workspace"
+# "cmd+ctrl+]" = "next_workspace"
+# "cmd+ctrl+[" = "previous_workspace"
+# "cmd+ctrl+1" = "goto_workspace_1"
+# "cmd+ctrl+2" = "goto_workspace_2"
+# "cmd+ctrl+3" = "goto_workspace_3"
+# "cmd+ctrl+4" = "goto_workspace_4"
+# "cmd+ctrl+5" = "goto_workspace_5"
+# "cmd+ctrl+6" = "goto_workspace_6"
+# "cmd+ctrl+7" = "goto_workspace_7"
+# "cmd+ctrl+8" = "goto_workspace_8"
+# "cmd+ctrl+9" = "last_workspace"
 # "cmd+c" = "copy"
 # "cmd+v" = "paste"
 # "cmd+opt+v" = "paste_escaped"

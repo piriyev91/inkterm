@@ -49,6 +49,11 @@ mod settings;
 #[cfg(test)]
 mod shell_inject_pty;
 mod shortcuts;
+mod sidebar_keys;
+mod sidebar_menu;
+#[cfg(test)]
+mod sidebar_pty;
+mod sidebar_rename;
 #[cfg(feature = "soak")]
 mod soak;
 mod sound;

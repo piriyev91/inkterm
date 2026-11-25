@@ -376,6 +376,32 @@ impl Workspaces {
         Ok(id)
     }
 
+    /// Moves a tab into a new space created after the shown one, and shows that space (D274).
+    /// No pane is added, so the window limit does not apply. The source space keeps its other
+    /// tabs. `Ok(None)` for a tab that is its space's only one: that would only rename the
+    /// space's place, so nothing changes.
+    ///
+    /// # Errors
+    /// No tab has this id.
+    pub fn move_tab_to_new_space(
+        &mut self,
+        tab: TabRef,
+        cwd: Option<String>,
+    ) -> Result<Option<SpaceId>, Error> {
+        let (si, ti) = self.locate_tab_or_err(tab)?;
+        if self.spaces[si].tabs.len() == 1 {
+            return Ok(None);
+        }
+        let at = self.active + 1;
+        let (moved, _) = self.take_tab(si, ti);
+        let number = self.lowest_free_number();
+        let id = self.alloc_space_id();
+        let cwd = cwd.filter(|c| !c.trim().is_empty());
+        self.spaces.insert(at, Space::new(id, number, cwd, moved));
+        self.active = at;
+        Ok(Some(id))
+    }
+
     /// Renames a space. An empty or control-only name returns it to the automatic name.
     ///
     /// # Errors
@@ -539,14 +565,31 @@ impl Workspaces {
     pub fn add_pane(&mut self, tab: TabRef, pane: PaneRef) -> Result<(), Error> {
         let (si, ti) = self.locate_tab_or_err(tab)?;
         self.check_new_pane(pane)?;
-        if self.spaces[si].tabs[ti].panes.len() >= MAX_PANES_PER_TAB {
-            return Err(Error::TabFull {
-                limit: MAX_PANES_PER_TAB,
-            });
-        }
-        self.check_window_room(1)?;
+        self.check_pane_room(si, ti)?;
         self.spaces[si].tabs[ti].panes.push(pane);
         Ok(())
+    }
+
+    /// Whether [`Workspaces::add_pane`] would have room for one more pane in this tab: the tab
+    /// is known, and neither the tab nor the window is full (D272). Changes nothing. The pane
+    /// id is not checked here; `add_pane` checks it.
+    ///
+    /// # Errors
+    /// No tab has this id, the tab holds [`MAX_PANES_PER_TAB`] panes, or the window holds
+    /// [`MAX_PANES_PER_WINDOW`].
+    pub fn can_add_pane(&self, tab: TabRef) -> Result<(), Error> {
+        let (si, ti) = self.locate_tab_or_err(tab)?;
+        self.check_pane_room(si, ti)
+    }
+
+    /// Whether [`Workspaces::add_tab`] and [`Workspaces::add_space`] would have room for one
+    /// more pane in the window (D272). It looks at the window only, not at any tab's limit, and
+    /// changes nothing. The tab and pane ids are checked by those methods.
+    ///
+    /// # Errors
+    /// The window holds [`MAX_PANES_PER_WINDOW`] panes.
+    pub fn can_add_tab(&self) -> Result<(), Error> {
+        self.check_window_room(1)
     }
 
     /// Moves a pane to another tab or a new tab of the window (FR-SB-10). The pane keeps its
@@ -582,9 +625,13 @@ impl Workspaces {
             }
             PaneTarget::NewTab { space, tab } => {
                 let si = self.locate_space(space)?;
+                let shown_space = si == self.active;
                 let target_space = &mut self.spaces[si];
                 target_space.tabs.push(Tab::new(tab, vec![pane]));
-                target_space.active_tab = target_space.tabs.len() - 1;
+                // A hidden space keeps the tab it was showing.
+                if shown_space {
+                    target_space.active_tab = target_space.tabs.len() - 1;
+                }
             }
         }
         let (si, ti) = self.locate_tab_or_err(source)?;
@@ -675,6 +722,16 @@ impl Workspaces {
             return Err(Error::DuplicatePane(pane));
         }
         Ok(())
+    }
+
+    /// Room for one more pane in the tab at `(si, ti)` and in the window (D272).
+    fn check_pane_room(&self, si: usize, ti: usize) -> Result<(), Error> {
+        if self.spaces[si].tabs[ti].panes.len() >= MAX_PANES_PER_TAB {
+            return Err(Error::TabFull {
+                limit: MAX_PANES_PER_TAB,
+            });
+        }
+        self.check_window_room(1)
     }
 
     fn check_window_room(&self, adding: usize) -> Result<(), Error> {

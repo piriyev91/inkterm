@@ -10,7 +10,12 @@
 use crate::model::color::srgb8;
 use crate::model::geometry::Rect;
 use crate::model::look::Scheme;
-use crate::window::{Chrome, ChromeRect, ChromeText};
+use crate::model::palette::{INK_PALETTE, NIGHT_INK_PALETTE};
+use crate::window::{Chrome, ChromeRect, ChromeText, ContrastFloor};
+
+pub use crate::chrome_sidebar::{
+    SidebarBody, SidebarCell, SidebarHeader, SidebarRow, SidebarSpec, StatusMark, sidebar,
+};
 
 /// Pill, quick bar and banner colour (SPEC 3.9).
 pub const PILL_BG: u32 = 0x1E_18_15;
@@ -24,6 +29,20 @@ pub const AMBER: u32 = 0xE8_B4_5A;
 pub const RED: u32 = 0xC2_57_3B;
 /// Dark ink on amber.
 const ON_AMBER: u32 = 0x1E_18_15;
+/// Ink density of an inactive tab label (D295, WCAG AA on the lit pill; was 0.60).
+pub const TAB_LABEL_DENSITY: f32 = 0.92;
+/// Narrowest tab (points) that still shows its close button on hover or when active. Narrower
+/// tabs (the app shrinks them to a 44 pt floor) give the whole width to the label, which takes
+/// an ellipsis; the close stays reachable by the app's hover and middle-click paths.
+pub const CLOSE_MIN_TAB_PT: f32 = 64.0;
+/// Contrast that floored night marks and dots keep against their background: 3:1 plus a small
+/// margin, because the floor takes the light colour as one luminance while the drawn colours
+/// are lit per channel.
+pub(crate) const MARK_FLOOR_RATIO: f32 = 3.2;
+/// The bell badge's floor: its `!` glyph is drawn in the bar tone on the badge, so the badge
+/// is floored for 4.5:1 (the glyph's contrast against it is text-like), which also keeps the
+/// badge at 3:1 or more against the bar.
+pub(crate) const BADGE_FLOOR_RATIO: f32 = 4.5;
 /// Night scheme floating pill colour (SPEC 1.1, D311): lifted off the near-black corners.
 pub const NIGHT_PILL_BG: u32 = 0x34_30_2C;
 /// Night scheme raised part of a pill (SPEC 1.1, D311).
@@ -87,7 +106,7 @@ pub fn colour(srgb: u32, k: f32, a: f32) -> [f32; 4] {
     ]
 }
 
-fn rect(x0: f32, y0: f32, w: f32, h: f32) -> Rect {
+pub(crate) fn rect(x0: f32, y0: f32, w: f32, h: f32) -> Rect {
     Rect {
         x0,
         y0,
@@ -100,15 +119,34 @@ fn contains(r: &Rect, x: f32, y: f32) -> bool {
     x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1
 }
 
-fn fill(ch: &mut Chrome, r: Rect, radius: f32, colour: [f32; 4], lit: bool) {
+pub(crate) fn fill(ch: &mut Chrome, r: Rect, radius: f32, colour: [f32; 4], lit: bool) {
     ch.rect(ChromeRect {
         rect: r,
         radius,
         colour,
         lit,
+        floor: None,
     });
 }
 
+/// A lit rectangle with a light floor (see [`ContrastFloor`]).
+pub(crate) fn fill_floored(
+    ch: &mut Chrome,
+    r: Rect,
+    radius: f32,
+    colour: [f32; 4],
+    floor: ContrastFloor,
+) {
+    ch.rect(ChromeRect {
+        rect: r,
+        radius,
+        colour,
+        lit: true,
+        floor: Some(floor),
+    });
+}
+
+/// A floating dot (quick bar icons, unlit).
 fn disc(ch: &mut Chrome, cx: f32, cy: f32, d: f32, colour: [f32; 4]) {
     fill(
         ch,
@@ -119,8 +157,20 @@ fn disc(ch: &mut Chrome, cx: f32, cy: f32, d: f32, colour: [f32; 4]) {
     );
 }
 
+/// A dot on the sheet (tab bar activity and bell dots, sidebar marks): lit like the tab bar
+/// (D296).
+pub(crate) fn disc_lit(ch: &mut Chrome, cx: f32, cy: f32, d: f32, colour: [f32; 4]) {
+    fill(
+        ch,
+        rect(cx - d / 2.0, cy - d / 2.0, d, d),
+        d / 2.0,
+        colour,
+        true,
+    );
+}
+
 #[allow(clippy::too_many_arguments, reason = "a text run's fields, once")]
-fn text(
+pub(crate) fn text(
     ch: &mut Chrome,
     x: f32,
     y: f32,
@@ -141,7 +191,14 @@ fn text(
 }
 
 /// `s` centred in `r` (one cell per character).
-fn text_centred(ch: &mut Chrome, m: &Metrics, r: &Rect, s: &str, col: [f32; 4]) {
+pub(crate) fn text_centred(
+    ch: &mut Chrome,
+    m: &Metrics,
+    r: &Rect,
+    s: &str,
+    col: [f32; 4],
+    lit: bool,
+) {
     let w = s.chars().count() as f32 * m.cell_w;
     text(
         ch,
@@ -149,9 +206,54 @@ fn text_centred(ch: &mut Chrome, m: &Metrics, r: &Rect, s: &str, col: [f32; 4]) 
         (r.y0 + (r.h() - m.cell_h) / 2.0).round(),
         s,
         col,
-        false,
+        lit,
         None,
     );
+}
+
+/// The status ink of palette `index` on a scheme (FR-SB-6, D315): the paper palette on the
+/// paper scheme, the night palette on the night one. Index 1 red, 2 green, 3 yellow, 4 blue.
+#[must_use]
+pub fn status_ink(scheme: Scheme, index: usize) -> u32 {
+    match scheme {
+        Scheme::Paper => INK_PALETTE[index],
+        Scheme::Night => NIGHT_INK_PALETTE[index],
+    }
+}
+
+/// Tab bar dot colour on a scheme (D295): the bell dot is palette red (1), the activity dot
+/// palette yellow (3).
+#[must_use]
+pub fn tab_dot_ink(scheme: Scheme, bell: bool) -> u32 {
+    status_ink(scheme, if bell { 1 } else { 3 })
+}
+
+/// The device scissor `(x, y, w, h)` of a clip `[x0, y0, x1, y1]` in window px, inside a
+/// `win_w` x `win_h` target. `None` when nothing of the clip is inside the window (it starts
+/// at or past an edge, or is empty), so the run is skipped instead of setting a scissor that
+/// exceeds the target (a wgpu validation error).
+#[must_use]
+pub fn clip_scissor(clip: [f32; 4], win_w: u32, win_h: u32) -> Option<(u32, u32, u32, u32)> {
+    let [x0, y0, x1, y1] = clip;
+    let x = (x0.max(0.0).floor() as u32).min(win_w);
+    let y = (y0.max(0.0).floor() as u32).min(win_h);
+    let x_end = (x1.max(0.0).ceil() as u32).min(win_w);
+    let y_end = (y1.max(0.0).ceil() as u32).min(win_h);
+    if x_end <= x || y_end <= y {
+        return None;
+    }
+    Some((x, y, x_end - x, y_end - y))
+}
+
+/// The light scalar a floored lit element is drawn with (CPU mirror of the chrome shader's
+/// `contrast_floor_light`): `lb` is the lamp light at the element, `bg_y` the unlit relative
+/// luminance of the background behind it, `mark_y` the unlit luminance of the element, `ratio`
+/// the required contrast and `light_y` the luminance of the light colour. Returns the lowest
+/// scalar of at least `lb` that gives `ratio`, capped at 1.
+#[must_use]
+pub fn floor_light(lb: f32, bg_y: f32, mark_y: f32, ratio: f32, light_y: f32) -> f32 {
+    let need = (ratio * (lb * bg_y * light_y + 0.05) - 0.05) / (mark_y * light_y).max(1e-6);
+    need.max(lb).clamp(0.0, 1.0)
 }
 
 // ---- tab bar -----------------------------------------------------------------------------
@@ -200,6 +302,17 @@ pub fn tab_bar_scheme(ch: &mut Chrome, m: &Metrics, spec: &TabBarSpec, scheme: S
         true,
     );
     for tab in &spec.tabs {
+        // A tab past the bar's right edge (narrow window) is drawn up to the edge only: the
+        // label gets an ellipsis there instead of being cut mid-word by the window.
+        if tab.rect.x0 >= spec.bar.x1 {
+            continue;
+        }
+        let visible = Rect {
+            x0: tab.rect.x0,
+            y0: tab.rect.y0,
+            x1: tab.rect.x1.min(spec.bar.x1),
+            y1: tab.rect.y1,
+        };
         let (active, hover, inactive) = tab_factors(scheme);
         let k = if tab.active {
             active
@@ -208,40 +321,76 @@ pub fn tab_bar_scheme(ch: &mut Chrome, m: &Metrics, spec: &TabBarSpec, scheme: S
         } else {
             inactive
         };
-        fill(ch, tab.rect, m.pt(6.0), colour(spec.paper, k, 1.0), true);
+        fill(ch, visible, m.pt(6.0), colour(spec.paper, k, 1.0), true);
         let mut x = tab.rect.x0 + m.pt(10.0);
         if let Some(c) = tab.dot {
             let d = m.pt(7.0);
-            disc(
-                ch,
-                x + d / 2.0,
-                tab.rect.y0 + tab.rect.h() / 2.0,
-                d,
-                colour(c, 1.0, 1.0),
-            );
+            let (cx, cy) = (x + d / 2.0, tab.rect.y0 + tab.rect.h() / 2.0);
+            if scheme == Scheme::Night {
+                // Night dots take a light floor against the pill they sit on (as the sidebar
+                // marks, FR-SB-6): the lamp never darkens them below 3:1.
+                let bg = colour(spec.paper, k, 1.0);
+                fill_floored(
+                    ch,
+                    rect(cx - d / 2.0, cy - d / 2.0, d, d),
+                    d / 2.0,
+                    colour(c, 1.0, 1.0),
+                    ContrastFloor {
+                        bg_luminance: crate::model::color::luminance([bg[0], bg[1], bg[2]]),
+                        ratio: MARK_FLOOR_RATIO,
+                    },
+                );
+            } else {
+                disc_lit(ch, cx, cy, d, colour(c, 1.0, 1.0));
+            }
             x += d + m.pt(6.0);
         }
-        let show_close = tab.active || tab.hover;
+        // The close button is drawn only when it is inside the bar.
+        let wide = visible.w() >= m.pt(CLOSE_MIN_TAB_PT);
+        let show_close = (tab.active || tab.hover) && tab.close.x1 <= spec.bar.x1 && wide;
         let right = if show_close {
             tab.close.x0 - m.pt(4.0)
         } else {
-            tab.rect.x1 - m.pt(10.0)
+            visible.x1 - m.pt(10.0)
         };
-        let cols = ((right - x) / m.cell_w).floor().max(0.0) as usize;
-        let a = if tab.active { 1.0 } else { 0.6 };
-        text(
-            ch,
+        // A labelled tab always shows its first character: with one column left the ellipsis
+        // is dropped (it would be the only glyph) and the letter stays.
+        let fit = ((right - x) / m.cell_w).floor().max(0.0) as usize;
+        let (text, cols) = label_fit(&tab.label, fit);
+        // D295: inactive labels at ink density 0.92 (was 0.60); the active label is bold.
+        let a = if tab.active { 1.0 } else { TAB_LABEL_DENSITY };
+        ch.text(ChromeText {
             x,
-            (tab.rect.y0 + (tab.rect.h() - m.cell_h) / 2.0).round(),
-            &tab.label,
-            colour(spec.ink, 1.0, a),
-            true,
-            Some(cols),
-        );
+            y: (tab.rect.y0 + (tab.rect.h() - m.cell_h) / 2.0).round(),
+            text,
+            colour: colour(spec.ink, 1.0, a),
+            lit: true,
+            bold: tab.active,
+            max_cols: Some(cols),
+        });
         if show_close {
-            text_centred(ch, m, &tab.close, "x", colour(spec.ink, 1.0, 0.6));
+            text_centred(ch, m, &tab.close, "x", colour(spec.ink, 1.0, 0.6), true);
         }
     }
+}
+
+/// The text and column limit of a tab label in `fit` columns: the label itself when it fits, the
+/// label with an ellipsis when two or more columns remain, and only its first character (no
+/// ellipsis) when one column or none remains, so a labelled tab never shows an ellipsis alone.
+#[must_use]
+pub fn label_fit(label: &str, fit: usize) -> (String, usize) {
+    let n = label.chars().count();
+    if n == 0 {
+        return (String::new(), fit);
+    }
+    if n <= fit.max(1) {
+        return (label.to_owned(), fit.max(1));
+    }
+    if fit <= 1 {
+        let first: String = label.chars().take(1).collect();
+        return (first, 1);
+    }
+    (label.to_owned(), fit)
 }
 
 /// Adds the tab bar in the paper scheme.
@@ -468,7 +617,7 @@ pub fn search_pill_scheme(
         } else {
             colour(CREAM, 1.0, 0.85)
         };
-        text_centred(ch, m, r, label, col);
+        text_centred(ch, m, r, label, col, false);
     }
 }
 
@@ -834,6 +983,7 @@ pub fn scrollbar(ch: &mut Chrome, track: [f32; 4], alpha: f32) {
         radius: (x1 - x0) / 2.0,
         colour: [c[0], c[1], c[2], 0.35 * alpha],
         lit: false,
+        floor: None,
     });
 }
 
@@ -903,5 +1053,325 @@ mod tests {
         let (r, cols) = banner_rect(&area, 10.0, 500, &M, true);
         assert!(r.x0 >= 0.0 && r.x1 <= 400.0, "{r:?}");
         assert!(cols < 500);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::float_cmp, reason = "exact alpha values in tests")]
+mod tab_bar_tests {
+    use super::*;
+    use crate::window::ChromeItem;
+
+    const M: Metrics = Metrics {
+        scale: 2.0,
+        cell_w: 18.0,
+        cell_h: 38.0,
+    };
+
+    fn spec(active: bool) -> TabBarSpec {
+        TabBarSpec {
+            bar: rect(0.0, 0.0, 800.0, 60.0),
+            paper: 0xEA_DB_D0,
+            ink: 0x1A_12_10,
+            tabs: vec![TabSpec {
+                rect: rect(0.0, 0.0, 300.0, 60.0),
+                close: rect(250.0, 10.0, 290.0, 50.0),
+                label: "zsh".to_owned(),
+                active,
+                hover: false,
+                dot: Some(tab_dot_ink(Scheme::Paper, false)),
+            }],
+        }
+    }
+
+    /// D295: the inactive label is at density 0.92, the active label is bold, and the dot and
+    /// the close glyph are lit (D296).
+    #[test]
+    fn tab_labels_follow_the_aa_values_and_the_dot_is_lit() {
+        let mut ch = Chrome::new();
+        tab_bar(&mut ch, &M, &spec(false));
+        let label = ch
+            .items
+            .iter()
+            .find_map(|i| match i {
+                ChromeItem::Text(t) if t.text == "zsh" => Some(t.clone()),
+                _ => None,
+            })
+            .expect("label");
+        assert!(!label.bold);
+        assert!((label.colour[3] - TAB_LABEL_DENSITY).abs() < 1e-6);
+        assert!(ch.items.iter().all(|i| match i {
+            ChromeItem::Rect(r) => r.lit,
+            ChromeItem::Text(t) => t.lit,
+            ChromeItem::Clip(_) => true,
+        }));
+
+        let mut ch = Chrome::new();
+        tab_bar(&mut ch, &M, &spec(true));
+        let label = ch
+            .items
+            .iter()
+            .find_map(|i| match i {
+                ChromeItem::Text(t) if t.text == "zsh" => Some(t.clone()),
+                _ => None,
+            })
+            .expect("label");
+        assert!(label.bold);
+        assert!((label.colour[3] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn tab_dots_use_the_palette_red_for_bell_and_yellow_for_activity() {
+        assert_eq!(tab_dot_ink(Scheme::Paper, true), 0x008A_2216);
+        assert_eq!(tab_dot_ink(Scheme::Paper, false), 0x006A_4A12);
+        assert_eq!(tab_dot_ink(Scheme::Night, true), NIGHT_INK_PALETTE[1]);
+        assert_eq!(tab_dot_ink(Scheme::Night, false), NIGHT_INK_PALETTE[3]);
+    }
+}
+
+#[cfg(test)]
+mod tab_overflow_tests {
+    use super::*;
+    use crate::window::ChromeItem;
+
+    const M: Metrics = Metrics {
+        scale: 2.0,
+        cell_w: 18.0,
+        cell_h: 38.0,
+    };
+
+    /// A narrow window: the last tab runs past the bar's right edge (400 px). Its label is
+    /// clipped to the bar with an ellipsis, its close button is not drawn, and a tab that
+    /// starts past the edge is not drawn at all.
+    #[test]
+    fn a_tab_past_the_bar_edge_is_clipped_to_the_bar() {
+        let spec = TabBarSpec {
+            bar: rect(0.0, 0.0, 400.0, 60.0),
+            paper: 0xEA_DB_D0,
+            ink: 0x1A_12_10,
+            tabs: vec![
+                TabSpec {
+                    rect: rect(0.0, 0.0, 200.0, 60.0),
+                    close: rect(150.0, 10.0, 190.0, 50.0),
+                    label: "zsh".to_owned(),
+                    active: false,
+                    hover: false,
+                    dot: None,
+                },
+                TabSpec {
+                    rect: rect(300.0, 0.0, 600.0, 60.0),
+                    close: rect(550.0, 10.0, 590.0, 50.0),
+                    label: "deploy-production-worker".to_owned(),
+                    active: true,
+                    hover: false,
+                    dot: None,
+                },
+                TabSpec {
+                    rect: rect(620.0, 0.0, 900.0, 60.0),
+                    close: rect(860.0, 10.0, 890.0, 50.0),
+                    label: "beyond".to_owned(),
+                    active: false,
+                    hover: false,
+                    dot: None,
+                },
+            ],
+        };
+        let mut ch = Chrome::new();
+        tab_bar(&mut ch, &M, &spec);
+        let texts: Vec<&ChromeText> = ch
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                ChromeItem::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        let deploy = texts
+            .iter()
+            .find(|t| t.text.starts_with("deploy"))
+            .expect("label");
+        let cols = deploy.max_cols.expect("clipped label");
+        assert!(deploy.x + cols as f32 * M.cell_w <= 400.0);
+        assert!(texts.iter().all(|t| t.text != "beyond"));
+        assert!(!texts.iter().any(|t| t.text == "x"));
+        for i in &ch.items {
+            if let ChromeItem::Rect(r) = i {
+                assert!(r.rect.x1 <= 400.0, "{:?} leaves the bar", r.rect);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+
+    #[test]
+    fn clip_scissor_stays_inside_the_target() {
+        // Inside: exact.
+        assert_eq!(
+            clip_scissor([10.0, 20.0, 110.0, 70.0], 400, 300),
+            Some((10, 20, 100, 50))
+        );
+        // Past the right edge: clamped to the target.
+        assert_eq!(
+            clip_scissor([350.0, 0.0, 900.0, 10.0], 400, 300),
+            Some((350, 0, 50, 10))
+        );
+        // Starts at or past the edge: nothing to draw (no scissor of width 1 beyond the target).
+        assert_eq!(clip_scissor([400.0, 0.0, 500.0, 10.0], 400, 300), None);
+        assert_eq!(clip_scissor([0.0, 300.0, 10.0, 320.0], 400, 300), None);
+        // Empty or negative clips draw nothing.
+        assert_eq!(clip_scissor([5.0, 5.0, 5.0, 9.0], 400, 300), None);
+        // Whatever the input, x + w and y + h never exceed the target.
+        for x0 in [-5.0_f32, 0.0, 120.0, 399.0, 1000.0] {
+            for x1 in [x0 - 3.0, x0, x0 + 1.0, 500.0, 5000.0] {
+                if let Some((x, _, w, _)) = clip_scissor([x0, 0.0, x1, 300.0], 400, 300) {
+                    assert!(x + w <= 400, "x {x} w {w}");
+                }
+            }
+        }
+    }
+
+    /// `floor_light` (the CPU mirror of the shader's floor) lifts a dim element to the lowest
+    /// scalar that reaches the ratio, and leaves an element that already has it unchanged.
+    #[test]
+    #[allow(clippy::float_cmp, reason = "exact cap value")]
+    fn floor_light_reaches_the_ratio_or_the_cap() {
+        // Light mark on a dark lit background: the floor must lift it.
+        let (bg_y, mark_y, light_y, ratio) = (0.02_f32, 0.8_f32, 1.0_f32, 3.0_f32);
+        for lb in [0.05_f32, 0.2, 0.4, 0.7, 1.0] {
+            let s = floor_light(lb, bg_y, mark_y, ratio, light_y);
+            assert!(s >= lb && s <= 1.0);
+            let bgl = bg_y * lb * light_y;
+            let fg = mark_y * s * light_y;
+            let got = (fg + 0.05) / (bgl + 0.05);
+            if s < 1.0 {
+                assert!(got >= ratio - 1e-3, "lb {lb}: got {got}");
+            }
+        }
+        // Already bright enough: unchanged.
+        assert_eq!(floor_light(1.0, bg_y, mark_y, ratio, light_y), 1.0);
+        assert!((floor_light(0.9, 0.0, mark_y, ratio, light_y) - 0.9).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod narrow_tab_tests {
+    use super::*;
+    use crate::window::ChromeItem;
+
+    const M: Metrics = Metrics {
+        scale: 2.0,
+        cell_w: 18.0,
+        cell_h: 38.0,
+    };
+
+    /// One active tab of `width_pt` points on a bar 600 pt wide.
+    fn one_tab(width_pt: f32) -> TabBarSpec {
+        let w = width_pt * M.scale;
+        TabBarSpec {
+            bar: rect(0.0, 0.0, 1200.0, 60.0),
+            paper: 0xEA_DB_D0,
+            ink: 0x1A_12_10,
+            tabs: vec![TabSpec {
+                rect: rect(0.0, 0.0, w, 60.0),
+                close: rect(w - 40.0, 10.0, w - 8.0, 50.0),
+                label: "deploy-production".to_owned(),
+                active: true,
+                hover: false,
+                dot: None,
+            }],
+        }
+    }
+
+    fn label_and_close(spec: &TabBarSpec) -> (Option<usize>, bool) {
+        let mut ch = Chrome::new();
+        tab_bar(&mut ch, &M, spec);
+        let mut label_cols = None;
+        let mut close = false;
+        for i in &ch.items {
+            if let ChromeItem::Text(t) = i {
+                if t.text.starts_with("deploy") {
+                    label_cols = t.max_cols;
+                }
+                if t.text == "x" {
+                    close = true;
+                }
+            }
+        }
+        (label_cols, close)
+    }
+
+    /// At the app's 44 pt floor the close button is not drawn and the label keeps a non-empty
+    /// width; at a normal width the active tab still shows its close button.
+    #[test]
+    fn narrow_tabs_give_the_label_the_width_and_wide_tabs_keep_the_close() {
+        let (cols, close) = label_and_close(&one_tab(44.0));
+        assert!(cols.is_some_and(|c| c >= 1), "label width {cols:?}");
+        assert!(!close, "no close button below the threshold");
+
+        let (cols, close) = label_and_close(&one_tab(150.0));
+        assert!(close, "close button at a normal width");
+        assert!(cols.is_some_and(|c| c >= 1));
+    }
+}
+
+#[cfg(test)]
+mod label_fit_tests {
+    use super::*;
+
+    #[test]
+    fn a_labelled_tab_keeps_its_first_character() {
+        // Wide: the label as it is, with the ellipsis at the limit.
+        assert_eq!(label_fit("deploy", 10), ("deploy".to_owned(), 10));
+        // Two columns: still an ellipsis.
+        assert_eq!(
+            label_fit("deploy-production", 2),
+            ("deploy-production".to_owned(), 2)
+        );
+        // One or no column left: the first character alone, no ellipsis.
+        assert_eq!(label_fit("deploy", 1), ("d".to_owned(), 1));
+        assert_eq!(label_fit("deploy", 0), ("d".to_owned(), 1));
+        // Empty label stays empty.
+        assert_eq!(label_fit("", 0), (String::new(), 0));
+    }
+
+    /// At the app's 44 pt floor, with the activity dot, every labelled inactive tab still draws
+    /// its first character and no ellipsis.
+    #[test]
+    fn narrow_tab_with_a_dot_draws_its_letter() {
+        use crate::window::ChromeItem;
+        let m = Metrics {
+            scale: 2.0,
+            cell_w: 18.0,
+            cell_h: 38.0,
+        };
+        let w = 44.0 * m.scale;
+        let spec = TabBarSpec {
+            bar: rect(0.0, 0.0, 1200.0, 60.0),
+            paper: 0xEA_DB_D0,
+            ink: 0x1A_12_10,
+            tabs: vec![TabSpec {
+                rect: rect(0.0, 0.0, w, 60.0),
+                close: rect(w - 40.0, 10.0, w - 8.0, 50.0),
+                label: "api-server".to_owned(),
+                active: false,
+                hover: false,
+                dot: Some(tab_dot_ink(Scheme::Paper, false)),
+            }],
+        };
+        let mut ch = Chrome::new();
+        tab_bar(&mut ch, &m, &spec);
+        let label = ch
+            .items
+            .iter()
+            .find_map(|i| match i {
+                ChromeItem::Text(t) if t.text.starts_with('a') => Some(t.clone()),
+                _ => None,
+            })
+            .expect("first character drawn");
+        assert_eq!(label.text, "a");
+        assert_eq!(label.max_cols, Some(1));
     }
 }

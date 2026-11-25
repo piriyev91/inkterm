@@ -1714,6 +1714,10 @@ impl Apply<'_> {
         };
         match kind {
             PromptMarkKind::PromptStart => {
+                // An `A` that clears a pending `C` ends the command without a `D`.
+                if self.st.output_started {
+                    self.st.emit(TermEvent::CommandRunning { running: false });
+                }
                 self.st.cmd_start = None;
                 self.st.output_started = false;
             }
@@ -1723,8 +1727,10 @@ impl Apply<'_> {
             PromptMarkKind::OutputStart => {
                 self.st.cmd_start = Some(self.now);
                 self.st.output_started = true;
+                self.st.emit(TermEvent::CommandRunning { running: true });
             }
             PromptMarkKind::CommandEnd(status) => {
+                self.st.emit(TermEvent::CommandRunning { running: false });
                 let ran = std::mem::take(&mut self.st.output_started);
                 if let Some(start) = self.st.cmd_start.take() {
                     self.st.emit(TermEvent::CommandFinished {
@@ -1848,5 +1854,79 @@ fn push_color(out: &mut String, color: CoreColor, base: u8, bright: u8, extended
         CoreColor::Spec(c) => {
             let _ = write!(out, ";{extended}:2::{}:{}:{}", c.r, c.g, c.b);
         }
+    }
+}
+
+#[cfg(test)]
+mod command_running_tests {
+    use crate::{TermEvent, TermSize, Terminal, TerminalConfig};
+
+    const A: &str = "\x1b]133;A\x07";
+    const B: &str = "\x1b]133;B\x07";
+    const C: &str = "\x1b]133;C\x07";
+    const D: &str = "\x1b]133;D;0\x07";
+
+    /// The `running` flag of every `CommandRunning` event, in stream order.
+    fn running(events: &[TermEvent]) -> Vec<bool> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                TermEvent::CommandRunning { running } => Some(*running),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn term(prompt_marks: bool) -> Terminal {
+        let config = TerminalConfig {
+            prompt_marks,
+            ..TerminalConfig::default()
+        };
+        Terminal::headless(TermSize::new(6, 40), config)
+    }
+
+    #[test]
+    fn command_running_is_sent_with_prompt_marks_off() {
+        let t = term(false);
+        t.feed(format!("{A}$ {B}ls\r\n{C}out\r\n{D}").as_bytes());
+        assert_eq!(running(&t.take_events()), [true, false]);
+    }
+
+    #[test]
+    fn command_running_is_sent_with_prompt_marks_on() {
+        let t = term(true);
+        t.feed(format!("{A}$ {B}ls\r\n{C}out\r\n{D}").as_bytes());
+        assert_eq!(running(&t.take_events()), [true, false]);
+    }
+
+    #[test]
+    fn redrawn_prompt_after_c_clears_running() {
+        let t = term(true);
+        t.feed(format!("{A}$ {B}x\r\n{C}").as_bytes());
+        assert_eq!(running(&t.take_events()), [true]);
+        // A redraw (A after C, no D): the pending command ends here.
+        t.feed(format!("{A}$ ").as_bytes());
+        assert_eq!(running(&t.take_events()), [false]);
+    }
+
+    #[test]
+    fn a_without_pending_c_sends_nothing() {
+        let t = term(true);
+        t.feed(format!("{A}$ {B}\r\n").as_bytes());
+        assert!(running(&t.take_events()).is_empty());
+    }
+
+    #[test]
+    fn d_without_c_still_sends_not_running() {
+        let t = term(false);
+        t.feed(D.as_bytes());
+        assert_eq!(running(&t.take_events()), [false]);
+    }
+
+    #[test]
+    fn c_twice_is_not_de_duplicated() {
+        let t = term(true);
+        t.feed(format!("{C}{C}").as_bytes());
+        assert_eq!(running(&t.take_events()), [true, true]);
     }
 }

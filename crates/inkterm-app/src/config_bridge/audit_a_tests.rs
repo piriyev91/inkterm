@@ -82,6 +82,13 @@ const OUTSIDE_OPTIONS: &[&str] = &[
     "hotkey_window.profile",
     // The profile is chosen when a window is made (`ConfigState::options_for`).
     "general.default_profile",
+    // The sidebar state lives outside Options; the sidebar model reads these keys in P5/P6 via
+    // `ConfigState::sidebar_settings`.
+    "sidebar.mode",
+    "sidebar.collapsed",
+    "sidebar.width",
+    "sidebar.detail",
+    "sidebar.elapsed",
 ];
 
 #[test]

@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use common::{Names, input, p, sample, t};
@@ -11,7 +12,9 @@ use inkterm_workspace::config::{
     Collapse, Detail, Mode, Presentation, SidebarConfig, presentation,
 };
 use inkterm_workspace::view::row_height;
-use inkterm_workspace::{Command, Dir, Event, RowTarget, Sidebar, Space, ViewInput};
+use inkterm_workspace::{
+    Command, Dir, Event, Labels, Mark, PaneRef, RowTarget, Sidebar, Space, TabRef, ViewInput,
+};
 
 /// T-SB-LAYOUT: row height is the larger of 22 and cell + 6.
 #[test]
@@ -348,6 +351,220 @@ fn t_sb_deadline_row_not_in_view_has_none() {
     );
 }
 
+/// Counts label requests. Labels are asked only while a view is built, so a zero count shows that
+/// no view was built (FR-SB-16 R2).
+struct CountingNames(Cell<usize>);
+
+impl Labels for CountingNames {
+    fn tab_label(&self, tab: TabRef) -> String {
+        self.0.set(self.0.get() + 1);
+        Names.tab_label(tab)
+    }
+    fn pane_label(&self, pane: PaneRef) -> String {
+        self.0.set(self.0.get() + 1);
+        Names.pane_label(pane)
+    }
+    fn pane_detail(&self, pane: PaneRef) -> Option<String> {
+        self.0.set(self.0.get() + 1);
+        Names.pane_detail(pane)
+    }
+}
+
+/// T-SB-DEADLINE, FR-SB-16 R2: `next_deadline` returns `None` without building a view whenever
+/// the sidebar is hidden, collapsed, occluded, minimal or has no elapsed text; an expanded and
+/// visible sidebar still builds one and keeps its deadline.
+#[test]
+fn t_sb_deadline_returns_none_without_building_a_view() {
+    let (mut sb, ..) = sample();
+    sb.apply(Command::SetWindowKey(true)).expect("key");
+    sb.apply(Command::SetWindowVisible(true)).expect("visible");
+    sb.apply(Command::Status {
+        pane: p(1),
+        event: Event::CommandRunning { running: true },
+        now: Duration::from_secs(0),
+    })
+    .expect("status");
+    let standard = SidebarConfig::default();
+    let never = SidebarConfig {
+        mode: Mode::Never,
+        ..SidebarConfig::default()
+    };
+    let hidden = SidebarConfig {
+        collapsed: Collapse::Hidden,
+        ..SidebarConfig::default()
+    };
+    let minimal = SidebarConfig {
+        detail: Detail::Minimal,
+        ..SidebarConfig::default()
+    };
+    let no_elapsed = SidebarConfig {
+        elapsed: false,
+        ..SidebarConfig::default()
+    };
+    // (name, config, window width, the Cmd+B override)
+    let cases: [(&str, &SidebarConfig, f64, Option<bool>); 4] = [
+        ("mode never", &never, 1200.0, None),
+        ("collapsed strip", &standard, 1200.0, Some(false)),
+        ("narrow window", &standard, 300.0, None),
+        ("minimal detail", &minimal, 1200.0, None),
+    ];
+    let now = Duration::from_secs(5);
+    for (name, config, window_w, shown) in cases {
+        sb.apply(Command::SetShown(shown)).expect("shown override");
+        let counter = CountingNames(Cell::new(0));
+        let view_input = ViewInput {
+            now,
+            ..input(config, window_w)
+        };
+        assert_eq!(sb.next_deadline(&view_input, &counter), None, "{name}");
+        assert_eq!(counter.0.get(), 0, "{name}: no view was built");
+    }
+
+    // Hidden by the collapse setting with the override off (Hidden collapse, Cmd+B hides it).
+    sb.apply(Command::SetShown(Some(false))).expect("hide");
+    let counter = CountingNames(Cell::new(0));
+    let view_input = ViewInput {
+        now,
+        ..input(&hidden, 1200.0)
+    };
+    assert_eq!(sb.next_deadline(&view_input, &counter), None, "hidden");
+    assert_eq!(counter.0.get(), 0, "hidden: no view was built");
+
+    // Occluded window: the config and presentation would allow a deadline, the window does not.
+    sb.apply(Command::SetShown(None)).expect("auto");
+    sb.apply(Command::SetWindowVisible(false))
+        .expect("occluded");
+    let counter = CountingNames(Cell::new(0));
+    let view_input = ViewInput {
+        now,
+        ..input(&standard, 1200.0)
+    };
+    assert_eq!(sb.next_deadline(&view_input, &counter), None, "occluded");
+    assert_eq!(counter.0.get(), 0, "occluded: no view was built");
+
+    // Elapsed text off: no deadline, and no view.
+    sb.apply(Command::SetWindowVisible(true)).expect("visible");
+    let counter = CountingNames(Cell::new(0));
+    let view_input = ViewInput {
+        now,
+        ..input(&no_elapsed, 1200.0)
+    };
+    assert_eq!(sb.next_deadline(&view_input, &counter), None, "elapsed off");
+    assert_eq!(counter.0.get(), 0, "elapsed off: no view was built");
+
+    // Expanded and visible: the view is built and the deadline is unchanged.
+    let counter = CountingNames(Cell::new(0));
+    let view_input = ViewInput {
+        now,
+        ..input(&standard, 1200.0)
+    };
+    assert_eq!(
+        sb.next_deadline(&view_input, &counter),
+        Some(Duration::from_secs(6)),
+        "expanded and visible"
+    );
+    assert!(counter.0.get() > 0, "expanded: a view was built");
+}
+
+/// T-SB-STATUS, D-SB-ak: a tab with exactly one pane shows the running state and elapsed text
+/// on its tab row (no pane row), its deadline is the next change of that text, a repeated start
+/// keeps the first start, and no view is built in the states where the deadline is `None`.
+#[test]
+fn t_sb_status_single_pane_tab_shows_elapsed_on_the_tab_row() {
+    let mut sb = Sidebar::new();
+    sb.apply(Command::AddSpace {
+        cwd: None,
+        tab: t(1),
+        pane: p(1),
+    })
+    .expect("single-pane space");
+    sb.apply(Command::SetWindowKey(true)).expect("key");
+    sb.apply(Command::SetWindowVisible(true)).expect("visible");
+    let started = sb
+        .apply(Command::Status {
+            pane: p(1),
+            event: Event::CommandRunning { running: true },
+            now: Duration::from_secs(100),
+        })
+        .expect("start");
+    assert!(started.changed);
+    // A repeated start while running keeps the first start and changes nothing (D-SB-aj).
+    let repeated = sb
+        .apply(Command::Status {
+            pane: p(1),
+            event: Event::CommandRunning { running: true },
+            now: Duration::from_secs(110),
+        })
+        .expect("repeat");
+    assert!(!repeated.changed);
+
+    let config = SidebarConfig {
+        mode: Mode::Always,
+        ..SidebarConfig::default()
+    };
+    let labels = CountingNames(Cell::new(0));
+    let view_input = ViewInput {
+        now: Duration::from_secs(130),
+        ..input(&config, 1200.0)
+    };
+    let view = sb.view(&view_input, &labels);
+    assert!(
+        view.rows.iter().all(|r| r.target != RowTarget::Pane(p(1))),
+        "no pane row for a single-pane tab"
+    );
+    let tab_row = view
+        .rows
+        .iter()
+        .find(|r| r.target == RowTarget::Tab(t(1)))
+        .expect("tab row");
+    assert_eq!(tab_row.mark, Some(Mark::Running));
+    assert_eq!(tab_row.elapsed.as_deref(), Some("30s"));
+    assert_eq!(
+        sb.next_deadline(&view_input, &labels),
+        Some(Duration::from_secs(131)),
+        "the tick covers the single-pane tab row"
+    );
+
+    // Each state with no deadline asks no label, so no view is built.
+    let minimal = SidebarConfig {
+        detail: Detail::Minimal,
+        ..config
+    };
+    let no_elapsed = SidebarConfig {
+        elapsed: false,
+        ..config
+    };
+    let never = SidebarConfig {
+        mode: Mode::Never,
+        ..config
+    };
+    let states: [(&str, &SidebarConfig, f64); 4] = [
+        ("minimal", &minimal, 1200.0),
+        ("elapsed off", &no_elapsed, 1200.0),
+        ("mode never", &never, 1200.0),
+        ("narrow window", &config, 200.0),
+    ];
+    for (name, cfg, window_w) in states {
+        let counter = CountingNames(Cell::new(0));
+        let input_here = ViewInput {
+            now: Duration::from_secs(130),
+            ..input(cfg, window_w)
+        };
+        assert_eq!(sb.next_deadline(&input_here, &counter), None, "{name}");
+        assert_eq!(counter.0.get(), 0, "{name}: no view was built");
+    }
+    sb.apply(Command::SetShown(Some(false))).expect("collapse");
+    let counter = CountingNames(Cell::new(0));
+    assert_eq!(sb.next_deadline(&view_input, &counter), None, "strip");
+    assert_eq!(counter.0.get(), 0, "strip: no view was built");
+    sb.apply(Command::SetShown(None)).expect("expand");
+    sb.apply(Command::SetWindowVisible(false))
+        .expect("occluded");
+    let counter = CountingNames(Cell::new(0));
+    assert_eq!(sb.next_deadline(&view_input, &counter), None, "occluded");
+    assert_eq!(counter.0.get(), 0, "occluded: no view was built");
+}
+
 /// T-SB-LAYOUT: focus and close keep the status table clean.
 #[test]
 fn t_sb_layout_focus_and_close_keep_the_status_table_clean() {
@@ -461,4 +678,24 @@ fn t_sb_layout_config_words_parse() {
     assert_eq!(Collapse::parse("hidden"), Some(Collapse::Hidden));
     assert_eq!(Detail::parse("minimal"), Some(Detail::Minimal));
     assert_eq!(inkterm_workspace::config::clamp_width(f64::NAN), 220.0);
+}
+
+/// T-SB-LAYOUT: a strip cell is at least `STRIP_CELL_MIN_PT` high and the cells never overlap,
+/// so a status mark sits below its letter (FR-SB-5).
+#[test]
+fn t_sb_layout_strip_cells_hold_letter_and_mark() {
+    let (mut sb, ..) = sample();
+    sb.apply(Command::SetShown(Some(false))).expect("collapse");
+    let config = SidebarConfig::default();
+    let view = sb.view(&input(&config, 1200.0), &Names);
+    assert!(view.strip.len() >= 2);
+    for cell in &view.strip {
+        assert!(cell.rect.h >= inkterm_workspace::view::STRIP_CELL_MIN_PT);
+    }
+    for pair in view.strip.windows(2) {
+        assert!(
+            pair[1].rect.y >= pair[0].rect.y + pair[0].rect.h,
+            "cells overlap"
+        );
+    }
 }

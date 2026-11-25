@@ -12,6 +12,9 @@ use crate::close::{self, ProcTable, Scope};
 use crate::layout::geom::Direction;
 use crate::layout::model::{Relayout, SplitRefused, inherit_cwd};
 use crate::layout::session::PaneState;
+use crate::layout::sidebar_drop::{Dragged, DropTarget};
+use crate::layout::space::{PaneDrop, TabNav};
+use crate::layout::tab::{Tab, TabId};
 use crate::layout::tree::PaneId;
 use crate::layout::window::{Closed, Window as LayoutWindow};
 use crate::macos;
@@ -22,6 +25,7 @@ use inkterm_render::model::lamp::LightState;
 use inkterm_render::skin::Skin;
 use inkterm_render::window::PaneId as RPaneId;
 use inkterm_term::{PtyOptions, TermSize, Terminal};
+use inkterm_workspace::{PaneRef, PaneStatus};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -41,6 +45,45 @@ pub(crate) struct Slot {
     pub(crate) pane: Pane,
     pub(crate) geo: Geometry,
     pub(crate) skin: Skin,
+}
+
+/// A tab taken out of a window on its way to another one (B-009): the tab, the window index it
+/// left, the sidebar statuses of its panes and their slots (PTY, renderer state, geometry).
+pub(crate) struct Taken {
+    pub(crate) tab: Tab,
+    pub(crate) index: usize,
+    pub(crate) statuses: Vec<(PaneRef, PaneStatus)>,
+    pub(crate) slots: Vec<(PaneId, Slot)>,
+}
+
+/// A window opened by a tab move (B-009, tear-off): its first tab is `taken`, its frame starts
+/// at `position`. No shell is spawned: the tab's panes keep their processes.
+pub(crate) struct Adopted {
+    pub(crate) position: winit::dpi::PhysicalPosition<i32>,
+    pub(crate) taken: Taken,
+}
+
+/// An inert pane for a window that gave away its only pane (B-009): a headless terminal, with no
+/// child process and no thread, so dropping it ends nothing.
+fn tombstone_pane() -> Pane {
+    Pane::new(
+        inkterm_term::Terminal::headless(
+            inkterm_term::TermSize::new(1, 1),
+            inkterm_term::TerminalConfig::default(),
+        ),
+        CursorBlink::new(BlinkConfig::default(), Instant::now()),
+        inkterm_term::LinkPolicy {
+            schemes: Vec::new(),
+            local_hosts: Vec::new(),
+            detect_urls: false,
+        },
+    )
+}
+
+/// Removes and returns the slot of pane `id` from `slots`.
+pub(crate) fn take_slot(slots: &mut Vec<(PaneId, Slot)>, id: PaneId) -> Option<Slot> {
+    let at = slots.iter().position(|(p, _)| *p == id)?;
+    Some(slots.remove(at).1)
 }
 
 /// Loads the previous pane again when it drops, also while a panic unwinds.
@@ -110,9 +153,10 @@ impl Win {
         }
     }
 
-    /// The loaded pane is the one with the keys (the window has key status too).
+    /// The loaded pane is the one with the keys (the window has key status too, and the
+    /// sidebar does not hold the keyboard focus, FR-SB-11).
     pub(crate) fn pane_focused(&self) -> bool {
-        self.focused && self.loaded == self.model.focused()
+        self.focused && self.loaded == self.model.focused() && !self.sidebar_focus_active()
     }
 
     /// Swaps the parked pane `id` into the working fields.
@@ -258,6 +302,7 @@ impl Win {
         let before = self.pane.auto_title.clone();
         self.refresh_title();
         if self.pane.auto_title != before {
+            self.sidebar_paint.mark_dirty();
             self.force_frame = true;
             self.window.request_redraw();
         }
@@ -366,8 +411,7 @@ impl Win {
             (Some(p), None) => crate::convert::sanitize_title(&p),
             (None, _) => super::DEFAULT_TITLE.to_owned(),
         };
-        let title = self.pane.title.as_deref().unwrap_or(&self.pane.auto_title);
-        self.window.set_title(title);
+        self.sync_window_title();
     }
 
     /// Applies a relayout: geometry and skin of every visible pane, PTY sizes.
@@ -463,19 +507,204 @@ impl Win {
         Ok((slot, r))
     }
 
-    fn insert_slot(&mut self, id: PaneId, slot: Slot) {
+    pub(crate) fn insert_slot(&mut self, id: PaneId, slot: Slot) {
         self.renderer.add_pane(rid(id));
         self.parked.insert(id, slot);
     }
 
     fn drop_pane(&mut self, id: PaneId) {
         self.parked.remove(&id);
+        self.release_pane(id);
+    }
+
+    /// Drops the window's state of pane `id` that leaves this window (its content, fall, size,
+    /// ink-map queue, capture and hover). The pane's slot is the caller's to keep or drop.
+    fn release_pane(&mut self, id: PaneId) {
         self.fall.end_pane(rid(id).0);
         self.renderer.remove_pane(rid(id));
         self.model.forget(id);
         self.map_queue.retain(|p| *p != id);
         if self.capture == Some(id) {
             self.capture = None;
+        }
+        if self.hover_pane == Some(id) {
+            self.hover_pane = None;
+        }
+    }
+
+    /// Takes tab `tab` out of this window, with its slots and the sidebar statuses of its panes
+    /// (B-009, D-SB-z). The PTYs are not touched. Refused, with nothing changed, when the tab is
+    /// unknown or it is the window's only tab (the window would close; see the notice).
+    pub(crate) fn take_tab(&mut self, tab: TabId) -> Result<Taken, SplitRefused> {
+        let panes = self
+            .model
+            .window
+            .tab(tab)
+            .map(Tab::panes)
+            .ok_or(SplitRefused::TooSmall)?;
+        let index = self
+            .model
+            .window
+            .index_of(tab)
+            .ok_or(SplitRefused::TooSmall)?;
+        // An open rename of the moved tab would name a tab that is no longer here.
+        if self.tab_rename.as_ref().is_some_and(|r| r.tab == tab) {
+            self.cancel_tab_rename();
+        }
+        let statuses = self.model.tab_statuses(tab);
+        let shown = self.window_light();
+        let prev = self.model.focused();
+        let Some(moved) = self.model.detach_tab(tab) else {
+            return Err(SplitRefused::TooSmall);
+        };
+        let emptied = self.model.window.tabs().is_empty();
+        let mut slots = Vec::with_capacity(panes.len());
+        if emptied {
+            // The window's only tab left. Its loaded pane cannot be loaded away, so a tombstone
+            // (a headless pane: no child, no thread) takes its place; the window closes after
+            // the move and the tombstone is dropped with it, so no PTY is ended here.
+            let loaded = std::mem::replace(&mut self.pane, tombstone_pane());
+            let skin = std::mem::replace(&mut self.skin, Skin::new());
+            slots.push((
+                self.loaded,
+                Slot {
+                    pane: loaded,
+                    geo: self.geo,
+                    skin,
+                },
+            ));
+        } else {
+            // The loaded pane must stay here: load a survivor before the moved slots are taken.
+            let new = self.model.focused();
+            if panes.contains(&self.loaded) {
+                self.load(new);
+            }
+        }
+        for id in &panes {
+            if let Some(slot) = self.parked.remove(id) {
+                slots.push((*id, slot));
+            }
+            self.release_pane(*id);
+        }
+        if !emptied {
+            self.settle_focus(prev, shown);
+            self.relayout_panes();
+            self.sidebar_model_moved(Instant::now());
+        }
+        Ok(Taken {
+            tab: moved,
+            index,
+            statuses,
+            slots,
+        })
+    }
+
+    /// Adds a tab taken from another window at window index `index`, with its slots (B-009).
+    /// The window's shown tab stays shown (D-SB-g). Refused, with nothing changed, when this
+    /// window has no room; the taken tab comes back in the error.
+    pub(crate) fn receive_tab(
+        &mut self,
+        taken: Taken,
+        index: usize,
+    ) -> Result<(), (SplitRefused, Box<Taken>)> {
+        let Taken {
+            tab,
+            index: from,
+            statuses,
+            slots,
+        } = taken;
+        if let Err((e, tab)) = self.model.receive_tab(tab, index, &statuses) {
+            return Err((
+                e,
+                Box::new(Taken {
+                    tab: *tab,
+                    index: from,
+                    statuses,
+                    slots,
+                }),
+            ));
+        }
+        self.end_carry();
+        for (id, mut slot) in slots {
+            slot.pane.snapshot_due = true;
+            slot.pane.reconvert = true;
+            // Only the shown pane of a window holds the focus; the moved panes never do here.
+            slot.pane.term.focus_changed(false);
+            self.insert_slot(id, slot);
+        }
+        self.relayout_panes();
+        self.sidebar_model_moved(Instant::now());
+        self.force_frame = true;
+        self.window.request_redraw();
+        Ok(())
+    }
+
+    /// Puts a tab taken out of this window back at its index and shows it again (after a
+    /// refused move, B-009).
+    pub(crate) fn restore_tab(&mut self, taken: Taken) {
+        if self.model.window.tabs().is_empty() {
+            self.restore_only_tab(taken);
+            return;
+        }
+        let from = taken.index;
+        if let Err((e, _)) = self.receive_tab(taken, from) {
+            tracing::error!("tab move: cannot restore the tab: {e:?}");
+            return;
+        }
+        self.select_tab(TabNav::Index(from));
+    }
+
+    /// Puts back the window's only tab after [`Self::take_tab`] emptied it (a tear-off that
+    /// could not open its window): the window is rebuilt from the tab, and the tombstone
+    /// pane gives way to the loaded pane that was taken with it.
+    fn restore_only_tab(&mut self, taken: Taken) {
+        let Taken {
+            tab,
+            statuses,
+            mut slots,
+            ..
+        } = taken;
+        if let Err(e) = self.model.adopt_window(tab, &statuses) {
+            tracing::error!("tab move: cannot restore the only tab: {e}");
+            return;
+        }
+        if let Some(slot) = take_slot(&mut slots, self.loaded) {
+            self.pane = slot.pane;
+            self.skin = slot.skin;
+            self.geo = slot.geo;
+        }
+        for (id, slot) in slots {
+            self.insert_slot(id, slot);
+        }
+        self.end_carry();
+        self.relayout_panes();
+        self.sidebar_model_moved(Instant::now());
+        self.force_frame = true;
+        self.window.request_redraw();
+    }
+
+    /// Moves tab `tab` of this window into `to` at window index `index` (B-009, D-SB-z). The
+    /// tab's panes keep their processes: slots, PTYs, scrollback, names and statuses move. The
+    /// target's shown tab stays shown. Refused, with nothing changed, when `to` has no room (a
+    /// notice in this window); the other refusals are those of [`Self::take_tab`].
+    pub(crate) fn move_tab(
+        &mut self,
+        tab: TabId,
+        to: &mut Win,
+        index: usize,
+    ) -> Result<(), SplitRefused> {
+        let panes = self.model.window.tab(tab).map_or(0, |t| t.panes().len());
+        if let Err(e) = to.model.can_receive_tab(panes) {
+            self.show_notice(&Self::too_many_notice(e));
+            return Err(e);
+        }
+        let taken = self.take_tab(tab)?;
+        match to.receive_tab(taken, index) {
+            Ok(()) => Ok(()),
+            Err((e, taken)) => {
+                self.restore_tab(*taken);
+                Err(e)
+            }
         }
     }
 
@@ -515,17 +744,7 @@ impl Win {
 
     /// Cmd+W on pane `id`: the dialog names the tab or window when it is the last of it.
     pub(crate) fn confirm_close_pane(&self, id: PaneId) -> bool {
-        let last_in_tab = self
-            .model
-            .window
-            .tab_of(id)
-            .is_none_or(|t| t.panes().len() == 1);
-        let scope = match (last_in_tab, self.model.window.tabs().len()) {
-            (false, _) => Scope::Pane,
-            (true, 1) => Scope::Window,
-            (true, _) => Scope::Tab,
-        };
-        self.confirm_close(scope, &[id])
+        self.confirm_close(self.model.pane_close_scope(id), &[id])
     }
 
     /// Close Window / the red button: asks for every pane of the window.
@@ -545,9 +764,12 @@ impl Win {
     pub(crate) fn new_tab_at(&mut self, cwd: Option<PathBuf>) {
         let shown = self.window_light();
         let prev = self.model.focused();
-        let Ok(id) = self.model.new_tab() else {
-            self.show_notice(&Self::too_many_notice());
-            return;
+        let id = match self.model.new_tab() {
+            Ok(id) => id,
+            Err(e) => {
+                self.show_notice(&Self::too_many_notice(e));
+                return;
+            }
         };
         match self.spawn_laid_out(id, cwd) {
             Ok((slot, r)) => {
@@ -567,11 +789,184 @@ impl Win {
         }
     }
 
-    fn too_many_notice() -> String {
-        format!(
-            " at most {} panes per window ",
-            inkterm_render::window::MAX_PANES
-        )
+    /// New workspace (header `+`, the context menu, the new-workspace action; D274): a space
+    /// after the shown one with one tab and a shell in the focused pane's directory, shown. The
+    /// model is asked first, so a full window refuses before any PTY starts; when the shell
+    /// cannot start, the empty space is removed again and the old space is shown.
+    pub(crate) fn new_workspace(&mut self) {
+        let cwd = self.inherited_cwd();
+        let shown = self.window_light();
+        let prev = self.model.focused();
+        let before = self.model.space_id();
+        let name = cwd.as_ref().map(|p| p.to_string_lossy().into_owned());
+        let id = match self.model.new_space(name) {
+            Ok(id) => id,
+            Err(e) => {
+                self.show_notice(&Self::too_many_notice(e));
+                return;
+            }
+        };
+        self.space_may_have_changed(before);
+        match self.spawn_laid_out(id, cwd) {
+            Ok((slot, r)) => {
+                self.insert_slot(id, slot);
+                self.sync_palette();
+                self.settle_focus(prev, shown);
+                self.apply_relayout(&r);
+                self.force_frame = true;
+                self.window.request_redraw();
+            }
+            Err(e) => {
+                tracing::error!("new workspace: {e}");
+                // The pane's tab is its space's only one: closing it removes the space.
+                self.model.close_pane(id);
+                if let Some(space) = before {
+                    self.model.select_space(space);
+                }
+                self.settle_focus(prev, shown);
+                self.relayout_panes();
+                self.show_notice(&format!(" {e} "));
+            }
+        }
+    }
+
+    /// The common end of a sidebar drop that changed the model: drops stale tab-bar state,
+    /// follows the focus, converts the shown tab's rows again and lays out.
+    fn after_model_move(
+        &mut self,
+        prev: PaneId,
+        shown: LightState,
+        space: Option<inkterm_workspace::SpaceId>,
+    ) {
+        self.cancel_tab_rename();
+        self.hover_tab = None;
+        self.last_tab_click = None;
+        self.tab_drag = None;
+        self.space_may_have_changed(space);
+        self.settle_focus(prev, shown);
+        for id in self.model.active().panes() {
+            if let Some(p) = self.pane_mut(id) {
+                p.reconvert = true;
+                p.snapshot_due = true;
+                p.lamp_reset = true;
+            }
+        }
+        self.relayout_panes();
+        self.sidebar_paint.mark_dirty();
+        self.force_frame = true;
+        self.window.request_redraw();
+    }
+
+    /// Moves workspace `space` to position `to` of the list (FR-SB-10). `false` when nothing
+    /// moves.
+    #[allow(dead_code, reason = "called by the sidebar input and menus (P7b-2)")]
+    pub(crate) fn move_space(&mut self, space: inkterm_workspace::SpaceId, to: usize) -> bool {
+        let (shown, prev, before) = (
+            self.window_light(),
+            self.model.focused(),
+            self.model.space_id(),
+        );
+        if !self.model.move_space(space, to) {
+            return false;
+        }
+        self.after_model_move(prev, shown, before);
+        true
+    }
+
+    /// Moves tab `tab` to `index` of workspace `space` (FR-SB-10; see
+    /// [`crate::layout::model::Model::move_tab_to_space`]). `false` when nothing moves.
+    #[allow(dead_code, reason = "called by the sidebar input and menus (P7b-2)")]
+    pub(crate) fn move_tab_to_space(
+        &mut self,
+        tab: TabId,
+        space: inkterm_workspace::SpaceId,
+        index: usize,
+    ) -> bool {
+        let (shown, prev, before) = (
+            self.window_light(),
+            self.model.focused(),
+            self.model.space_id(),
+        );
+        if !self.model.move_tab_to_space(tab, space, index) {
+            return false;
+        }
+        self.after_model_move(prev, shown, before);
+        true
+    }
+
+    /// Moves pane `pane` into another tab or a new tab (FR-SB-10). A refusal shows the notice
+    /// and changes nothing. `false` when nothing moved.
+    #[allow(dead_code, reason = "called by the sidebar input and menus (P7b-2)")]
+    pub(crate) fn move_pane(&mut self, pane: PaneId, drop: PaneDrop) -> bool {
+        let (shown, prev, before) = (
+            self.window_light(),
+            self.model.focused(),
+            self.model.space_id(),
+        );
+        match self.model.move_pane(pane, drop) {
+            Ok(moved) if moved.moved => {
+                self.after_model_move(prev, shown, before);
+                true
+            }
+            Ok(_) => false,
+            Err(SplitRefused::TooSmall) => {
+                self.show_notice(" the pane is too small to split ");
+                false
+            }
+            Err(e) => {
+                self.show_notice(&Self::too_many_notice(e));
+                false
+            }
+        }
+    }
+
+    /// Moves tab `tab` into a new workspace after the shown one, which is shown (the tab
+    /// menu's "Move to New Workspace"). No shell starts: the tab keeps its panes. `false`
+    /// when nothing moves (the tab is its workspace's only one).
+    pub(crate) fn move_tab_to_new_space(&mut self, tab: TabId) -> bool {
+        let (shown, prev, before) = (
+            self.window_light(),
+            self.model.focused(),
+            self.model.space_id(),
+        );
+        if !self.model.move_tab_to_new_space(tab, None) {
+            return false;
+        }
+        self.after_model_move(prev, shown, before);
+        true
+    }
+
+    /// Carries out a resolved sidebar drop (see [`crate::layout::sidebar_drop`]).
+    pub(crate) fn apply_drop(&mut self, dragged: Dragged, target: DropTarget) -> bool {
+        match (dragged, target) {
+            (Dragged::Space(space), DropTarget::Space { to }) => self.move_space(space, to),
+            (Dragged::Tab(tab), DropTarget::Tab { space, index }) => {
+                self.move_tab_to_space(TabId(tab.get()), space, index)
+            }
+            (Dragged::Pane(pane), DropTarget::PaneIntoTab { tab }) => {
+                self.move_pane(PaneId(pane.get()), PaneDrop::IntoTab(TabId(tab.get())))
+            }
+            (Dragged::Pane(pane), DropTarget::PaneNewTab { space, index }) => {
+                self.move_pane(PaneId(pane.get()), PaneDrop::NewTab { space, index })
+            }
+            _ => false,
+        }
+    }
+
+    /// The notice for a refused pane: the tab is full, or the window is (D272). `TooSmall` gets
+    /// a neutral notice of its own.
+    pub(crate) fn too_many_notice(refused: SplitRefused) -> String {
+        match refused {
+            SplitRefused::TabFull => format!(
+                " at most {} panes per tab ",
+                inkterm_workspace::space::MAX_PANES_PER_TAB
+            ),
+            SplitRefused::WindowFull => format!(
+                " at most {} panes per window ",
+                inkterm_workspace::space::MAX_PANES_PER_WINDOW
+            ),
+            SplitRefused::TooSmall => " no room for the pane here ".to_string(),
+        }
     }
 
     /// Splits the focused pane toward `dir` (Cmd+D / Cmd+Shift+D); the new pane inherits the
@@ -582,12 +977,12 @@ impl Win {
         let cwd = self.inherited_cwd();
         let id = match self.model.split(dir) {
             Ok(id) => id,
-            Err(SplitRefused::TooMany) => {
-                self.show_notice(&Self::too_many_notice());
-                return;
-            }
             Err(SplitRefused::TooSmall) => {
                 self.show_notice(" the pane is too small to split ");
+                return;
+            }
+            Err(e) => {
+                self.show_notice(&Self::too_many_notice(e));
                 return;
             }
         };
@@ -623,16 +1018,30 @@ impl Win {
             .window
             .tab_of(id)
             .map(crate::layout::tab::Tab::panes);
+        let space = self.model.space_id();
         let closed = self.model.close_pane(id)?;
+        self.space_may_have_changed(space);
+        self.sidebar_cancel_drags();
         match closed {
             Closed::Window(_) => {
                 self.close_requested = true;
                 return Some(closed);
             }
-            Closed::Pane(_) | Closed::Tab(_) => {}
+            Closed::Pane(_) | Closed::Tab(_) | Closed::Space => {}
         }
         let gone: Vec<PaneId> = match closed {
-            Closed::Tab(_) => tab_panes.unwrap_or_default(),
+            Closed::Space => {
+                // A closed workspace took its tabs with it: an open rename names none of them.
+                self.cancel_tab_rename();
+                tab_panes.unwrap_or_default()
+            }
+            Closed::Tab(tab) => {
+                // An open rename of the closed tab would name a tab that is no longer here.
+                if self.tab_rename.as_ref().is_some_and(|r| r.tab == tab) {
+                    self.cancel_tab_rename();
+                }
+                tab_panes.unwrap_or_default()
+            }
             _ => vec![id],
         };
         // Load the survivor before the closed pane's slot is dropped.
@@ -659,16 +1068,21 @@ impl Win {
             .tab(tab)
             .map(crate::layout::tab::Tab::panes)
             .unwrap_or_default();
-        let scope = if self.model.window.tabs().len() == 1 {
-            Scope::Window
-        } else {
-            Scope::Tab
-        };
-        if !self.confirm_close(scope, &panes) {
+        // The window closes with its last tab; the last tab of a space closes the space.
+        if !self.confirm_close(self.model.tab_close_scope(tab), &panes) {
             return;
         }
         if self.model.window.tabs().len() == 1 {
             self.close_requested = true;
+            return;
+        }
+        self.close_tab_now(tab);
+    }
+
+    /// Closes tab `tab` without asking (the callers confirmed, or the tab is a fresh shell).
+    /// The window's only tab is left to the caller (it closes the window).
+    pub(crate) fn close_tab_now(&mut self, tab: TabId) {
+        if self.model.window.tabs().len() <= 1 {
             return;
         }
         let shown = self.window_light();
@@ -681,8 +1095,15 @@ impl Win {
         else {
             return;
         };
+        let space = self.model.space_id();
         if self.model.close_tab(tab).is_none() {
             return;
+        }
+        self.space_may_have_changed(space);
+        self.sidebar_cancel_drags();
+        // An open rename of the closed tab would name a tab that is no longer here.
+        if self.tab_rename.as_ref().is_some_and(|r| r.tab == tab) {
+            self.cancel_tab_rename();
         }
         let new = self.model.focused();
         if panes.contains(&self.loaded) {
@@ -695,16 +1116,29 @@ impl Win {
         self.relayout_panes();
     }
 
-    /// Selects tab `index`.
-    pub(crate) fn select_tab(
-        &mut self,
-        f: impl FnOnce(&mut crate::layout::window::Window) -> bool,
-    ) {
-        let shown = self.window_light();
-        let prev = self.model.focused();
-        if !f(&mut self.model.window) {
+    /// Drops the tab-bar state that names tabs of the space that was shown (flat indices of
+    /// hidden tabs): the drag, the hover, the double-click memory and an open rename. Called
+    /// whenever the shown space may have changed.
+    pub(crate) fn space_may_have_changed(&mut self, before: Option<inkterm_workspace::SpaceId>) {
+        if self.model.space_id() == before {
             return;
         }
+        self.tab_drag = None;
+        self.hover_tab = None;
+        self.last_tab_click = None;
+        self.cancel_tab_rename();
+        self.sidebar_cancel_drags();
+    }
+
+    /// Selects tab `index`.
+    pub(crate) fn select_tab(&mut self, nav: TabNav) {
+        let shown = self.window_light();
+        let prev = self.model.focused();
+        let space = self.model.space_id();
+        if !self.model.navigate(nav) {
+            return;
+        }
+        self.space_may_have_changed(space);
         self.settle_focus(prev, shown);
         // The tab's panes were not drawn while hidden: convert every row again.
         for id in self.model.active().panes() {
@@ -800,6 +1234,7 @@ impl Win {
                     PaneState {
                         profile: self.profile.clone(),
                         cwd: crate::session_glue::pane_cwd(&p.term, &hosts),
+                        name: p.name.clone(),
                     },
                 );
             }
@@ -815,9 +1250,13 @@ impl Win {
         window: LayoutWindow,
         panes: &[(PaneId, PaneState)],
     ) -> Result<(), String> {
-        let old_window = self.model.window.clone();
         let old_ids = self.model.all_panes();
-        self.model.window = window;
+        let old = self
+            .model
+            .replace_window(window)
+            .map_err(|e| format!("the saved layout is not valid: {e}"))?;
+        // The rebuilt sidebar starts not key and not visible: send the window's state again.
+        self.sidebar_sync_window();
         let r = self.layout_now();
         let mut slots = Vec::with_capacity(panes.len());
         let mut failed = None;
@@ -837,7 +1276,11 @@ impl Win {
                 crate::session_glue::restore_cwd(state.cwd.as_deref()),
                 size,
             ) {
-                Ok(slot) => slots.push((*id, slot)),
+                Ok(mut slot) => {
+                    // The saved pane name (FR-SB-2) goes back onto the pane it names.
+                    slot.pane.name.clone_from(&state.name);
+                    slots.push((*id, slot));
+                }
                 Err(e) => {
                     failed = Some(e);
                     break;
@@ -848,7 +1291,8 @@ impl Win {
             for (id, _) in panes {
                 self.model.forget(*id);
             }
-            self.model.window = old_window;
+            self.model.restore_window(old);
+            self.sidebar_sync_window();
             self.relayout_panes();
             return Err(e);
         }
@@ -877,5 +1321,17 @@ impl Win {
         self.force_frame = true;
         self.window.request_redraw();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tombstone_tests {
+    /// B-009 only-tab move: the pane that takes the loaded pane's place has no child process
+    /// and no PTY, so the window that holds it can close without ending a shell.
+    #[test]
+    fn the_tombstone_has_no_child_process_or_pty() {
+        let pane = super::tombstone_pane();
+        assert_eq!(pane.term.child_pid(), None);
+        assert_eq!(pane.term.pty_fd(), None);
     }
 }

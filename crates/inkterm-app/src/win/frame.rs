@@ -79,6 +79,8 @@ impl Win {
         };
         take(super::lamp_e2e::deadline(self));
         take(super::shell_e2e::deadline(self));
+        #[cfg(feature = "e2e-hooks")]
+        take(super::sidebar_e2e::deadline(self));
         for id in self.visible_panes() {
             let Some((pane, _)) = self.slot_view(id) else {
                 continue;
@@ -133,6 +135,8 @@ impl Win {
             let cols = self.geo.cols as usize;
             let mut damage = convert::damaged_rows(&self.pane.snap.damage, self.geo.rows as usize);
             self.note_snapshot(!damage.is_empty());
+            // Visible panes of a window that is not key are not seen (D-SB-q).
+            self.sidebar_output(self.loaded, !damage.is_empty());
             if !damage.is_empty() && self.loaded == self.model.focused() {
                 self.wan_output.set(Some(now));
             }
@@ -482,11 +486,47 @@ impl Win {
         }
     }
 
+    /// Output while the window is occluded (D-SB-al): every visible pane with a wakeup takes its
+    /// snapshot, and its damage counts as unseen output through the sidebar's gate. Nothing is
+    /// drawn, so no frame is requested here.
+    pub(crate) fn occluded_output(&mut self) {
+        for id in self.visible_panes() {
+            if self.pane_mut(id).is_some_and(|p| p.snapshot_due) {
+                self.with_pane(id, Self::occluded_pane_output);
+            }
+        }
+    }
+
+    /// The loaded pane's share of [`Self::occluded_output`]. The damage taken here is not drawn,
+    /// so the rows are converted again when the window is drawn (`reconvert`).
+    fn occluded_pane_output(&mut self) {
+        if !self.pane.snapshot_due {
+            return;
+        }
+        // The gate is closed: this pane already counts as unseen. No snapshot is taken (no
+        // per-chunk work); the rows are converted again when the window is drawn.
+        if !self.sidebar_output_wanted() {
+            self.pane.snapshot_due = false;
+            return;
+        }
+        if !self.pane.term.snapshot_into(&mut self.pane.snap) {
+            return;
+        }
+        self.pane.snapshot_due = false;
+        // A clear while the window is not drawn stays instant (FR-FX-9).
+        self.pane.snap.full_clears.clear();
+        let output =
+            !convert::damaged_rows(&self.pane.snap.damage, self.geo.rows as usize).is_empty();
+        self.pane.reconvert = true;
+        self.sidebar_output(self.loaded, output);
+    }
+
     /// Background panes (other tabs, hidden by zoom): take their snapshot so the engine's
     /// damage does not pile up, and mark the tab when output arrived (activity dot).
     pub(crate) fn note_background_output(&mut self) {
         let visible = self.visible_panes();
         let mut dirty = false;
+        let mut outputs = Vec::new();
         for id in self.model.all_panes() {
             if visible.contains(&id) {
                 continue;
@@ -504,10 +544,16 @@ impl Win {
                 p.snap.full_clears.clear();
                 let rows = p.snap.rows;
                 let output = !convert::damaged_rows(&p.snap.damage, rows).is_empty();
+                if output {
+                    outputs.push(id);
+                }
                 if output && self.model.window.note_activity(id) {
                     dirty = true;
                 }
             }
+        }
+        for id in outputs {
+            self.sidebar_output(id, true);
         }
         if dirty {
             self.force_frame = true;
@@ -522,12 +568,16 @@ impl Win {
         #[cfg(feature = "e2e-hooks")]
         let t_frame = Instant::now();
         if self.occluded && !self.render_occluded {
+            // Output still reaches the sidebar through the gated feed (D-SB-al); nothing is drawn.
+            self.occluded_output();
             // No animation runs while occluded (SPEC 3.11); it resumes from here.
             self.was_animating = false;
             return;
         }
         super::lamp_e2e::tick(self);
         super::shell_e2e::tick(self);
+        #[cfg(feature = "e2e-hooks")]
+        super::sidebar_e2e::tick(self);
         let now = Instant::now();
         let visible = self.visible_panes();
         for &id in &visible {
@@ -699,6 +749,8 @@ impl Win {
             );
         }
         self.frames += 1;
+        #[cfg(feature = "e2e-hooks")]
+        super::sidebar_e2e::after_frame(self);
         // At most one map job per rendered frame: its result wakes the loop (MapReady), so
         // submitting on frames that were not drawn would spin through the map thread.
         let eff = self.eff();
@@ -748,6 +800,7 @@ impl Win {
         self.config.height = h;
         self.surface.configure(&self.gpu.device, &self.config);
         self.relayout();
+        self.sidebar_resized();
     }
 
     pub(crate) fn scale_changed(&mut self, scale: f32) {

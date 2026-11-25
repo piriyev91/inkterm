@@ -3,13 +3,17 @@
 //! glue ([`crate::win`]) owns one and applies what it reports (PTY resizes, new geometry), so
 //! routing, closing and sizing run in tests without a GPU (T-LAYOUT).
 
-use super::geom::{Direction, PxRect};
+use super::geom::{Direction, PxRect, to_px};
 use super::min_pane_size;
+use super::space::sidebar_from_window;
 use super::tab::{Computed, Tab, TabId, Viewport};
 use super::tree::PaneId;
 use super::window::{Closed, TabBarMode, Window, WindowId};
 use inkterm_render::model::geometry::{Geometry, LayoutOpts, Rect};
-use inkterm_render::window::MAX_PANES;
+use inkterm_workspace::Sidebar;
+use inkterm_workspace::config::{
+    Presentation, STRIP_WIDTH_PT, SidebarConfig, clamp_width, presentation, settle_narrow,
+};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,11 +35,16 @@ const BAR_LEFT_PT: f64 = 78.0;
 /// Right margin of the tab bar (pt).
 const BAR_RIGHT_PT: f64 = 12.0;
 /// Tab width range (pt) and the gap between tabs.
-const TAB_MIN_PT: f64 = 90.0;
+/// The narrowest tab the bar shrinks to before it shows a window of tabs (pt).
+const TAB_FLOOR_PT: f64 = 44.0;
 const TAB_MAX_PT: f64 = 220.0;
 const TAB_GAP_PT: f64 = 4.0;
 /// Close button size and inset (pt).
 const CLOSE_PT: f64 = 16.0;
+/// Hysteresis band of the narrow-window collapse, in device pixels (FR-SB-5, D-SB-v).
+const SIDEBAR_BAND_PX: f64 = 32.0;
+/// Columns the pane area keeps beside the expanded sidebar (FR-SB-5).
+const SIDEBAR_PANE_COLS: f64 = 20.0;
 
 /// Window size and look inputs of the layout.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -99,14 +108,30 @@ pub(crate) enum Target {
 /// Why a split was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SplitRefused {
-    /// The window already draws [`MAX_PANES`] panes.
-    TooMany,
+    /// The tab already holds `MAX_PANES_PER_TAB` panes (D272).
+    TabFull,
+    /// The window already holds `MAX_PANES_PER_WINDOW` panes (D272).
+    WindowFull,
     /// The panes would fall below the minimum size.
     TooSmall,
 }
 
 pub(crate) struct Model {
     pub window: Window,
+    /// The window's spaces, tab order, shown tab and pane limits (D-SB-j). Changed only through
+    /// the adapter in [`super::space`].
+    pub(crate) sidebar: Sidebar,
+    /// Counts every change of `sidebar` (a changed apply, a replace, a restore), so the window's
+    /// cached sidebar deadline knows when to recompute (FR-SB-16 R3, M2).
+    pub(crate) sidebar_rev: u64,
+    /// The `[sidebar]` values of this window, the hotkey rule applied (D-SB-t).
+    sidebar_config: SidebarConfig,
+    /// The window is narrower than the expanded sidebar plus the minimum pane area; it stays
+    /// collapsed until the window is 32 px wider than that (FR-SB-5, D-SB-v).
+    sidebar_narrow: bool,
+    /// The sidebar width in device pixels the last relayout used. A change of it is the only
+    /// sidebar reason to relayout (FR-SB-16 R5).
+    sidebar_px: i32,
     pub metrics: Metrics,
     pub tab_bar: TabBarMode,
     /// Sizes last sent to each pane's PTY.
@@ -119,9 +144,16 @@ impl Model {
     pub(crate) fn new(metrics: Metrics, tab_bar: TabBarMode) -> (Self, PaneId) {
         let pane = PaneId(alloc_id());
         let window = Window::new(WindowId(alloc_id()), Tab::new(TabId(alloc_id()), pane));
+        // A window with one tab and one pane always mirrors into a sidebar.
+        let sidebar = sidebar_from_window(&window).unwrap_or_default();
         (
             Self {
                 window,
+                sidebar,
+                sidebar_rev: 0,
+                sidebar_config: SidebarConfig::default(),
+                sidebar_narrow: false,
+                sidebar_px: 0,
                 metrics,
                 tab_bar,
                 sizes: HashMap::new(),
@@ -131,8 +163,92 @@ impl Model {
         )
     }
 
+    /// Whether the tab bar is drawn. An expanded sidebar lists the tabs, so the bar is hidden
+    /// while it is shown, even with `window.tab_bar = "always"` (D297). The bar shows the shown
+    /// space's tabs, so `auto` counts those only (FR-SB-1).
     pub(crate) fn tab_bar_visible(&self) -> bool {
-        self.tab_bar.visible(self.window.tabs().len())
+        !self.sidebar_expanded() && self.tab_bar.visible(self.space_range().len())
+    }
+
+    /// Sets the `[sidebar]` values this window's layout reads. The caller relayouts when
+    /// [`Self::sync_sidebar`] reports a change.
+    pub(crate) fn set_sidebar_config(&mut self, config: SidebarConfig) {
+        self.sidebar_config = config;
+    }
+
+    /// The sidebar's presentation for the window as it is now (FR-SB-4, FR-SB-5). The narrow
+    /// state is the one the last [`Self::sync_sidebar`] settled.
+    pub(crate) fn sidebar_presentation(&self) -> Presentation {
+        presentation(
+            &self.sidebar_config,
+            self.sidebar.shown_override(),
+            self.sidebar.workspaces().len(),
+            self.sidebar_narrow,
+        )
+    }
+
+    /// The narrow-window state the last [`Self::sync_sidebar`] settled (FR-SB-5, D-SB-v). The
+    /// sidebar's view takes it, so the drawn presentation matches the layout.
+    pub(crate) fn sidebar_narrow(&self) -> bool {
+        self.sidebar_narrow
+    }
+
+    /// The expanded sidebar's width in points: the window's override, else `sidebar.width`.
+    fn sidebar_expanded_pt(&self) -> f64 {
+        clamp_width(
+            self.sidebar
+                .width_override()
+                .unwrap_or(self.sidebar_config.width_pt),
+        )
+    }
+
+    /// Whether the sidebar is drawn expanded (the tab bar is hidden then, D297).
+    pub(crate) fn sidebar_expanded(&self) -> bool {
+        self.sidebar_presentation() == Presentation::Expanded
+    }
+
+    /// The sidebar's width in points as the layout uses it: expanded, the 40 pt strip, or 0.
+    pub(crate) fn sidebar_width_pt(&self) -> f64 {
+        match self.sidebar_presentation() {
+            Presentation::Expanded => self.sidebar_expanded_pt(),
+            Presentation::Strip => STRIP_WIDTH_PT,
+            Presentation::Hidden => 0.0,
+        }
+    }
+
+    /// The sidebar's width in device pixels, for the pane area's offset and the quick bar.
+    pub(crate) fn sidebar_offset_px(&self) -> i32 {
+        to_px(self.sidebar_width_pt(), self.px_scale())
+    }
+
+    /// The backing scale the layout uses (the same floor as [`Self::viewport`]).
+    fn px_scale(&self) -> f64 {
+        self.metrics.scale.max(0.5)
+    }
+
+    /// Settles the narrow-window state for the current window size (FR-SB-5, D-SB-v) and
+    /// returns whether the sidebar's width in device pixels changed since the last call. The
+    /// collapse starts below the threshold and ends only 32 px past it, so a window resized
+    /// around the edge does not flip on every step.
+    pub(crate) fn sync_sidebar(&mut self) -> bool {
+        let m = self.metrics;
+        let scale = self.px_scale();
+        let cell_w = f64::from(m.cell_w) / scale;
+        let cell_h = f64::from(m.cell_h) / scale;
+        let pane_min =
+            min_pane_size(cell_w, cell_h, f64::from(m.padding_pt)).0 + SIDEBAR_PANE_COLS * cell_w;
+        let band = SIDEBAR_BAND_PX / scale;
+        self.sidebar_narrow = settle_narrow(
+            self.sidebar_narrow,
+            f64::from(m.width_px) / scale,
+            self.sidebar_expanded_pt(),
+            pane_min,
+            band,
+        );
+        let px = to_px(self.sidebar_width_pt(), scale);
+        let changed = px != self.sidebar_px;
+        self.sidebar_px = px;
+        changed
     }
 
     /// Sets `window.tab_bar` for this window. The caller lays the window out again (the layout
@@ -151,6 +267,7 @@ impl Model {
             scale,
         );
         vp.desk_margin = m.desk_margin_pt;
+        vp.sidebar_w = self.sidebar_width_pt();
         // 3.9 (owner): the tab bar is merged into the transparent title bar, so with the bar
         // the strip is the bar and no separate inset is kept above it.
         vp.title_inset = if bar { 0.0 } else { m.title_inset_pt };
@@ -184,6 +301,8 @@ impl Model {
     /// Lays the active tab out. Reports the geometry of the visible panes and the PTY
     /// resizes that follow.
     pub(crate) fn relayout(&mut self, opts: LayoutOpts) -> Relayout {
+        // The sidebar's width change shows in the PTY resizes below (FR-SB-16 R5).
+        self.sync_sidebar();
         let vp = self.viewport();
         let computed = self.active().layout(&vp);
         let mut out = Relayout::default();
@@ -284,40 +403,20 @@ impl Model {
         self.hit(x, y).map_or(Target::Desk, Target::Pane)
     }
 
-    /// Splits the focused pane; the new pane is focused by the tab.
+    /// Splits the focused pane; the new pane is focused by the tab. Refused, with nothing
+    /// changed, when the tab or the window is full (D272) or the geometry does not fit.
     pub(crate) fn split(&mut self, dir: Direction) -> Result<PaneId, SplitRefused> {
         let vp = self.viewport();
-        if self.pane_count() >= MAX_PANES {
-            return Err(SplitRefused::TooMany);
-        }
-        if !self.active().can_split(dir, &vp) {
-            return Err(SplitRefused::TooSmall);
-        }
         let pane = PaneId(alloc_id());
-        let ok = self
-            .window
-            .active_tab_mut()
-            .is_some_and(|t| t.split(dir, pane));
-        if ok {
-            Ok(pane)
-        } else {
-            Err(SplitRefused::TooSmall)
-        }
-    }
-
-    /// New tab with one pane, activated.
-    pub(crate) fn new_tab(&mut self) -> Result<PaneId, SplitRefused> {
-        if self.pane_count() >= MAX_PANES {
-            return Err(SplitRefused::TooMany);
-        }
-        let pane = PaneId(alloc_id());
-        self.window.push_tab(Tab::new(TabId(alloc_id()), pane));
+        self.attach_split(|t| t.can_split(dir, &vp) && t.split(dir, pane), pane)?;
         Ok(pane)
     }
 
-    /// Panes of the whole window (the renderer holds buffers for each, up to [`MAX_PANES`]).
-    pub(crate) fn pane_count(&self) -> usize {
-        self.window.tabs().iter().map(|t| t.panes().len()).sum()
+    /// New tab with one pane, activated. Refused, with nothing changed, when the window is full.
+    pub(crate) fn new_tab(&mut self) -> Result<PaneId, SplitRefused> {
+        let pane = PaneId(alloc_id());
+        self.attach_tab(Tab::new(TabId(alloc_id()), pane))?;
+        Ok(pane)
     }
 
     /// Closes a pane (the last one closes its tab, the last tab the window).
@@ -326,6 +425,7 @@ impl Model {
         match self.window.tab_mut(tab)?.close_pane(pane) {
             super::tab::PaneClose::Closed => {
                 self.forget(pane);
+                self.detach_pane(pane);
                 Some(Closed::Pane(tab))
             }
             super::tab::PaneClose::LastPane => self.close_tab(tab),
@@ -342,35 +442,62 @@ impl Model {
             }
             return Some(Closed::Window(self.window.id));
         }
-        self.window.remove_tab(tab)?;
+        self.detach_tab(tab)?;
         for p in panes {
             self.forget(p);
         }
         Some(Closed::Tab(tab))
     }
 
-    /// The tab bar cells (empty while the bar is hidden).
+    /// The tab bar cells (empty while the bar is hidden). Tabs share the bar: they are at most
+    /// `TAB_MAX_PT` wide and at least `TAB_FLOOR_PT` wide, shrinking when the bar is narrow.
+    /// When even the floor does not fit, the bar shows a window of tabs that always contains
+    /// the active one (it ends at the active tab, and never leaves a gap at the end): the tabs
+    /// outside the window are not drawn and not hit. Hit rects are the drawn ones. Only the
+    /// shown space's tabs take part.
     pub(crate) fn tab_cells(&self) -> Vec<TabCell> {
         let Some(bar) = self.computed.as_ref().and_then(|c| c.tab_bar) else {
             return Vec::new();
         };
+        // Only the shown space's tabs are drawn and hit (FR-SB-1). `index` of a cell stays the
+        // FLAT window index; the layout below works on the space-local position `i - range.start`.
+        let range = self.space_range();
+        let n = range.len();
+        if n == 0 {
+            return Vec::new();
+        }
         let s = self.metrics.scale.max(0.5);
         let px = |pt: f64| (pt * s).round() as i32;
-        let n = self.window.tabs().len();
         let ni = i32::try_from(n).unwrap_or(i32::MAX);
         let left = bar.x + px(BAR_LEFT_PT);
         let avail = (bar.right() - px(BAR_RIGHT_PT) - left).max(0);
         let gap = px(TAB_GAP_PT);
-        let per = if n == 0 {
-            0
+        let full = (avail - gap * (ni - 1)) / ni;
+        let floor = px(TAB_FLOOR_PT);
+        // The tabs drawn: the window's first index, its count and the width of each tab.
+        let (first, count, per) = if full >= floor {
+            (0, n, full.min(px(TAB_MAX_PT)))
         } else {
-            ((avail - gap * (ni - 1)) / ni).clamp(px(TAB_MIN_PT), px(TAB_MAX_PT))
+            let fit = usize::try_from((avail + gap) / (floor + gap)).unwrap_or(0);
+            let count = fit.clamp(1, n);
+            let active = self
+                .window
+                .active_index()
+                .saturating_sub(range.start)
+                .min(n - 1);
+            let first = if active < count {
+                0
+            } else {
+                active + 1 - count
+            };
+            (first, count, floor)
         };
         let pad = px(4.0);
         let close_sz = px(CLOSE_PT);
-        (0..n)
+        (first..first + count)
             .map(|i| {
-                let x = left + i32::try_from(i).unwrap_or(0) * (per + gap);
+                let slot = i32::try_from(i - first).unwrap_or(0);
+                let x = left + slot * (per + gap);
                 let rect = PxRect::new(x, bar.y + pad, per, (bar.h - 2 * pad).max(1));
                 let close = PxRect::new(
                     rect.right() - close_sz - px(6.0),
@@ -379,7 +506,7 @@ impl Model {
                     close_sz,
                 );
                 TabCell {
-                    index: i,
+                    index: range.start + i,
                     rect,
                     close,
                 }
@@ -438,6 +565,7 @@ pub(crate) fn inherit_cwd(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use inkterm_workspace::space::{MAX_PANES_PER_TAB, MAX_PANES_PER_WINDOW};
 
     fn metrics() -> Metrics {
         Metrics {
@@ -550,6 +678,89 @@ mod tests {
         );
     }
 
+    /// A window of `n` tabs, `width_px` device pixels wide (scale 2), with tab `active` shown.
+    fn tabs_model(n: usize, width_px: u32, active: usize) -> Model {
+        let (mut m, _) = Model::new(metrics(), TabBarMode::Always);
+        for _ in 1..n {
+            m.new_tab().unwrap();
+        }
+        m.metrics.width_px = width_px;
+        assert!(m.navigate(super::super::space::TabNav::Index(active)));
+        m.relayout(opts());
+        m
+    }
+
+    #[test]
+    fn a_wide_bar_draws_every_tab_at_the_old_width() {
+        let m = tabs_model(3, 2000, 1);
+        let cells = m.tab_cells();
+        assert_eq!(
+            cells.iter().map(|c| c.index).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+        let w = cells[0].rect.w;
+        assert_eq!(w, 220 * 2, "clamped to TAB_MAX_PT as before");
+    }
+
+    #[test]
+    fn tabs_shrink_to_the_floor_then_a_window_of_tabs_shows() {
+        let m = tabs_model(20, 500, 0);
+        let cells = m.tab_cells();
+        assert!(
+            cells.len() > 1 && cells.len() < 20,
+            "a window, not all tabs"
+        );
+        let floor = 44 * 2;
+        assert!(
+            cells.iter().all(|c| c.rect.w == floor),
+            "never below the 44 pt floor"
+        );
+        let bar = m.computed.as_ref().and_then(|c| c.tab_bar).unwrap();
+        assert!(cells.iter().all(|c| c.rect.right() <= bar.right() - 24));
+    }
+
+    #[test]
+    fn the_active_last_tab_is_fully_inside_and_the_window_slides() {
+        let m = tabs_model(20, 500, 19);
+        let cells = m.tab_cells();
+        assert_eq!(
+            cells.last().map(|c| c.index),
+            Some(19),
+            "the active tab is visible"
+        );
+        assert!(cells[0].index > 0, "the window slid right");
+        let bar = m.computed.as_ref().and_then(|c| c.tab_bar).unwrap();
+        let active = cells.last().unwrap();
+        assert!(
+            active.rect.right() <= bar.right() - 24,
+            "fully inside the bar"
+        );
+    }
+
+    #[test]
+    fn the_active_first_tab_starts_the_window_and_a_middle_one_is_inside() {
+        let first = tabs_model(20, 500, 0).tab_cells();
+        assert_eq!(first[0].index, 0);
+        let middle = tabs_model(20, 500, 10).tab_cells();
+        assert!(
+            middle.iter().any(|c| c.index == 10),
+            "the active tab is visible"
+        );
+        let idx: Vec<usize> = middle.iter().map(|c| c.index).collect();
+        assert!(idx.windows(2).all(|w| w[1] == w[0] + 1), "consecutive tabs");
+    }
+
+    #[test]
+    fn hit_rects_are_the_drawn_rects_in_a_window() {
+        let m = tabs_model(20, 500, 12);
+        for c in m.tab_cells() {
+            let (x, y) = (f64::from(c.rect.x + 2), f64::from(c.rect.y + 2));
+            assert_eq!(m.tab_hit(x, y), Some(TabHit::Select(c.index)));
+            let (cx, cy) = (f64::from(c.close.x + 2), f64::from(c.close.y + 2));
+            assert_eq!(m.tab_hit(cx, cy), Some(TabHit::Close(c.index)));
+        }
+    }
+
     #[test]
     fn new_tab_inherits_cwd() {
         let tmp = tempfile::Builder::new()
@@ -586,11 +797,13 @@ mod tests {
     #[test]
     fn new_tab_refused_past_max_panes() {
         let (mut m, _) = Model::new(metrics(), TabBarMode::Auto);
-        for _ in 1..MAX_PANES {
+        for _ in 1..MAX_PANES_PER_WINDOW {
             m.new_tab().unwrap();
         }
-        assert_eq!(m.new_tab(), Err(SplitRefused::TooMany));
-        assert_eq!(m.window.tabs().len(), MAX_PANES);
+        // The window is full at 64 panes; a refused tab changes neither side (no PTY is made).
+        assert_eq!(m.new_tab(), Err(SplitRefused::WindowFull));
+        assert_eq!(m.window.tabs().len(), MAX_PANES_PER_WINDOW);
+        m.assert_mirror();
     }
 
     #[test]
@@ -648,9 +861,252 @@ mod tests {
             .is_ok()
         {
             n += 1;
-            assert!(n <= MAX_PANES);
+            assert!(n <= MAX_PANES_PER_TAB);
         }
-        assert_eq!(n, MAX_PANES);
-        assert_eq!(m.split(Direction::Right), Err(SplitRefused::TooMany));
+        assert_eq!(n, MAX_PANES_PER_TAB);
+        assert_eq!(m.split(Direction::Right), Err(SplitRefused::TabFull));
+        m.assert_mirror();
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::float_cmp,
+    reason = "the widths are set exactly and clamped exactly; the test compares the configured value"
+)]
+mod sidebar_tests {
+    //! FR-SB-4, FR-SB-5 and FR-SB-16 R5 in the layout: the sidebar's width beside the panes,
+    //! its narrow-window hysteresis (D-SB-v), the relayout rule, the width override and the
+    //! tab bar hide rule (D297).
+
+    use super::*;
+    use inkterm_workspace::Command;
+    use inkterm_workspace::config::{Collapse, DEFAULT_WIDTH_PT, Mode};
+
+    /// 2000 device px at scale 2: a 1000 pt window, 9 x 19 pt cells, 14 pt padding.
+    fn metrics() -> Metrics {
+        Metrics {
+            scale: 2.0,
+            width_px: 2000,
+            height_px: 1200,
+            cell_w: 18,
+            cell_h: 38,
+            desk_margin_pt: 0.0,
+            title_inset_pt: 28.0,
+            padding_pt: 14.0,
+        }
+    }
+
+    fn opts() -> LayoutOpts {
+        LayoutOpts {
+            desk_margin_pt: 0.0,
+            top_inset_pt: 28.0,
+            font_pt: 14.0,
+            fixture: true,
+            padding_pt: 14.0,
+        }
+    }
+
+    /// The narrowest pane area beside the sidebar: minimum pane width plus 20 columns, in pt.
+    fn pane_min_pt() -> f64 {
+        let m = metrics();
+        let cw = f64::from(m.cell_w) / m.scale;
+        let ch = f64::from(m.cell_h) / m.scale;
+        min_pane_size(cw, ch, f64::from(m.padding_pt)).0 + 20.0 * cw
+    }
+
+    /// A window `pt` points wide, as device pixels (scale 2).
+    fn px(pt: f64) -> u32 {
+        (pt * 2.0).ceil() as u32
+    }
+
+    /// A model with two workspaces (two spaces, one tab each).
+    fn two_spaces(tab_bar: TabBarMode) -> Model {
+        let (mut m, _) = Model::new(metrics(), tab_bar);
+        // Through the adapter, so the window holds the new tab too (the mirror invariant).
+        m.attach_space(Tab::new(TabId(alloc_id()), PaneId(alloc_id())), None)
+            .expect("second space");
+        m.set_sidebar_config(SidebarConfig::default());
+        m
+    }
+
+    fn one_space() -> Model {
+        let (mut m, _) = Model::new(metrics(), TabBarMode::Auto);
+        m.set_sidebar_config(SidebarConfig::default());
+        m
+    }
+
+    fn sidebar_pt(m: &mut Model) -> f64 {
+        m.relayout(opts());
+        m.viewport().sidebar_w
+    }
+
+    #[test]
+    fn no_relayout_of_the_sidebar_when_its_width_is_unchanged() {
+        let mut m = two_spaces(TabBarMode::Auto);
+        let first = m.relayout(opts());
+        assert!(!first.resize.is_empty(), "0 to 220 pt is a change");
+        let again = m.relayout(opts());
+        assert!(again.resize.is_empty(), "no PTY resize without a change");
+    }
+
+    #[test]
+    fn several_triggers_in_one_frame_resize_the_panes_once() {
+        let mut m = two_spaces(TabBarMode::Auto);
+        m.relayout(opts());
+        m.sidebar
+            .apply(Command::SetWidth(Some(300.0)))
+            .expect("width");
+        let a = m.relayout(opts());
+        assert!(!a.resize.is_empty());
+        let b = m.relayout(opts());
+        let c = m.relayout(opts());
+        assert!(b.resize.is_empty());
+        assert!(c.resize.is_empty());
+    }
+
+    #[test]
+    fn mode_never_and_one_space_auto_give_no_sidebar() {
+        let mut m = one_space();
+        assert_eq!(sidebar_pt(&mut m), 0.0, "auto with one space is hidden");
+        let mut m = two_spaces(TabBarMode::Auto);
+        m.set_sidebar_config(SidebarConfig {
+            mode: Mode::Never,
+            ..SidebarConfig::default()
+        });
+        assert_eq!(sidebar_pt(&mut m), 0.0, "mode never is hidden");
+    }
+
+    #[test]
+    fn auto_with_two_spaces_is_expanded_and_always_with_one_space_too() {
+        let mut m = two_spaces(TabBarMode::Auto);
+        assert_eq!(sidebar_pt(&mut m), DEFAULT_WIDTH_PT);
+        let mut m = one_space();
+        m.set_sidebar_config(SidebarConfig {
+            mode: Mode::Always,
+            ..SidebarConfig::default()
+        });
+        assert_eq!(sidebar_pt(&mut m), DEFAULT_WIDTH_PT);
+    }
+
+    #[test]
+    fn collapsed_hidden_gives_zero_and_strip_gives_40_pt() {
+        let mut m = one_space();
+        m.set_sidebar_config(SidebarConfig {
+            mode: Mode::Always,
+            collapsed: Collapse::Hidden,
+            ..SidebarConfig::default()
+        });
+        m.sidebar
+            .apply(Command::SetShown(Some(false)))
+            .expect("hide");
+        assert_eq!(sidebar_pt(&mut m), 0.0);
+        m.sidebar
+            .apply(Command::SetShown(Some(true)))
+            .expect("show");
+        assert_eq!(sidebar_pt(&mut m), DEFAULT_WIDTH_PT);
+        let mut m = one_space();
+        m.set_sidebar_config(SidebarConfig {
+            mode: Mode::Always,
+            ..SidebarConfig::default()
+        });
+        m.sidebar
+            .apply(Command::SetShown(Some(false)))
+            .expect("hide");
+        assert_eq!(sidebar_pt(&mut m), STRIP_WIDTH_PT);
+    }
+
+    #[test]
+    fn width_override_is_respected_and_clamped_and_cleared() {
+        let mut m = two_spaces(TabBarMode::Auto);
+        m.sidebar
+            .apply(Command::SetWidth(Some(300.0)))
+            .expect("set");
+        assert_eq!(sidebar_pt(&mut m), 300.0);
+        m.sidebar
+            .apply(Command::SetWidth(Some(900.0)))
+            .expect("set");
+        assert_eq!(sidebar_pt(&mut m), 400.0, "clamped to 400 pt");
+        m.sidebar.apply(Command::SetWidth(None)).expect("clear");
+        assert_eq!(sidebar_pt(&mut m), DEFAULT_WIDTH_PT);
+    }
+
+    #[test]
+    fn narrow_window_collapses_below_the_threshold_and_expands_32_px_past_it() {
+        let mut m = two_spaces(TabBarMode::Auto);
+        let thr = px(DEFAULT_WIDTH_PT + pane_min_pt());
+        m.metrics.width_px = 2000;
+        assert_eq!(sidebar_pt(&mut m), DEFAULT_WIDTH_PT);
+        m.metrics.width_px = thr - 2;
+        assert_eq!(sidebar_pt(&mut m), STRIP_WIDTH_PT, "below the threshold");
+        // 10 pt past the threshold is inside the 32 px band: still collapsed.
+        m.metrics.width_px = thr + 20;
+        assert_eq!(sidebar_pt(&mut m), STRIP_WIDTH_PT);
+        // 20 pt past it is beyond the band: expanded.
+        m.metrics.width_px = thr + 40;
+        assert_eq!(sidebar_pt(&mut m), DEFAULT_WIDTH_PT);
+        // Back into the band from above: no flip.
+        m.metrics.width_px = thr + 20;
+        assert_eq!(sidebar_pt(&mut m), DEFAULT_WIDTH_PT);
+    }
+
+    #[test]
+    fn resizing_around_the_threshold_flips_once_each_way() {
+        let mut m = two_spaces(TabBarMode::Auto);
+        let thr = px(DEFAULT_WIDTH_PT + pane_min_pt());
+        let flips = |m: &mut Model, widths: Vec<u32>| {
+            let mut last = sidebar_pt(m);
+            let mut count = 0;
+            for w in widths {
+                m.metrics.width_px = w;
+                let now = sidebar_pt(m);
+                if now != last {
+                    count += 1;
+                    last = now;
+                }
+            }
+            count
+        };
+        // Down from wide to narrow, in 2 px steps around the threshold, then back up.
+        let down: Vec<u32> = (0..=40).rev().map(|i| thr - 20 + i * 2).collect();
+        let up: Vec<u32> = (0..=40).map(|i| thr - 20 + i * 2).collect();
+        m.metrics.width_px = 2000;
+        assert_eq!(flips(&mut m, down), 1, "one collapse going down");
+        assert_eq!(
+            flips(&mut m, up),
+            1,
+            "one expand going up, none in the band"
+        );
+    }
+
+    #[test]
+    fn expanded_sidebar_hides_the_tab_bar_even_with_always() {
+        let mut m = two_spaces(TabBarMode::Always);
+        m.relayout(opts());
+        assert!(!m.tab_bar_visible(), "D297");
+        assert!(m.computed().expect("layout").tab_bar.is_none());
+        m.set_sidebar_config(SidebarConfig {
+            mode: Mode::Never,
+            ..SidebarConfig::default()
+        });
+        m.relayout(opts());
+        assert!(
+            m.tab_bar_visible(),
+            "a hidden sidebar lets window.tab_bar apply"
+        );
+        assert!(m.computed().expect("layout").tab_bar.is_some());
+    }
+
+    #[test]
+    fn panes_start_at_the_sidebar_inner_edge() {
+        let mut m = two_spaces(TabBarMode::Auto);
+        let r = m.relayout(opts());
+        assert!(!r.geos.is_empty());
+        let c = m.computed().expect("layout");
+        // 220 pt = 440 px, no desk margin.
+        assert_eq!(c.area.x, 440);
+        assert_eq!(c.panes[0].px.x, 440);
+        // The sidebar's width is not a pane's: the area keeps the window's right edge.
+        assert_eq!(c.area.right(), 2000);
     }
 }

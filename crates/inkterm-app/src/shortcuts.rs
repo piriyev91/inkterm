@@ -441,6 +441,8 @@ mod tests {
                 K::KeyM => 'ь',
                 K::KeyG => 'п',
                 K::KeyB => 'и',
+                K::KeyE => 'у',
+                K::KeyN => 'т',
                 K::KeyR => 'к',
                 K::BracketLeft => 'х',
                 K::BracketRight => 'ъ',
@@ -450,8 +452,18 @@ mod tests {
             },
             // Azerbaijani / Turkish-Q: Latin letters on these keys as on US (ı, ə, ş, ç, ğ,
             // ö, ü sit on other keys); I gives dotless ı.
-            "azerbaijani" | "turkish" => match code {
+            // Their bracket keys carry non-ASCII Latin letters (ğ / ü on Turkish-Q, ö / ə on
+            // Azerbaijani), which the lookup answers with the key's US position.
+            "turkish" => match code {
                 K::KeyI => 'ı',
+                K::BracketLeft => 'ğ',
+                K::BracketRight => 'ü',
+                _ => us,
+            },
+            "azerbaijani" => match code {
+                K::KeyI => 'ı',
+                K::BracketLeft => 'ö',
+                K::BracketRight => 'ə',
                 _ => us,
             },
             _ => us,
@@ -532,6 +544,29 @@ mod tests {
             (K::Period, CMD | a, act(A::TiltLightRight)),
             (K::BracketLeft, CMD, act(A::PreviousPane)),
             (K::BracketRight, CMD | s, act(A::NextTab)),
+            // Sidebar and workspaces (FR-SB-11, D286).
+            (K::KeyB, CMD, act(A::ToggleSidebar)),
+            (K::KeyE, CMD | s, act(A::FocusSidebar)),
+            (K::KeyN, CMD | s, act(A::NewWorkspace)),
+            (
+                K::BracketRight,
+                CMD | Modifiers::CTRL,
+                act(A::NextWorkspace),
+            ),
+            (
+                K::BracketLeft,
+                CMD | Modifiers::CTRL,
+                act(A::PreviousWorkspace),
+            ),
+            (K::Digit1, CMD | Modifiers::CTRL, act(A::GotoWorkspace1)),
+            (K::Digit2, CMD | Modifiers::CTRL, act(A::GotoWorkspace2)),
+            (K::Digit3, CMD | Modifiers::CTRL, act(A::GotoWorkspace3)),
+            (K::Digit4, CMD | Modifiers::CTRL, act(A::GotoWorkspace4)),
+            (K::Digit5, CMD | Modifiers::CTRL, act(A::GotoWorkspace5)),
+            (K::Digit6, CMD | Modifiers::CTRL, act(A::GotoWorkspace6)),
+            (K::Digit7, CMD | Modifiers::CTRL, act(A::GotoWorkspace7)),
+            (K::Digit8, CMD | Modifiers::CTRL, act(A::GotoWorkspace8)),
+            (K::Digit9, CMD | Modifiers::CTRL, act(A::LastWorkspace)),
             (K::KeyR, CMD | a, fx(Fixed::SearchRegex)),
             (K::KeyC, CMD | a, fx(Fixed::SearchCase)),
             (K::KeyS, dbg, fx(Fixed::ToggleSoftLamp)),

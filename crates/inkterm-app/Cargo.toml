@@ -30,6 +30,8 @@ inkterm-input.workspace = true
 inkterm-config.workspace = true
 inkterm-audio.workspace = true
 inkterm-render.workspace = true
+# Workspace model and sidebar values (FR-SB-13, WP-SB4); the app maps `[sidebar]` onto it.
+inkterm-workspace = { path = "../inkterm-workspace" }
 winit.workspace = true
 wgpu.workspace = true
 tracing.workspace = true

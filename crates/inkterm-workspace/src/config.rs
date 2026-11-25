@@ -156,3 +156,65 @@ pub fn presentation(
         (true, _) => Presentation::Expanded,
     }
 }
+
+/// The settled narrow-window state for one window size (FR-SB-5, D-SB-v).
+///
+/// The room beside the expanded sidebar is `window_w - expanded_w`. The state goes narrow when
+/// that room is below `min_pane_w`, and leaves narrow only once it is `band` past it, so a
+/// window resized around the threshold does not flip on every step. `prev` is the state the
+/// last call settled; the caller keeps it and passes it back. All values are in points.
+#[must_use]
+pub fn settle_narrow(
+    prev: bool,
+    window_w: f64,
+    expanded_w: f64,
+    min_pane_w: f64,
+    band: f64,
+) -> bool {
+    let room = window_w - expanded_w;
+    if prev {
+        room < min_pane_w + band
+    } else {
+        room < min_pane_w
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settle_narrow;
+
+    #[test]
+    fn settle_narrow_enters_below_the_threshold_only() {
+        // Room 1000 - 300 = 700 against a 700 minimum: not below it, so expanded.
+        assert!(!settle_narrow(false, 1000.0, 300.0, 700.0, 32.0));
+        assert!(settle_narrow(false, 999.5, 300.0, 700.0, 32.0));
+        assert!(settle_narrow(false, 0.0, 0.0, 700.0, 32.0));
+    }
+
+    #[test]
+    fn settle_narrow_leaves_only_band_past_the_threshold() {
+        // Narrow stays narrow inside [min, min + band) and leaves at exactly min + band.
+        assert!(settle_narrow(true, 999.0, 300.0, 700.0, 32.0));
+        assert!(settle_narrow(true, 1031.5, 300.0, 700.0, 32.0));
+        assert!(!settle_narrow(true, 1032.0, 300.0, 700.0, 32.0));
+        assert!(!settle_narrow(true, 2000.0, 300.0, 700.0, 32.0));
+    }
+
+    #[test]
+    fn settle_narrow_with_zero_band_has_no_hysteresis() {
+        for window_w in [699.0, 700.0, 701.0, 1000.0] {
+            assert_eq!(
+                settle_narrow(true, window_w, 0.0, 700.0, 0.0),
+                settle_narrow(false, window_w, 0.0, 700.0, 0.0),
+                "window {window_w}"
+            );
+        }
+    }
+
+    #[test]
+    fn settle_narrow_is_false_for_a_nan_room_either_way() {
+        // Comparisons with NaN are false, so a NaN window never forces the collapse.
+        assert!(!settle_narrow(false, f64::NAN, 300.0, 700.0, 32.0));
+        assert!(!settle_narrow(true, f64::NAN, 300.0, 700.0, 32.0));
+    }
+}

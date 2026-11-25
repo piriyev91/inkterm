@@ -23,6 +23,7 @@ use inkterm_render::model::look::{
 };
 use inkterm_render::model::palette::ColorMode;
 use inkterm_render::text::FontWeight;
+use inkterm_workspace::config::{Collapse, Detail, Mode, SidebarConfig, clamp_width};
 
 use crate::cli::{CursorSkin, OnExit, Options, Tuning};
 use crate::convert::ColorPolicy;
@@ -379,6 +380,28 @@ fn image_config(i: &schema::Images) -> inkterm_term::ImageConfig {
     }
 }
 
+/// `[sidebar]` as the workspace model takes it (FR-SB-13). The loader clamps the width with a
+/// located warning; the width is clamped again here, as the neighbouring bridges do.
+pub(crate) fn sidebar_of(s: &schema::Sidebar) -> SidebarConfig {
+    SidebarConfig {
+        mode: match s.mode {
+            schema::SidebarMode::Auto => Mode::Auto,
+            schema::SidebarMode::Always => Mode::Always,
+            schema::SidebarMode::Never => Mode::Never,
+        },
+        collapsed: match s.collapsed {
+            schema::SidebarCollapsed::Strip => Collapse::Strip,
+            schema::SidebarCollapsed::Hidden => Collapse::Hidden,
+        },
+        width_pt: clamp_width(f64::from(s.width)),
+        detail: match s.detail {
+            schema::SidebarDetail::Standard => Detail::Standard,
+            schema::SidebarDetail::Minimal => Detail::Minimal,
+        },
+        elapsed: s.elapsed,
+    }
+}
+
 /// The text of the banner for `diags` (the located diagnostics of a load), one line for the
 /// notice row: the first error (else the first warning) and how many more there are.
 fn banner_text(diags: &[Diagnostic], notes: &[String]) -> String {
@@ -681,6 +704,12 @@ impl ConfigState {
     /// height, hide-on-blur and the profile. Live reload replaces it with the file.
     pub(crate) fn hotkey_settings(&self) -> inkterm_config::schema::HotkeyWindow {
         self.live.config().hotkey_window.clone()
+    }
+
+    /// `[sidebar]` of the configuration the windows show (FR-SB-13) as the workspace model takes
+    /// it: the file's, or the file's with a Settings drag's preview (`sidebar.width`).
+    pub(crate) fn sidebar_settings(&self) -> SidebarConfig {
+        sidebar_of(&self.effective().sidebar)
     }
 
     /// The configuration in force (the last good one).
@@ -1240,6 +1269,40 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_maps_to_the_workspace_model_and_follows_a_reload() {
+        let dir = TempDir::new("sidebar");
+        let file = dir.file("[font]\nsize = 16\n");
+        let (mut state, _) = ConfigState::load(&with_config(&[], &file)).unwrap();
+        // The defaults of FR-SB-13 reach the workspace model unchanged.
+        assert_eq!(state.sidebar_settings(), SidebarConfig::default());
+        state.apply(inkterm_config::parse(
+            "[sidebar]\nmode = \"never\"\ncollapsed = \"hidden\"\nwidth = 300\n\
+             detail = \"minimal\"\nelapsed = false\n",
+            Some(&file),
+        ));
+        let s = state.sidebar_settings();
+        assert_eq!(s.mode, Mode::Never);
+        assert_eq!(s.collapsed, Collapse::Hidden);
+        assert!((s.width_pt - 300.0).abs() < f64::EPSILON);
+        assert_eq!(s.detail, Detail::Minimal);
+        assert!(!s.elapsed);
+    }
+
+    #[test]
+    fn sidebar_width_is_clamped_in_the_model() {
+        let narrow = schema::Sidebar {
+            width: 100,
+            ..schema::Sidebar::default()
+        };
+        assert!((sidebar_of(&narrow).width_pt - 160.0).abs() < f64::EPSILON);
+        let wide = schema::Sidebar {
+            width: 900,
+            ..schema::Sidebar::default()
+        };
+        assert!((sidebar_of(&wide).width_pt - 400.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
     fn command_line_flags_win_over_the_file() {
         let dir = TempDir::new("flags");
         let file = dir.file(
@@ -1514,6 +1577,22 @@ mod preview_tests {
             18.0
         ));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), FILE);
+    }
+
+    #[test]
+    fn a_width_drag_previews_the_sidebar_and_cancel_restores_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, path) = load_at(&dir);
+        let file_width = state.sidebar_settings().width_pt;
+        state.set_preview("sidebar.width", Val::Int(300));
+        state.rebuild_preview();
+        // The windows' sidebar follows the preview (FR-SB-13), the file is not written, and the
+        // preview is not a re-raster key (it applies once per frame).
+        assert!((state.sidebar_settings().width_pt - 300.0).abs() < f64::EPSILON);
+        assert!(!state.preview_reraster());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), FILE);
+        state.end_preview();
+        assert!((state.sidebar_settings().width_pt - file_width).abs() < f64::EPSILON);
     }
 
     #[test]

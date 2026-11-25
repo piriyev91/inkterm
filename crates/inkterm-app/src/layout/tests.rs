@@ -618,13 +618,14 @@ fn pane_info(p: PaneId) -> PaneState {
     PaneState {
         profile: p.0.is_multiple_of(2).then(|| "work".to_owned()),
         cwd: Some(format!("/Users/me/src/project-{}", p.0)),
+        name: None,
     }
 }
 
 #[test]
 fn session_round_trip_two_windows_five_tabs_nested() {
     let (ws, v) = m4_workspace();
-    let s1 = Session::capture(&ws, pane_info);
+    let s1 = Session::capture(&ws, pane_info, |_| None);
     assert_eq!(s1.windows.len(), 2);
     assert_eq!(s1.windows.iter().map(|w| w.tabs.len()).sum::<usize>(), 5);
 
@@ -644,14 +645,18 @@ fn session_round_trip_two_windows_five_tabs_nested() {
     let restored = loaded.restore().unwrap();
     assert_eq!(restored.panes.len(), 4 + 2 + 1 + 3 + 1);
     // Each restored pane carries the profile and cwd of the pane at the same tree position.
-    let s2 = Session::capture(&restored.workspace, |p| {
-        restored
-            .panes
-            .iter()
-            .find(|(id, _)| *id == p)
-            .map(|(_, s)| s.clone())
-            .unwrap()
-    });
+    let s2 = Session::capture(
+        &restored.workspace,
+        |p| {
+            restored
+                .panes
+                .iter()
+                .find(|(id, _)| *id == p)
+                .map(|(_, s)| s.clone())
+                .unwrap()
+        },
+        |_| None,
+    );
     assert_eq!(
         s2, s1,
         "layout, ratios, focus, zoom, titles, frames survive a round trip"
@@ -733,12 +738,14 @@ fn session_restore_repairs_or_skips_bad_layouts() {
                 }),
                 fullscreen: false,
                 active_tab: 7,
+                spaces: inkterm_workspace::SpacesSession::default(),
                 tabs: vec![tab(bad.clone()), tab(good)],
             },
             session::WindowState {
                 frame: None,
                 fullscreen: false,
                 active_tab: 0,
+                spaces: inkterm_workspace::SpacesSession::default(),
                 tabs: vec![tab(bad)],
             },
         ],
@@ -772,6 +779,7 @@ fn session_restore_repairs_or_skips_bad_layouts() {
             frame: None,
             fullscreen: false,
             active_tab: 0,
+            spaces: inkterm_workspace::SpacesSession::default(),
             tabs: vec![tab(deep)],
         }],
     };
@@ -786,7 +794,7 @@ fn session_ignores_scrollback_fields_and_unknown_keys() {
     let r = s.restore().unwrap();
     assert_eq!(r.panes[0].1.cwd.as_deref(), Some("/tmp"));
     let out = String::from_utf8(
-        Session::capture(&r.workspace, |_| r.panes[0].1.clone())
+        Session::capture(&r.workspace, |_| r.panes[0].1.clone(), |_| None)
             .to_json()
             .unwrap(),
     )
@@ -877,9 +885,9 @@ proptest! {
             let n = panes.len();
             match op {
                 Op::Split(d) => {
-                    // The window model caps a window at MAX_PANES (a session restore
+                    // The window model caps a tab at MAX_PANES_PER_TAB (a session restore
                     // rejects more), so the generator never builds a larger tab.
-                    if n < inkterm_render::window::MAX_PANES && t.can_split(d, &v) {
+                    if n < inkterm_workspace::space::MAX_PANES_PER_TAB && t.can_split(d, &v) {
                         prop_assert!(t.split(d, next(&mut ids)));
                     }
                 }
@@ -931,7 +939,7 @@ proptest! {
         let old = win.active_tab().unwrap().id;
         win.push_tab(t.clone());
         win.remove_tab(old);
-        let s = Session::capture(&ws, |_| PaneState::default());
+        let s = Session::capture(&ws, |_| PaneState::default(), |_| None);
         let r = Session::from_json(&s.to_json().unwrap()).unwrap().restore().unwrap();
         let back = &r.workspace.windows()[0].tabs()[0];
         let ra: Vec<_> = t.layout(&v).panes.iter().map(|p| p.px).collect();
@@ -948,4 +956,86 @@ proptest! {
         prop_assert_eq!(pos(back), pos(&t));
         prop_assert_eq!(back.is_zoomed(), t.is_zoomed());
     }
+}
+
+/// FR-SB-5 / D-SB-x: the sidebar offsets the tab bar and the sheets, and with no sidebar the
+/// frame is the one the layout always produced (the reference values are the pre-sidebar ones).
+#[test]
+fn sidebar_width_zero_gives_the_pre_sidebar_frame() {
+    let t = Tab::new(TabId(1), PaneId(1));
+    let frame = |margin: f64, bar: bool, inset: f64| {
+        let mut v = vp(1200.0, 800.0, 2.0);
+        v.desk_margin = margin;
+        v.title_inset = inset;
+        v.tab_bar = bar;
+        let c = t.layout(&v);
+        (c.tab_bar, c.area)
+    };
+    // No margin, no bar, no inset: the sheet fills the window.
+    assert_eq!(
+        frame(0.0, false, 0.0),
+        (None, PxRect::new(0, 0, 2400, 1600))
+    );
+    // 12 pt margin (24 px), 28 pt title strip (56 px), tab bar of 30 pt (60 px).
+    assert_eq!(
+        frame(12.0, true, 28.0),
+        (
+            Some(PxRect::new(0, 56, 2400, 60)),
+            PxRect::new(24, 140, 2352, 1436)
+        )
+    );
+    // Margin without a bar keeps the strip above the sheet.
+    assert_eq!(
+        frame(12.0, false, 28.0),
+        (None, PxRect::new(24, 80, 2352, 1496))
+    );
+}
+
+/// With a sidebar the bar and the sheets start at its inner edge, the sheet keeps its margin
+/// from there, and the top rows do not move.
+#[test]
+fn sidebar_offsets_bar_and_sheets_from_its_inner_edge() {
+    let t = Tab::new(TabId(1), PaneId(1));
+    let frame = |margin: f64, bar: bool, side: f64| {
+        let mut v = vp(1200.0, 800.0, 2.0);
+        v.desk_margin = margin;
+        v.title_inset = 28.0;
+        v.tab_bar = bar;
+        v.sidebar_w = side;
+        let c = t.layout(&v);
+        (c.tab_bar, c.area)
+    };
+    // 220 pt sidebar = 440 px, flush at x = 0; no margin, no bar.
+    assert_eq!(
+        frame(0.0, false, 220.0),
+        (None, PxRect::new(440, 0, 1960, 1600))
+    );
+    // Margin 12 pt (24 px) from the sidebar's inner edge; the right margin is unchanged.
+    assert_eq!(
+        frame(12.0, true, 220.0),
+        (
+            Some(PxRect::new(440, 56, 1960, 60)),
+            PxRect::new(464, 140, 1912, 1436)
+        )
+    );
+    // A 40 pt strip (80 px) is the same rule.
+    assert_eq!(
+        frame(12.0, true, 40.0),
+        (
+            Some(PxRect::new(80, 56, 2320, 60)),
+            PxRect::new(104, 140, 2272, 1436)
+        )
+    );
+}
+
+/// A sidebar wider than the window cannot push the sheet past the window edge.
+#[test]
+fn sidebar_wider_than_window_leaves_an_empty_area() {
+    let t = Tab::new(TabId(1), PaneId(1));
+    let mut v = vp(100.0, 100.0, 1.0);
+    v.desk_margin = 12.0;
+    v.sidebar_w = 400.0;
+    let c = t.layout(&v);
+    assert_eq!(c.area.w, 0);
+    assert_eq!(c.area.x, 100, "the area starts at the window's right edge");
 }

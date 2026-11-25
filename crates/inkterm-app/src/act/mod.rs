@@ -76,7 +76,24 @@ impl Win {
             | Action::GotoTab6
             | Action::GotoTab7
             | Action::GotoTab8
-            | Action::LastTab => {
+            | Action::LastTab
+            // Workspaces and the sidebar (FR-SB-11).
+            | Action::ToggleSidebar
+            | Action::FocusSidebar
+            | Action::NewWorkspace
+            | Action::CloseWorkspace
+            | Action::RenameWorkspace
+            | Action::NextWorkspace
+            | Action::PreviousWorkspace
+            | Action::GotoWorkspace1
+            | Action::GotoWorkspace2
+            | Action::GotoWorkspace3
+            | Action::GotoWorkspace4
+            | Action::GotoWorkspace5
+            | Action::GotoWorkspace6
+            | Action::GotoWorkspace7
+            | Action::GotoWorkspace8
+            | Action::LastWorkspace => {
                 if !self.act_workspace(action) {
                     self.not_available(action, "tabs and windows (P3)");
                 }

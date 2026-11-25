@@ -32,7 +32,7 @@ use std::rc::{Rc, Weak};
 
 use block2::RcBlock;
 use inkterm_config::keys::{Action, Chord, Mods};
-use inkterm_config::rows::{self, ButtonAction, Control, Dep, Options, Row, Section, TextKind};
+use inkterm_config::rows::{self, ButtonAction, Control, Options, Row, Section, TextKind};
 use inkterm_config::schema::{Config, Kind, Val};
 use inkterm_config::settings::{
     Banner as ModelBanner, Notes, Refresh, ReloadSink, RowView, Settings, Typed, effective_note,
@@ -1247,11 +1247,7 @@ impl Inner {
         let mut layout = false;
         for (i, r) in ui.rows.iter().enumerate() {
             let Some(r) = r else { continue };
-            let depends = r
-                .row
-                .deps
-                .iter()
-                .any(|d| matches!(d, Dep::Key(k) if *k == key));
+            let depends = r.row.deps.iter().any(|d| d.watches(key));
             if i == index || depends {
                 let view = model.row(r.row);
                 layout |= self.update_row(r, &view, &notes);

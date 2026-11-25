@@ -68,6 +68,14 @@ pub enum Command {
         /// The id of the new pane.
         pane: PaneRef,
     },
+    /// Moves a tab into a new space after the shown one and shows it (a no-op for a space's
+    /// only tab). Adds no pane, so the window limit does not apply.
+    MoveTabToNewSpace {
+        /// The tab.
+        tab: TabRef,
+        /// The cwd that names the new space, if known.
+        cwd: Option<String>,
+    },
     /// Shows a tab, and its space.
     SelectTab(TabRef),
     /// Shows the next or previous tab of the shown space.

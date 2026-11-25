@@ -6,6 +6,7 @@ use crate::convert;
 use crate::keys::{self};
 use crate::layout::geom::Axis;
 use crate::layout::model::{TabHit, Target};
+use crate::layout::space::TabNav;
 use crate::layout::tree::PaneId;
 use crate::macos;
 use crate::menu_glue::context_click;
@@ -299,6 +300,15 @@ impl Win {
         if event.state == ElementState::Released && self.pane.consumed.release(event.physical_key) {
             return false;
         }
+        // Esc ends a sidebar handle drag without a width change (D-SB-u). Its press is consumed,
+        // so its release is swallowed above like any consumed key.
+        if event.state == ElementState::Pressed
+            && event.logical_key == WKey::Named(WNamed::Escape)
+            && self.sidebar_escape()
+        {
+            self.pane.consumed.press(event.physical_key);
+            return true;
+        }
         if event.state == ElementState::Pressed {
             if self.pane.hold.is_some() && !modifier_only {
                 return true;
@@ -315,7 +325,7 @@ impl Win {
             // Keys while the lamp is carried (SPEC 3.3.1 e): a key delivered to the PTY
             // releases it, Esc releases it and is consumed, modifier-only keys never do; Cmd
             // shortcuts are classified below.
-            if self.pane.carry.held() && !mods.super_key() {
+            if self.pane.carry.held() && !mods.super_key() && !self.sidebar_focus_active() {
                 let kind = if modifier_only {
                     KeyKind::ModifierOnly
                 } else if event.logical_key == WKey::Named(WNamed::Escape) {
@@ -334,6 +344,10 @@ impl Win {
             }
             if self.search_key(event, mods) {
                 self.pane.consumed.press(event.physical_key);
+                return false;
+            }
+            // Sidebar focus mode (FR-SB-11).
+            if !modifier_only && self.sidebar_focus_press(event, mods) {
                 return false;
             }
             if !modifier_only {
@@ -383,7 +397,11 @@ impl Win {
         }
         // Cmd keys are Inkterm's even with the kitty protocol active (SPEC 6); nothing goes to
         // the PTY while the search field has the keyboard.
-        if mods.super_key() || self.pane.hold.is_some() || self.pane.search.is_some() {
+        if mods.super_key()
+            || self.pane.hold.is_some()
+            || self.pane.search.is_some()
+            || self.sidebar_focus_active()
+        {
             return false;
         }
         let base = event.key_without_modifiers();
@@ -820,6 +838,13 @@ impl Win {
             self.change_layout(|t, vp| t.drag(&d, x, y, vp));
             return;
         }
+        // The sidebar takes the pointer over its rectangle (FR-SB-5, FR-SB-8).
+        if self.capture.is_none()
+            && let Some(icon) = self.sidebar_pointer_moved(pos)
+        {
+            self.set_region_icon(Some(icon));
+            return;
+        }
         let hover = self.model.tab_hit(pos.x, pos.y).map(|h| match h {
             TabHit::Select(i) | TabHit::Close(i) => i,
         });
@@ -829,12 +854,21 @@ impl Win {
             self.window.request_redraw();
         }
         if let Some(from) = self.tab_drag
+            && super::tabbar::tab_reorder_allowed(
+                &mut self.tab_press,
+                (pos.x, pos.y),
+                f64::from(self.geo.scale),
+            )
             && let Some(to) = self.tab_at(pos.x, pos.y)
             && to != from
         {
-            self.model.window.reorder(from, to);
-            self.tab_drag = Some(to);
-            self.relayout_panes();
+            // The drag follows the tab only when it moved (a refused move keeps the drag on `from`).
+            if self.model.reorder_tabs(from, to) {
+                self.tab_drag = Some(to);
+                self.hover_tab = None;
+                self.last_tab_click = None;
+                self.relayout_panes();
+            }
             return;
         }
         let over_overlay = self.capture.is_none() && (self.quick_hover(pos) | self.pill_hover(pos));
@@ -877,7 +911,18 @@ impl Win {
     pub(crate) fn mouse_button(&mut self, state: ElementState, button: winit::event::MouseButton) {
         let pos = self.ptr;
         let (x, y) = self.pt(pos);
+        // A press anywhere outside the sidebar ends its focus mode (FR-SB-11).
+        if state == ElementState::Pressed
+            && self.sidebar_hit(pos) == inkterm_workspace::Hit::Outside
+        {
+            self.sidebar_leave_focus();
+        }
+        // The sidebar's presses and their releases never reach a pane (FR-SB-8).
+        if self.sidebar_pointer_button(state, button, pos) {
+            return;
+        }
         if state == ElementState::Released {
+            self.tab_press = None;
             let was_chrome = self.drag.take().is_some() | self.tab_drag.take().is_some();
             if was_chrome || std::mem::take(&mut self.swallow_release) {
                 return;
@@ -937,8 +982,9 @@ impl Win {
                     let now = Instant::now();
                     let double = super::tabbar::is_double_click(self.last_tab_click, i, now);
                     self.last_tab_click = Some((i, now));
-                    self.select_tab(|w| w.select(i));
+                    self.select_tab(TabNav::Index(i));
                     self.tab_drag = Some(i);
+                    self.tab_press = Some((pos.x, pos.y));
                     if double {
                         self.begin_tab_rename(i);
                     }
@@ -963,6 +1009,9 @@ impl Win {
 
     pub(crate) fn wheel(&mut self, delta: MouseScrollDelta) {
         let pos = self.ptr;
+        if self.capture.is_none() && self.sidebar_wheel(delta) {
+            return;
+        }
         if self.capture.is_none() && self.over_overlay(pos) {
             return;
         }

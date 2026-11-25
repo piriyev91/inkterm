@@ -118,3 +118,39 @@ fn default_build_has_no_perf_report_hook() {
         cfg!(feature = "e2e-hooks")
     );
 }
+
+/// The sidebar gallery hook (`INKTERM_SIDEBAR_E2E`, `src/win/sidebar_e2e.rs`) is compiled in only
+/// with the cargo feature `e2e-hooks`.
+#[test]
+fn default_build_has_no_sidebar_e2e_hook() {
+    let bin = std::fs::read(Path::new(env!("CARGO_BIN_EXE_inkterm"))).expect("read the binary");
+    let has = contains(&bin, b"INKTERM_SIDEBAR_E2E");
+    assert_eq!(
+        has,
+        cfg!(feature = "e2e-hooks"),
+        "hook string present: {has}, feature e2e-hooks: {}",
+        cfg!(feature = "e2e-hooks")
+    );
+}
+
+/// The scripted sidebar scenarios (`INKTERM_SIDEBAR_E2E=script:<name>`, its span variable and the
+/// `sidebar e2e:` report lines of `src/win/sidebar_e2e.rs`) are compiled in only with the cargo
+/// feature `e2e-hooks`.
+#[test]
+fn default_build_has_no_sidebar_script_hook() {
+    let bin = std::fs::read(Path::new(env!("CARGO_BIN_EXE_inkterm"))).expect("read the binary");
+    for needle in [
+        &b"INKTERM_SIDEBAR_E2E_SPAN"[..],
+        &b"sidebar e2e: span"[..],
+        &b"sidebar e2e: bench64 tabs"[..],
+    ] {
+        let has = contains(&bin, needle);
+        assert_eq!(
+            has,
+            cfg!(feature = "e2e-hooks"),
+            "{:?} present: {has}, feature e2e-hooks: {}",
+            String::from_utf8_lossy(needle),
+            cfg!(feature = "e2e-hooks")
+        );
+    }
+}

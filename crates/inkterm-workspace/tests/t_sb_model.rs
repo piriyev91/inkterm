@@ -293,6 +293,7 @@ enum Op {
     MovePaneToTab(u8, u8),
     MovePaneToNewTab(u8, u8),
     MoveSpace(u8, u8),
+    MoveTabToNewSpace(u8),
     CycleSpace(bool),
     CycleTab(bool),
     SelectTab(u8),
@@ -312,6 +313,7 @@ fn op_strategy() -> impl Strategy<Value = Op> {
         2 => (any::<u8>(), any::<u8>()).prop_map(|(a, b)| Op::MovePaneToTab(a, b)),
         2 => (any::<u8>(), any::<u8>()).prop_map(|(a, b)| Op::MovePaneToNewTab(a, b)),
         1 => (any::<u8>(), any::<u8>()).prop_map(|(a, b)| Op::MoveSpace(a, b)),
+        2 => any::<u8>().prop_map(Op::MoveTabToNewSpace),
         1 => any::<bool>().prop_map(Op::CycleSpace),
         1 => any::<bool>().prop_map(Op::CycleTab),
         1 => any::<u8>().prop_map(Op::SelectTab),
@@ -411,6 +413,10 @@ proptest! {
                     Some(space) => ws.move_space(space, usize::from(to)),
                     None => Ok(()),
                 },
+                Op::MoveTabToNewSpace(a) => match pick(&tabs, a) {
+                    Some(tab) => ws.move_tab_to_new_space(tab, None).map(|_| ()),
+                    None => Ok(()),
+                },
                 Op::CycleSpace(forward) => {
                     ws.cycle_space(if forward { Dir::Next } else { Dir::Prev });
                     Ok(())
@@ -470,4 +476,68 @@ proptest! {
             check_invariants(&ws);
         }
     }
+}
+
+/// T-SB-MODEL
+#[test]
+fn a_tab_moves_into_a_new_space_after_the_shown_one_and_a_lone_tab_stays() {
+    let (mut ws, first) = first_space();
+    ws.add_tab(first, t(2), p(2)).expect("tab");
+    let second = ws.add_space(None, t(3), p(3)).expect("second");
+    ws.select_space(first).expect("show first");
+    // The moved tab leaves a space that stays; the new space follows the shown one and is shown.
+    let made = ws
+        .move_tab_to_new_space(t(1), Some("/work/api".to_owned()))
+        .expect("move")
+        .expect("a new space");
+    assert_eq!(ws.len(), 3);
+    assert_eq!(ws.spaces()[1].id(), made);
+    assert_eq!(
+        ws.active_space().map(inkterm_workspace::Space::id),
+        Some(made)
+    );
+    assert_eq!(ws.space_of_tab(t(1)), Some(made));
+    assert_eq!(ws.space(first).map(|s| s.tabs().len()), Some(1));
+    assert_eq!(ws.space(second).map(|s| s.tabs().len()), Some(1));
+    assert_eq!(ws.flat_tabs(), vec![t(2), t(1), t(3)]);
+    assert_eq!(ws.pane_count(), 3, "no pane is added");
+    // A lone tab, an unknown tab.
+    assert_eq!(ws.move_tab_to_new_space(t(3), None), Ok(None));
+    assert!(ws.move_tab_to_new_space(t(99), None).is_err());
+    assert_eq!(ws.len(), 3);
+}
+
+/// T-SB-MODEL
+#[test]
+fn a_pane_moved_into_a_hidden_space_keeps_the_tab_that_space_showed() {
+    let (mut ws, first) = first_space();
+    ws.add_pane(t(1), p(2)).expect("split");
+    let second = ws.add_space(None, t(2), p(3)).expect("second");
+    ws.add_tab(second, t(3), p(4)).expect("tab");
+    ws.select_tab(t(2)).expect("second shows its first tab");
+    ws.select_space(first).expect("show first");
+    ws.move_pane(
+        p(2),
+        PaneTarget::NewTab {
+            space: second,
+            tab: t(5),
+        },
+    )
+    .expect("move");
+    assert_eq!(
+        ws.space(second)
+            .and_then(|s| s.active_tab())
+            .map(inkterm_workspace::Tab::id),
+        Some(t(2))
+    );
+    // In the shown space the new tab is shown.
+    ws.move_pane(
+        p(3),
+        PaneTarget::NewTab {
+            space: first,
+            tab: t(6),
+        },
+    )
+    .expect("move");
+    assert_eq!(ws.shown_tab(), Some(t(6)));
 }

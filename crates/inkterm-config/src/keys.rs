@@ -317,6 +317,22 @@ actions! {
     GotoTab7 = "goto_tab_7", "Select tab 7";
     GotoTab8 = "goto_tab_8", "Select tab 8";
     LastTab = "last_tab", "Select the last tab";
+    ToggleSidebar = "toggle_sidebar", "Show / collapse the sidebar (this window)";
+    FocusSidebar = "focus_sidebar", "Move the keyboard focus to the sidebar and back (shows it if hidden)";
+    NewWorkspace = "new_workspace", "Open a new workspace after the shown one";
+    CloseWorkspace = "close_workspace", "Close the workspace (no default shortcut)";
+    RenameWorkspace = "rename_workspace", "Rename the workspace (inline editor; no default shortcut)";
+    NextWorkspace = "next_workspace", "Select the next workspace";
+    PreviousWorkspace = "previous_workspace", "Select the previous workspace";
+    GotoWorkspace1 = "goto_workspace_1", "Select workspace 1";
+    GotoWorkspace2 = "goto_workspace_2", "Select workspace 2";
+    GotoWorkspace3 = "goto_workspace_3", "Select workspace 3";
+    GotoWorkspace4 = "goto_workspace_4", "Select workspace 4";
+    GotoWorkspace5 = "goto_workspace_5", "Select workspace 5";
+    GotoWorkspace6 = "goto_workspace_6", "Select workspace 6";
+    GotoWorkspace7 = "goto_workspace_7", "Select workspace 7";
+    GotoWorkspace8 = "goto_workspace_8", "Select workspace 8";
+    LastWorkspace = "last_workspace", "Select the last workspace";
     Copy = "copy", "Copy the selection";
     Paste = "paste", "Paste";
     PasteEscaped = "paste_escaped", "Paste escaped, as one line";
@@ -404,6 +420,20 @@ pub fn default_bindings() -> Vec<(&'static str, Action)> {
         ("cmd+7", A::GotoTab7),
         ("cmd+8", A::GotoTab8),
         ("cmd+9", A::LastTab),
+        ("cmd+b", A::ToggleSidebar),
+        ("cmd+shift+e", A::FocusSidebar),
+        ("cmd+shift+n", A::NewWorkspace),
+        ("cmd+ctrl+]", A::NextWorkspace),
+        ("cmd+ctrl+[", A::PreviousWorkspace),
+        ("cmd+ctrl+1", A::GotoWorkspace1),
+        ("cmd+ctrl+2", A::GotoWorkspace2),
+        ("cmd+ctrl+3", A::GotoWorkspace3),
+        ("cmd+ctrl+4", A::GotoWorkspace4),
+        ("cmd+ctrl+5", A::GotoWorkspace5),
+        ("cmd+ctrl+6", A::GotoWorkspace6),
+        ("cmd+ctrl+7", A::GotoWorkspace7),
+        ("cmd+ctrl+8", A::GotoWorkspace8),
+        ("cmd+ctrl+9", A::LastWorkspace),
         ("cmd+c", A::Copy),
         ("cmd+v", A::Paste),
         ("cmd+opt+v", A::PasteEscaped),
@@ -555,7 +585,8 @@ mod tests {
         }
         // Every action has a default chord except the global hotkey (its key is
         // `hotkey_window.key`), Secure Keyboard Entry (a menu toggle, bound by choice) and
-        // Open Config File (no default chord, D160) and Rename Tab (menu item only).
+        // Open Config File (no default chord, D160), Rename Tab and the workspace Close / Rename
+        // (menu items only, FR-SB-11).
         for a in Action::ALL {
             let bound = default_bindings().iter().any(|(_, d)| d == a);
             let unbound = matches!(
@@ -564,6 +595,8 @@ mod tests {
                     | Action::SecureKeyboardEntry
                     | Action::OpenConfigFile
                     | Action::RenameTab
+                    | Action::CloseWorkspace
+                    | Action::RenameWorkspace
             );
             assert_eq!(bound, !unbound, "{}", a.name());
             assert_eq!(Action::parse(a.name()), Some(*a));
@@ -579,6 +612,87 @@ mod tests {
         assert_eq!(eff.get(&c("cmd+opt+.")), Some(&Action::TiltLightRight));
         // No default chord is shadowed by another one.
         assert_eq!(eff.len(), default_bindings().len());
+    }
+
+    #[test]
+    fn workspace_actions_have_the_spec_chords() {
+        // FR-SB-11 / D286: the chords the spec lists, and nothing else for these actions.
+        let eff = effective_bindings(&BTreeMap::new());
+        let want = [
+            ("cmd+b", Action::ToggleSidebar),
+            ("cmd+shift+e", Action::FocusSidebar),
+            ("cmd+shift+n", Action::NewWorkspace),
+            ("cmd+ctrl+]", Action::NextWorkspace),
+            ("cmd+ctrl+[", Action::PreviousWorkspace),
+            ("cmd+ctrl+1", Action::GotoWorkspace1),
+            ("cmd+ctrl+2", Action::GotoWorkspace2),
+            ("cmd+ctrl+3", Action::GotoWorkspace3),
+            ("cmd+ctrl+4", Action::GotoWorkspace4),
+            ("cmd+ctrl+5", Action::GotoWorkspace5),
+            ("cmd+ctrl+6", Action::GotoWorkspace6),
+            ("cmd+ctrl+7", Action::GotoWorkspace7),
+            ("cmd+ctrl+8", Action::GotoWorkspace8),
+            ("cmd+ctrl+9", Action::LastWorkspace),
+        ];
+        for (chord, action) in want {
+            assert_eq!(eff.get(&c(chord)), Some(&action), "{chord}");
+            let all: Vec<_> = default_bindings()
+                .into_iter()
+                .filter(|(_, a)| *a == action)
+                .collect();
+            assert_eq!(all.len(), 1, "{} has exactly one default", action.name());
+        }
+        // Close and Rename are bindable but ship without a chord.
+        for a in [Action::CloseWorkspace, Action::RenameWorkspace] {
+            assert!(default_bindings().iter().all(|(_, d)| *d != a));
+        }
+        // No new chord shadows or is shadowed by an older default (the table is a map).
+        assert_eq!(eff.len(), default_bindings().len());
+        // Every new action name round-trips through the config parser.
+        for name in [
+            "toggle_sidebar",
+            "focus_sidebar",
+            "new_workspace",
+            "close_workspace",
+            "rename_workspace",
+            "next_workspace",
+            "previous_workspace",
+            "goto_workspace_1",
+            "goto_workspace_8",
+            "last_workspace",
+        ] {
+            assert_eq!(Action::parse(name).map(Action::name), Some(name));
+        }
+    }
+
+    #[test]
+    fn no_default_uses_a_macos_reserved_cmd_ctrl_chord() {
+        // Cmd+Ctrl+F (full screen is this app's own, bound on purpose), Q (lock screen), Space
+        // (character viewer) and D (dictionary look-up) belong to macOS. Full screen is the one
+        // reserved chord Inkterm binds (the system's own full-screen chord); nothing else may.
+        for (text, action) in default_bindings() {
+            let chord = c(text);
+            if chord.mods.cmd && chord.mods.ctrl {
+                let reserved = matches!(
+                    chord.key,
+                    ChordKey::Char('q' | 'd') | ChordKey::Named(NamedKey::Space)
+                ) || (chord.key == ChordKey::Char('f')
+                    && action != Action::Fullscreen);
+                assert!(
+                    !reserved,
+                    "{text} ({}) is a macOS-reserved chord",
+                    action.name()
+                );
+            }
+        }
+        // The workspace chords stay on the D286 keys, and Close / Rename stay unbound.
+        let eff = effective_bindings(&BTreeMap::new());
+        assert_eq!(eff.get(&c("cmd+ctrl+]")), Some(&Action::NextWorkspace));
+        assert!(
+            default_bindings()
+                .iter()
+                .all(|(_, a)| !matches!(a, Action::CloseWorkspace | Action::RenameWorkspace))
+        );
     }
 
     #[test]

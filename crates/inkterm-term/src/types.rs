@@ -522,6 +522,12 @@ pub enum TermEvent {
         ran: bool,
         duration: std::time::Duration,
     },
+    /// The shell's command is running (`true` on OSC 133 `C`) or no longer is (`false` on `D`,
+    /// or on an `A` that clears a pending `C`). Sent whether or not `prompt_marks` is on and
+    /// never de-duplicated, unlike [`TermEvent::PromptMark`] (FR-SB-7, D294).
+    CommandRunning {
+        running: bool,
+    },
     CursorBlinkingChange,
     MouseCursorDirty,
     ImageDiscarded(ImageProtocol),

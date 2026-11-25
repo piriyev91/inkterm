@@ -21,6 +21,8 @@ pub(crate) mod model;
     reason = "session restore (FR-WIN-2), tab rename and window moves are wired by later packages"
 )]
 pub mod session;
+pub(crate) mod sidebar_drop;
+pub(crate) mod space;
 #[allow(
     dead_code,
     reason = "session restore (FR-WIN-2), tab rename and window moves are wired by later packages"

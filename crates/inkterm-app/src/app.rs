@@ -18,6 +18,7 @@ use crate::config_bridge::{self, ConfigState};
 use crate::hotkey::{self, selftest};
 use crate::hotkey_panel;
 use crate::instance::Intake;
+use crate::layout::model::TabHit;
 use crate::layout::session::Session;
 use crate::layout::tree::PaneId;
 use crate::layout::window::Window as LayoutWindow;
@@ -25,7 +26,8 @@ use crate::menu_glue::{self, Checks, Dispatch, MenuBar, MenuPick};
 use crate::paste;
 use crate::responder::{self, Edit};
 use crate::session_glue::{self, Saver};
-use crate::win::{Outcome, Win};
+use crate::win::tabbar::{DropFrame, DropTarget, local_point, pick_drop_target};
+use crate::win::{Adopted, Outcome, Taken, Win};
 use inkterm_config::schema::Val;
 use inkterm_render::chrome::BannerKind;
 use std::collections::HashMap;
@@ -33,7 +35,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
-use winit::event::{Ime, StartCause, WindowEvent};
+use winit::dpi::PhysicalPosition;
+use winit::event::{ElementState, Ime, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::window::WindowId;
 
@@ -62,6 +65,13 @@ pub enum UserEvent {
     Hotkey { id: Option<u32>, at: Instant },
     /// A bell found the audio device unusable: ring the system beep instead (`sound.rs`).
     BellFallback,
+    /// A tab drag released outside its window (B-009): `point` is the screen point in physical
+    /// px. The app moves the tab into the window under the point, if there is one.
+    TabDragReleased {
+        window: WindowId,
+        tab: crate::layout::tab::TabId,
+        point: (f64, f64),
+    },
     /// The inline tab editor ended (B-008): Enter commits `text`; Escape and focus loss cancel.
     TabRenameEnd {
         window: WindowId,
@@ -215,6 +225,8 @@ pub struct App {
     intake: Option<Intake>,
     /// The window that was key last (Reopen brings it forward).
     front: Option<WindowId>,
+    /// The last left-button press in a window: the tab drag threshold starts here (B-009).
+    press: Option<(WindowId, (f64, f64))>,
     /// The configuration file: profiles, live reload (`config_bridge`).
     config: Option<ConfigState>,
     /// The installed menu bar (`menu_glue`).
@@ -292,6 +304,7 @@ impl App {
             a11y_observer: None,
             intake: None,
             front: None,
+            press: None,
             config: None,
             menu: None,
             responders: HashMap::new(),
@@ -334,6 +347,260 @@ impl App {
         self.ptys.set(self.opts.confirm_close_running, list);
     }
 
+    /// A mouse button of window `id`. A tab drag released outside the window's frame, after 4 pt
+    /// of movement from its press, is sent to the app as `TabDragReleased` (B-009); the window's
+    /// own handling runs first.
+    fn mouse_input(
+        &mut self,
+        id: WindowId,
+        state: ElementState,
+        button: winit::event::MouseButton,
+    ) {
+        let Some(r) = self.wins.get_mut(&id) else {
+            return;
+        };
+        // A tab drag ends here; a release outside the window's frame moves the tab.
+        let dragged = match (state, r.tab_drag) {
+            (ElementState::Released, Some(i)) => r.model.window.tabs().get(i).map(|t| t.id),
+            _ => None,
+        };
+        let (x, y) = (r.ptr.x, r.ptr.y);
+        r.mouse_button(state, button);
+        let size = r.window.inner_size();
+        let outside =
+            x < 0.0 || y < 0.0 || x >= f64::from(size.width) || y >= f64::from(size.height);
+        let origin = r.window.inner_position().ok();
+        let scale = r.window.scale_factor();
+        let (x2, y2) = (r.ptr.x, r.ptr.y);
+        let tab_drag_active = r.tab_drag.is_none();
+        let press = match state {
+            ElementState::Pressed => {
+                self.press = Some((id, (x, y)));
+                None
+            }
+            ElementState::Released => self.press.take().filter(|(w, _)| *w == id).map(|(_, p)| p),
+        };
+        if let Some(tab) = dragged
+            && tab_drag_active
+            && outside
+            && let Some(origin) = origin
+            && press.is_some_and(|p| crate::win::tabbar::tab_drag_started(p, (x2, y2), scale))
+        {
+            let point = (f64::from(origin.x) + x2, f64::from(origin.y) + y2);
+            let _ = self.proxy.send_event(UserEvent::TabDragReleased {
+                window: id,
+                tab,
+                point,
+            });
+        }
+    }
+
+    /// Moves a tab released outside window `from` (B-009, D-SB-z). A point over another usable
+    /// window moves the tab into it, at the tab-bar slot under the point (else the end). A point
+    /// over no usable window tears the tab off into a new window placed at the point. Targets are
+    /// the windows other than the source, in id order; the key window wins over the others.
+    fn tab_dropped(
+        &mut self,
+        el: &ActiveEventLoop,
+        from: WindowId,
+        tab: crate::layout::tab::TabId,
+        point: (f64, f64),
+    ) {
+        let mut ids: Vec<WindowId> = self
+            .wins
+            .iter()
+            .filter(|(id, w)| **id != from && !w.is_hotkey())
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort();
+        let frames: Vec<DropFrame> = ids
+            .iter()
+            .map(|id| {
+                let w = &self.wins[id];
+                let at = w.window.inner_position().ok();
+                let size = w.window.inner_size();
+                DropFrame {
+                    rect: at.map_or((0.0, 0.0, 0.0, 0.0), |p| {
+                        (
+                            f64::from(p.x),
+                            f64::from(p.y),
+                            f64::from(size.width),
+                            f64::from(size.height),
+                        )
+                    }),
+                    scale: w.window.scale_factor(),
+                    usable: at.is_some() && !w.occluded && w.window.is_minimized() != Some(true),
+                    key: w.focused,
+                }
+            })
+            .collect();
+        let target = pick_drop_target(&frames, point);
+        let Some(mut src) = self.wins.remove(&from) else {
+            return;
+        };
+        let mut moved = false;
+        let mut torn = None;
+        match target {
+            DropTarget::Window(i) => {
+                let to = ids[i];
+                let frame = frames[i];
+                if let Some(dst) = self.wins.get_mut(&to) {
+                    let (lx, ly) = local_point(point, (frame.rect.0, frame.rect.1), frame.scale);
+                    let index = match dst.model.tab_hit(lx, ly) {
+                        Some(TabHit::Select(i) | TabHit::Close(i)) => i,
+                        None => dst.model.window.tabs().len(),
+                    };
+                    moved = src.move_tab(tab, dst, index).is_ok();
+                }
+            }
+            DropTarget::NewWindow => torn = src.take_tab(tab).ok(),
+        }
+        // The source window closes when the move took its only tab (no confirmation).
+        if let Some(taken) = torn {
+            let position = PhysicalPosition::new(point.0.round() as i32, point.1.round() as i32);
+            match self.open_adopted(el, taken, position) {
+                Ok(()) => moved = true,
+                // The new window could not open: the tab, with its PTYs, goes back.
+                Err((e, back)) => {
+                    tracing::error!("tab tear-off: cannot open a window: {e}");
+                    restore_after_failed_open(&mut src, back);
+                }
+            }
+        }
+        let emptied = src.model.window.tabs().is_empty();
+        self.wins.insert(from, src);
+        if emptied {
+            self.remove_win(from);
+        }
+        if moved {
+            self.refresh_ptys();
+            self.sync_menu(false);
+        }
+    }
+
+    /// A sidebar context-menu item for window `id`. "Move to New Window" needs the whole app
+    /// (it opens a window), every other verb is the window's own ([`Win::sidebar_menu_run`]).
+    fn sidebar_menu_pick(
+        &mut self,
+        el: &ActiveEventLoop,
+        id: WindowId,
+        cmd: crate::sidebar_menu::Cmd,
+    ) {
+        match (cmd.verb, cmd.target) {
+            (
+                crate::sidebar_menu::Verb::MoveToNewWindow,
+                Some(inkterm_workspace::RowTarget::Space(space)),
+            ) => {
+                self.space_to_new_window(el, id, space);
+            }
+            (crate::sidebar_menu::Verb::MoveToNewWindow, _) => {}
+            _ => {
+                if let Some(w) = self.wins.get_mut(&id) {
+                    w.sidebar_menu_run(cmd);
+                }
+            }
+        }
+    }
+
+    /// Moves every tab of workspace `space` of window `from` into one new window (FR-SB-8):
+    /// the first tab tears off as in [`Self::tab_dropped`], the others follow it, so the new
+    /// window holds one workspace. Refused when `space` is the window's only workspace (the
+    /// source would be left empty); a tab that is refused stays where it is.
+    fn space_to_new_window(
+        &mut self,
+        el: &ActiveEventLoop,
+        from: WindowId,
+        space: inkterm_workspace::SpaceId,
+    ) {
+        let Some(mut src) = self.wins.remove(&from) else {
+            return;
+        };
+        let tabs: Vec<crate::layout::tab::TabId> = src
+            .model
+            .sidebar
+            .workspaces()
+            .space(space)
+            .map(|s| {
+                s.tabs()
+                    .iter()
+                    .map(|t| crate::layout::tab::TabId(t.id().get()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let others = src.model.sidebar.workspaces().len() > 1;
+        let mut opened = None;
+        if others && let Some((first, rest)) = tabs.split_first() {
+            let at = src.window.inner_position().unwrap_or_default();
+            let position = PhysicalPosition::new(at.x + 48, at.y + 48);
+            if let Ok(taken) = src.take_tab(*first) {
+                match self.open_adopted(el, taken, position) {
+                    Ok(()) => opened = self.front,
+                    Err((e, back)) => {
+                        tracing::error!("workspace move: cannot open a window: {e}");
+                        restore_after_failed_open(&mut src, back);
+                    }
+                }
+            }
+            if let Some(dst) = opened.and_then(|id| self.wins.get_mut(&id)) {
+                for tab in rest {
+                    let end = dst.model.window.tabs().len();
+                    if src.move_tab(*tab, dst, end).is_err() {
+                        tracing::warn!("workspace move: a tab stayed in its window");
+                        src.show_notice(" some tabs could not move and stayed ");
+                    }
+                }
+            }
+        }
+        self.wins.insert(from, src);
+        if opened.is_some() {
+            self.refresh_ptys();
+            self.sync_menu(false);
+        }
+    }
+
+    /// Opens a window that starts with `taken`, a tab moved out of another window, with its
+    /// frame at `position` (B-009 tear-off). No shell is spawned: the panes keep their processes.
+    fn open_adopted(
+        &mut self,
+        el: &ActiveEventLoop,
+        taken: Taken,
+        position: PhysicalPosition<i32>,
+    ) -> Result<(), (String, Option<Box<Taken>>)> {
+        let mut adopt = Some(Adopted { position, taken });
+        let mut r = match Win::new_with(
+            el,
+            &self.opts,
+            &self.proxy,
+            self.started,
+            None,
+            None,
+            &mut adopt,
+        ) {
+            Ok(r) => r,
+            // The tab was not used yet: it goes back to the caller with its PTYs.
+            Err(e) => return Err((e, adopt.take().map(|a| Box::new(a.taken)))),
+        };
+        if let Some(state) = self.config.as_ref() {
+            r.sidebar_init(state.sidebar_settings());
+        }
+        r.sounds = std::rc::Rc::clone(&self.sounds);
+        r.sync_palette();
+        r.window.request_redraw();
+        if !self.opts.bench_hidden {
+            r.window.focus_window();
+        }
+        let id = r.window.id();
+        self.front = Some(id);
+        if self.menu.is_some()
+            && let Some(installed) = responder::install(&r.window, self.proxy.clone())
+        {
+            self.responders.insert(id, installed);
+        }
+        self.wins.insert(id, r);
+        self.sync_menu(false);
+        Ok(())
+    }
+
     /// Sets the installed menu bar whose events, check marks and shortcuts the app drives.
     pub(crate) fn set_menu(&mut self, menu: MenuBar) {
         self.menu = Some(menu);
@@ -371,19 +638,25 @@ impl App {
         opts: &Options,
         cwd: Option<&Path>,
         profile: Option<String>,
-        restored: Option<(
-            LayoutWindow,
-            Vec<(PaneId, crate::layout::session::PaneState)>,
-        )>,
+        restored: Option<RestoredWindow>,
     ) -> Result<(), String> {
         let raw = cwd.or(opts.cwd.as_deref());
         let cwd = crate::instance::resolve_cwd(raw);
         let mut r = Win::new(el, opts, &self.proxy, self.started, cwd.as_deref())?;
         r.profile = profile;
+        if let Some(state) = self.config.as_ref() {
+            r.sidebar_init(state.sidebar_settings());
+        }
         r.sounds = std::rc::Rc::clone(&self.sounds);
-        if let Some((window, panes)) = restored {
+        if let Some((window, panes, sidebar)) = restored {
             session_glue::apply_frame(el, &r.window, window.frame, window.fullscreen);
             r.restore_layout(window, &panes)?;
+            // The spaces, names and shown tab of the session (FR-SB-3), not the one tab list.
+            if !r.model.install_restored_sidebar(sidebar) {
+                tracing::warn!("session: spaces do not match the tabs; one space kept");
+            }
+            // The installed sidebar starts not key and not visible: send the window's state.
+            r.sidebar_sync_window();
         }
         // Grid notes (B-005) join the configuration notes in the banner.
         let grid_notes = std::mem::take(&mut r.grid_notes);
@@ -416,6 +689,8 @@ impl App {
         for a in self.setup_actions.take().unwrap_or_default() {
             r.run_shortcut(a);
         }
+        #[cfg(feature = "e2e-hooks")]
+        r.sidebar_e2e_setup();
         r.window.request_redraw();
         if !self.opts.bench_hidden {
             r.window.focus_window();
@@ -534,7 +809,10 @@ impl App {
             // One engine for all windows: sound and bell settings follow the file.
             self.sounds
                 .configure(crate::sound::SoundConfig::of(&self.opts));
+            let sidebar_cfg = state.sidebar_settings();
             for (id, win) in &mut self.wins {
+                // `[sidebar]` live (FR-SB-13): a changed mode or width clears the overrides.
+                win.sidebar_set_config(sidebar_cfg);
                 let inherit = win.profile.is_none();
                 let notes = match state.options_for(win.profile.as_deref(), inherit) {
                     Ok(mut o) => {
@@ -670,7 +948,10 @@ impl App {
             return;
         };
         let focused = self.target_win().and_then(|id| self.wins.get(&id));
-        menu.sync_key_window(focused.is_some_and(|w| w.pane.snap.selection.is_some()));
+        menu.sync_key_window(
+            focused.is_some_and(|w| w.pane.snap.selection.is_some()),
+            focused.map_or_else(Default::default, crate::win::Win::workspace_menu),
+        );
         let checks = self
             .target_win()
             .and_then(|id| self.wins.get(&id))
@@ -679,6 +960,7 @@ impl App {
                 theme: w.look.theme == inkterm_render::model::look::ThemeKind::Daylight,
                 plain: w.look.plain,
                 quick_bar: w.overlays.quick,
+                sidebar: w.sidebar_expanded(),
             });
         menu.set_checks(checks, force);
     }
@@ -715,7 +997,15 @@ impl App {
                 opts = o;
                 profile = Some(name);
             }
-            match self.add_win_with(el, &opts, None, profile, Some((window.clone(), panes))) {
+            // Built by the restore with the window's spaces; an empty one is never installed
+            // as it does not match the window's tabs.
+            let sidebar = restored
+                .sidebars
+                .get(&window.id)
+                .cloned()
+                .unwrap_or_default();
+            let restored_window = Some((window.clone(), panes, sidebar));
+            match self.add_win_with(el, &opts, None, profile, restored_window) {
                 Ok(()) => opened += 1,
                 Err(e) => tracing::warn!("session restore: {e}"),
             }
@@ -773,6 +1063,16 @@ impl App {
             Dispatch::Window(action) => {
                 if let Some(w) = target.and_then(|id| self.wins.get_mut(&id)) {
                     w.menu_action(action);
+                }
+            }
+            Dispatch::Sidebar(cmd) => {
+                // A workspace id belongs to one window: only the window the menu was opened
+                // in may act, never the focused one.
+                let origin = sidebar_pick_window(pick.context.as_ref().map(|c| c.window), |id| {
+                    self.wins.contains_key(id)
+                });
+                if let Some(id) = origin {
+                    self.sidebar_menu_pick(el, id, cmd);
                 }
             }
             Dispatch::Context(item) => {
@@ -1081,6 +1381,7 @@ impl App {
             self.started,
             cwd.as_deref(),
             Some(spec),
+            &mut None,
         )?;
         r.profile = Some(settings.profile.clone());
         r.sounds = std::rc::Rc::clone(&self.sounds);
@@ -1283,6 +1584,8 @@ impl App {
         let wanderer = self.wins.values().filter_map(Win::wan_deadline).min();
         let mark = self.wins.values().filter_map(Win::mark_deadline).min();
         let title = self.wins.values().filter_map(Win::title_poll_due).min();
+        // The window's cached sidebar deadline (FR-SB-16 R3); never recomputed here.
+        let sidebar = self.wins.values().filter_map(Win::sidebar_deadline).min();
         let now = Instant::now();
         let preview = self
             .preview_pending
@@ -1299,7 +1602,7 @@ impl App {
             .min();
         [
             shot, exit, paced, skin, session, relief, prewarm, selftest, soak, wanderer, mark,
-            title, scroll, preview, burst,
+            title, scroll, preview, burst, sidebar,
         ]
         .into_iter()
         .flatten()
@@ -1339,6 +1642,7 @@ impl App {
             if r.mark_deadline().is_some_and(|t| now >= t) {
                 r.redraw();
             }
+            r.sidebar_tick(now);
         }
         if let Some((d, path)) = self.opts.shot.clone()
             && now >= self.started + d
@@ -1449,9 +1753,7 @@ impl App {
                     return;
                 }
             }
-            if !r.occluded || r.render_occluded {
-                r.window.request_redraw();
-            }
+            r.on_pane_wakeup();
         }
         self.reap_closed(el);
     }
@@ -1521,6 +1823,9 @@ impl ApplicationHandler<UserEvent> for App {
         #[cfg(feature = "e2e-hooks")]
         let t_event = Instant::now();
         match event {
+            UserEvent::TabDragReleased { window, tab, point } => {
+                self.tab_dropped(el, window, tab, point);
+            }
             UserEvent::TabRenameEnd {
                 window,
                 generation,
@@ -1653,6 +1958,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Occluded(_) if r.is_hotkey() && hotkey_panel::sliding() => {}
             WindowEvent::Occluded(o) => {
                 if o {
+                    r.sidebar_cancel_drags();
                     r.end_carry();
                 }
                 r.set_occluded(o);
@@ -1690,8 +1996,9 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => r.wheel(delta),
-            WindowEvent::MouseInput { state, button, .. } => r.mouse_button(state, button),
+            WindowEvent::MouseInput { state, button, .. } => self.mouse_input(id, state, button),
             WindowEvent::CursorMoved { position, .. } => r.mouse_moved(position),
+            WindowEvent::CursorLeft { .. } => r.sidebar_pointer_left(),
             _ => {}
         }
         self.reap_closed(el);
@@ -1710,6 +2017,7 @@ impl ApplicationHandler<UserEvent> for App {
         for w in self.wins.values_mut() {
             w.poll_title(now);
             w.scrollbar_tick(now);
+            w.sidebar_model_moved(now);
         }
         #[cfg(feature = "e2e-hooks")]
         self.burst_timed(t_event);
@@ -1835,7 +2143,10 @@ impl App {
         let Some(state) = self.config.as_ref() else {
             return;
         };
+        let sidebar_cfg = state.sidebar_settings();
         for win in self.wins.values_mut() {
+            // `[sidebar]` follows the preview too (a width drag), before the options check.
+            win.sidebar_preview_config(sidebar_cfg);
             let inherit = win.profile.is_none();
             match state.options_for(win.profile.as_deref(), inherit) {
                 Ok(mut o) => {
@@ -1894,6 +2205,14 @@ impl App {
     }
 }
 
+/// A window of the saved session: its layout, its panes and its sidebar (spaces, names, shown
+/// tab), as `add_win_with` installs them.
+type RestoredWindow = (
+    LayoutWindow,
+    Vec<(PaneId, crate::layout::session::PaneState)>,
+    inkterm_workspace::Sidebar,
+);
+
 /// Whether this run writes the session file: `window.restore` on, and not a run that ends with
 /// its window (`-e` command, screenshot, benchmark, timed exit).
 fn session_enabled(opts: &Options) -> bool {
@@ -1906,7 +2225,11 @@ fn snapshot(wins: &mut HashMap<WindowId, Win>) -> Session {
     session_glue::capture(
         wins.values_mut()
             .filter(|w| !w.is_hotkey())
-            .map(Win::session_state)
+            .map(|w| {
+                let (window, panes) = w.session_state();
+                let spaces = w.model.sidebar.capture();
+                (window, panes, spaces)
+            })
             .collect(),
     )
 }
@@ -2026,5 +2349,37 @@ mod burst_tests {
             assert_eq!(b.deadline(), None);
         }
         assert!(!b.due(t0 + Duration::from_secs(1000)));
+    }
+}
+
+/// The window a sidebar menu item acts in: the window the menu was opened in, while it is still
+/// open. `None` drops the pick (its workspace and tab ids are per window).
+fn sidebar_pick_window<T: Copy>(opened_in: Option<T>, is_open: impl Fn(&T) -> bool) -> Option<T> {
+    opened_in.filter(|id| is_open(id))
+}
+
+/// After a window for a torn-off tab could not open: puts the tab back in its window with a
+/// notice, so its shells keep running.
+fn restore_after_failed_open(src: &mut Win, back: Option<Box<Taken>>) {
+    match back {
+        Some(taken) => {
+            src.restore_tab(*taken);
+            src.show_notice(" cannot open a window: the tab stays here ");
+        }
+        None => src.show_notice(" cannot open a window "),
+    }
+}
+
+#[cfg(test)]
+mod sidebar_pick_tests {
+    use super::sidebar_pick_window;
+
+    #[test]
+    fn a_sidebar_pick_acts_only_in_the_window_it_was_opened_in() {
+        let open = |id: &u32| *id == 1 || *id == 2;
+        assert_eq!(sidebar_pick_window(Some(2), open), Some(2));
+        // The window closed meanwhile: the pick is dropped, not sent to another window.
+        assert_eq!(sidebar_pick_window(Some(9), open), None);
+        assert_eq!(sidebar_pick_window(None, open), None);
     }
 }

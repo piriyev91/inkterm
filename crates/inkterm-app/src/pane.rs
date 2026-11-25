@@ -108,6 +108,16 @@ pub(crate) struct Pane {
     /// at once and resets `lamp_track` without classifying (set by `settle_focus`,
     /// `select_tab` and `apply_relayout`, consumed by `update_lamp`).
     pub(crate) lamp_reset: bool,
+    /// The pane's name override (herdr `rename_pane`, FR-SB-2). Restored from the session and
+    /// saved back by `Win::session_state`.
+    pub(crate) name: Option<String>,
+    /// Start of the running command, on the app-wide clock origin (D-SB-k, D-SB-l). Written by
+    /// `Win::sidebar_status` (P5); no reader yet, the command-running consumers (D270) will read it.
+    #[allow(
+        dead_code,
+        reason = "written by the sidebar status glue (P5); no reader until D270"
+    )]
+    pub(crate) running_since: Option<std::time::Duration>,
 }
 
 /// What the lamp reads from `snap` for a cursor at viewport row `row` (SPEC 3.3, D245).
@@ -220,6 +230,8 @@ impl Pane {
             mark: crate::mark::MarkDriver::default(),
             lamp_track: None,
             lamp_reset: false,
+            name: None,
+            running_since: None,
         }
     }
 }

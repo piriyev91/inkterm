@@ -82,6 +82,7 @@ pub fn input(config: &SidebarConfig, window_w: f64) -> ViewInput<'_> {
         cell_h: 16.0,
         title_inset: 28.0,
         pane_area_min_w: 300.0,
+        narrow: None,
         scroll: 0.0,
         now: Duration::from_secs(0),
     }

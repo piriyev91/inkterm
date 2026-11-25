@@ -117,6 +117,9 @@ impl PaneStatus {
 
     fn apply(&mut self, event: Event, now: Duration, seen: bool) {
         match event {
+            Event::CommandRunning { running: true } if self.running_since.is_some() => {
+                // Already running: the start time and the result state stay as they are (D280).
+            }
             Event::CommandRunning { running: true } => {
                 self.running_since = Some(now);
                 self.result = None;
@@ -235,7 +238,14 @@ impl StatusTracker {
     /// Applies an event. `seen` says whether the pane is shown in a key, visible window
     /// (FR-SB-7, D281). `now` is the event's time on the caller's origin.
     pub fn apply(&mut self, pane: PaneRef, event: Event, now: Duration, seen: bool) {
-        self.panes.entry(pane).or_default().apply(event, now, seen);
+        let before = self.pane(pane);
+        let mut status = before;
+        status.apply(event, now, seen);
+        // An event that changes nothing adds no entry: an absent pane reads as the default, so
+        // the tracker's state (and `Sidebar::apply`'s changed flag) stays the same.
+        if status != before {
+            self.panes.insert(pane, status);
+        }
     }
 
     /// Marks a pane seen: clears its bell, output and unseen-result flags. A pane without a
@@ -249,6 +259,16 @@ impl StatusTracker {
     /// Drops the status of every pane for which `keep` returns `false`.
     pub fn retain(&mut self, mut keep: impl FnMut(PaneRef) -> bool) {
         self.panes.retain(|pane, _| keep(*pane));
+    }
+
+    /// Sets the status of a pane that moved in with its tab from another window (B-009, D-SB-l).
+    /// A default status adds no entry, as in [`Self::apply`].
+    pub(crate) fn set(&mut self, pane: PaneRef, status: PaneStatus) {
+        if status == PaneStatus::default() {
+            self.panes.remove(&pane);
+        } else {
+            self.panes.insert(pane, status);
+        }
     }
 }
 

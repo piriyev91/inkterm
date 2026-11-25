@@ -1,0 +1,21 @@
+[package]
+name = "inkterm-workspace"
+description = "Inkterm workspace (space) model, status tracker, sidebar layout and session schema"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+# Session schema: additive serde fields, the same serde the app's session file uses.
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

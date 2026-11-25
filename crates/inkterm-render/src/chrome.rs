@@ -7,6 +7,7 @@
 //! sit on the sheet (tab bar) are lit by the lamp; floating ones (pill, quick bar, banner)
 //! keep their own colours (`#1E1815` pill, cream text, amber for an active switch).
 
+use crate::model::color::srgb8;
 use crate::model::geometry::Rect;
 use crate::model::look::Scheme;
 use crate::window::{Chrome, ChromeRect, ChromeText};
@@ -817,6 +818,23 @@ pub fn tip_scheme(ch: &mut Chrome, m: &Metrics, area: &Rect, text_: &str, scheme
 /// Adds the link-target tip in the paper scheme.
 pub fn tip(ch: &mut Chrome, m: &Metrics, area: &Rect, text_: &str) {
     tip_scheme(ch, m, area, text_, Scheme::Paper);
+}
+
+/// Overlay scrollbar of one pane (SPEC 3.9, B-013): cream at 35 % opacity, scaled by `alpha`
+/// from [`crate::mark::scrollbar_alpha`]. `track` is the `[x0, y0, x1, y1]` of
+/// [`crate::mark::scrollbar_track`] in window px; the thumb is the full track width, rounded.
+pub fn scrollbar(ch: &mut Chrome, track: [f32; 4], alpha: f32) {
+    if alpha <= 0.0 {
+        return;
+    }
+    let [x0, y0, x1, y1] = track;
+    let c = srgb8(0xF2, 0xEA, 0xDA);
+    ch.rect(ChromeRect {
+        rect: Rect { x0, y0, x1, y1 },
+        radius: (x1 - x0) / 2.0,
+        colour: [c[0], c[1], c[2], 0.35 * alpha],
+        lit: false,
+    });
 }
 
 #[cfg(test)]

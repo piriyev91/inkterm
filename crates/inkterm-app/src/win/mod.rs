@@ -23,7 +23,7 @@ mod mark;
 mod panes;
 mod quickbar;
 mod shell_e2e;
-mod tabbar;
+pub(crate) mod tabbar;
 mod wanderer;
 
 pub(crate) use events::Outcome;
@@ -35,7 +35,6 @@ use crate::cli::{CursorSkin, Options};
 use crate::config_bridge;
 use crate::layout::model::{Metrics, Model};
 use crate::layout::tree::PaneId;
-use crate::layout::window::TabBarMode;
 use crate::macos;
 use crate::pane::Pane;
 use crate::shortcuts::Bindings;
@@ -65,6 +64,143 @@ pub(crate) const DEFAULT_TITLE: &str = "Inkterm";
 const NOTICE_FOR: Duration = Duration::from_secs(4);
 /// Minimum spacing of audible bells (a burst of BELs beeps once).
 const BEEP_EVERY: Duration = Duration::from_millis(150);
+/// Length of the visual bell pulse (SPEC 3.9, D-FIX-03).
+const BELL_PULSE: Duration = Duration::from_millis(120);
+/// The Dock badge of the bells rung while the app is inactive (D-FIX-18), one for the app.
+static BELL_BADGE: std::sync::Mutex<BellBadge> = std::sync::Mutex::new(BellBadge { count: 0 });
+
+/// Counts the bells rung while the app is inactive (D-FIX-18).
+#[derive(Debug)]
+pub(crate) struct BellBadge {
+    count: u32,
+}
+
+impl BellBadge {
+    /// A bell rang; `active` says whether the app is active. Returns the badge text to show
+    /// when the app is inactive.
+    pub(crate) fn on_bell(&mut self, active: bool) -> Option<String> {
+        if active {
+            return None;
+        }
+        self.count = self.count.saturating_add(1);
+        Some(self.count.to_string())
+    }
+
+    /// The app became active: the count restarts. `true` when a badge was shown and must clear.
+    pub(crate) fn on_activate(&mut self) -> bool {
+        std::mem::take(&mut self.count) > 0
+    }
+}
+
+/// The e2e test shell (D-FIX-22): with the `e2e-hooks` feature and `INKTERM_TEST_SHELL` set to an
+/// absolute path, a pane without a profile command runs that program directly (no `login(1)`).
+/// Release builds ignore the variable.
+#[cfg(feature = "e2e-hooks")]
+pub(crate) fn test_shell(command: Option<Vec<String>>) -> Option<Vec<String>> {
+    if command.is_some() {
+        return command;
+    }
+    let path = std::path::PathBuf::from(std::env::var_os("INKTERM_TEST_SHELL")?);
+    path.is_absolute()
+        .then(|| vec![path.to_string_lossy().into_owned()])
+}
+
+/// Release build: the profile command as it is.
+#[cfg(not(feature = "e2e-hooks"))]
+pub(crate) fn test_shell(command: Option<Vec<String>>) -> Option<Vec<String>> {
+    command
+}
+
+/// Hook `INKTERM_PERF_E2E` for the live-settings measurement: counts the scale changes, the
+/// re-layouts and the look applications, and prints the counts to stderr after each config
+/// apply. Only with the `e2e-hooks` feature; release builds have none of it.
+#[cfg(feature = "e2e-hooks")]
+pub(crate) mod perf_counts {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub(crate) static SCALE_CHANGED: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static RELAYOUT: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static APPLY_LOOK: AtomicU64 = AtomicU64::new(0);
+    /// The Settings window's `update_all` calls (P-1 gate counter).
+    pub(crate) static UPDATE_ALL: AtomicU64 = AtomicU64::new(0);
+    /// The `fit_document` calls of the Settings views (P-1 gate counter).
+    pub(crate) static FIT_DOCUMENT: AtomicU64 = AtomicU64::new(0);
+    /// The Settings writes that replaced the file (P-3 gate counter).
+    pub(crate) static FILE_WRITES: AtomicU64 = AtomicU64::new(0);
+    /// A reload after the window's own write that re-applied a changed configuration (P-5).
+    pub(crate) static OWN_WRITE_REAPPLY: AtomicU64 = AtomicU64::new(0);
+    /// The drag previews the app re-parsed and applied (P-2 gate counter).
+    pub(crate) static PREVIEW_APPLIED: AtomicU64 = AtomicU64::new(0);
+    /// Frames the window rendered (a redraw that paced out or had nothing to draw is not one).
+    pub(crate) static RENDERED: AtomicU64 = AtomicU64::new(0);
+    /// Wall time of each rendered frame in ms, from the start of `Win::redraw` to the end of the
+    /// frame's GPU wait (the offscreen fallback waits for the device).
+    static FRAME_MS: std::sync::Mutex<Vec<(std::time::Instant, f64)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Records one rendered frame that started at `start` and ends now.
+    pub(crate) fn note_frame(start: std::time::Instant) {
+        if let Ok(mut v) = FRAME_MS.lock() {
+            v.push((start, start.elapsed().as_secs_f64() * 1000.0));
+        }
+    }
+
+    /// Takes the rendered frames recorded since the last reset, in order: (start, ms).
+    pub(crate) fn take_frames() -> Vec<(std::time::Instant, f64)> {
+        FRAME_MS
+            .lock()
+            .map(|mut v| std::mem::take(&mut *v))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn bump(counter: &AtomicU64) {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Zeroes every counter (the start of a measured burst).
+    pub(crate) fn reset() {
+        for c in [
+            &SCALE_CHANGED,
+            &RELAYOUT,
+            &APPLY_LOOK,
+            &UPDATE_ALL,
+            &FIT_DOCUMENT,
+            &FILE_WRITES,
+            &OWN_WRITE_REAPPLY,
+            &PREVIEW_APPLIED,
+            &RENDERED,
+        ] {
+            c.store(0, Ordering::Relaxed);
+        }
+        if let Ok(mut v) = FRAME_MS.lock() {
+            v.clear();
+        }
+        inkterm_render::perf::reset();
+    }
+
+    pub(crate) fn get(counter: &AtomicU64) -> u64 {
+        counter.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn report() {
+        if std::env::var_os("INKTERM_PERF_E2E").is_none() {
+            return;
+        }
+        eprintln!(
+            "INKTERM_PERF scale_changed={} relayout={} apply_look={}",
+            SCALE_CHANGED.load(Ordering::Relaxed),
+            RELAYOUT.load(Ordering::Relaxed),
+            APPLY_LOOK.load(Ordering::Relaxed),
+        );
+    }
+}
+
+/// The app became active: clears the bell badge (D-FIX-18).
+pub(crate) fn app_activated() {
+    if BELL_BADGE.lock().is_ok_and(|mut b| b.on_activate()) {
+        macos::set_dock_badge(None);
+    }
+}
 
 /// The thread that computes ink-state maps off the render thread (D56).
 struct MapWorker {
@@ -205,6 +341,16 @@ pub(crate) struct Win {
     /// chrome took (its release is swallowed).
     pub(crate) hover_pane: Option<PaneId>,
     pub(crate) tab_drag: Option<usize>,
+    /// The open inline tab rename (D-FIX-15).
+    pub(crate) tab_rename: Option<crate::layout::window::TabRename>,
+    /// The last press on a tab label: its index and time (double-click, D-FIX-15).
+    pub(crate) last_tab_click: Option<(usize, Instant)>,
+    /// The open inline editor over the tab label (B-008).
+    pub(crate) tab_editor: Option<crate::tab_editor::TabEditor>,
+    /// Generation of the last editor opened (see `is_tab_editor`).
+    pub(crate) tab_editor_gen: u64,
+    /// When the focused pane's fallback title is next looked at (`poll_title`, B-002).
+    pub(crate) title_poll_at: Instant,
     pub(crate) region_icon: Option<CursorIcon>,
     pub(crate) swallow_release: bool,
     /// The window asked to be closed (the app closes it after the event).
@@ -273,6 +419,8 @@ pub(crate) struct Win {
     pub(crate) copy_on_select: bool,
     pub(crate) bell_audio: bool,
     pub(crate) last_beep: Option<Instant>,
+    /// Start of the visual bell pulse; `None` when no pulse runs (no idle frames).
+    pub(crate) bell_pulse_start: Option<Instant>,
     /// The application's sound front end (replaced by the shared one after creation).
     pub(crate) sounds: std::rc::Rc<crate::sound::Sounds>,
     /// Font size of the options (Cmd+0 returns to it).
@@ -280,6 +428,9 @@ pub(crate) struct Win {
     /// The options in force (command line over the configuration file, see
     /// [`Win::apply_options`]); also what shapes the layout.
     pub(crate) opts_layout: Options,
+    /// The bottom model (fixture padding) the grid was last laid out with; [`Win::apply_look`]
+    /// re-lays out only when the look changes it.
+    pub(crate) laid_out_fixture: bool,
     /// The effective key bindings (SPEC 6).
     pub(crate) bindings: Bindings,
     /// `input.option_as_meta`.
@@ -290,6 +441,8 @@ pub(crate) struct Win {
     pub(crate) paste_confirm: crate::paste::Confirm,
     /// Profile of this window when it was opened with one (`None` = the application's).
     pub(crate) profile: Option<String>,
+    /// Notes from fitting the grid to the window size limit (B-005): shown in the banner.
+    pub(crate) grid_notes: Vec<String>,
     /// `Some` for the hotkey window (FR-HK): its panel state (`hotkey_panel.rs`).
     pub(crate) hotkey: Option<crate::hotkey_panel::Panel>,
     /// The clear-screen letter fall of this window (`win/fall.rs`).
@@ -377,6 +530,7 @@ fn terminal_config(o: &Options) -> TerminalConfig {
         osc52_max_bytes: o.osc52_max_bytes,
         prompt_marks: o.prompt_marks,
         images: o.images,
+        word_separators: o.word_separators.clone(),
         ..TerminalConfig::default()
     }
 }
@@ -403,6 +557,12 @@ pub(crate) fn lamp_params(
     Ok(lamp)
 }
 
+/// Whether the grid must be laid out again for the bottom model `bottom` (SPEC 3.3.3): the layout
+/// last used `laid_out` for its fixture padding.
+pub(crate) fn fixture_relayout_needed(laid_out: bool, bottom: bool) -> bool {
+    laid_out != bottom
+}
+
 /// Layout options from the command line (SPEC 3.2 `window.desk_margin`, 3.9 title bar
 /// strip, 3.3.3 fixture padding while the bottom model's fixture is shown).
 pub(crate) fn layout_opts(o: &Options, font_pt: f32, fixture: bool) -> LayoutOpts {
@@ -411,10 +571,43 @@ pub(crate) fn layout_opts(o: &Options, font_pt: f32, fixture: bool) -> LayoutOpt
         top_inset_pt: TITLEBAR_PT,
         font_pt,
         fixture,
+        padding_pt: o.padding_pt,
     }
 }
 
-/// Theme for a macOS appearance (`appearance.follow_system`, SPEC 3.10).
+/// Brightness multiplier of the visual bell at `now` (SPEC 3.9): 1.25 at the bell, easing to 1.0
+/// over [`BELL_PULSE`].
+pub(crate) fn bell_boost(start: Option<Instant>, now: Instant) -> f32 {
+    let Some(start) = start else {
+        return 1.0;
+    };
+    let t = now.saturating_duration_since(start).as_secs_f32() / BELL_PULSE.as_secs_f32();
+    if t < 1.0 {
+        1.0 + 0.25 * (1.0 - t).powi(2)
+    } else {
+        1.0
+    }
+}
+
+/// The bell limiter (D-FIX-03): one rate limit ([`BEEP_EVERY`]) for the audio bell and the visual
+/// pulse. A bell at `now` that passes sets `last` and, with `pulse` on, starts the pulse at `now`.
+/// Returns whether the bell passed.
+fn bell_limiter(
+    last: &mut Option<Instant>,
+    pulse_start: &mut Option<Instant>,
+    now: Instant,
+    pulse: bool,
+) -> bool {
+    if !last.is_none_or(|t| now >= t + BEEP_EVERY) {
+        return false;
+    }
+    *last = Some(now);
+    if pulse {
+        *pulse_start = Some(now);
+    }
+    true
+}
+
 /// The sRGB `0xRRGGBB` of a linear colour: the inverse of `hex`, rounded to 8 bits. The chrome
 /// and the palette answers take sRGB, the look works in linear light.
 pub(crate) fn srgb_u32(c: Rgb) -> u32 {
@@ -435,6 +628,90 @@ pub(crate) fn answer_colours(eff: &EffectiveLook, foreground: Option<u32>) -> (u
     (foreground.unwrap_or(ink), paper, ink)
 }
 
+/// Prefix of a start-up error that is a usage error (exit 2, B-005): `App::fail` strips it.
+pub(crate) const USAGE_ERROR: &str = "usage error: ";
+
+/// Largest window side a new window is created with (B-005, D-FIX-14): the texture limit the
+/// GPU device is requested with.
+pub(crate) const MAX_WINDOW_SIDE_PX: u32 = 8192;
+
+/// The grid a new window opens with (B-005). `px` gives the window size of a grid. A grid that
+/// fits `MAX_WINDOW_SIDE_PX` per side is kept. Otherwise a side given on the command line
+/// (`cli` = cols, rows; `font` = `--font-size`) is a usage error, and a configured side is
+/// reduced to the largest that fits, with the normal out-of-range note.
+///
+/// # Errors
+/// A usage error (prefixed by [`USAGE_ERROR`]) for a command-line value that does not fit.
+pub(crate) fn fit_grid(
+    grid: (u16, u16),
+    font: Option<f32>,
+    cli: (bool, bool),
+    px: impl Fn(u16, u16) -> (u32, u32),
+) -> Result<((u16, u16), Vec<String>), String> {
+    let max = MAX_WINDOW_SIDE_PX;
+    let fits = |cols: u16, rows: u16| {
+        let (w, h) = px(cols, rows);
+        w <= max && h <= max
+    };
+    let (cols, rows) = grid;
+    if fits(cols, rows) {
+        return Ok((grid, Vec::new()));
+    }
+    if let Some(size) = font {
+        let (w, h) = px(cols, rows);
+        return Err(format!(
+            "{USAGE_ERROR}--font-size {size} with {cols}x{rows} needs a {w}x{h} px window; the maximum is {max} px per side"
+        ));
+    }
+    let mut notes = Vec::new();
+    let (mut c, mut r) = (cols, rows);
+    if px(c, r).0 > max {
+        let best = (2..=cols).rev().find(|&x| px(x, r).0 <= max).unwrap_or(2);
+        if cli.0 {
+            return Err(format!(
+                "{USAGE_ERROR}--cols {cols} exceeds the maximum {best} for this font size"
+            ));
+        }
+        notes.push(inkterm_config::out_of_range_message(
+            "window.columns",
+            &cols.to_string(),
+            "2",
+            &best.to_string(),
+            &best.to_string(),
+        ));
+        c = best;
+    }
+    if px(c, r).1 > max {
+        let best = (1..=rows).rev().find(|&y| px(c, y).1 <= max).unwrap_or(1);
+        if cli.1 {
+            return Err(format!(
+                "{USAGE_ERROR}--rows {rows} exceeds the maximum {best} for this font size"
+            ));
+        }
+        notes.push(inkterm_config::out_of_range_message(
+            "window.rows",
+            &rows.to_string(),
+            "1",
+            &best.to_string(),
+            &best.to_string(),
+        ));
+        r = best;
+    }
+    if !fits(c, r) {
+        return Err(format!(
+            "{USAGE_ERROR}the window does not fit {max} px per side even at {c}x{r}"
+        ));
+    }
+    Ok(((c, r), notes))
+}
+
+/// The surface size to configure: each side limited to the GPU's largest 2D texture (B-005,
+/// D-FIX-14), and at least 1. A window larger than that draws into the visible part only.
+pub(crate) fn clamp_surface(w: u32, h: u32, max: u32) -> (u32, u32) {
+    (w.clamp(1, max.max(1)), h.clamp(1, max.max(1)))
+}
+
+/// Theme for a macOS appearance (`appearance.follow_system`, SPEC 3.10).
 fn theme_for(t: Option<Theme>) -> ThemeKind {
     match t {
         Some(Theme::Light) => ThemeKind::Daylight,
@@ -486,19 +763,34 @@ impl Win {
             tracing::warn!(family = %f, "configured font family not found; using the fallback chain");
         }
         text.set_weight(opts.font_weight, opts.font_embolden);
+        // `font.line_height`, `font.letter_spacing`, `font.ligatures` (SPEC 3.7). Set on the text
+        // system before the cell metrics below, so the first window is sized for them.
+        text.set_spacing(opts.line_height, opts.letter_spacing)
+            .map_err(|e| format!("fonts: {e}"))?;
+        text.set_ligatures(opts.ligatures);
+        tracing::debug!(
+            ligatures = opts.ligatures,
+            "text system: font.ligatures set"
+        );
         tracing::info!(chain = ?text.chain(), ms = t0.elapsed().as_millis(), "fonts loaded");
         let m = text.metrics();
         let bottom_guess = opts.lamp_model.unwrap_or(LampModel::Bottom) == LampModel::Bottom
             && opts.lamp != Some(false)
             && !opts.plain;
-        let (w, h) = Geometry::window_for_grid_with(
-            u32::from(opts.cols),
-            u32::from(opts.rows),
-            assumed_scale,
-            m.cell_w,
-            m.cell_h,
-            layout_opts(opts, font_size, bottom_guess),
-        );
+        let px = |cols: u16, rows: u16| {
+            Geometry::window_for_grid_with(
+                u32::from(cols),
+                u32::from(rows),
+                assumed_scale,
+                m.cell_w,
+                m.cell_h,
+                layout_opts(opts, font_size, bottom_guess),
+            )
+        };
+        let font_flag = opts.given.contains("--font-size").then_some(font_size);
+        let cli_grid = (opts.given.contains("--cols"), opts.given.contains("--rows"));
+        let ((cols, rows), grid_notes) = fit_grid((opts.cols, opts.rows), font_flag, cli_grid, px)?;
+        let (w, h) = px(cols, rows);
         // Content under a transparent title bar (SPEC 3.9): the strip is the top of the
         // sheet. A light window appearance keeps the native title text dark on the paper
         // (docs/STACK.md "Bottom lamp"); with `--follow-system` the system appearance is kept.
@@ -548,11 +840,16 @@ impl Win {
             .or_else(|| caps.formats.first().copied())
             .ok_or("surface has no formats")?;
         let size = window.inner_size();
+        let (width, height) = clamp_surface(
+            size.width,
+            size.height,
+            gpu.device.limits().max_texture_dimension_2d,
+        );
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
-            width: size.width.max(1),
-            height: size.height.max(1),
+            width,
+            height,
             present_mode: wgpu::PresentMode::AutoVsync,
             desired_maximum_frame_latency: 2,
             alpha_mode: if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
@@ -615,8 +912,9 @@ impl Win {
                 cell_h: m.cell_h,
                 desk_margin_pt: f64::from(o.desk_margin),
                 title_inset_pt: f64::from(TITLEBAR_PT),
+                padding_pt: o.padding_pt,
             },
-            TabBarMode::Auto,
+            o.tab_bar,
         );
         let lo = layout_opts(o, font_size, eff.bottom);
         let geo = model.relayout(lo).geos.first().map_or_else(
@@ -630,6 +928,8 @@ impl Win {
         );
         renderer.add_pane(rid(first)).set_layout(&geo);
         renderer.set_look(&eff, o.colors);
+        renderer.set_cursor_colour(o.cursor_colour);
+        renderer.set_selection_colour(o.selection_colour);
         let mut skin = Skin::new();
         skin.set_focused(o.focus.unwrap_or(true));
         skin.set_layout(&geo, &eff);
@@ -644,12 +944,14 @@ impl Win {
             let _ = wakeup_proxy.send_event(UserEvent::Wakeup);
         };
         let pty = PtyOptions {
-            command: opts.command.clone(),
+            command: test_shell(opts.command.clone()),
             cwd: cwd.map(std::path::Path::to_path_buf),
             env: pty_env(opts),
             pane_id: first.0,
             locale: None,
             inject: shell_injection(opts),
+            night_scheme: opts.tuning.scheme == inkterm_render::model::look::Scheme::Night,
+            editor_defaults: opts.editor_defaults,
         };
         let bench = match &opts.bench_cat {
             Some(file) => Some(Bench {
@@ -685,7 +987,8 @@ impl Win {
             ),
             inkterm_term::LinkPolicy {
                 local_hosts: macos::host_name().into_iter().collect(),
-                ..inkterm_term::LinkPolicy::default()
+                schemes: opts.link_schemes.clone(),
+                detect_urls: opts.detect_urls,
             },
         );
         let mut pane = pane;
@@ -710,9 +1013,17 @@ impl Win {
             capture: None,
             ptr: winit::dpi::PhysicalPosition::new(0.0, 0.0),
             hover_tab: None,
-            overlays: quickbar::Overlays::default(),
+            overlays: quickbar::Overlays {
+                quick: opts.quick_bar,
+                ..quickbar::Overlays::default()
+            },
             hover_pane: None,
             tab_drag: None,
+            tab_rename: None,
+            last_tab_click: None,
+            tab_editor: None,
+            tab_editor_gen: 0,
+            title_poll_at: Instant::now(),
             region_icon: None,
             swallow_release: false,
             close_requested: false,
@@ -761,14 +1072,19 @@ impl Win {
             copy_on_select: opts.copy_on_select,
             bell_audio: opts.bell_audio,
             last_beep: None,
+            bell_pulse_start: None,
             sounds: std::rc::Rc::new(crate::sound::Sounds::with_factory(Box::new(|| None))),
             base_font_size: font_size,
             opts_layout: opts.clone(),
+            // The first layout above used `eff.bottom` (layout_opts): the flag must say so, or the
+            // first look change away from the bottom model would skip the relayout.
+            laid_out_fixture: eff.bottom,
             bindings: Bindings::new(&opts.keybindings),
             option_as_meta: opts.option_as_meta,
             color_policy: opts.color_policy,
             paste_confirm: opts.paste_confirm,
             profile: None,
+            grid_notes,
             hotkey: None,
             fall,
             motion,
@@ -794,6 +1110,8 @@ impl Win {
     /// Applies a changed look: pass A is rebuilt if the effective look changed, the ink-state
     /// map is recomputed, a frame is drawn.
     pub(crate) fn apply_look(&mut self) {
+        #[cfg(feature = "e2e-hooks")]
+        perf_counts::bump(&perf_counts::APPLY_LOOK);
         self.sync_palette();
         // Plain mode or the daylight theme switch the visitor off (FR-WAN-4/5).
         self.wan_sync();
@@ -805,8 +1123,11 @@ impl Win {
         self.renderer.set_look(&eff, self.mode);
         self.each_skin(|s, _| s.settings_changed());
         self.force_frame = true;
-        // The bottom padding holds the fixture only while it is shown (SPEC 3.3.3).
-        self.relayout();
+        // The bottom padding holds the fixture only while it is shown (SPEC 3.3.3): the grid is
+        // laid out again only when the bottom model changes, not on every colour or ink change.
+        if fixture_relayout_needed(self.laid_out_fixture, eff.bottom) {
+            self.relayout();
+        }
         tracing::info!(
             theme = self.look.theme.name(),
             lamp = eff.lamp_on,
@@ -873,10 +1194,23 @@ impl Win {
     /// when inactive (BEL-3).
     pub(crate) fn bell(&mut self) {
         let now = Instant::now();
-        if self.bell_audio && self.last_beep.is_none_or(|t| now >= t + BEEP_EVERY) {
-            self.last_beep = Some(now);
-            if !self.sounds.bell() {
+        // Dock badge while the app is inactive (D-FIX-18); every BEL counts.
+        let badge = BELL_BADGE
+            .lock()
+            .ok()
+            .and_then(|mut b| b.on_bell(crate::notify::app_active()));
+        if let Some(text) = badge {
+            macos::set_dock_badge(Some(&text));
+        }
+        // One rate limiter for both outputs: the audio bell and the visual pulse (D-FIX-03).
+        let pulse = self.opts_layout.bell_visual && !self.look.reduce_motion;
+        if bell_limiter(&mut self.last_beep, &mut self.bell_pulse_start, now, pulse) {
+            if self.bell_audio && !self.sounds.bell() {
                 macos::beep();
+            }
+            if pulse {
+                self.force_frame = true;
+                self.window.request_redraw();
             }
         }
         if !self.focused {
@@ -901,10 +1235,12 @@ impl Win {
         use inkterm_render::model::palette::XTERM_16;
         let rgb = |v: u32| inkterm_term::Rgb::new((v >> 16) as u8, (v >> 8) as u8, v as u8);
         let (fg, paper, ink) = answer_colours(&self.eff(), self.color_policy.foreground);
+        // OSC 12 answers the effective cursor colour: `colors.cursor`, else the default ink.
+        let cursor = self.opts_layout.cursor_colour.unwrap_or(ink);
         let palette = inkterm_term::Palette {
             foreground: rgb(fg),
             background: rgb(paper),
-            cursor: rgb(ink),
+            cursor: rgb(cursor),
             ansi: self.color_policy.palette.unwrap_or(XTERM_16).map(rgb),
         };
         for p in self.all_panes() {
@@ -939,8 +1275,70 @@ impl Win {
 }
 
 #[cfg(test)]
+mod fixture_layout_tests {
+    use super::fixture_relayout_needed;
+
+    /// The grid laid out with the bottom model's padding (start-up on the bottom model) must be
+    /// laid out again when the model changes away from it, and a layout that already matches
+    /// must not be laid out again (the regression: the start-up flag was false).
+    #[test]
+    fn leaving_the_bottom_model_relays_out_the_grid() {
+        // Start-up on the bottom model: the first layout had the padding.
+        let start_bottom = true;
+        assert!(fixture_relayout_needed(start_bottom, false));
+        assert!(!fixture_relayout_needed(start_bottom, true));
+        // Start-up without it: no padding, and a switch to the bottom model lays out.
+        assert!(!fixture_relayout_needed(false, false));
+        assert!(fixture_relayout_needed(false, true));
+    }
+}
+
+#[cfg(test)]
 mod notice_tests {
     use super::*;
+
+    #[test]
+    fn grid_that_does_not_fit_is_a_usage_error_from_the_command_line() {
+        // 18 px per column, 40 px per row: 1000x500 is 18000x20000 px.
+        let px = |c: u16, r: u16| (u32::from(c) * 18, u32::from(r) * 40);
+        let err = fit_grid((1000, 500), None, (true, false), px).unwrap_err();
+        assert!(
+            err.starts_with(USAGE_ERROR) && err.contains("--cols 1000"),
+            "{err}"
+        );
+        let err = fit_grid((80, 500), None, (false, true), px).unwrap_err();
+        assert!(err.contains("--rows 500 exceeds the maximum 204"), "{err}");
+        let err = fit_grid((80, 24), Some(96.0), (false, false), |_, _| (9216, 600)).unwrap_err();
+        assert!(
+            err.contains("--font-size 96") && err.contains("8192"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn configured_grid_is_reduced_to_fit_with_a_note() {
+        let px = |c: u16, r: u16| (u32::from(c) * 18, u32::from(r) * 40);
+        let ((cols, rows), notes) = fit_grid((1000, 500), None, (false, false), px).unwrap();
+        assert_eq!((cols, rows), (455, 204));
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains("`window.columns` = 1000"), "{}", notes[0]);
+        assert!(notes[1].contains("`window.rows` = 500"), "{}", notes[1]);
+        // A grid that fits is untouched and has no note.
+        assert_eq!(
+            fit_grid((80, 24), None, (false, false), px).unwrap(),
+            ((80, 24), vec![])
+        );
+    }
+
+    #[test]
+    fn surface_is_clamped_to_the_gpu_texture_limit() {
+        // B-005 / D-FIX-14: a side never exceeds the limit, and never drops below 1.
+        assert_eq!(clamp_surface(800, 600, 8192), (800, 600));
+        assert_eq!(clamp_surface(9216, 600, 8192), (8192, 600));
+        assert_eq!(clamp_surface(100, 20000, 8192), (100, 8192));
+        assert_eq!(clamp_surface(0, 0, 8192), (1, 1));
+        assert_eq!(clamp_surface(10, 10, 0), (1, 1));
+    }
 
     #[test]
     fn osc_answers_follow_the_scheme() {
@@ -998,5 +1396,56 @@ mod notice_tests {
         assert!(replaces_notice(Some(&expired), BannerKind::Info, now));
         assert!(replaces_notice(Some(&info), BannerKind::Info, now));
         assert!(replaces_notice(None, BannerKind::Info, now));
+    }
+}
+
+#[cfg(test)]
+mod bell_tests {
+    use super::*;
+
+    #[test]
+    fn bell_badge_counts_while_inactive_and_clears_on_activate() {
+        let mut b = BellBadge { count: 0 };
+        assert_eq!(b.on_bell(true), None);
+        assert_eq!(b.on_bell(false), Some("1".to_owned()));
+        assert_eq!(b.on_bell(false), Some("2".to_owned()));
+        assert!(b.on_activate());
+        assert!(!b.on_activate(), "nothing left to clear");
+        assert_eq!(b.on_bell(false), Some("1".to_owned()), "the count restarts");
+    }
+
+    #[test]
+    fn visual_bell_starts_at_1_25_and_is_back_to_1_after_120_ms() {
+        let t0 = Instant::now();
+        assert!((bell_boost(Some(t0), t0) - 1.25).abs() < 1e-6);
+        assert!((bell_boost(Some(t0), t0 + Duration::from_millis(120)) - 1.0).abs() < 1e-6);
+        assert!((bell_boost(Some(t0), t0 + Duration::from_millis(500)) - 1.0).abs() < 1e-6);
+        assert!((bell_boost(None, t0) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_bell_within_the_limit_does_not_restart_the_pulse() {
+        let t0 = Instant::now();
+        let (mut last, mut pulse) = (None, None);
+        assert!(bell_limiter(&mut last, &mut pulse, t0, true));
+        assert_eq!(pulse, Some(t0));
+        // A second bell 100 ms later is inside BEEP_EVERY (150 ms): no restart, no beep.
+        let t1 = t0 + Duration::from_millis(100);
+        assert!(!bell_limiter(&mut last, &mut pulse, t1, true));
+        assert_eq!(pulse, Some(t0));
+        assert_eq!(last, Some(t0));
+        // At 150 ms the limit has passed and the pulse restarts.
+        let t2 = t0 + BEEP_EVERY;
+        assert!(bell_limiter(&mut last, &mut pulse, t2, true));
+        assert_eq!(pulse, Some(t2));
+    }
+
+    #[test]
+    fn a_bell_with_the_visual_bell_off_starts_no_pulse() {
+        let t0 = Instant::now();
+        let (mut last, mut pulse) = (None, None);
+        assert!(bell_limiter(&mut last, &mut pulse, t0, false));
+        assert_eq!(pulse, None);
+        assert_eq!(last, Some(t0));
     }
 }

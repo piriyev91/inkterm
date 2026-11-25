@@ -26,6 +26,8 @@ pub struct LayoutOpts {
     pub font_pt: f32,
     /// The bottom-model fixture is shown: raise the bottom padding to hold it.
     pub fixture: bool,
+    /// `window.padding`: sheet inner padding in points.
+    pub padding_pt: f32,
 }
 
 impl Default for LayoutOpts {
@@ -35,10 +37,11 @@ impl Default for LayoutOpts {
             top_inset_pt: 0.0,
             font_pt: DEFAULT_FONT_PT,
             fixture: true,
+            padding_pt: PADDING_PT,
         }
     }
 }
-/// Sheet inner padding in points (SPEC 3.2, `window.padding`).
+/// Sheet inner padding in points (SPEC 3.2, `window.padding`): the default.
 pub const PADDING_PT: f32 = 14.0;
 /// Sheet corner radius in points (SPEC 3.2).
 pub const CORNER_RADIUS_PT: f32 = 3.0;
@@ -127,7 +130,7 @@ impl Geometry {
 
     /// Bottom padding in px for the options (SPEC 3.3.3 minimum).
     fn bottom_pad(scale: f32, opts: LayoutOpts) -> f32 {
-        let pad = PADDING_PT * scale;
+        let pad = opts.padding_pt * scale;
         if opts.fixture {
             pad.max(FIXTURE_PAD_FS * opts.font_pt * scale).round()
         } else {
@@ -173,7 +176,7 @@ impl Geometry {
         opts: LayoutOpts,
     ) -> Self {
         let margin = (opts.desk_margin_pt.clamp(0.0, 40.0) * scale).round();
-        let pad = (PADDING_PT * scale).round();
+        let pad = (opts.padding_pt * scale).round();
         let pad_b = Self::bottom_pad(scale, opts);
         let top = if sheet.y0 <= margin + 0.5 {
             (opts.top_inset_pt * scale).round()
@@ -231,7 +234,7 @@ impl Geometry {
         opts: LayoutOpts,
     ) -> (u32, u32) {
         let margin = (opts.desk_margin_pt.clamp(0.0, 40.0) * scale).round() as u32;
-        let pad = (PADDING_PT * scale).round() as u32;
+        let pad = (opts.padding_pt * scale).round() as u32;
         let pad_b = Self::bottom_pad(scale, opts) as u32;
         let top = (opts.top_inset_pt * scale).round() as u32;
         (
@@ -308,6 +311,7 @@ mod tests {
                         top_inset_pt: TITLEBAR_PT,
                         font_pt,
                         fixture: true,
+                        padding_pt: PADDING_PT,
                     };
                     for (cols, rows) in [(80, 24), (100, 30), (20, 3)] {
                         let (w, h) =

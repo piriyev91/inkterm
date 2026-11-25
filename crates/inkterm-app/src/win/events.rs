@@ -1,12 +1,27 @@
 //! Terminal events of every pane of a window: titles, bells, child exits, clipboard writes.
 
-use super::{DEFAULT_TITLE, Win};
+use super::Win;
 use crate::cli::OnExit;
 use crate::convert;
 use crate::layout::tree::PaneId;
 use crate::layout::window::Closed;
-use inkterm_term::TermEvent;
+use inkterm_term::{PromptMarkKind, TermEvent};
 use std::time::Instant;
+
+/// An OSC 133 mark (any of `A`, `B`, `C`, `D`): the shell reports its prompt and commands, so
+/// the fallback title needs no poll (B-002).
+pub(crate) fn shell_mark(ev: &TermEvent) -> bool {
+    matches!(ev, TermEvent::PromptMark(_))
+}
+
+/// The OSC 133 marks that refresh the automatic title: command start (`C`) and end (`D`).
+pub(crate) fn title_refresh_mark(ev: &TermEvent) -> bool {
+    matches!(
+        ev,
+        TermEvent::PromptMark(m)
+            if matches!(m.kind, PromptMarkKind::OutputStart | PromptMarkKind::CommandEnd(_))
+    )
+}
 
 /// What the events asked of the application.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +64,13 @@ impl Win {
         let focused = self.model.focused() == id;
         let mut flow = Flow::Keep;
         for ev in self.pane.term.take_events() {
+            if shell_mark(&ev) {
+                self.pane.shell_marks_seen = true;
+            }
+            if focused && title_refresh_mark(&ev) {
+                self.refresh_title();
+                self.force_frame = true;
+            }
             match ev {
                 TermEvent::Title(t) => {
                     tracing::trace!(title = %t, "title");
@@ -62,7 +84,7 @@ impl Win {
                 TermEvent::ResetTitle => {
                     self.pane.title = None;
                     if focused {
-                        self.window.set_title(DEFAULT_TITLE);
+                        self.refresh_title();
                     }
                     self.force_frame = true;
                 }
@@ -124,8 +146,14 @@ impl Win {
                     self.command_finished(status, duration, in_active_tab);
                     self.mark_finished(id, status, ran, in_active_tab);
                 }
-                TermEvent::Cwd { .. }
-                | TermEvent::PromptMark(_)
+                TermEvent::Cwd { .. } => {
+                    // The fallback title shows the folder (D-FIX-13).
+                    if focused {
+                        self.refresh_title();
+                        self.force_frame = true;
+                    }
+                }
+                TermEvent::PromptMark(_)
                 | TermEvent::CursorBlinkingChange
                 | TermEvent::ImageDiscarded(_) => {}
             }
@@ -138,4 +166,36 @@ enum Flow {
     Keep,
     Close(Option<i32>),
     Bench(String),
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+    use inkterm_term::{LineId, PromptMark, PromptMarkKind, Screen};
+
+    fn mark(kind: PromptMarkKind) -> TermEvent {
+        TermEvent::PromptMark(PromptMark {
+            kind,
+            line: LineId {
+                screen: Screen::Primary,
+                value: 0,
+            },
+            col: 0,
+        })
+    }
+
+    #[test]
+    fn osc_133_c_and_d_refresh_the_title_and_any_mark_stops_the_poll() {
+        // OSC 133;C (command output start) and ;D (command end) refresh the automatic title.
+        assert!(title_refresh_mark(&mark(PromptMarkKind::OutputStart)));
+        assert!(title_refresh_mark(&mark(PromptMarkKind::CommandEnd(Some(
+            0
+        )))));
+        // A and B do not, but they still show the shell reports its marks.
+        assert!(!title_refresh_mark(&mark(PromptMarkKind::PromptStart)));
+        assert!(!title_refresh_mark(&mark(PromptMarkKind::CommandStart)));
+        assert!(shell_mark(&mark(PromptMarkKind::PromptStart)));
+        assert!(!shell_mark(&TermEvent::Bell));
+        assert!(!title_refresh_mark(&TermEvent::Bell));
+    }
 }

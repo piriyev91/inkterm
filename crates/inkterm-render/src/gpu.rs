@@ -844,6 +844,8 @@ impl Renderer {
             },
         ];
         let make_a = |label: &str, blend: wgpu::BlendState| {
+            #[cfg(feature = "e2e-hooks")]
+            crate::perf::note_creation();
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout_a),
@@ -881,6 +883,8 @@ impl Renderer {
         let pipe_ink = make_a("ink", premultiplied_over());
         let pipe_knockout = make_a("knockout", knockout_blend());
         let pipe_clear = make_a("clear", wgpu::BlendState::REPLACE);
+        #[cfg(feature = "e2e-hooks")]
+        crate::perf::note_creation();
         let pipe_post = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("post"),
             layout: Some(&layout_b),
@@ -912,6 +916,8 @@ impl Renderer {
                 offset: 16 * i as u64,
                 shader_location: i as u32,
             });
+        #[cfg(feature = "e2e-hooks")]
+        crate::perf::note_creation();
         let pipe_chrome = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("chrome"),
             layout: Some(&layout_c),
@@ -977,6 +983,8 @@ impl Renderer {
                 shader_location: 5,
             },
         ];
+        #[cfg(feature = "e2e-hooks")]
+        crate::perf::note_creation();
         let pipe_fixture = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("fixture"),
             layout: Some(&layout_b),
@@ -1003,6 +1011,8 @@ impl Renderer {
             cache: None,
         });
         // Falling glyphs (FR-FX-4): pass B, over the composited sheets, under the chrome.
+        #[cfg(feature = "e2e-hooks")]
+        crate::perf::note_creation();
         let pipe_fall = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("fall"),
             layout: Some(&layout_f),

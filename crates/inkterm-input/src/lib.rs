@@ -28,7 +28,7 @@ pub use modify_other::ModifyOtherKeysEncoder;
 pub use mouse::{
     ALT_SCREEN_ARROWS_PER_NOTCH, MAX_WHEEL_NOTCHES, MouseButton, MouseEncoding, MouseEvent,
     MouseEventKind, MouseMode, MousePosition, WheelAction, WheelDirection, alt_screen_wheel_arrows,
-    encode_mouse, wheel_action,
+    alt_screen_wheel_arrows_per_notch, encode_mouse, wheel_action,
 };
 pub use protocol::{
     KeyEncoder, KeyModes, KeyboardProtocol, KittyFlags, ModifyOtherKeysLevel, encode_key,

@@ -80,6 +80,7 @@ impl Terminal {
         };
         let pty = {
             let _guard = SPAWN_LOCK.lock();
+            sys::set_cloexec_above_stdio();
             tty::new(&pty_options, window_size(size), options.pane_id)?
         };
         let master = pty.file().try_clone()?;
@@ -298,6 +299,19 @@ impl Terminal {
     #[must_use]
     pub fn input_modes(&self) -> InputModes {
         self.shared.engine.lock().input_modes()
+    }
+
+    /// Rows scrolled back into history (0 = live view).
+    #[must_use]
+    pub fn display_offset(&self) -> usize {
+        self.shared.engine.lock().display_offset()
+    }
+
+    /// [`Self::display_offset`] without waiting: `None` while the engine is busy (the caller
+    /// keeps its last value and asks again on the next tick).
+    #[must_use]
+    pub fn try_display_offset(&self) -> Option<usize> {
+        self.shared.engine.try_lock().map(|e| e.display_offset())
     }
 
     /// Scrolls the viewport.

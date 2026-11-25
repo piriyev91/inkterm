@@ -383,6 +383,92 @@ fi
 parse="$(grep -A3 '^parse/' <<<"$crit" | grep -o 'thrpt: *\[[^]]*\]' | head -1)"
 [[ -n "$parse" ]] && row "criterion parse throughput (core only)" "$parse" ">= 40 MB/s (end to end above)" INFO
 
+# ---- Live settings (P-5): a slider drag through the Settings window, one burst per key ----
+# A separate release binary with the `e2e-hooks` feature (the hooks compile only there): 60 preview
+# values over 1.0 s at 16.7 ms intervals through the window's own drag path, then one release
+# commit (INKTERM_PERF_SETTINGS_BURST, src/settings/burst.rs). Hidden (--bench-hidden: the Settings
+# window is built, never shown), isolated HOME and TMPDIR, env -i. The build goes to
+# INKTERM_BENCH_E2E_TARGET (default target/bench-e2e), so the release binary above is not replaced.
+sb_target="${INKTERM_BENCH_E2E_TARGET:-$root/target/bench-e2e}"
+cargo build --release --locked --offline -q -p inkterm-app --features e2e-hooks --bin inkterm \
+    --target-dir "$sb_target" || exit 2
+sb_bin="$sb_target/release/inkterm"
+# sb_burst KEY COLS ROWS: runs one burst; SB_LINE is its bench-settings line (empty when the run
+# had none). A frame is a rendered frame: the offscreen render of a hidden window and the GPU wait
+# (device poll) are inside it, so the frame times are the cost of the whole frame.
+sb_burst() {
+    local key="$1" cols="$2" rows="$3" home tmp
+    home="$work/sb-home-$key"
+    tmp="$work/sb-tmp-$key"
+    mkdir -p "$home" "$tmp"
+    (cd "$work" && env -i PATH=/usr/bin:/bin HOME="$home" TMPDIR="$tmp" INKTERM_PERF_E2E=1 \
+        INKTERM_PERF_SETTINGS_BURST="$key" INKTERM_LOG=info "$sb_bin" --bench-hidden --focus on \
+        --cols "$cols" --rows "$rows" --exit-after 30000 -e /bin/sh -c 'sleep 40' >/dev/null 2>"$tmp/err.txt")
+    SB_LINE="$(grep -E "^bench-settings-$key " "$tmp/err.txt" | tail -1)"
+    [[ -n "$SB_LINE" ]] && echo "$SB_LINE"
+}
+# sb_field NAME: the value of NAME=<value> in SB_LINE (empty when the line has no such field).
+sb_field() { sed -nE "s/.* $1=([^ ]+).*/\1/p" <<<"$SB_LINE"; }
+# sb_num VALUE: exit 0 when VALUE is a plain non-negative number (empty or malformed: no).
+sb_num() { [[ "$1" =~ ^[0-9]+(\.[0-9]+)?$ ]]; }
+# sb_check KEY: one row per budget of a drag key (judge_le), one row for the counters. Every field
+# is required: a missing or malformed field is a FAIL ("malformed line"), never a pass.
+sb_check() {
+    local key="$1" name f v bad=""
+    local fields="p50_tick_ms p95_tick_ms p50_frame_ms p95_frame_ms second_frame_ms max_frame_ms drain_ms update_all_per_commit fit_document_calls apply_look_per_preview scale_changed atlas_or_pipeline_creations file_writes own_write_reapply frames"
+    sb_burst "$key" 200 55
+    if [[ -z "$SB_LINE" ]]; then
+        row "settings drag: $key" "no result (no bench-settings line)" "see docs/PERF.md" FAIL
+        return 0
+    fi
+    for f in $fields; do
+        v="$(sb_field "$f")"
+        sb_num "$v" || bad="$bad $f"
+    done
+    if [[ -n "$bad" ]]; then
+        row "settings $key: malformed line" "missing or malformed:$bad" "all fields" FAIL
+        return 0
+    fi
+    judge_le "settings $key: p95 tick" "$(sb_field p95_tick_ms)" 8 "ms" "<= 8 ms"
+    row "settings $key: frame p50 (info)" "$(sb_field p50_frame_ms) ms" "info" INFO
+    judge_le "settings $key: p95 frame" "$(sb_field p95_frame_ms)" 16 "ms" "<= 16 ms"
+    # Drag keys (coordinator-approved form): the second-highest frame <= 16 ms and the max <= 24 ms;
+    # a lone spike above 16 ms is OS scheduling jitter in the hidden offscreen run (docs/PERF.md).
+    judge_le "settings $key: second-highest frame" "$(sb_field second_frame_ms)" 16 "ms" "<= 16 ms"
+    judge_le "settings $key: max frame (1st excl.)" "$(sb_field max_frame_ms)" 24 "ms" "<= 24 ms"
+    row "settings $key: max frame at" "index $(sb_field max_frame_index) step $(sb_field max_frame_step) $(sb_field max_frame_phase); top3 $(sb_field top3_frames)" "info" INFO
+    judge_le "settings $key: drain" "$(sb_field drain_ms)" 1200 "ms" "<= 1200 ms"
+    # update_all_per_commit: 0 is fine (a slider release takes the redraw_written fast path; see
+    # docs/PERF.md), 1 is the budget; the other counters are exact.
+    local ua fd look sc gpu fw ow cs=PASS
+    ua="$(sb_field update_all_per_commit)"; fd="$(sb_field fit_document_calls)"
+    look="$(sb_field apply_look_per_preview)"; sc="$(sb_field scale_changed)"
+    gpu="$(sb_field atlas_or_pipeline_creations)"; fw="$(sb_field file_writes)"; ow="$(sb_field own_write_reapply)"
+    if ! { le "$ua" 1 && le "$fd" 1 && le "$look" 1 && [[ "$sc" -eq 0 && "$gpu" -eq 0 && "$fw" -eq 1 && "$ow" -eq 0 ]]; }; then cs=FAIL; fi
+    row "settings $key: counters" "update_all=$ua fit=$fd look/preview=$look scale=$sc gpu=$gpu writes=$fw reapply=$ow" "<=1,<=1,<=1,0,0,1,0" "$cs"
+}
+for key in lamp.brightness ink.darkness paper.color paper.texture; do
+    sb_check "$key"
+done
+# font.size: the re-raster keys may cost one frame per 125 ms (at most 10 in the burst).
+sb_burst font.size 200 55
+if [[ -n "$SB_LINE" && -n "$(sb_field max_frame_ms)" && -n "$(sb_field scale_changed_frames)" ]] \
+    && sb_num "$(sb_field max_frame_ms)" && sb_num "$(sb_field scale_changed_frames)"; then
+    judge_le "settings font.size: max frame (1st excl.)" "$(sb_field max_frame_ms)" 33 "ms" "<= 33 ms"
+    judge_le "settings font.size: re-raster frames" "$(sb_field scale_changed_frames)" 10 "frames" "<= 10 frames"
+else
+    row "settings font.size" "no result or malformed line" "<= 33 ms, <= 10 frames" FAIL
+fi
+# The same bursts on a small window (80x24), information only: the frame cost scales with the grid.
+for key in lamp.brightness ink.darkness paper.color paper.texture font.size; do
+    sb_burst "$key" 80 24
+    if [[ -n "$SB_LINE" ]]; then
+        row "settings $key @80x24 (info)" "p50 $(sb_field p50_frame_ms) / p95 $(sb_field p95_frame_ms) / max $(sb_field max_frame_ms) ms" "info" INFO
+    else
+        row "settings $key @80x24 (info)" "no result" "info" INFO
+    fi
+done
+
 printf 'bench-load: loadavg=%s,%s cores=%s\n' "${load_before:-na}" "${load_after:-na}" "${cores:-na}"
 
 row "key latency (p99)" "owner run: just latency-owner" "<= 8 ms" INFO

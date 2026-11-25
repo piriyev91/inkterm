@@ -15,6 +15,24 @@
 typeset -g _inkterm_si=1
 typeset -gi _inkterm_ran=0
 
+# Vim colours when the user has no vimrc (shell_integration.editor_defaults, once per shell):
+# VIMINIT sources the vimrc bundled in vim/ next to this file. Nothing is written, and nothing
+# is set when INKTERM_EDITOR_DEFAULTS is 0, VIMINIT is already set, or a vimrc of the user or a
+# neovim config (init.lua, init.vim) exists: vim and neovim would read those instead.
+if [[ ${INKTERM_EDITOR_DEFAULTS-1} != 0 && -z ${VIMINIT-} ]] \
+  && [[ ! -e $HOME/.vimrc && ! -e $HOME/.vim/vimrc && ! -e ${XDG_CONFIG_HOME:-$HOME/.config}/vim/vimrc ]] \
+  && [[ ! -e ${XDG_CONFIG_HOME:-$HOME/.config}/nvim/init.lua && ! -e ${XDG_CONFIG_HOME:-$HOME/.config}/nvim/init.vim ]] \
+  && [[ -r ${${(%):-%x}:A:h}/vim/vimrc ]]; then
+  _inkterm_vimdir=${${(%):-%x}:A:h}/vim
+  # The path goes in a vim string literal: each ' is doubled, and fnameescape() makes it a safe
+  # file name for :source, whatever characters the folder has.
+  _inkterm_quote="''"
+  _inkterm_vimdir=${_inkterm_vimdir//\'/$_inkterm_quote}
+  export VIMINIT="execute 'source ' . fnameescape('${_inkterm_vimdir}/vimrc')"
+  unset _inkterm_quote
+fi
+unset _inkterm_vimdir
+
 autoload -Uz add-zsh-hook
 
 # OSC 7 with the host name and the percent-encoded working directory.

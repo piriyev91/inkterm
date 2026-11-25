@@ -306,9 +306,11 @@ Sources: CVE-2022-41322.
 
 Sources: GHSA-98wc-794w-gjx3, GHSA-hfg5-8q2c-crhc.
 
-- Coverage (SEC-10, SEC-11): child gets no inherited descriptors, tested
-  `crates/inkterm-term/src/tests/pty.rs:123`; log `0600` (`crates/inkterm-app/src/logging.rs:86-89`,
-  tested `:358`); scrollback export `0600` (`crates/inkterm-app/src/export.rs:117`, tested
+- Coverage (SEC-10, SEC-11): child gets no inherited descriptors above stdio (`FD_CLOEXEC` set
+  before the spawn, `crates/inkterm-term/src/sys.rs:156`, called from `crates/inkterm-term/src/terminal.rs:83`),
+  tested `crates/inkterm-term/src/tests/pty.rs:123`; log `0600`, and an existing log directory and
+  rotated log are made private too (`crates/inkterm-app/src/logging.rs:76-96`, tested
+  `log_file_is_private`); scrollback export `0600` (`crates/inkterm-app/src/export.rs:117`, tested
   `:285`); IPC socket `0600` (tested `ipc.rs:603`).
 - Status: **covered+tested**.
 

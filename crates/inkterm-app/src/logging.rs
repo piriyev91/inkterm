@@ -76,9 +76,16 @@ pub fn open_log(dir: &Path) -> std::io::Result<(File, PathBuf)> {
         .recursive(true)
         .mode(0o700)
         .create(dir)?;
+    // A directory created earlier with wider permissions is tightened too (SEC-10).
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     let path = dir.join("inkterm.log");
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
-        let _ = std::fs::rename(&path, dir.join("inkterm.log.1"));
+        // The file being rotated keeps its mode through the rename, so it is made private first.
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        let rotated = dir.join("inkterm.log.1");
+        if std::fs::rename(&path, &rotated).is_ok() {
+            let _ = std::fs::set_permissions(&rotated, std::fs::Permissions::from_mode(0o600));
+        }
     }
     let file = OpenOptions::new()
         .create(true)

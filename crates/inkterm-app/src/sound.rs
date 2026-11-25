@@ -142,6 +142,9 @@ pub(crate) struct Sounds {
     config: Cell<SoundConfig>,
     /// Secure Keyboard Entry is applied (`SecureInput::applied`).
     secure: Cell<bool>,
+    /// The quick bar's sound button is off for this session (D-FIX-25): typing sounds, landing
+    /// ticks and the bell sound are silent. Not written to the config file.
+    session_muted: Cell<bool>,
 }
 
 impl Sounds {
@@ -163,6 +166,7 @@ impl Sounds {
             player: RefCell::new(None),
             config: Cell::new(SoundConfig::default()),
             secure: Cell::new(false),
+            session_muted: Cell::new(false),
         }
     }
 
@@ -195,7 +199,26 @@ impl Sounds {
     }
 
     fn muted(&self, c: SoundConfig) -> bool {
-        c.mute_on_secure && self.secure.get()
+        self.session_muted.get() || (c.mute_on_secure && self.secure.get())
+    }
+
+    /// The quick bar's sound button (D-FIX-25): `true` mutes the typing sounds, the landing
+    /// ticks and the bell sound until it is set back. A release that follows is silent.
+    pub(crate) fn set_session_muted(&self, muted: bool) {
+        if self.session_muted.replace(muted) == muted {
+            return;
+        }
+        if let Some(p) = self.player.borrow().as_ref() {
+            p.set_muted(self.muted(self.config.get()));
+            if muted {
+                p.clear_pressed();
+            }
+        }
+    }
+
+    /// The session mute of [`Self::set_session_muted`].
+    pub(crate) fn session_muted(&self) -> bool {
+        self.session_muted.get()
     }
 
     /// Applies the configuration (start-up and every live reload). The engine is created only
@@ -349,6 +372,10 @@ impl Sounds {
     /// (A bell that finds the device broken for the first time is reported through the
     /// engine's fallback callback instead.)
     pub(crate) fn bell(&self) -> bool {
+        // Silenced by the quick bar's sound button (D-FIX-25): handled, so no system beep.
+        if self.session_muted.get() {
+            return true;
+        }
         if !self.ensure() {
             return false;
         }
@@ -707,6 +734,37 @@ mod tests {
         assert!(s.bell());
         assert_eq!(*log.plays.borrow(), [SoundKind::Bell, SoundKind::Bell]);
         assert_eq!(log.preopens.get(), 0, "no pre-open without typing sounds");
+    }
+
+    #[test]
+    fn sound_button_mutes_typing_and_bell() {
+        let (s, log, _) = rig();
+        s.configure(SoundConfig {
+            enabled: true,
+            bell_audio: true,
+            ..SoundConfig::default()
+        });
+        s.set_session_muted(true);
+        assert!(s.session_muted());
+        assert!(log.muted.get(), "the engine is muted");
+        s.key(SoundKind::Key, false);
+        assert!(
+            s.bell(),
+            "a muted bell is handled silently (no system beep)"
+        );
+        assert!(log.plays.borrow().is_empty(), "no typing and no bell sound");
+        // A live reload keeps the session mute; the button back on restores both.
+        s.configure(SoundConfig {
+            enabled: true,
+            bell_audio: true,
+            volume: 0.3,
+            ..SoundConfig::default()
+        });
+        assert!(log.muted.get());
+        s.set_session_muted(false);
+        assert!(!log.muted.get());
+        assert!(s.bell());
+        assert_eq!(*log.plays.borrow(), [SoundKind::Bell]);
     }
 
     #[test]

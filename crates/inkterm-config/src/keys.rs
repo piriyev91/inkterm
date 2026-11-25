@@ -181,6 +181,14 @@ impl Chord {
                 "chord {s:?}: a character key needs a modifier (it would replace typing)"
             ));
         }
+        // D-FIX-16: Shift or Option alone still types a character with a printable key.
+        let only_shift = mods.shift && !mods.cmd && !mods.ctrl && !mods.opt;
+        let only_opt = mods.opt && !mods.cmd && !mods.ctrl && !mods.shift;
+        if (only_shift || only_opt) && matches!(key, ChordKey::Char(_)) {
+            return Err(format!(
+                "`{s}`: Shift/Option alone with a printable key types a character"
+            ));
+        }
         Ok(Self { mods, key })
     }
 }
@@ -299,6 +307,7 @@ actions! {
     EqualizePanes = "equalize_panes", "Give all panes of the tab equal size";
     NextTab = "next_tab", "Select the next tab";
     PreviousTab = "previous_tab", "Select the previous tab";
+    RenameTab = "rename_tab", "Rename the current tab (inline editor; no default shortcut)";
     GotoTab1 = "goto_tab_1", "Select tab 1";
     GotoTab2 = "goto_tab_2", "Select tab 2";
     GotoTab3 = "goto_tab_3", "Select tab 3";
@@ -529,6 +538,8 @@ mod tests {
             "cmd+f0",
             "cmd+ab",
             "cmd+shift",
+            "shift+d",
+            "option+k",
         ] {
             assert!(Chord::parse(bad).is_err(), "{bad:?} accepted");
         }
@@ -544,12 +555,15 @@ mod tests {
         }
         // Every action has a default chord except the global hotkey (its key is
         // `hotkey_window.key`), Secure Keyboard Entry (a menu toggle, bound by choice) and
-        // Open Config File (no default chord, D160).
+        // Open Config File (no default chord, D160) and Rename Tab (menu item only).
         for a in Action::ALL {
             let bound = default_bindings().iter().any(|(_, d)| d == a);
             let unbound = matches!(
                 a,
-                Action::ToggleHotkeyWindow | Action::SecureKeyboardEntry | Action::OpenConfigFile
+                Action::ToggleHotkeyWindow
+                    | Action::SecureKeyboardEntry
+                    | Action::OpenConfigFile
+                    | Action::RenameTab
             );
             assert_eq!(bound, !unbound, "{}", a.name());
             assert_eq!(Action::parse(a.name()), Some(*a));

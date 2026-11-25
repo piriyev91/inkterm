@@ -620,6 +620,8 @@ pub struct TerminalConfig {
     pub prompt_marks: bool,
     /// Inline image protocols (`[images]`, FR-IMG, SEC-5/SEC-6).
     pub images: ImageConfig,
+    /// Characters that end a word for double-click selection (`selection.word_separators`).
+    pub word_separators: String,
 }
 
 /// `[images]` as the terminal needs it. With `enabled = false` image sequences are discarded
@@ -666,6 +668,7 @@ impl Default for TerminalConfig {
             osc52_max_bytes: OSC52_MAX_BYTES_DEFAULT,
             prompt_marks: true,
             images: ImageConfig::default(),
+            word_separators: WORD_SEPARATORS.to_owned(),
         }
     }
 }
@@ -753,6 +756,9 @@ pub struct LinkPolicy {
     /// Host names accepted as "local" in `file://host/path` besides the empty host and
     /// `localhost` (the app passes the machine's host name).
     pub local_hosts: Vec<String>,
+    /// Implicit URL detection in plain text (`links.detect_urls`). Explicit OSC 8 links are not
+    /// affected; they stay subject to `schemes`.
+    pub detect_urls: bool,
 }
 
 impl Default for LinkPolicy {
@@ -763,6 +769,7 @@ impl Default for LinkPolicy {
                 .map(str::to_owned)
                 .collect(),
             local_hosts: Vec::new(),
+            detect_urls: true,
         }
     }
 }
@@ -798,6 +805,10 @@ pub struct PtyOptions {
     pub locale: Option<String>,
     /// Shell integration injection (`shell_integration.inject`); `None` injects nothing.
     pub inject: Option<ShellInjection>,
+    /// The colour scheme of the lamp theme is the night one: `INKTERM_SCHEME=night`, else `paper`.
+    pub night_scheme: bool,
+    /// `INKTERM_EDITOR_DEFAULTS=1` when set, else `0` (`shell_integration.editor_defaults`).
+    pub editor_defaults: bool,
 }
 
 /// Where the shell integration files are, and the `ZDOTDIR` the app itself was started with.

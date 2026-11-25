@@ -1,0 +1,32 @@
+" Inkterm default vimrc for vim and neovim (written for Inkterm, no third-party code).
+"
+" The shell integration exports VIMINIT when the user has no vimrc of their own
+" (shell_integration.editor_defaults). A vimrc that exists by now wins: it is sourced and this
+" file stops. Otherwise this file turns on syntax highlighting, filetype plugins and indent, and
+" picks the Inkterm colour scheme. Nothing else is changed: no mappings, no plugins, no 'number'.
+
+" The user's own vimrc, if one was created after the shell started (the search order of vim).
+let s:xdg = empty($XDG_CONFIG_HOME) ? expand('~/.config') : $XDG_CONFIG_HOME
+for s:rc in [expand('~/.vimrc'), expand('~/.vim/vimrc'), s:xdg . '/vim/vimrc']
+  if filereadable(s:rc)
+    execute 'source' fnameescape(s:rc)
+    finish
+  endif
+endfor
+
+syntax on
+filetype plugin indent on
+
+" The paper scheme is light, the night scheme dark. The app sets INKTERM_SCHEME when it starts
+" a shell; a switch of scheme reaches new shells only.
+if $INKTERM_SCHEME ==# 'night'
+  set background=dark
+else
+  set background=light
+endif
+
+" The scheme is sourced by its path, not with :colorscheme and 'runtimepath': vim globs every
+" 'runtimepath' entry for that, and a folder name with glob characters ($ ` * ? [ { ~) breaks
+" the globbing of syntax and filetype too. The folder is not added to 'runtimepath'.
+let s:dir = expand('<sfile>:p:h')
+execute 'source' fnameescape(s:dir . '/colors/inkterm.vim')

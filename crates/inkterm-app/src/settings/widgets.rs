@@ -448,6 +448,7 @@ impl Segments {
     }
 
     /// The rect of segment `i` in the control's own coordinates (hit testing, tests).
+    #[cfg(debug_assertions)]
     pub(super) fn segment_rect(&self, i: usize) -> Option<NSRect> {
         let track = centred(self.bounds(), self.total_width(), SEGMENT_HEIGHT);
         self.segment_rects(track).get(i).copied()

@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 
 use inkterm_config::rows::{
-    self, ButtonAction, Control, Options, Row, Section, Slider, TextKind, Unit,
+    self, ButtonAction, Control, Dep, Options, Row, Section, Slider, TextKind, Unit,
 };
 use inkterm_config::schema::Kind;
 use objc2::rc::Retained;
@@ -94,6 +94,9 @@ pub(super) struct Ui {
     pub(super) docs: Vec<Retained<FlippedView>>,
     /// The row column inside each document (its height follows the visible rows).
     pub(super) columns: Vec<Retained<NSStackView>>,
+    /// Per section: its document must be fitted before it is shown (a row of it changed height
+    /// while it was not on screen; P-1).
+    pub(super) dirty_fit: Vec<Cell<bool>>,
     pub(super) banner: Banner,
     pub(super) rows: Vec<Option<RowUi>>,
 }
@@ -222,9 +225,20 @@ fn wire(control: &NSControl, target: &Target, action: objc2::runtime::Sel) {
     }
 }
 
-/// Sizes a section's document to its rows (rows appear and disappear with notes, warnings and
-/// profile overrides, so this runs after every update).
-pub(super) fn fit_document(doc: &FlippedView, column: &NSStackView) {
+/// Sizes the document of `section` to its rows (rows appear and disappear with notes, warnings
+/// and profile overrides, so this runs when a row changed its layout; P-1). Other sections are
+/// left alone.
+pub(super) fn fit_document(ui: &Ui, section: usize) {
+    #[cfg(feature = "e2e-hooks")]
+    crate::win::perf_counts::bump(&crate::win::perf_counts::FIT_DOCUMENT);
+    let (Some(doc), Some(column)) = (ui.docs.get(section), ui.columns.get(section)) else {
+        return;
+    };
+    fit_to_rows(doc, column);
+}
+
+/// Sizes one document to its row column.
+fn fit_to_rows(doc: &FlippedView, column: &NSStackView) {
     doc.layoutSubtreeIfNeeded();
     let h = column.fittingSize().height.max(300.0);
     doc.setFrame(NSRect::new(
@@ -311,9 +325,53 @@ fn button(
 }
 
 fn accessible(view: &NSView, label: &str, help: &str) {
-    view.setAccessibilityLabel(Some(&NSString::from_str(label)));
-    if !help.is_empty() {
+    if view
+        .accessibilityLabel()
+        .is_none_or(|l| l.to_string() != label)
+    {
+        view.setAccessibilityLabel(Some(&NSString::from_str(label)));
+    }
+    if !help.is_empty()
+        && view
+            .accessibilityHelp()
+            .is_none_or(|h| h.to_string() != help)
+    {
         view.setAccessibilityHelp(Some(&NSString::from_str(help)));
+    }
+}
+
+/// The help of a row's controls: its hint, then its key (A-013). The hint and the key are the
+/// ones of the scheme in force, so the colour row names `paper.night_color` under night.
+pub(super) fn row_help(hint: &str, key: &str) -> String {
+    match (hint.is_empty(), key.is_empty()) {
+        (_, true) => hint.to_owned(),
+        (true, false) => key.to_owned(),
+        (false, false) if hint.ends_with('.') => format!("{hint} {key}"),
+        (false, false) => format!("{hint}. {key}"),
+    }
+}
+
+/// Sets the label and help of a row's controls and of its Default button to the shown texts
+/// (A-013): they follow the scheme like the visible label does.
+pub(super) fn update_access(ui: &RowUi, label: &str, hint: &str, key: &str) {
+    let help = row_help(hint, key);
+    match &ui.controls {
+        Controls::Toggle(c) => accessible(c, label, &help),
+        Controls::Segmented(c) => accessible(c, label, &help),
+        Controls::Slider { slider, .. } => accessible(slider, label, &help),
+        Controls::Number { field, .. } => accessible(field, label, &help),
+        Controls::Select { popup, .. } => accessible(popup, label, &help),
+        Controls::Colour(c) => accessible(c, label, &help),
+        Controls::Text(f) => accessible(f, label, &help),
+        Controls::Shortcut(b) | Controls::Button(b) => accessible(b, label, &help),
+        Controls::Swatches { .. } => {}
+    }
+    if let Some(b) = &ui.default_button {
+        accessible(
+            b,
+            &format!("{label}: use the default"),
+            "Removes the key from the file",
+        );
     }
 }
 
@@ -477,6 +535,8 @@ impl Inner {
             scroll,
             docs,
             columns: doc_columns,
+            // Every document is fitted when its section is first shown.
+            dirty_fit: (0..Section::ALL.len()).map(|_| Cell::new(true)).collect(),
             banner,
             rows,
         }
@@ -563,7 +623,7 @@ impl Inner {
         doc.addSubview(v(&column));
         pin(&column, &doc, (0.0, 0.0, 0.0, 0.0));
         doc.setTranslatesAutoresizingMaskIntoConstraints(true);
-        fit_document(&doc, &column);
+        fit_to_rows(&doc, &column);
         (doc, column)
     }
 
@@ -581,16 +641,19 @@ impl Inner {
             ))
         };
         let name = label(mtm, row.label, &ui_font(13.0, false), palette::INK);
-        // A row with an alternative always has a hint view: its text changes with the scheme.
-        let hint = (!row.hint.is_empty() || row.alt.is_some()).then(|| {
-            wrapping(
-                mtm,
-                row.hint,
-                &ui_font(11.0, false),
-                palette::SECONDARY,
-                290.0,
-            )
-        });
+        // A row with an alternative, or one that follow_system can override (D-FIX-10), always
+        // has a hint view: its text changes with the scheme or the system appearance.
+        let hint =
+            (!row.hint.is_empty() || row.alt.is_some() || row.deps.contains(&Dep::ManualTheme))
+                .then(|| {
+                    wrapping(
+                        mtm,
+                        row.hint,
+                        &ui_font(11.0, false),
+                        palette::SECONDARY,
+                        290.0,
+                    )
+                });
         let note = wrapping(mtm, "", &ui_font(11.0, false), palette::ACCENT, 290.0);
         note.setHidden(true);
         let warn = wrapping(mtm, "", &ui_font(11.0, false), palette::ACCENT, 290.0);
@@ -610,16 +673,7 @@ impl Inner {
         left.setAlignment(NSLayoutAttribute::Leading);
         size_constraint(&left, Some(LEFT_W), None);
 
-        let help = format!(
-            "{}{}{}",
-            row.hint,
-            if row.hint.is_empty() || row.key.is_empty() {
-                ""
-            } else {
-                ". "
-            },
-            row.key
-        );
+        let help = row_help(row.hint, row.key);
         let (controls, mut right_views) = self.build_control(index, row, kind, target, &help);
         let default_button = row.default_button.then(|| {
             let b = button(mtm, "Default", target, sel!(defaultPressed:));

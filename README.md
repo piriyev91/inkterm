@@ -155,6 +155,12 @@ With the integration loaded you get prompt jumps (Cmd+Up / Cmd+Down), Select Com
 and a notification when a command that ran longer than `shell_integration.notify_after_s`
 (30 s by default) finishes in a pane you are not looking at.
 
+Vim highlights code out of the box when you have no vimrc of your own: with the integration
+loaded, `VIMINIT` points at a bundled vimrc (syntax on, the Inkterm colour scheme, light or dark
+with the scheme). A vimrc of yours in `~/.vimrc`, `~/.vim/vimrc` or `$XDG_CONFIG_HOME/vim/vimrc`
+always wins, and nothing is written to your files. Turn it off with
+`shell_integration.editor_defaults = false`; new shells only.
+
 ## Security model
 
 Terminal output is treated as untrusted input. In short:

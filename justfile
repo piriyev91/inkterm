@@ -195,6 +195,14 @@ e2e-wanderer:
 e2e-mark:
     cargo test --locked --offline -p inkterm-app --features e2e-hooks --test mark_e2e -- --ignored --test-threads=1
 
+# T-SB-E2E (FR-SB-7, FR-SB-15, FR-SB-16 R2 and R7): the workspace sidebar through the production path: the real
+# binary, hidden (--bench-hidden, never a visible window), the hook INKTERM_SIDEBAR_E2E=script:<name>: three
+# workspaces with `true` / `false` / `sleep 3` in real zsh PTYs (OSC 133), a workspace switch, 0 frames / applies /
+# deadline recomputes over 5 s idle with the sidebar shown, no view built while it is hidden, and a long-running
+# child that keeps its pid when its tab moves to another window (needs a GUI session).
+e2e-sidebar:
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test sidebar_e2e -- --ignored --test-threads=1
+
 # Shell integration without an rc edit (`shell_integration.inject`): the real binary, hidden, runs the default login
 # zsh with a temporary ZDOTDIR whose .zshrc has no Inkterm line; `true` and `false` at its real prompt
 # give result marks with status 0 and 1 in the log (needs a GUI session). The injection folder is read-only
@@ -207,6 +215,14 @@ e2e-si:
 # binary with the e2e hook minus a no-mark baseline) against the 150 ms target; needs a GUI session.
 bench-mark:
     cargo test --release --locked --offline -p inkterm-app --features e2e-hooks --test mark_cpu -- --ignored --nocapture --test-threads=1
+
+# T-BENCH sb_cpu, sb_mem and sb_mem64 (FR-SB-15, FR-SB-16 R6 and R7, D264): whole-window CPU of the sidebar
+# over one minute (3 workspaces, `sleep 120` with OSC 133 marks; shown minus hidden, median of 5 rounds,
+# <= 0.3% of one core, <= 2 frames), the memory delta shown vs hidden (<= 2 MB) and 64 panes in one window
+# (<= 40 MB per additional pane, 0 frames idle); hidden RELEASE binary with the e2e hook, about 12 minutes;
+# needs a GUI session. INKTERM_SB_BENCH_SMOKE=1 runs one short round without gates.
+bench-sidebar:
+    cargo test --release --locked --offline -p inkterm-app --features e2e-hooks --test sidebar_cpu -- --ignored --nocapture --test-threads=1
 
 # T-BENCH wan_cpu (FR-WAN-8): CPU of one appearance (5 rounds, median, hidden RELEASE binary with the
 # e2e hook minus a no-hook baseline) against the D192 budgets (12% over the appearance, 1.5% over 60 s hard); needs a GUI session.

@@ -243,11 +243,15 @@ Functions that change: **`fs_main` only**. `lamp_f`, `lamp_f_bottom`, `lamp_ligh
 - Letter fall: 2.2.
 - Fixture: unchanged; its body `#1B1411` on the pool paper measures 1.6:1 (c) (a dark object in
   dim light; the amber dots carry it).
-- **Sidebar** (`docs/specs/sidebar.md`, not built): FR-SB-6 must take paper, ink and status
-  colours from the scheme: panel paper = scheme paper lit like the sheet (`L^2` for rects),
-  labels in `default_ink()` lit linearly, status marks in the night palette (red 1, green 2, blue
-  4, yellow 3 at the same indices), pill factors of 1.1; T-SB-CONTRAST adds the night column;
-  D296 applies unchanged (no AA guarantee without a floor of at least 0.6002).
+- **Sidebar** (`docs/specs/sidebar.md`, not built; amended 2026-11-25 by sidebar D-SB-ag): the
+  sidebar is part of the desk and uses **the scheme's desk/chrome colours** - the tab bar's
+  colour set of the scheme (bar tone, `default_ink()` labels, `tab_factors(scheme)`,
+  `pill_colours(scheme)`), lit - not a separate paper panel; status marks in the night palette
+  at the bright indices red 9, green 10, blue 12, yellow 11 (sidebar D-SB-an, 2026-11-25; was
+  red 1, green 2, blue 4, yellow 3), with a per-pixel luminance floor of 3:1 against the lit
+  background; T-SB-CONTRAST adds the night column
+  (labels >= 4.5:1 where a floor of at least 0.6002 exists); D296 applies unchanged (no AA
+  guarantee without a floor of at least 0.6002).
 
 ---
 
@@ -454,7 +458,7 @@ Owner check list (one window 100x30, then a 2x2 split):
 | D312 | 3.3.2, 3.11 | Night floor solved for light ink on squared paper (strict 0.6911, midway 0.3059 (c)); `GateSet::NightRelaxed` regression floors for `"mock"` and the fan model, measured by T-CONTRAST. | The paper formula assumes dark ink. | Proposed: writer (2026-11-23) |
 | D313 | 3.10 | The scheme applies to the lamp theme only; daylight ignores it; `follow_system` keeps selecting daylight / lamp, and lamp then uses the scheme. | Daylight is the light theme. | Proposed: writer (2026-11-23) |
 | D314 | 4.2 (FR-VT-5) | OSC 10/11/12 answer the night ink and `night_color` in night. | Programs choose their dark variants. | Proposed: writer (2026-11-23) |
-| D315 | sidebar FR-SB-6 | The sidebar takes paper, ink, status colours and pill factors from the scheme; T-SB-CONTRAST adds the night column; D296 unchanged. | One look across chrome. | Proposed: writer (2026-11-23) |
+| D315 | sidebar FR-SB-6 | The sidebar uses the scheme's desk/chrome colours (the tab bar's colour set of the scheme, lit) and the night palette for status marks (bright indices 9 / 10 / 11 / 12, sidebar D-SB-an); T-SB-CONTRAST adds the night column; D296 unchanged. (Amended 2026-11-25 by sidebar D-SB-ag; was "panel paper = scheme paper". Amended 2026-11-25 by sidebar D-SB-an for the mark indices.) | One look across chrome. | Proposed: writer (2026-11-23) |
 
 Merge map (after approval, not now): `SPEC.md` 3.4 (night paper, `L^2`), 3.5 (no emissive in
 night), 3.6 (night palette, tone maps, guard), 3.9 (selection, pills, tab factors), 3.10 (scheme),

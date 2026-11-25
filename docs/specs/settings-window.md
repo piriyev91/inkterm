@@ -123,11 +123,17 @@ rows follow them under sub-headings in the artboard's style ("Paper and ink", "K
 
 | Label | Key | Control | Dims with |
 |---|---|---|---|
-| Tab bar (artboard) | `window.tab_bar` | Segmented Auto / Always / Never | |
+| Tab bar (artboard) | `window.tab_bar` | Segmented Auto / Always / Never; hint "Hidden while the sidebar is open" (D297) | |
 | New tab opens in (artboard) | `window.new_tab_cwd` | Segmented Current folder / Home (write `"inherit"` / `"home"`) | |
 | Restore windows on launch (artboard) | `window.restore` | Toggle | |
 | Quick bar (artboard) | `window.quick_bar` | Toggle | |
 | Copy on select (artboard) | `selection.copy_on_select` | Toggle | |
+| *Sub-heading "Sidebar"* (FR-SB-13, WP-SB9; after the ungrouped rows, so the ungrouped block stays whole) | | | |
+| Show sidebar | `sidebar.mode` | Select Auto / Always / Never | |
+| Collapse to | `sidebar.collapsed` | Segmented Strip / Hidden | `sidebar.mode` is Never |
+| Width | `sidebar.width` | Slider 160..400 pt, step 10; live preview through the drag path (a real pixel change of the sidebar only) | `sidebar.mode` is Never |
+| Detail | `sidebar.detail` | Segmented Standard / Minimal | `sidebar.mode` is Never |
+| Show running time | `sidebar.elapsed` | Toggle | `sidebar.mode` is Never, or Detail is Minimal |
 | *Sub-heading "Windows"* | | | |
 | Columns / Rows of a new window | `window.columns`, `window.rows` | Number 2..1000 / 1..500 | |
 | Confirm closing running programs | `general.confirm_close_running` | Toggle | |

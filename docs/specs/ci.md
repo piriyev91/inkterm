@@ -106,17 +106,19 @@ mostly in the first stage that builds each profile; the timeouts allow for it.
 | 13 | `e2e-lamp` | T-LAMP real path, hidden (D245) | gui | 600 s | 45 s |
 | 14 | `e2e-wanderer` | T-WAN real path, hidden, `e2e-hooks` | gui | 600 s | 45 s |
 | 15 | `e2e-mark` | T-MARK `mark_idle` real path, hidden, `e2e-hooks` (`docs/specs/result-mark.md` D208) | gui | 600 s | 30 s (unverified) |
-| 16 | `e2e-si` | shell integration without an rc edit: real binary, hidden, default login zsh with a temporary `ZDOTDIR` (`shell_integration.inject`), `e2e-hooks` | gui | 600 s | 30 s (unverified) |
-| 17 | `e2e-settings` | T-SET offscreen `NSWindow` | gui | 600 s | 20 s |
-| 18 | `e2e-sound` | real audio engine on the real device at volume 1e-4 (no device: FAIL) | - | 300 s | 10 s |
-| 19 | `e2e-audit` | functional audit 2026-11 real path, hidden, `e2e-hooks`, release: `audit_e2e_settings` + `audit_e2e_features`, `--skip deferred_` (deferred items stay out; `docs/audit/`) | gui | 900 s | 1-2 min (unverified) |
-| 20 | `e2e-hotkey` | D119 hotkey panel lifecycle (shows a real panel for about 2 s) | gui, visible | 600 s | 30 s (default SKIP) |
-| 21 | `bench` | T-BENCH, `tests/tools/bench.sh` in its default hidden mode; the max frame gap row is load-gated (D261, section 16); the settings drag rows (P-5, `docs/PERF.md` "Live settings drag") run a second release binary built with `e2e-hooks` (`target/bench-e2e`) | gui | 1800 s | 6-9 min |
-| 22 | `bench-wanderer` | T-BENCH `wan_cpu` (FR-WAN-8), release; an honest FAIL until the M9 WP2 GPU port (D195 status, section 16) | gui | 1200 s | 3-4 min |
-| 23 | `bench-mark` | T-BENCH `mark_cost` (FR-MARK-9, D241), release, hidden, median of 5 rounds against 150 ms | gui | 1200 s | 2-4 min (unverified) |
-| 24 | `bench-stroke-gpu` | T-BENCH `stroke_gpu` (FR-MARK-9), headless Metal; its early-return skip lines are FAIL, except unusable timestamps: SKIP with `proxy=` (5) | - | 900 s | 1 min |
+| 16 | `e2e-sidebar` | T-SB-E2E `sidebar_e2e` (`docs/specs/sidebar.md` FR-SB-16, section 7): the workspace sidebar real path, hidden (`--bench-hidden`, `--no-flicker`), `e2e-hooks`, hook `INKTERM_SIDEBAR_E2E=script:<name>`: statuses and elapsed text from real zsh PTYs with OSC 133, two and three workspaces, 0 frames / applies / recomputes over 5 s idle (sidebar shown), no view built while hidden, a child keeps its pid when its tab moves to another window | gui | 600 s | 1 min (measured: 4 tests 17 s) |
+| 17 | `e2e-si` | shell integration without an rc edit: real binary, hidden, default login zsh with a temporary `ZDOTDIR` (`shell_integration.inject`), `e2e-hooks` | gui | 600 s | 30 s (unverified) |
+| 18 | `e2e-settings` | T-SET offscreen `NSWindow` | gui | 600 s | 20 s |
+| 19 | `e2e-sound` | real audio engine on the real device at volume 1e-4 (no device: FAIL) | - | 300 s | 10 s |
+| 20 | `e2e-audit` | functional audit 2026-11 real path, hidden, `e2e-hooks`, release: `audit_e2e_settings` + `audit_e2e_features`, `--skip deferred_` (deferred items stay out; `docs/audit/`) | gui | 900 s | 1-2 min (unverified) |
+| 21 | `e2e-hotkey` | D119 hotkey panel lifecycle (shows a real panel for about 2 s) | gui, visible | 600 s | 30 s (default SKIP) |
+| 22 | `bench` | T-BENCH, `tests/tools/bench.sh` in its default hidden mode; the max frame gap row is load-gated (D261, section 16); the settings drag rows (P-5, `docs/PERF.md` "Live settings drag", now including `sidebar.width`) run a second release binary built with `e2e-hooks` (`target/bench-e2e`) | gui | 1800 s | 6-9 min |
+| 23 | `bench-wanderer` | T-BENCH `wan_cpu` (FR-WAN-8), release; an honest FAIL until the M9 WP2 GPU port (D195 status, section 16) | gui | 1200 s | 3-4 min |
+| 24 | `bench-mark` | T-BENCH `mark_cost` (FR-MARK-9, D241), release, hidden, median of 5 rounds against 150 ms | gui | 1200 s | 2-4 min (unverified) |
+| 25 | `bench-sidebar` | T-BENCH `sb_cpu`, `sb_mem`, `sb_mem64` (FR-SB-15, FR-SB-16 R6 and R7, D264), release, hidden, `--no-flicker`, `e2e-hooks`: 5 rounds of shown vs hidden (60 s warm-up + 60 s measured, both runs of a round at once), CPU <= 0.3% of one core and <= 2 frames, memory delta <= 2 MB; 64 panes <= 40 MB per additional pane, 0 frames idle | gui | 1500 s | 12-13 min (unverified) |
+| 26 | `bench-stroke-gpu` | T-BENCH `stroke_gpu` (FR-MARK-9), headless Metal; its early-return skip lines are FAIL, except unusable timestamps: SKIP with `proxy=` (5) | - | 900 s | 1 min |
 
-Estimated total, warm: about 21-32 minutes with `e2e-mark` and `bench-mark` (unverified).
+Estimated total, warm: about 34-46 minutes with `e2e-mark`, `bench-mark`, `e2e-sidebar` and `bench-sidebar` (unverified; the sidebar stages add about 13 minutes, `docs/specs/sidebar.md` section 7).
 
 `fast` (pre-commit):
 
@@ -158,8 +160,9 @@ A new recipe running `scripts/ci/meta.sh`; it fails (with one `fail` line per fi
    `bench-proto`, each with a one-line reason). Today the justfile has `e2e-fall`, `e2e-hotkey`,
    `e2e-audit`, `e2e-lamp`, `e2e-settings`, `e2e-sound`, `e2e-wanderer`, `bench`, `bench-cat`, `bench-proto`,
    `bench-stroke-gpu`, `bench-wanderer` (verified: `just --summary`); `e2e-mark` and `bench-mark`
-   (`docs/specs/result-mark.md` D208) are `full` stages since M9 WP1e (verified:
-   `scripts/ci/run.sh` `FULL_STAGES`).
+   (`docs/specs/result-mark.md` D208) are `full` stages since M9 WP1e, `e2e-sidebar` and
+   `bench-sidebar` (`docs/specs/sidebar.md` WP-SB10) since M10 (verified: `scripts/ci/run.sh`
+   `FULL_STAGES`).
 2. **Workflow pins.** A `uses:` in `.github/workflows/*.yml` is neither `<owner>/<repo>@<40 hex>`
    nor a `<SHA_...>` placeholder (a tag or branch ref such as `@v4` or `@master`). Placeholders are
    reported as a count (`placeholders=N` on the stage line), not as a failure, until activation
@@ -382,7 +385,7 @@ A stage is SKIP for exactly one of these reasons; everything else that does not 
 | `reason=` | When | Stages |
 |---|---|---|
 | `declared` | the stage name matches `CI_SKIP` (comma-separated, `*` globs); `CI_SKIP_REASON` is printed in the stage log | any |
-| `gui` | `launchctl managername` does not print `Aqua` (no logged-in GUI session, e.g. an ssh login). Verified: prints `Aqua` in this session; the value in an ssh session is unverified - builder must check | `e2e-fall`, `e2e-lamp`, `e2e-wanderer`, `e2e-mark`, `e2e-settings`, `e2e-hotkey`, `bench`, `bench-wanderer`, `bench-mark` |
+| `gui` | `launchctl managername` does not print `Aqua` (no logged-in GUI session, e.g. an ssh login). Verified: prints `Aqua` in this session; the value in an ssh session is unverified - builder must check | `e2e-fall`, `e2e-lamp`, `e2e-wanderer`, `e2e-mark`, `e2e-settings`, `e2e-hotkey`, `bench`, `bench-wanderer`, `bench-mark`, `e2e-sidebar`, `bench-sidebar` |
 | `visible` | `CI_VISIBLE` is not `1` | `e2e-hotkey` |
 | `recipe` | the stage is on the driver's recipe-skip list (today only `fuzz-check`), exits 0, and its log has a line matching `^fuzz-check: SKIPPED - ` | `fuzz-check` |
 | `timestamps` | the stage exits 0, libtest reports no failure, and its log has a line matching `^(test [^ ]+ \.\.\. )?stroke_gpu: skipped, unusable timestamps` (`t_stroke.rs:1773-1793`, verified: Apple GPUs often return begin and end stamps out of order, the test then prints a wall-clock proxy); the stage line carries `proxy=<ms>`, the `+<ms>` value of that line | `bench-stroke-gpu` |

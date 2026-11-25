@@ -317,7 +317,7 @@ if [[ "$MEM_OK" == 1 ]]; then
 else
     row "memory, one pane, 10 000 lines, 200x60 (footprint)" "no result" "none (D136)" INFO
 fi
-row "memory per additional pane" "not automated" "<= 40 MB" INFO
+row "memory per additional pane" "see the 64-pane row below" "<= 40 MB" INFO
 
 # ---- Sound latency: enqueue -> first output callback on the real device (gain 0, silent) ----
 sl="$(cargo test --release --locked --offline -p inkterm-audio --test engine -- --ignored latency --nocapture 2>&1 | sed -n 's/^worst enqueue -> callback latency: //p')"
@@ -401,6 +401,13 @@ sb_burst() {
     home="$work/sb-home-$key"
     tmp="$work/sb-tmp-$key"
     mkdir -p "$home" "$tmp"
+    # SB_SEED: the config file text the run starts from (sidebar.width needs the sidebar shown,
+    # or the width change has no pixel to move). Rewritten every run, so a run never inherits the
+    # value the previous burst wrote.
+    if [[ -n "${SB_SEED:-}" ]]; then
+        mkdir -p "$home/.config/inkterm"
+        printf '%s' "$SB_SEED" >"$home/.config/inkterm/inkterm.toml"
+    fi
     (cd "$work" && env -i PATH=/usr/bin:/bin HOME="$home" TMPDIR="$tmp" INKTERM_PERF_E2E=1 \
         INKTERM_PERF_SETTINGS_BURST="$key" INKTERM_LOG=info "$sb_bin" --bench-hidden --focus on \
         --cols "$cols" --rows "$rows" --exit-after 30000 -e /bin/sh -c 'sleep 40' >/dev/null 2>"$tmp/err.txt")
@@ -446,10 +453,29 @@ sb_check() {
     gpu="$(sb_field atlas_or_pipeline_creations)"; fw="$(sb_field file_writes)"; ow="$(sb_field own_write_reapply)"
     if ! { le "$ua" 1 && le "$fd" 1 && le "$look" 1 && [[ "$sc" -eq 0 && "$gpu" -eq 0 && "$fw" -eq 1 && "$ow" -eq 0 ]]; }; then cs=FAIL; fi
     row "settings $key: counters" "update_all=$ua fit=$fd look/preview=$look scale=$sc gpu=$gpu writes=$fw reapply=$ow" "<=1,<=1,<=1,0,0,1,0" "$cs"
+    # relayouts: sidebar.width must move the pane origin (the sidebar is shown, each preview is a
+    # real pixel change), so a run with no relayout measured nothing and FAILS; at most one
+    # relayout per applied preview plus the release (FR-SB-16 R5). Other keys: information only.
+    if sb_num "$(sb_field relayouts)"; then
+        local rl pv rs=INFO exp="info"
+        rl="$(sb_field relayouts)"; pv="$(sb_field previews_applied)"
+        if [[ "$key" == sidebar.width ]]; then
+            exp=">= 1, <= previews+1"; rs=PASS
+            if [[ "$rl" -lt 1 || "$rl" -gt $((pv + 1)) ]]; then rs=FAIL; fi
+        fi
+        row "settings $key: relayouts" "$rl over $pv previews" "$exp" "$rs"
+    elif [[ "$key" == sidebar.width ]]; then
+        row "settings $key: relayouts" "missing" ">= 1" FAIL
+    fi
 }
 for key in lamp.brightness ink.darkness paper.color paper.texture; do
     sb_check "$key"
 done
+# sidebar.width (FR-SB-16 R5, WP-SB9): the same budgets and counters as the drag keys, on a window
+# whose sidebar is shown (mode = "always"), so each preview really moves the pane origin.
+SB_SEED=$'[sidebar]\nmode = "always"\n'
+sb_check sidebar.width
+unset SB_SEED
 # font.size: the re-raster keys may cost one frame per 125 ms (at most 10 in the burst).
 sb_burst font.size 200 55
 if [[ -n "$SB_LINE" && -n "$(sb_field max_frame_ms)" && -n "$(sb_field scale_changed_frames)" ]] \
@@ -460,7 +486,9 @@ else
     row "settings font.size" "no result or malformed line" "<= 33 ms, <= 10 frames" FAIL
 fi
 # The same bursts on a small window (80x24), information only: the frame cost scales with the grid.
-for key in lamp.brightness ink.darkness paper.color paper.texture font.size; do
+for key in lamp.brightness ink.darkness paper.color paper.texture font.size sidebar.width; do
+    SB_SEED=""
+    if [[ "$key" == sidebar.width ]]; then SB_SEED=$'[sidebar]\nmode = "always"\n'; fi
     sb_burst "$key" 80 24
     if [[ -n "$SB_LINE" ]]; then
         row "settings $key @80x24 (info)" "p50 $(sb_field p50_frame_ms) / p95 $(sb_field p95_frame_ms) / max $(sb_field max_frame_ms) ms" "info" INFO
@@ -468,6 +496,68 @@ for key in lamp.brightness ink.darkness paper.color paper.texture font.size; do
         row "settings $key @80x24 (info)" "no result" "info" INFO
     fi
 done
+unset SB_SEED
+
+# ---- 64 panes in one window (FR-SB-16 R6, R7; D-SB-y): memory per additional pane, idle frames ----
+# The e2e-hooks release binary above, hook INKTERM_SIDEBAR_E2E=script:bench64 (4 tabs x 16 panes through
+# the real action dispatch, sidebar shown) against script:idle (one pane, same window and grid). The
+# budget is SPEC 9 "per additional pane <= 40 MB" (the worst case D-SB-y sizes the 64-pane limit by):
+# (footprint at 64 panes - footprint at 1 pane) / 63. The idle span at 64 panes (30 s) must draw 0 frames,
+# 0 applies and 0 deadline recomputes. footprint: D264 sampling (one per second, settled within 1 MB, 30 s bound).
+# sb_panes SCENARIO LABEL: sets SBP_MB (settled phys_footprint MB) and SBP_SPAN (the hook's span line).
+sb_panes() {
+    local scenario="$1" label="$2" home tmp err p prev="" cur="" n=0
+    home="$work/sbp-home-$scenario"
+    tmp="$work/sbp-tmp-$scenario"
+    err="$tmp/err.txt"
+    mkdir -p "$home/.config/inkterm" "$tmp"
+    printf '[sidebar]\nmode = "always"\n' >"$home/.config/inkterm/inkterm.toml"
+    SBP_MB=""
+    SBP_SPAN=""
+    (cd "$work" && exec env -i PATH=/usr/bin:/bin HOME="$home" TMPDIR="$tmp" INKTERM_TEST_SHELL=/bin/sh \
+        INKTERM_SIDEBAR_E2E="script:$scenario" INKTERM_LOG=info "$sb_bin" --bench-hidden --no-flicker \
+        --cursor-blink off --cols 300 --rows 100 --exit-after 100000 >/dev/null 2>"$err") &
+    p=$!
+    # The span is armed at 20 s (64 panes) or 1 s (one pane); it ends 30 s / 5 s later.
+    for _ in $(seq 1 120); do
+        grep -q "sidebar e2e: span $label " "$err" 2>/dev/null && break
+        kill -0 "$p" 2>/dev/null || break
+        sleep 1
+    done
+    SBP_SPAN="$(grep "sidebar e2e: span $label " "$err" 2>/dev/null | tail -1)"
+    while [[ "$n" -lt 30 ]]; do
+        sleep 1
+        n=$((n + 1))
+        cur="$(footprint -p "$p" 2>/dev/null | footprint_parse | cut -d' ' -f1)"
+        [[ -z "$cur" ]] && continue
+        if [[ -n "$prev" ]] && le "$(awk -v a="$cur" -v b="$prev" 'BEGIN { d = a - b; if (d < 0) d = -d; print d }')" 1; then break; fi
+        prev="$cur"
+    done
+    SBP_MB="$cur"
+    kill "$p" 2>/dev/null
+    wait "$p" 2>/dev/null
+}
+sb_panes idle idle
+one_mb="$SBP_MB"
+sb_panes bench64 bench64
+many_mb="$SBP_MB"
+many_span="$SBP_SPAN"
+many_panes="$(grep -o 'bench64 tabs=[0-9]* panes=[0-9]*' "$work/sbp-tmp-bench64/err.txt" 2>/dev/null | head -1)"
+if [[ -n "$one_mb" && -n "$many_mb" && "$many_panes" == *"panes=64" ]]; then
+    per_pane="$(awk -v a="$many_mb" -v b="$one_mb" 'BEGIN { printf "%.2f", (a - b) / 63 }')"
+    judge_le "memory per additional pane, 64 panes in one window (footprint)" "$per_pane" 40 "MB (1 pane $one_mb MB, 64 panes $many_mb MB)" "<= 40 MB (SPEC 9)"
+else
+    row "memory per additional pane, 64 panes" "no result (1 pane '${one_mb:-}', 64 panes '${many_mb:-}', $many_panes)" "<= 40 MB" FAIL
+fi
+sbp_frames="$(sed -nE 's/.* frames=([0-9]+) .*/\1/p' <<<"$many_span")"
+sbp_applies="$(sed -nE 's/.* applies=([0-9]+) .*/\1/p' <<<"$many_span")"
+sbp_recomputes="$(sed -nE 's/.* recomputes=([0-9]+) .*/\1/p' <<<"$many_span")"
+if sb_num "$sbp_frames" && sb_num "$sbp_applies" && sb_num "$sbp_recomputes"; then
+    if [[ "$sbp_frames" -eq 0 && "$sbp_applies" -eq 0 && "$sbp_recomputes" -eq 0 ]]; then s=PASS; else s=FAIL; fi
+    row "idle at 64 panes, sidebar shown (30 s)" "$sbp_frames frames, $sbp_applies applies, $sbp_recomputes deadline recomputes" "0, 0, 0" "$s"
+else
+    row "idle at 64 panes, sidebar shown" "no result ($many_span)" "0 frames" FAIL
+fi
 
 printf 'bench-load: loadavg=%s,%s cores=%s\n' "${load_before:-na}" "${load_after:-na}" "${cores:-na}"
 

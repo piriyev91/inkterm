@@ -51,6 +51,11 @@ pub enum Request {
     /// The Dock icon was clicked or the app was launched again (`kAEReopenApplication`):
     /// bring a window forward, or create one if there is none.
     Reopen,
+    /// Dock menu "New Window" (D-APP-REOPEN-1).
+    NewWindow,
+    /// Dock menu entry of an open window (winit window id as `u64`): bring it forward,
+    /// deminiaturise it when minimised.
+    ShowWindow(u64),
 }
 
 /// `FourCharCode` of a four-byte ASCII code.
@@ -220,7 +225,7 @@ thread_local! {
 /// Hands the requests to the sink. The sink is cloned out and the cell's borrow released
 /// before it runs: it is called from an Objective-C callback, where a panic from a re-entrant
 /// [`install`] (a `RefCell` double borrow) would abort the process.
-fn deliver(requests: Vec<Request>) {
+pub(crate) fn deliver(requests: Vec<Request>) {
     let Some(sink) = SINK.with_borrow(Clone::clone) else {
         return;
     };

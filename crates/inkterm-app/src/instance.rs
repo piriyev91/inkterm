@@ -67,6 +67,10 @@ pub(crate) enum OpenRequest {
     },
     /// Dock click or relaunch: bring a window forward, or open one when there is none.
     Reopen,
+    /// Dock menu "New Window": a plain new window.
+    NewWindow,
+    /// Dock menu entry of an open window (winit window id): bring it forward.
+    ShowWindow(u64),
 }
 
 /// What a new pane is started with.
@@ -107,6 +111,8 @@ impl OpenRequest {
                 target: Target::Tab,
             } => Self::Tab { cwd: folder },
             Request::Reopen => Self::Reopen,
+            Request::NewWindow => Self::NewWindow,
+            Request::ShowWindow(id) => Self::ShowWindow(id),
         }
     }
 
@@ -140,7 +146,8 @@ impl OpenRequest {
                 cwd: Some(cwd.clone()),
                 ..SpawnParams::default()
             }),
-            Self::Reopen => None,
+            Self::NewWindow => Some(SpawnParams::default()),
+            Self::Reopen | Self::ShowWindow(_) => None,
         }
     }
 }

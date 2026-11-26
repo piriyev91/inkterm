@@ -111,6 +111,8 @@ pub(crate) struct CoreState {
     pub(crate) fall: FallState,
     /// Wrapping count of ED 2 and RIS, either screen (`Snapshot::erase_serial`).
     pub(crate) erase_serial: u32,
+    /// The active character set (SO / SI): the core does not expose it, `replay` needs it.
+    pub(crate) active_charset: CharsetIndex,
 }
 
 impl CoreState {
@@ -136,6 +138,7 @@ impl CoreState {
             hyperlinks: Hyperlinks::default(),
             fall: FallState::new(),
             erase_serial: 0,
+            active_charset: CharsetIndex::default(),
         }
     }
 
@@ -1100,6 +1103,7 @@ impl Handler for Wrapper<'_> {
 
     fn reset_state(&mut self) {
         self.st.erase_serial = self.st.erase_serial.wrapping_add(1);
+        self.st.active_charset = CharsetIndex::default();
         self.term.reset_state();
         self.st.img.clear_all();
         self.st.cursor_style_set = false;
@@ -1287,6 +1291,7 @@ impl Handler for Wrapper<'_> {
     }
 
     fn set_active_charset(&mut self, index: CharsetIndex) {
+        self.st.active_charset = index;
         self.term.set_active_charset(index);
     }
 

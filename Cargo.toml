@@ -8,6 +8,8 @@ members = [
     "crates/inkterm-render",
     "crates/inkterm-app",
     "crates/inkterm-workspace",
+    "crates/inkterm-mux-proto",
+    "crates/inkterm-mux",
 ]
 
 [workspace.package]
@@ -22,6 +24,9 @@ readme = "README.md"
 
 # Exact pins verified in docs/STACK.md. A crate only compiles what it lists itself.
 [workspace.dependencies]
+# D-SS-73 gap 5: `Engine::replay` reads the hidden primary screen through alacritty_terminal
+# internals (alt-grid park/swap), so the pin stays exact. A bump must fail loudly in the guard
+# test `replay_alt_screen_guard` (crates/inkterm-term/src/tests/mirror.rs); re-check it first.
 alacritty_terminal = "=0.26.0"
 winit = "=0.30.13"
 wgpu = { version = "=30.0.2", default-features = false, features = ["metal", "wgsl", "std", "parking_lot"] }

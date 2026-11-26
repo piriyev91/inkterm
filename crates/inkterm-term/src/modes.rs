@@ -52,6 +52,15 @@ impl ModeStore {
         stack.last().copied().unwrap_or(0)
     }
 
+    /// The kitty flag stack of the given screen, bottom first (for `replay`).
+    pub(crate) fn kitty_stack(&self, alt: bool) -> &[u8] {
+        if alt {
+            &self.kitty_alternate
+        } else {
+            &self.kitty_primary
+        }
+    }
+
     pub(crate) fn kitty_push(&mut self, alt: bool, flags: u8) {
         let stack = self.stack(alt);
         if stack.len() >= KITTY_STACK_MAX {

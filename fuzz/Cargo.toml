@@ -16,6 +16,7 @@ libfuzzer-sys = "=0.4.12"
 inkterm-term = { path = "../crates/inkterm-term" }
 inkterm-input = { path = "../crates/inkterm-input" }
 inkterm-config = { path = "../crates/inkterm-config" }
+inkterm-mux-proto = { path = "../crates/inkterm-mux-proto" }
 
 [[bin]]
 name = "pty_stream"
@@ -55,6 +56,13 @@ bench = false
 [[bin]]
 name = "config_parser"
 path = "fuzz_targets/config_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mux_frames"
+path = "fuzz_targets/mux_frames.rs"
 test = false
 doc = false
 bench = false

@@ -129,7 +129,7 @@ deny:
 # in at fuzz/corpus/<target>; runs write new inputs to target/fuzz-work/<target>, never to the
 # checked-in corpus. Reproducers land in fuzz/artifacts/<target>/.
 fuzz_nightly := "nightly-2026-11-15"
-fuzz_targets := "pty_stream kitty_graphics sixel iterm_osc1337 key_encoder config_parser"
+fuzz_targets := "pty_stream kitty_graphics sixel iterm_osc1337 key_encoder config_parser mux_frames"
 
 # D130: type-check the fuzz crate (its own workspace, so the steps above never build it) so API
 # drift fails the gate. Skipped with a notice when the pinned nightly is not installed.
@@ -140,7 +140,7 @@ fuzz-check:
     if ! command -v rustup >/dev/null || ! rustup run {{fuzz_nightly}} rustc -V >/dev/null 2>&1; then echo "fuzz-check: SKIPPED - toolchain {{fuzz_nightly}} is not installed (D103)"; exit 0; fi
     cargo +{{fuzz_nightly}} check --locked --offline --manifest-path fuzz/Cargo.toml --bins
 
-# Fuzz one target for SECS seconds (default 60): pty_stream kitty_graphics sixel iterm_osc1337 key_encoder config_parser.
+# Fuzz one target for SECS seconds (default 60): pty_stream kitty_graphics sixel iterm_osc1337 key_encoder config_parser mux_frames.
 fuzz target secs="60":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -153,7 +153,7 @@ fuzz target secs="60":
 # `just check-long` fuzz part: 2 minutes per target (T-FUZZ).
 check-long: (fuzz-all "120")
 
-# M6 gate (T-FUZZ): 30 CPU-minutes (one process, 1800 s) per target, 3 hours for the six targets.
+# M6 gate (T-FUZZ): 30 CPU-minutes (one process, 1800 s) per target, 3.5 hours for the seven targets.
 fuzz-gate: (fuzz-all "1800")
 
 # Every fuzz target for SECS seconds each; a crash does not stop the others, the recipe fails at the end.
@@ -228,6 +228,13 @@ bench-mark:
 # needs a GUI session. INKTERM_SB_BENCH_SMOKE=1 runs one short round without gates.
 bench-sidebar:
     cargo test --release --locked --offline -p inkterm-app --features e2e-hooks --test sidebar_cpu -- --ignored --nocapture --test-threads=1
+
+# T-BENCH session_provisional (D-SS-73): PROVISIONAL, never fails. replay() serialise + apply at 100x30 and
+# 200x60 (10 000 lines) and a flood-resize step on a mirror vs a monolithic Terminal, in-process, with the load
+# average per round (a round with load >= 2.0 is DISCARDED). A miss prints WARN and still exits 0; the real gates
+# are hard in WP-SS5c / WP-SS11 on the GUI path. Needs no GUI session.
+bench-session-prov:
+    cargo bench -p inkterm-term --bench session_provisional --locked --offline
 
 # T-BENCH wan_cpu (FR-WAN-8): CPU of one appearance (5 rounds, median, hidden RELEASE binary with the
 # e2e hook minus a no-hook baseline) against the D192 budgets (12% over the appearance, 1.5% over 60 s hard); needs a GUI session.

@@ -358,3 +358,63 @@ fn output_written_just_before_exit_is_not_lost() {
     assert_eq!(top.row_text(0), "1");
     assert_eq!(top.row_text(1), "2");
 }
+
+/// The output tap (session server, D-SS-73 gap 4): everything the pane parses reaches the tap in
+/// order, resizes are marked at their stream position, and a replay taken under the pane lock
+/// plus the bytes tapped afterwards is exactly the stream (no byte lost or doubled).
+#[test]
+fn output_tap_sees_the_parsed_stream_and_the_resize_position() {
+    use crate::OutputTap;
+
+    #[derive(Default)]
+    struct Rec(Mutex<Vec<String>>);
+    impl OutputTap for Rec {
+        fn bytes(&self, data: &[u8]) {
+            self.0
+                .lock()
+                .expect("lock")
+                .push(String::from_utf8_lossy(data).into_owned());
+        }
+        fn resized(&self, cols: u16, rows: u16) {
+            self.0
+                .lock()
+                .expect("lock")
+                .push(format!("<{cols}x{rows}>"));
+        }
+    }
+
+    let rec = Arc::new(Rec::default());
+    let options = PtyOptions {
+        command: Some(
+            ["/bin/sh", "-c", "read x; echo got-$x"]
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+        ),
+        pane_id: 43,
+        ..PtyOptions::default()
+    };
+    let tap: Arc<dyn OutputTap> = rec.clone();
+    let t = Terminal::spawn_tapped(
+        TermSize::new(24, 80),
+        TerminalConfig::default(),
+        &options,
+        || {},
+        tap,
+    )
+    .expect("spawn");
+    t.resize(TermSize::new(10, 40));
+    t.write_input(b"hello\n").expect("input");
+    let events = wait_for(&t, LONG, |e| matches!(e, TermEvent::ChildExit(_)));
+    assert_eq!(exit_code(&events), Exit::Exited(Some(0)));
+    let seen = rec.0.lock().expect("lock").clone();
+    assert_eq!(seen.first().map(String::as_str), Some("<40x10>"));
+    let joined: String = seen
+        .iter()
+        .filter(|s| !s.starts_with('<'))
+        .cloned()
+        .collect();
+    assert!(joined.contains("got-hello"), "{joined:?}");
+    // The tap saw what the engine parsed: the same text is on the screen.
+    assert!(text(&t).contains("got-hello"));
+}

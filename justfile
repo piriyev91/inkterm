@@ -203,6 +203,11 @@ e2e-mark:
 e2e-sidebar:
     cargo test --locked --offline -p inkterm-app --features e2e-hooks --test sidebar_e2e -- --ignored --test-threads=1
 
+# Dock reopen (D-APP-REOPEN-1): the real binary, hidden, closes its last window the way the red X does and
+# the reopen request must open one again (needs a GUI session).
+e2e-reopen:
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test reopen_e2e -- --ignored --test-threads=1
+
 # Shell integration without an rc edit (`shell_integration.inject`): the real binary, hidden, runs the default login
 # zsh with a temporary ZDOTDIR whose .zshrc has no Inkterm line; `true` and `false` at its real prompt
 # give result marks with status 0 and 1 in the log (needs a GUI session). The injection folder is read-only

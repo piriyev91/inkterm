@@ -13,6 +13,7 @@ mod cli;
 mod close;
 mod config_bridge;
 mod convert;
+mod dock;
 mod export;
 mod fall;
 mod hotkey;
@@ -180,6 +181,11 @@ fn main() -> ExitCode {
     // runs (and again on will / did finish launching by `apple_events` itself); requests
     // that arrive before the loop is ready queue in the intake.
     instance::install_apple_events(&intake);
+    // Dock click without a window and the Dock menu: two methods added to winit's delegate
+    // (the event loop has just set it); they feed the same intake (D-APP-REOPEN-1).
+    if let Some(mtm) = objc2::MainThreadMarker::new() {
+        dock::install(mtm);
+    }
     let proxy = event_loop.create_proxy();
     let reload_proxy = proxy.clone();
     config.watch(move || {

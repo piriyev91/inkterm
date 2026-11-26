@@ -108,12 +108,25 @@ impl Saver {
         [self.debounce.deadline(), owed].into_iter().flatten().min()
     }
 
+    /// Whether the file the saver keeps holds at least one window: what this saver wrote last,
+    /// else what an earlier run left (read only when a state without windows asks).
+    fn disk_has_windows(&self, path: &Path) -> bool {
+        match &self.saved {
+            Some(saved) => !saved.windows.is_empty(),
+            None => Session::load(path).is_some_and(|s| !s.windows.is_empty()),
+        }
+    }
+
     fn write(&mut self, s: &Session) -> bool {
         let Some(path) = &self.path else {
             return false;
         };
         self.seen = Some(s.clone());
         if self.saved.as_ref() == Some(s) {
+            return false;
+        }
+        if s.windows.is_empty() && !should_write(s, self.disk_has_windows(path)) {
+            tracing::debug!("session: no windows, the saved layout is kept");
             return false;
         }
         match s.save(path) {
@@ -128,6 +141,14 @@ impl Saver {
             }
         }
     }
+}
+
+/// Whether `snapshot` goes to the file (D-APP-SESSION-KEEP-1): a state without windows (the
+/// last window was closed, or Quit came after it) never replaces a file that holds windows, so
+/// a Dock reopen or a relaunch restores the last layout.
+#[must_use]
+pub(crate) fn should_write(snapshot: &Session, existing_has_windows: bool) -> bool {
+    !snapshot.windows.is_empty() || !existing_has_windows
 }
 
 /// The session of the open windows, oldest window first. `windows` pair each window's layout
@@ -479,6 +500,55 @@ mod tests {
         assert!(!saver.poll(ms(5000), || s1.clone()));
         assert!(!saver.flush(|| s1.clone()));
         assert!(!off.exists());
+    }
+
+    #[test]
+    fn t_session_should_write_decision() {
+        let full = Session::capture(&two_windows(), info, |_| None);
+        let empty = Session::capture(&Workspace::new(), info, |_| None);
+        assert!(empty.windows.is_empty());
+        assert!(should_write(&full, true));
+        assert!(should_write(&full, false));
+        assert!(should_write(&empty, false), "nothing to lose");
+        assert!(!should_write(&empty, true), "never over a non-empty file");
+    }
+
+    #[test]
+    fn t_session_zero_windows_never_overwrites_a_layout() {
+        let tmp = scratch("keep");
+        let path = tmp.path().join("session.json");
+        let full = Session::capture(&two_windows(), info, |_| None);
+        let empty = Session::capture(&Workspace::new(), info, |_| None);
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+
+        // Last window closed (red X, Cmd+W): the debounced write keeps the layout.
+        let mut saver = Saver::new(Some(path.clone()), true);
+        saver.observe(ms(0), || full.clone());
+        assert!(saver.poll(ms(1000), || full.clone()));
+        saver.observe(ms(1500), || empty.clone());
+        assert!(!saver.poll(ms(2600), || empty.clone()));
+        assert_eq!(Session::load(&path).unwrap(), full);
+        // Cmd+Q afterwards: the exit flush with zero windows keeps it too.
+        assert!(!saver.flush(|| empty.clone()));
+        assert_eq!(Session::load(&path).unwrap(), full);
+
+        // A relaunch (fresh saver, file from the earlier run) that quits with no window.
+        let mut next_run = Saver::new(Some(path.clone()), true);
+        assert!(!next_run.flush(|| empty.clone()));
+        assert_eq!(Session::load(&path).unwrap(), full);
+
+        // A normal quit with windows still writes.
+        let mut changed = full.clone();
+        changed.windows.pop();
+        assert!(next_run.flush(|| changed.clone()));
+        assert_eq!(Session::load(&path).unwrap(), changed);
+
+        // No file yet: an empty state may be written.
+        let fresh = tmp.path().join("fresh.json");
+        let mut saver = Saver::new(Some(fresh.clone()), true);
+        assert!(saver.flush(|| empty.clone()));
+        assert!(fresh.exists());
     }
 
     #[test]

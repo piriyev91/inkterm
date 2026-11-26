@@ -15,6 +15,7 @@ use crate::a11y;
 use crate::cli::Options;
 use crate::close::{self, Scope};
 use crate::config_bridge::{self, ConfigState};
+use crate::dock;
 use crate::hotkey::{self, selftest};
 use crate::hotkey_panel;
 use crate::instance::Intake;
@@ -249,6 +250,8 @@ pub struct App {
     hotkey_error: Option<String>,
     /// The hotkey window (a `Win` with `hotkey` set), created ahead when the hotkey is on.
     hotkey_win: Option<WindowId>,
+    /// Signature of the windows the Dock menu last got (`dock::signature`).
+    dock_sig: std::cell::Cell<Option<u64>>,
     /// Automation hook of the hotkey window (debug builds, `INKTERM_HOTKEY_SELFTEST`).
     hotkey_selftest: Option<selftest::SelfTest>,
     /// The Settings window: created on the first Cmd+, and kept (FR-SET-1).
@@ -315,6 +318,7 @@ impl App {
             hotkey_error: None,
             secure_noted: false,
             hotkey_win: None,
+            dock_sig: std::cell::Cell::new(None),
             hotkey_selftest: selftest::SelfTest::from_env(started),
             settings: None,
             preview_pending: false,
@@ -713,6 +717,113 @@ impl App {
         Ok(())
     }
 
+    /// A Dock click or relaunch (D-APP-REOPEN-1), decided by [`dock::reopen_action`] from the
+    /// terminal windows (the hotkey panel never counts). With none, the saved layout comes back
+    /// through the path a normal launch uses ([`Self::restore_session`]), else one fresh window.
+    fn reopen(&mut self, el: &ActiveEventLoop) {
+        let infos: Vec<dock::WinInfo> = self
+            .wins
+            .values()
+            .map(|w| dock::WinInfo {
+                hotkey: w.is_hotkey(),
+                minimised: w.window.is_minimized() == Some(true),
+            })
+            .collect();
+        match dock::reopen_action(&infos) {
+            dock::ReopenAction::Nothing => {
+                let front = self
+                    .front
+                    .and_then(|id| self.wins.get(&id).map(|w| (id, w)))
+                    .filter(|(_, w)| !w.is_hotkey() && w.window.is_minimized() != Some(true))
+                    .map(|(id, _)| id)
+                    .or_else(|| {
+                        self.wins
+                            .iter()
+                            .find(|(_, w)| !w.is_hotkey() && w.window.is_minimized() != Some(true))
+                            .map(|(id, _)| *id)
+                    });
+                if let Some(id) = front {
+                    self.show_window(id);
+                }
+            }
+            dock::ReopenAction::ShowMinimised => {
+                let id = self
+                    .front
+                    .filter(|id| {
+                        self.wins.get(id).is_some_and(|w| {
+                            !w.is_hotkey() && w.window.is_minimized() == Some(true)
+                        })
+                    })
+                    .or_else(|| {
+                        self.wins
+                            .iter()
+                            .find(|(_, w)| !w.is_hotkey())
+                            .map(|(id, _)| *id)
+                    });
+                if let Some(id) = id {
+                    self.show_window(id);
+                }
+            }
+            dock::ReopenAction::OpenWindow => {
+                if self.restore_session(el) {
+                    return;
+                }
+                let mut opts = self.opts.clone();
+                opts.command = None;
+                if let Err(e) = self.add_win(el, &opts, None, None) {
+                    tracing::error!("reopen: {e}");
+                }
+            }
+        }
+    }
+
+    /// `INKTERM_REOPEN_E2E=1` (`e2e-hooks` only, D-APP-REOPEN-1): closes every window the way
+    /// the red X of a normal run does (the window goes, the app stays; an automation run would
+    /// otherwise end) and sends the Dock's reopen request through the proxy, as the Apple Event
+    /// handler does.
+    #[cfg(feature = "e2e-hooks")]
+    fn reopen_e2e_start(&mut self) {
+        if std::env::var_os("INKTERM_REOPEN_E2E").is_none() {
+            return;
+        }
+        let ids: Vec<WindowId> = self.wins.keys().copied().collect();
+        for id in ids {
+            self.remove_win(id);
+        }
+        eprintln!("reopen e2e: closed windows={}", self.wins.len());
+        let _ = self.proxy.send_event(UserEvent::Open(OpenRequest::Reopen));
+    }
+
+    /// The result line of the reopen scenario, after the request ran.
+    #[cfg(feature = "e2e-hooks")]
+    fn reopen_e2e_report(&self, request: &OpenRequest) {
+        if matches!(request, OpenRequest::Reopen)
+            && std::env::var_os("INKTERM_REOPEN_E2E").is_some()
+        {
+            let regular = self.regular_wins();
+            eprintln!("reopen e2e: reopened windows={regular}");
+        }
+    }
+
+    /// Brings terminal window `id` forward (a Dock menu pick or a reopen): a minimised window
+    /// is deminiaturised first. Unknown ids (the window closed meanwhile) and the hotkey window
+    /// are ignored.
+    fn show_window(&mut self, id: WindowId) {
+        let Some(w) = self.wins.get(&id).filter(|w| !w.is_hotkey()) else {
+            return;
+        };
+        if w.window.is_minimized() == Some(true) {
+            w.window.set_minimized(false);
+        }
+        if !self.opts.bench_hidden {
+            // Another app may be in front (a Dock menu pick): come forward first, then key.
+            crate::macos::activate_app();
+            w.window.focus_window();
+        }
+        self.front = Some(id);
+        self.sync_menu(false);
+    }
+
     /// Handles an open request (IPC socket, Apple Event). A request never runs anything but
     /// the shell (or the explicit `-e` command of a socket request), whatever path it names.
     /// A tab request opens a tab in the front window (a window when none is open). A profile
@@ -722,23 +833,18 @@ impl App {
         if !crate::instance::command_allowed(request, &crate::macos::confirm_ipc_command) {
             return;
         }
-        let Some(params) = request.spawn_params() else {
-            // Reopen: bring a window forward, or open one when there is none.
-            let front = self
-                .front
-                .and_then(|id| self.wins.get(&id))
-                .or_else(|| self.wins.values().next());
-            if let Some(w) = front {
-                if !self.opts.bench_hidden {
-                    w.window.focus_window();
-                }
+        match request {
+            OpenRequest::Reopen => {
+                self.reopen(el);
                 return;
             }
-            let mut opts = self.opts.clone();
-            opts.command = None;
-            if let Err(e) = self.add_win(el, &opts, None, None) {
-                tracing::error!("reopen: {e}");
+            OpenRequest::ShowWindow(id) => {
+                self.show_window(WindowId::from(*id));
+                return;
             }
+            _ => {}
+        }
+        let Some(params) = request.spawn_params() else {
             return;
         };
         // "New Tab at Folder": a tab of the front window (a window when none is open).
@@ -920,6 +1026,34 @@ impl App {
         self.sync_menu(false);
     }
 
+    /// Refreshes the Dock menu's window list (changed titles, opened or closed windows); a
+    /// no-op when nothing changed.
+    fn sync_dock(&self) {
+        let key = self.target_win();
+        let sig = dock::signature(
+            self.wins
+                .iter()
+                .filter(|(_, w)| !w.is_hotkey())
+                .map(|(id, w)| (u64::from(*id), w.title_rev.get(), Some(*id) == key)),
+        );
+        if self.dock_sig.replace(Some(sig)) == Some(sig) {
+            return;
+        }
+        let mut list: Vec<dock::DockWindow> = self
+            .wins
+            .iter()
+            .filter(|(_, w)| !w.is_hotkey())
+            .map(|(id, w)| dock::DockWindow {
+                id: u64::from(*id),
+                title: w.window.title(),
+                key: Some(*id) == key,
+            })
+            .collect();
+        // Oldest first would need a counter; the id order is stable between rebuilds.
+        list.sort_by_key(|w| w.id);
+        dock::set_windows(list);
+    }
+
     /// The window with the keys, if a terminal window has them.
     fn focused_win(&self) -> Option<WindowId> {
         self.wins.iter().find(|(_, w)| w.focused).map(|(id, _)| *id)
@@ -944,6 +1078,7 @@ impl App {
         if let Some(sw) = &self.settings {
             sw.set_notes(self.settings_notes());
         }
+        self.sync_dock();
         let Some(menu) = &self.menu else {
             return;
         };
@@ -1817,6 +1952,8 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // The hotkey and its pre-warmed window come after the first window (FR-HK-1).
         self.apply_hotkey(el);
+        #[cfg(feature = "e2e-hooks")]
+        self.reopen_e2e_start();
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
@@ -1852,6 +1989,8 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Open(r) => {
                 self.open(el, &r);
                 self.session_tick();
+                #[cfg(feature = "e2e-hooks")]
+                self.reopen_e2e_report(&r);
             }
             UserEvent::ConfigReloaded => self.config_reloaded(el),
             UserEvent::Menu(pick) => {

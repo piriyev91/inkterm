@@ -273,7 +273,8 @@ fn cases(name: &str, mut rig: Rig, proj: &Path, marks: bool) {
     rig.sidebar.apply(Command::SetWindowKey(false)).unwrap();
     rig.feed_output = true;
     rig.outputs = 0;
-    rig.type_line("yes | head -1000");
+    // The sleep keeps the command running across several polls (the output feed needs one).
+    rig.type_line("{ yes | head -1000; sleep 1; }");
     assert!(
         rig.until(Duration::from_secs(15), |r| r.outputs > 0),
         "{tag}: no output reached the sidebar"

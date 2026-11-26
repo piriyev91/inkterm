@@ -566,6 +566,7 @@ impl Win {
         };
         let title = pane.title.as_deref().unwrap_or(&pane.auto_title);
         self.window.set_title(&self.window_title(title));
+        self.title_rev.set(self.title_rev.get().wrapping_add(1));
     }
 }
 

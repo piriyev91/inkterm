@@ -99,6 +99,7 @@ impl Win {
                     let t = convert::sanitize_title(&t);
                     if focused {
                         self.window.set_title(&self.window_title(&t));
+                        self.title_rev.set(self.title_rev.get().wrapping_add(1));
                     }
                     self.pane.title = Some(t);
                     self.force_frame = true;

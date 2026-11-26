@@ -368,6 +368,8 @@ pub(crate) struct Win {
     pub(crate) swallow_release: bool,
     /// The window asked to be closed (the app closes it after the event).
     pub(crate) close_requested: bool,
+    /// Bumped whenever the native window title is set (the Dock menu list refreshes on it).
+    pub(crate) title_rev: std::cell::Cell<u64>,
     pub(crate) window: Arc<Window>,
     pub(crate) surface: wgpu::Surface<'static>,
     pub(crate) config: wgpu::SurfaceConfiguration,
@@ -1079,6 +1081,7 @@ impl Win {
             region_icon: None,
             swallow_release: false,
             close_requested: false,
+            title_rev: std::cell::Cell::new(0),
             window,
             surface,
             config,

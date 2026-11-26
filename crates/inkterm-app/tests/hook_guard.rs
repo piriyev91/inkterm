@@ -154,3 +154,17 @@ fn default_build_has_no_sidebar_script_hook() {
         );
     }
 }
+
+/// The reopen e2e hook (`INKTERM_REOPEN_E2E`, `src/app.rs`) is compiled in only with the cargo
+/// feature `e2e-hooks`.
+#[test]
+fn default_build_has_no_reopen_hook() {
+    let bin = std::fs::read(Path::new(env!("CARGO_BIN_EXE_inkterm"))).expect("read the binary");
+    let has = contains(&bin, b"INKTERM_REOPEN_E2E");
+    assert_eq!(
+        has,
+        cfg!(feature = "e2e-hooks"),
+        "hook string present: {has}, feature e2e-hooks: {}",
+        cfg!(feature = "e2e-hooks")
+    );
+}

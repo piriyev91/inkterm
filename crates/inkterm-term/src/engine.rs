@@ -2,6 +2,8 @@
 //! plus side stores, replies and snapshots. Used by the PTY thread and by the headless
 //! constructors; it never does I/O itself.
 
+mod replay;
+
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -173,6 +175,13 @@ pub(crate) struct Engine {
     cwd: Option<(Option<String>, String)>,
     /// Outputs produced outside `advance` (late image decodes), delivered by `take_outputs`.
     ready: Vec<Output>,
+    /// Mirror mode (D-SS-9): the engine never produces a reply for the PTY. The caller's own
+    /// writes (input, a confirmed OSC 52 answer) do not pass through here.
+    mirror: bool,
+    /// Replay mode (D-SS-18): a replay stream is being applied; every event is dropped.
+    replaying: bool,
+    /// The current title (OSC 0 / 2), kept for `replay`; the core does not expose it.
+    title: Option<String>,
 }
 
 fn core_config(config: &TerminalConfig, lines: usize) -> Config {
@@ -242,7 +251,43 @@ impl Engine {
             urls: None,
             cwd: None,
             ready: Vec::new(),
+            mirror: false,
+            replaying: false,
+            title: None,
         }
+    }
+
+    /// Switches mirror mode (D-SS-9): replies for the PTY are dropped at the source.
+    pub(crate) fn set_mirror(&mut self, mirror: bool) {
+        self.mirror = mirror;
+    }
+
+    /// The empty engine a replay is built in (D-SS-18): size `size` (the size the stream was
+    /// produced for, so it needs no clear and never emits `RIS`), every side effect suppressed
+    /// until [`Engine::finish_replay`]. Config, the clear-fall switches and the erase serial
+    /// carry over from this engine, which keeps serving frames meanwhile (D-SS-70).
+    pub(crate) fn build_replay_engine(&mut self, size: TermSize) -> Engine {
+        let mut fresh = Engine::new(size, self.config.clone());
+        fresh.mirror = self.mirror;
+        std::mem::swap(&mut fresh.st.fall, &mut self.st.fall);
+        fresh.st.fall.pending.clear();
+        fresh.st.erase_serial = self.st.erase_serial;
+        fresh.replaying = true;
+        fresh
+    }
+
+    /// Ends replay mode of an engine made by [`Engine::build_replay_engine`] (the `Live`
+    /// frame): from now on its events are delivered, its first snapshot is a full one.
+    pub(crate) fn finish_replay(&mut self) {
+        self.replaying = false;
+        self.st.fall.pending.clear();
+        self.ready.clear();
+        self.previous = Previous::default();
+    }
+
+    /// The grid size (columns, rows) the frames are drawn at.
+    pub(crate) fn size(&self) -> TermSize {
+        self.size
     }
 
     /// Parses `bytes`. Outputs (replies and events) are appended to `out` in stream order.
@@ -381,13 +426,24 @@ impl Engine {
     /// Moves queued items to `out`, resolving the core's callback events.
     fn drain(&mut self, out: &mut Vec<Output>) {
         let items: Vec<Pending> = self.st.queue.lock().drain(..).collect();
+        let mut produced = Vec::with_capacity(items.len());
         for item in items {
             match item {
-                Pending::Reply(bytes) => out.push(Output::Pty(bytes)),
-                Pending::Event(event) => out.push(Output::Event(event)),
-                Pending::Core(event) => self.core_event(event, out),
+                Pending::Reply(bytes) => produced.push(Output::Pty(bytes)),
+                Pending::Event(event) => produced.push(Output::Event(event)),
+                Pending::Core(event) => self.core_event(event, &mut produced),
             }
         }
+        // D-SS-9: a mirror never answers a query; D-SS-18: a replay has no side effects. The
+        // bookkeeping of `core_event` (title, pending OSC 52 reads) has already run.
+        let (mirror, replaying) = (self.mirror, self.replaying);
+        if mirror || replaying {
+            produced.retain(|o| match o {
+                Output::Pty(_) => !mirror && !replaying,
+                Output::Event(_) => !replaying,
+            });
+        }
+        out.append(&mut produced);
     }
 
     fn core_event(&mut self, event: Event, out: &mut Vec<Output>) {
@@ -402,10 +458,15 @@ impl Engine {
             }
             // SEC-8: titles leave the core as plain text (the length is capped by the
             // pre-parser, SEC-6).
-            Event::Title(title) => out.push(Output::Event(TermEvent::Title(
-                crate::links::sanitize_text(&title, crate::preparse::TITLE_MAX),
-            ))),
-            Event::ResetTitle => out.push(Output::Event(TermEvent::ResetTitle)),
+            Event::Title(title) => {
+                let title = crate::links::sanitize_text(&title, crate::preparse::TITLE_MAX);
+                self.title = Some(title.clone());
+                out.push(Output::Event(TermEvent::Title(title)));
+            }
+            Event::ResetTitle => {
+                self.title = None;
+                out.push(Output::Event(TermEvent::ResetTitle));
+            }
             Event::Bell => out.push(Output::Event(TermEvent::Bell)),
             Event::ClipboardStore(kind, text) => {
                 // SEC-2: size limit on the decoded text (invalid base64 or UTF-8 never gets
@@ -1434,6 +1495,18 @@ impl Engine {
     #[cfg(test)]
     pub(crate) fn term(&self) -> &Term<Listener> {
         &self.term
+    }
+
+    /// The wrapper state (crate tests only).
+    #[cfg(test)]
+    pub(crate) fn core_state(&self) -> &CoreState {
+        &self.st
+    }
+
+    /// The tracked title (crate tests only).
+    #[cfg(test)]
+    pub(crate) fn title(&self) -> Option<&str> {
+        self.title.as_deref()
     }
 
     #[cfg(test)]

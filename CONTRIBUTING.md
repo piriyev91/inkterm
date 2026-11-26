@@ -37,7 +37,7 @@ just check      # the offline gate, must be green before every change is propose
 | `just run [ARGS]` | build and run the release binary from the tree |
 | `just bundle` | `target/release/Inkterm.app`, ad-hoc signed |
 | `just dist` | universal `Inkterm.app` and DMG in `target/dist-pkg/` |
-| `just fuzz TARGET [SECS]` | fuzz one target (default 60 s): `pty_stream`, `kitty_graphics`, `sixel`, `iterm_osc1337`, `key_encoder`, `config_parser` |
+| `just fuzz TARGET [SECS]` | fuzz one target (default 60 s): `pty_stream`, `kitty_graphics`, `sixel`, `iterm_osc1337`, `key_encoder`, `config_parser`, `mux_frames` |
 | `just check-long` | every fuzz target for 2 minutes |
 | `just fuzz-gate` | every fuzz target for 30 minutes (release gate) |
 | `just vttest` | scripted vttest sections against snapshots (needs `vttest`) |

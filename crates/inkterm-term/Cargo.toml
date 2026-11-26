@@ -21,6 +21,8 @@ polling.workspace = true
 libc.workspace = true
 rustix = { workspace = true, features = ["fs", "system"] }
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+# Wire forms of `PtyOptions` and `TerminalConfig` (session server, FR-SS-3): derives only.
+serde = { workspace = true, features = ["derive"] }
 # Kitty `o=z` (pure-Rust backend, already in the graph through png).
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 
@@ -45,6 +47,10 @@ path = "src/bin/echo_loop.rs"
 
 [[bench]]
 name = "snapshot"
+harness = false
+
+[[bench]]
+name = "session_provisional"
 harness = false
 
 [lints]

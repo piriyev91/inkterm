@@ -143,6 +143,18 @@ impl WriteQueue {
     }
 }
 
+/// Observer of what a pane parses (session server, D-SS-73 gap 4). Both methods run with the
+/// pane lock (the engine mutex) held, so a caller that registers a subscriber inside
+/// [`crate::Terminal::replay_with`] sees every byte exactly once: bytes the engine parsed
+/// before the replay are in the image, bytes after it reach the tap. They must be quick and
+/// never block, take the pane lock, or call back into the [`crate::Terminal`].
+pub trait OutputTap: Send + Sync {
+    /// `data` was just parsed by the engine, in stream order.
+    fn bytes(&self, data: &[u8]);
+    /// The engine was resized to `cols` x `rows` at this stream position.
+    fn resized(&self, cols: u16, rows: u16);
+}
+
 /// State shared between the pane thread and the owner.
 pub(crate) struct Shared {
     pub(crate) engine: FairMutex<Engine>,
@@ -154,6 +166,8 @@ pub(crate) struct Shared {
     wakeup: Box<dyn Fn() + Send + Sync>,
     pub(crate) shutdown: AtomicBool,
     pub(crate) alive: AtomicBool,
+    /// Set once at construction (session server panes only).
+    pub(crate) tap: Option<Arc<dyn OutputTap>>,
 }
 
 impl Shared {
@@ -167,6 +181,7 @@ impl Shared {
             wakeup,
             shutdown: AtomicBool::new(false),
             alive: AtomicBool::new(true),
+            tap: None,
         }
     }
 
@@ -218,6 +233,10 @@ impl Shared {
             let mut start = Instant::now();
             for slice in chunk.chunks(SLICE) {
                 engine.advance(slice, Instant::now(), outputs);
+                // Still under the lock: the tap and the replay see the same stream position.
+                if let Some(tap) = &self.tap {
+                    tap.bytes(slice);
+                }
                 if start.elapsed() >= LOCK_TIME {
                     parking_lot::FairMutexGuard::bump(&mut engine);
                     start = Instant::now();

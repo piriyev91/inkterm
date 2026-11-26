@@ -1,9 +1,10 @@
 # Persistent sessions (session server) - specification draft
 
 Status: **draft for the owner's review (2026-11-25), amended the same day: review findings
-fixed and open questions Q-SS-1..Q-SS-10 resolved into decision rows (D-SS-44..D-SS-66).**
+fixed and open questions Q-SS-1..Q-SS-10 resolved into decision rows (D-SS-44..D-SS-66); WP-SS0
+results (2026-11-26) recorded as D-SS-67..D-SS-71 and the amendments they cause; WP-SS2 results (2026-11-26) recorded as D-SS-73.**
 Separate annex; `SPEC.md` and `docs/DEVIATIONS.md` are not edited until the owner approves it
-(merge map in section 9). Decisions **D-SS-1..D-SS-66** (section 8). Suite name **T-SS**,
+(merge map in section 9). Decisions **D-SS-1..D-SS-74** (section 8). Suite name **T-SS**,
 requirement prefix **FR-SS**.
 
 Claims marked "(verified)" were checked in this repository on 2026-11-25 at `ee29986` (branch
@@ -301,13 +302,14 @@ Data connection (first frame `Subscribe { key, cols, rows }`):
 
 | Direction | Frame | Purpose |
 |---|---|---|
-| S -> C | `Sized { cols, rows }` | the size the following bytes were produced for |
+| S -> C | `Sized { cols, rows, resync }` | the size the following bytes were produced for; `resync` (bool, default `false`, omitted from the JSON when `false`) marks the leading `Sized` of a resync, so the client needs no lookahead (D-SS-73) |
 | S -> C | `Replay` (raw, repeated) then `Live` | the attach image (D-SS-18) |
 | S -> C | `Bytes` (raw) | PTY output, in order |
 | S -> C | `Exit { status }` | the child ended |
-| C -> S | `Input` (raw) | keys, paste, mouse reports; refused with `InputFull` when the 16 MiB queue is full (`QueueFull` today) |
+| C -> S | `Input` (raw) | keys, paste, mouse reports; never dropped: while the PTY write queue is full the server stops reading this connection (D-SS-74) |
 | C -> S | `Resize { cols, rows, px }` | request a size |
 | C -> S | `Focus { focused }` | focus reporting (mode 1004) |
+| C -> S | `Resync` (type `0x0B`, empty payload) | the client asks for a resync (`Sized { resync: true }` + `Replay` + `Live`, D-SS-20) when its bookkeeping says the mirror may differ (D-SS-73) |
 
 - **D-SS-18 Snapshot on attach = a replay stream.** On `Subscribe` the server, under the pane
   lock, serialises its engine into a VT byte stream that rebuilds the state in an empty engine
@@ -321,7 +323,9 @@ Data connection (first frame `Subscribe { key, cols, rows }`):
   Reasons: stable across versions (no binary dump of engine internals, FR-SS-8) and directly
   usable by a foreign-terminal client (S4). After the attach, "incremental damage" is the byte
   stream itself: the mirror computes `Snapshot.damage` as today.
-- **D-SS-19 Resize ordering (reworked for the one-frame row, D-SS-48).** The server alone
+- **D-SS-19 Resize ordering (reworked for the one-frame row, D-SS-48). SUPERSEDED by D-SS-69
+  (concurrent reflow, WP-SS0 result); the text below is kept for the record and the `Sized`
+  marker, `Replay` + `Live` resync and the 256 KiB threshold stay.** The server alone
   resizes the PTY and its engine, then emits `Sized` in the output stream; the mirror resizes
   only when it reads `Sized`, so both engines reflow at the same stream position. To fit one
   frame: the server's data-connection reader applies a `Resize` at once (PTY `ioctl` and engine
@@ -331,11 +335,54 @@ Data connection (first frame `Subscribe { key, cols, rows }`):
   `Resize` per frame, keeps at most one in flight (latest wins), and on `Sized` reflows the
   mirror and draws in the same frame; until then it draws the last snapshot: never a blank
   frame.
+- **D-SS-69 Concurrent reflow (replaces the sequential resize of D-SS-19; coordinator, WP-SS0).**
+  On a local resize the GUI reflows its mirror immediately (it draws the new size in the same
+  frame) and sends `Resize`; the server reflows in parallel (PTY `ioctl` and engine reflow under
+  the pane lock, as before); `Sized` in the stream confirms. A mismatch in grid size or in the
+  client-side bookkeeping of D-SS-73 gap 1 (which replaces the "sequence number") between the
+  mirror and `Sized` triggers the resync (`Sized` + `Replay` + `Live`, D-SS-20).
+  The GUI still coalesces drag steps to one `Resize` per frame, at most one in flight, latest
+  wins. Reason: reflow of 10 000 lines costs about 5.5 ms and the sequential design pays it twice
+  (WP-SS0: relay idle resize p50/p95 9.6/16.6 ms against monolithic 5.6/9.4 ms; flood relay
+  p95 14.4 ms, max 30 ms). The gate is relative (D-SS-48 row), the absolute one-frame target is
+  dropped as unfair, since monolithic itself is 9.4 ms p95. Prototyped and measured in WP-SS2.
+- **D-SS-72 Wire details (WP-SS1, coordinator).**
+  1. Type byte: `0x01` Control (JSON, 4 MiB cap); data frames (64 KiB cap): Subscribe `0x02`,
+     Sized `0x03`, Replay `0x04`, Live `0x05`, Bytes `0x06`, Exit `0x07`, Input `0x08`, Resize
+     `0x09`, Focus `0x0A`, Resync `0x0B` (D-SS-73); any other value is `UnknownType`. Payload: JSON
+     for Subscribe, Sized, Exit, Resize, Focus; raw for Replay, Bytes, Input; Live and Resync are
+     empty (a non-empty Resync is `BadPayload`). A Replay larger than
+     64 KiB is chunked into consecutive Replay frames and Live marks its end.
+  2. `FrameError { Oversized { len, cap } (checked from the header before any allocation),
+     UnknownType(u8), Truncated, BadPayload }`; a zero-length frame is rejected.
+  3. Control JSON is internally tagged by the member `msg` (`{"msg":"Pane.Spawn","id":..}`;
+     not `kind`, which `Hello.kind` uses) with the kinds of the table below; a catch-all `Unknown` is answered with `Err { code: "unsupported" }`. `Err`
+     codes: `unsupported`, `stale_rev`, `no_such_pane`, `bad_request`. `Fault`
+     codes (D-SS-58): `spawn_failed`, `bad_cwd`, `panic`.
+  4. `Hello` / `Welcome`: `build` String, `server_pid` u32, `started` u64 (unix s), `caps`
+     Vec<String>. `Refuse` / `Bye` reason is a String (`"replaced"` is known). Client kind is
+     `gui | note | attach`; `attach` is parsed, negotiation refuses it.
+  5. `Pane.Spawn`: `options` / `config` are opaque JSON until the WP-SS2 wire forms; `size
+     { cols, rows }`, `env` map, `key` u64, `resume` Option<{ `agent`, `session_id`, `cwd` }>.
+     Events: `Title`, `Cwd`, `Bell`, `CommandRunning(bool)`, `CommandFinished { exit }`,
+     `Output`, `Exit { status }`, `Fault { code }`. Facts (optional fields): `alive`,
+     `exit_status`, `cwd`, `foreground`, `agent_note` (bool).
+  6. Exit status = `{ code: Option<i32>, signal: Option<i32> }`.
+  7. `negotiate`: the ranges overlap when `max(mins) <= min(maxes)`; the protocol is
+     `min(maxes)`; disjoint ranges give `Refuse` only; property-tested.
+  8. The `Agent.Note` token is `Redacted<String>`: no `Display`, `Debug` prints `Redacted(..)`
+     (never the value), serde-transparent, compared in constant time, never in logs (a test
+     greps a debug log). The `Env` debug form prints variable names only, so a token in a pane
+     environment never reaches `Debug`.
+  9. `Resize.px` is `Option<{ w, h }>`. `PaneEvent`'s `event` is a nested object tagged `type`.
+     `PaneFacts` flattens its optional facts. `answer_hello` `Refuse` reasons:
+     `no_common_protocol`, `invalid_range`, `attach_unsupported`. `PROTO_MIN = PROTO_MAX = 1`.
+     The data frame length counts the type byte plus the payload.
 - **D-SS-20 Backpressure.** The server never stops reading a PTY because a client is slow.
   Each data connection has a bounded server-side queue (8 MiB). On overflow the server drops
   that queue and marks the subscriber stale; when the socket is writable again it sends a fresh
-  `Sized` + `Replay` + `Live` (a resync), at most 4 per second per pane. Input keeps today's
-  limits. Control events are small and never dropped; a control connection that cannot be
+  `Sized` + `Replay` + `Live` (a resync), at most 4 per second per pane. Input is never
+  dropped and never refused (D-SS-74). Control events are small and never dropped; a control connection that cannot be
   written for 5 s is closed (the GUI reattaches).
 - **D-SS-58 `PaneEvent::Fault`.** A spawn that fails (bad cwd after fallback, `fork` error) or a
   pane whose thread panicked (`guarded`, `pane.rs:266`) is reported as `Fault { code }` with a
@@ -362,10 +409,13 @@ Acceptance:
 ### FR-SS-4 Latency and cost
 
 - **D-SS-21 A socket, not shared memory.** Recommendation: plain Unix sockets. A keystroke adds
-  two socket hops and two thread wake-ups (expected well under 0.2 ms: unverified until WP-SS0
-  measures it); shared memory would save the second parse and the second copy of scrollback but
+  two socket hops and two thread wake-ups (measured in WP-SS0, D-SS-67: key p99 +0.09 ms);
+  shared memory would save the second parse and the second copy of scrollback but
   needs a cell layout shared across versions, cross-process locking and a second mechanism for
-  remote clients. It is reconsidered only if a row below fails.
+  remote clients. It is reconsidered only if a row below fails. **Result (WP-SS0, D-SS-67,
+  release, engine level, 100x30, 10 000 lines, M5, load 3-5):** the socket and the second parse
+  hold for latency and throughput (`cat` 100 MB: monolithic 70.2 MB/s, relay with double parse
+  64.7 MB/s, min 52.8, max frame gap 10.5 ms).
 - **D-SS-22 Order of work on the hot path.** Server PTY thread: read -> parse under the pane
   lock -> append the same chunk to each subscriber queue -> unlock -> write the sockets. GUI:
   one thread per subscribed pane reads its data connection and feeds the mirror (the
@@ -386,21 +436,164 @@ Acceptance:
   therefore measures a **monolithic baseline and session mode with the same harness**: keys
   injected inside the app at the entry of `Win::key` by an `e2e-hooks` hook (no Accessibility,
   no OS event injection, so D105's reasons still hold), echo stamped by the existing probe.
-  The gate is **session p99 <= monolithic p99 + 1 ms** (X = 1 ms proposed: two socket hops and a
-  second parse are expected well under it, D-SS-21; a frame at 120 Hz is 8.3 ms, so 1 ms is a
-  visible-noise floor, not a budget transfer). The absolute 8 ms row stays D105's owner run,
+  The gate is **session p99 <= monolithic p99 + 1 ms** (X = 1 ms, **confirmed by WP-SS0,
+  D-SS-67**: measured key p99 monolithic 0.60 ms, relay 0.69 ms, +0.09 ms, the server parse
+  costs about 0; a frame at 120 Hz is 8.3 ms, so 1 ms is a visible-noise floor, not a budget
+  transfer). The absolute 8 ms row stays D105's owner run,
   done once in session mode at WP-SS11.
 - **D-SS-48 Combined memory and resize rows.** Session mode adds a GUI + server memory row (sum of
   both `phys_footprint`, D264 protocol) and measures the SPEC 9 resize row ("reflow + redraw
-  within one frame for 10 000 lines; no blank frames", `SPEC.md:2326`) in both modes; D-SS-19 is
-  shaped to meet it.
+  within one frame for 10 000 lines; no blank frames", `SPEC.md:2326`) in both modes. D-SS-19
+  was shaped to meet it; WP-SS0 showed that the sequential design cannot, so the resize row is
+  now relative and met by D-SS-69. The memory budgets are amended by D-SS-68 and the resize
+  and resync gates by D-SS-69 and D-SS-70.
+- **D-SS-68 Memory budgets from measurement (coordinator, WP-SS0; amends D-SS-48).** At 100x30
+  with 10 000 lines of scrollback the harness measured: server per pane 30 MB, mirror per pane
+  30 MB, server base 1.2 MB (harness only, real binary NOT VERIFIED), GUI monolithic with 1 pane
+  128 MB, combined one shown pane about 161 MB. New budgets: server per pane <= 35 MB,
+  never-shown pane <= 35 MB, extra shown pane (server + mirror) <= 70 MB; one shown pane
+  <= 180 MB and server base <= 15 MB unchanged. The per-pane cost scales with the width:
+  WP-SS2 also measures 200x60 and reports it; if 200x60 exceeds 2x these values, stop and
+  report.
+- **D-SS-70 Resync is a hot path (coordinator, WP-SS0).** Under a flood, `Sized` was queued behind
+  more than 256 KiB in up to 20% of the resize steps (up to 1.64 MB), so the D-SS-20 resync is
+  frequent, not rare. WP-SS2 measures its cost and gates it: no blank frame, resync p95 <= one
+  frame at 60 Hz (16.7 ms). If it fails, stop and report.
+- **D-SS-73 WP-SS2 results and decisions (coordinator, WP-SS2; amends D-SS-69, D-SS-70).**
+  (a) **Flood gate amended.** Session-mode resize p95 under a flood <= monolithic p95 + 2.0 ms
+  AND absolute p95 <= 8.3 ms (half a 60 Hz frame); idle stays <= monolithic p95 + 1.0 ms; zero
+  blank frames in both. The reported figure is the MEDIAN of the rounds, not the worst.
+  **Status: PROVISIONAL, NOT VERIFIED, re-gated in WP-SS5c / WP-SS11. No pass is claimed.**
+  WP-SS2 numbers (engine-level harness `ss_resize`, release, 100x30, 10 000 lines, flood,
+  120 steps per round; the machine was NOT quiet, 1-minute load average 3.6-7.9 in every round):
+  final run `resize_v5_chunk.txt`, 7 rounds. Idle median p95: mono 9.62 ms, session 10.29 ms
+  (+0.67 ms, idle limit +1.0 ms). Flood p95 per round (mono / session / delta, ms; load
+  average at the mono and at the session run of the round):
+  r1 5.29 / 7.91 / +2.62 (load 3.94, 3.86); r2 11.91 / 14.63 / +2.72 (3.60, 4.40);
+  r3 5.78 / 7.47 / +1.70 (6.14, 5.75); r4 10.30 / 13.01 / +2.71 (4.47, 4.40);
+  r5 5.61 / 7.57 / +1.96 (5.31, 5.10); r6 5.64 / 9.31 / +3.66 (4.88, 4.83);
+  r7 5.31 / 7.13 / +1.81 (7.94, 7.17). Delta of the medians **+2.26 ms (7.91 - 5.64; median of per-round deltas +2.62 ms): the +2.0 ms gate is NOT met
+  (miss 0.26 ms)**; median absolute session p95 7.91 ms against 8.3 ms (met on this machine,
+  not verified quiet). Earlier runs, for history only: `resize_v3_final.txt` (5 rounds, load
+  2.99-4.52) delta of the medians +1.63 ms (median of per-round deltas +1.66 ms) / 6.84 ms absolute, and `resize_v4_lock.txt` (5 rounds, load
+  3.45-5.90); the v3 figures were previously quoted as a pass and are superseded, they are not a
+  pass. Raw files: `ss2/results/` of the WP-SS2 scratch directory (not in the repository).
+  (d) **Hard gates, WP-SS5c and WP-SS11 (coordinator).** Both gates, the flood resize delta of (a)
+  and the resync p95 <= 16.7 ms of D-SS-70, become HARD gates in WP-SS5c (after resync
+  avoidance) and in WP-SS11, measured on the real GUI path on a quiet machine: load average
+  < 2.0, the load recorded per round, any round with load >= 2.0 DISCARDED (not counted).
+  WP-SS11 cannot close, and the `session.persistent` default cannot flip, until both pass there.
+  If the resync p95 stays > 16.7 ms on a quiet machine: STOP and report (a design issue, not
+  noise). The provisional in-repo bench `just bench-session-prov` (stage `bench-session-prov`,
+  `crates/inkterm-term/benches/session_provisional.rs`) shows the trend in every `just ci`
+  run; it prints WARN on a miss, never fails, and is not a gate.
+  (e) **Other WP-SS2 outcomes (all PROVISIONAL, NOT VERIFIED, re-gated in WP-SS5c / WP-SS11).**
+  Resync apply p95 per run of the final run (flood, 120 resyncs per round, ms, load as in (a)):
+  13.5 / 24.2 / 13.8 / 21.4 / 12.7 / 16.3 / 13.7; limit 16.7 ms, 3 of 7 rounds above; the
+  earlier run `resize_v3_final.txt` 12.8-14.2 ms (load 2.99-4.52), `resize_v4_lock.txt`
+  14.0-27.9 ms. Blank frames 0, wrong-size frames 0. Memory 200x60 (10 000 lines): server pane
+  57.7 MB, server + mirror 111.0 MB, that is 1.65x / 1.59x of the 35 / 70 MB budgets of D-SS-68
+  (under the 2x stop limit, so no stop; budgets are NOT amended here); 100x30: 30.6 / 57.8 MB
+  (`ss2/results/mem.txt`, 3 repetitions, spread <= 0.1 MB; machine load 2.43 at the start, 1.95 at
+  the end, so NOT quiet by the < 2.0 rule).
+  Replay cost (in-process, 10 000 lines, median of 40, p50 / p95 ms): 100x30 serialise 4.1 / 4.5,
+  apply 6.8 / 7.5; 200x60 serialise 7.9 / 8.5, apply 12.3 / 13.1.
+  (b) **Resync avoidance moves to WP-SS5c.** If only output bytes arrived while the sizes
+  differed (no mode, alternate-screen or scroll-region change), the client reflows the mirror
+  locally and resyncs only when the post-reflow grid digest differs from the server's; this needs
+  a cheap grid digest in `Sized`, designed in WP-SS5c. The flood gate returns to +1.0 ms as a
+  STRETCH target there; if (b) misses it, WP-SS5c does not stop (the +2.0 ms / 8.3 ms gate holds).
+  (c) **Gaps closed.**
+  1. Client-side bookkeeping replaces the "sequence number" of D-SS-69: bytes parsed while the
+     sizes differ, reflow steps since the last agreement, and `Resize` frames in flight. Any one
+     of them non-zero when `Sized` arrives means resync.
+  2. New client -> server data frame `Resync`, type byte `0x0B`, empty payload, same 64 KiB cap
+     class as Input, Resize and Focus.
+  3. `Sized` gains an explicit field `resync: bool` (serde default `false`, skipped in the JSON
+     when `false`, so the old form stays byte-identical). It marks the leading `Sized` of a resync;
+     the client needs no lookahead.
+  4. WP-SS3 builds the PTY output tap that registers a subscriber at the exact replay position
+     (no byte lost or doubled between the `Replay` image and `Live`).
+  5. Reading the hidden primary screen (alternate-grid park / swap) relies on
+     `alacritty_terminal` internals: the dependency is pinned exactly `=0.26.0` and the guard test
+     `replay_alt_screen_guard` (`crates/inkterm-term/src/tests/mirror.rs`) must fail loudly on a
+     version bump; a bump re-checks the replay first.
+  6. The server never calls `answer_clipboard_load` (D-SS-9); the test
+     `a_server_never_answers_an_osc52_read_by_itself` covers it, and a mirror never writes either.
+
+- **D-SS-74 WP-SS3 decisions (coordinator, WP-SS3).**
+  1. **A data connection belongs to the GUI that is current when its `Subscribe` arrives** (`Subscribe`
+     carries no identity); a takeover (D-SS-54) closes it with the control connection. With no GUI
+     connected it is unowned (the later S4 attach).
+  2. `Subscribe.cols/rows` are informational: the server sends `Sized` at its own size and the
+     client sends `Resize` when it differs (D-SS-69).
+  3. A `note` client may send `Agent.Note` only; anything else gets `Err bad_request` and the
+     connection is closed. A wrong token, another pane's token or an unknown pane gets `bad_request`
+     (logged by outcome only); a right token gets `unsupported` until WP-SS9a. A `gui` client
+     sending `Agent.Note` gets `bad_request`. The pane token is generated by the server from
+     WP-SS3 on (`env_isolation` names it).
+  4. A failed spawn replies `Ok { key }` and then pushes `PaneEvent Fault { code }`; the key is not
+     kept as a pane.
+  5. **Input is never dropped and `InputFull` is removed** (error code list, tables, proto). When
+     the PTY write queue (16 MiB) is full the server stops reading that pane's data connection, so
+     the kernel socket buffer fills and the client's writes block (the tmux / ssh behaviour); only
+     that connection waits, the rest of the server stays responsive. GUI side (WP-SS5b): the input
+     writer is non-blocking with its own queue capped at 16 MiB; a paste that would overflow it is
+     refused whole with a visible banner and never sent partly. Test: stalled PTY reader plus 18 MiB
+     of input loses 0 bytes (`input_to_a_stalled_pty_loses_no_byte_and_blocks_only_its_own_connection`).
+  6. `Pane.Kill` with a missing key answers `Err no_such_pane` after killing the keys that exist; a
+     killed pane sends `Exit { signal: 1 }` to its subscribers and closes their connections.
+  7. A dead pane is held while any client is connected and does not count as live for D-SS-4.
+  8. **Idle grace.** Besides D-SS-4, a server with no client and no live pane exits after 30 s,
+     counted from its start or from the last connection closing (one-shot deadline, D-SS-59 list).
+     `INKTERM_MUX_IDLE_GRACE_MS` shortens it; it is for tests only and is never set by the app. A
+     probe that connects and leaves without a `Hello` / `Subscribe` is not a client and does not
+     trigger the immediate exit of D-SS-4, only the grace.
+  9. The log is `~/Library/Logs/Inkterm/mux.log`, or `<INKTERM_MUX_DIR>/mux.log` when the directory
+     is overridden (tests never write into the real user folders).
+  10. The two session variables of D-SS-46 come from `launchctl getenv` (500 ms limit);
+      `__CF_USER_TEXT_ENCODING` falls back to `0x<uid hex>:0:0`.
+  11. Defensive limits: grid at most 1024 x 1024 (spawn and `Resize`; others are `bad_request` or
+      ignored), 512 connections, 512 panes, 1024 environment entries and 1 MiB of environment per spawn.
+  12. Deferred requests are answered `Err unsupported` until their package (listed in section 6):
+      `Model.Get` / `Model.Put` WP-SS4; `Server.Freeze` WP-SS4 (server) and WP-SS7 (GUI); `Pane.Seen`
+      WP-SS6; `Pane.Procs`, `Server.Shutdown` WP-SS7; `Pane.Config` WP-SS5b; the `resume` field of
+      `Pane.Spawn` (ignored) WP-SS9b.
+  13. `ExitStatus.signal` is `None` for a natural exit: the terminal event carries only a code.
+      TODO(owning WP not assigned in this spec; the coordinator picks one, WP-SS7 or WP-SS8 are the
+      candidates): reap the child ourselves to learn the exit signal.
+  14. **AC-3.3 full scale, NOT VERIFIED (load >= 2.0).** One release run, 144.8 MB `cat`, client
+      silent 10.0 s: 5.41 s without a client, 8.75 s with the stalled one, 1 resync path taken, final
+      screen equal; load average 5.42 before and 15.81 after, so no pass is claimed. The scaled
+      release run (16.4 MB, load 16-17) measured 0.72 / 0.88 s and 0.64 / 0.48 s, also NOT VERIFIED.
+      Re-run on a quiet machine in WP-SS11.
+  15. **Descriptors.** The server raises its soft `RLIMIT_NOFILE` toward `min(hard, 10240)` at start
+      (a pane costs about 5 descriptors, a connection 3) and backs off 50 ms after a failed `accept`
+      (logged once per burst), so descriptor exhaustion cannot spin the accept thread.
+  16. **Queue bound.** The 8 MiB bound of D-SS-20 counts the bytes queued plus the bytes the writer
+      has taken and not yet written out, so a subscriber never holds more than 8 MiB.
+  17. **Hang-up.** `Pane.Kill` and `SIGTERM` stop the pane through `Terminal::hangup`: the pane thread
+      sends SIGHUP to the child it owns; the server never signals a pid itself (a reaped, reused pid
+      cannot be hit). The idle grace uses one timer thread and one moving deadline. A killed pane's
+      data connections are closed after `Exit`.
+  18. **Hand-offs to WP-SS5b / WP-SS5.** The server's input retry loop cannot notice a dead client
+      while the pane queue is full and silent; the GUI must detect it. Dead (exited) panes stay in
+      the pane map until `Pane.Kill`, so the GUI must always send `Pane.Kill` for exited panes. The
+      mirror must keep consuming and applying the data stream (`Sized`, resync image) after `Exit`:
+      a `Resize` after the exit still produces `Sized` or a resync.
+  19. **Key reservation.** A spawn reserves its key under the state lock before the slow spawn and
+      releases it after the pane is inserted, so two concurrent spawns of one key cannot both pass:
+      exactly one succeeds, the others get `Err bad_request` (test
+      `concurrent_spawns_of_one_key_let_exactly_one_through`).
+  20. **Kill after exit.** `Pane.Kill` of a pane that already exited still closes its data
+      connections (test `killing_a_pane_that_already_exited_closes_its_data_connection`).
 
 Budgets (the existing SPEC 9 rows stay the gates, measured **in session mode**; new rows are
 proposals to confirm at WP-SS0 / WP-SS11):
 
 | Row | Budget | How |
 |---|---|---|
-| Key latency p99, session mode, relative | <= monolithic p99 + 1 ms (D-SS-47, proposed X) | `ss_latency`: the WP-SS0 harness, both modes, 5 rounds |
+| Key latency p99, session mode, relative | <= monolithic p99 + 1 ms (D-SS-47, X = 1 ms confirmed, D-SS-67) | `ss_latency`: the WP-SS0 harness, both modes, 5 rounds |
 | Key latency p99, absolute | <= 8 ms (unchanged gate, D105) | owner run of `just latency-owner` in session mode, WP-SS11 |
 | Throughput, `cat` 100 MB to the last line **on screen** | >= 40 MB/s, no frame gap > 100 ms (unchanged gate, D261 load rule) | `ss_cat` |
 | Idle, GUI attached, flicker and blink off | GUI: 0 frames, <= 0.3%; server: 0 wake-ups, <= 0.1% (proposed) | `ss_idle`, 30 s |
@@ -409,9 +602,10 @@ proposals to confirm at WP-SS0 / WP-SS11):
 | Reattach: launch to first frame of an existing pane with 10 000 lines | <= 400 ms (proposed: the same gate) | `ss_attach` |
 | First show of a hidden pane with 10 000 lines (replay + parse) | <= 50 ms (proposed) | `ss_attach` |
 | Memory, GUI process | the two SPEC 9 rows unchanged | `ss_mem` (D264 protocol) |
-| Memory, server: base / per pane with 10 000 lines | <= 15 MB / <= 25 MB (proposed; set from the first measurement) | `ss_mem` |
-| Memory, GUI + server combined: one shown pane with 10 000 lines / per additional shown pane / per never-shown pane | <= 180 MB / <= 65 MB / <= 25 MB (proposed: SPEC 9 rows plus the server rows; set at WP-SS0) | `ss_mem`, sum of both footprints |
-| Resize (live drag), session mode | reflow + redraw within one frame for 10 000 lines, no blank frame (SPEC 9 row; idle pane). Under a flood: no blank frame | `ss_resize`: scripted resize steps, `Resize` sent -> frame of the new size presented, p95 <= one refresh interval; A/B with monolithic; frame hook for blanks |
+| Memory, server: base / per pane with 10 000 lines | <= 15 MB / <= 35 MB (D-SS-68; per pane measured 30 MB at 100x30; base 1.2 MB measured in the harness only, real binary NOT VERIFIED) | `ss_mem` |
+| Memory, GUI + server combined: one shown pane with 10 000 lines / per additional shown pane / per never-shown pane | <= 180 MB / <= 70 MB / <= 35 MB (D-SS-68, set from WP-SS0: one shown pane measured about 161 MB; 200x60 to be measured in WP-SS2) | `ss_mem`, sum of both footprints |
+| Resize (live drag), session mode | **relative (D-SS-69, replaces the absolute one-frame target of SPEC 9 for session mode):** idle pane: resize p95 <= monolithic p95 + 1 ms on the same harness (monolithic itself measured 9.4 ms p95 idle); **under a flood (D-SS-73): <= monolithic p95 + 2.0 ms AND absolute p95 <= 8.3 ms, median of the rounds; +1.0 ms is a stretch target of WP-SS5c; HARD gate in WP-SS5c / WP-SS11 on the real GUI path, quiet machine (load < 2.0, load recorded per round, rounds with load >= 2.0 discarded); WP-SS2 final run PROVISIONAL: delta of the medians +2.26 ms (median of per-round deltas +2.62 ms) (gate NOT met), 7.91 ms absolute, load 3.6-7.9, NOT VERIFIED, re-gated in WP-SS5c / WP-SS11**; 0 blank frames in both | `ss_resize`: scripted resize steps, local resize -> frame of the new size presented; A/B with monolithic; frame hook for blanks |
+| Resync (D-SS-70), session mode | no blank frame; resync p95 <= 16.7 ms (one frame at 60 Hz); measured under a flood; **HARD gate in WP-SS5c / WP-SS11 (D-SS-73 d)**: real GUI path, quiet machine (load < 2.0, load recorded per round, rounds with load >= 2.0 discarded); WP-SS2 provisional: 3 of 7 rounds above 16.7 ms (13.5 / 24.2 / 13.8 / 21.4 / 12.7 / 16.3 / 13.7), NOT VERIFIED | `ss_resize` flood case |
 
 Acceptance: every row above PASS in `bench-session`; the monolithic rows of `bench` unchanged.
 
@@ -444,9 +638,15 @@ Acceptance: every row above PASS in `bench-session`; the monolithic rows of `ben
 - **D-SS-29 Restore runs fixed commands only.** What runs after a reboot is the login shell and,
   for an agent pane, a command built from a built-in template and a validated id (FR-SS-7).
   Nothing from the state file is passed to a shell unvalidated.
-- **D-SS-30 `unsafe`.** `inkterm-mux` may contain audited `unsafe` for `getpeereid`, the
-  process-cwd lookup and `setsid` only (SEC-13 amended); the helpers move out of
-  `inkterm-app` (`ipc.rs`, `macos.rs:505`) into it and the app uses them from there.
+- **D-SS-30 `unsafe`.** `inkterm-mux` denies `unsafe_code` at the crate root; it is allowed only in
+  `src/sys.rs` (guard test `unsafe_code_is_confined_to_sys`), for exactly: `geteuid`,
+  `getpeereid`, `getpwuid_r` (+ `sysconf`), `confstr`, `getrlimit` / `setrlimit`, `std::mem::zeroed` (out-parameters of `getpwuid_r` and `sigaction`), `CStr::from_ptr` (the strings of the `getpwuid_r` record), `sigaction` /
+  `sigemptyset` and the signal handler's `write` / errno access, and `std::env::set_var` /
+  `remove_var` (D-SS-46; sound only because it runs before the first thread of the process, a
+  contract of `run_main` that is NOT mechanically verified). `flock`, `setsid`-class calls and
+  signalling go through `rustix` or `inkterm-term` (no pid is signalled from outside the pane
+  thread, D-SS-74.17). The process-cwd lookup (`macos.rs:505`) stays in `inkterm-app` until the
+  package that needs it moves it (SEC-13 amended).
 
 Acceptance:
 
@@ -613,12 +813,20 @@ Acceptance:
   window meanwhile). This is what tmux and WezTerm do (unverified, 2.2); herdr adds an opt-in
   live handoff, which may follow later as its own package.
 - The attach image is a VT stream (D-SS-18), so no engine-internal format crosses versions.
-- **D-SS-60 Bundle overwrite is checked first.** Whether replacing the bundle while the server
-  runs kills it (in-place overwrite of a signed binary: unverified) is tested in **WP-SS0**, not
-  at release: a signed test bundle is overwritten in place (copy over, and `ditto` of a new
-  bundle) while its `inkterm-mux` runs, and the server must keep running and answering. If it
-  fails, the server runs from a private copy in the server directory, and that is specified
-  before WP-SS3.
+- **D-SS-60 Bundle overwrite is checked first. RESOLVED by D-SS-71 (WP-SS0).** Whether replacing
+  the bundle while the server runs kills it was tested in **WP-SS0**, not at release: a test
+  bundle was overwritten in place (copy over, and `ditto` of a new bundle) while its
+  `inkterm-mux` runs. Result and decision: D-SS-71. The fallback "server from a private copy in
+  the server directory" stays available.
+- **D-SS-71 Bundle replacement method (coordinator, WP-SS0; resolves D-SS-60).** Test with an
+  ad-hoc signed stub, a fresh bundle per method: an in-place `cp` of the binary and a `cp -R`
+  over the bundle leave the running process alive but every NEW launch of the path is SIGKILLed
+  (exit 137); `ditto` of a new bundle and an `mv` swap are safe (valid signature, a new launch
+  works, the old process survives); `rm` + `cp` and `cp` to a temporary path + `mv` keep
+  launching but break the bundle seal. Decision: the updater and the install recipe use `ditto`
+  or an `mv` swap, never `cp` over the binary. "Server from a private copy in the server
+  directory" stays as the fallback. The check with a real Developer ID signature and
+  notarisation moves to WP-SS11 (checklist 5.1 item 1).
 
 Acceptance:
 
@@ -698,7 +906,7 @@ killed by pid in its teardown, never by name.
 
 | Test | Where / stage | Checks |
 |---|---|---|
-| T-SS-PROTO | `inkterm-mux-proto` unit / `test`, `test-unit` | Frame codec, caps, unknown kinds, version negotiation table (AC-3.1, AC-3.5). |
+| T-SS-PROTO | `inkterm-mux-proto` unit / `test`, `test-unit` | Frame codec, caps, unknown kinds, version negotiation table (AC-3.1, AC-3.5). D-SS-73: `Resync` `0x0B` round trip, a non-empty `Resync` is `BadPayload`, `Sized.resync` default `false`, skipped when `false` (old form byte-identical). D-SS-72: oversize checked before allocation, zero-length and unknown type rejected, `negotiate` property test, 10k-line replay across many Replay frames, `Redacted` token absent from a debug log. |
 | T-SS-FUZZ `mux_frames` | `fuzz/` / `fuzz-check` (type-check), milestone fuzz run | Decoder and control JSON never panic or over-allocate. |
 | T-SS-MIRROR | `inkterm-term` tests / `test` | Property: corpus and random streams (the `pty_stream` fuzz corpus, T-ESC recordings) fed to a server engine; a mirror fed the same chunks equals it; a fresh mirror fed `replay()` equals it, viewport and scrollback (AC-2.2); replay mode emits no events; mirror mode writes no reply. |
 | T-SS-RESIZE | same | Random interleaving of output and `Sized` markers (AC-3.4). |
@@ -716,7 +924,9 @@ killed by pid in its teardown, never by name.
 ### 5.1 Real-app checklist (not testable headless)
 
 1. Update: replace the installed bundle while sessions run; they survive; relaunch attaches or
-   shows the FR-SS-8 banner (the mechanism itself is settled in WP-SS0, D-SS-60).
+   shows the FR-SS-8 banner. Method per D-SS-71 (`ditto` or `mv` swap, never `cp`); repeat the
+   overwrite check with the real Developer ID signed and notarised bundle here (ad-hoc stub
+   only in WP-SS0).
 2. Privacy prompts: after quit and relaunch, a command in an old pane that reads `~/Documents`
    does not prompt again, and one in a new pane behaves as before the feature (which process
    the system holds responsible for a detached server: unverified).
@@ -742,22 +952,22 @@ recovery (WP-SS8) have landed.
 
 | # | Package | Content | Done when |
 |---|---|---|---|
-| WP-SS0 | Measure first | A throwaway harness: `echo-loop` behind a relay process over a Unix socket, and a double-parse `cat`. The D-SS-47 key harness run against **monolithic** (baseline) and the relay; the combined-memory and resize baselines (D-SS-48); the in-place bundle overwrite check (D-SS-60). Numbers into `docs/PERF.md`. | The D-SS-21 assumption holds (relative latency, throughput, memory, resize within FR-SS-4), X and the proposed memory rows are confirmed or amended, D-SS-60 has a result; else the spec is amended before any other package. |
+| WP-SS0 | Measure first | A throwaway harness: `echo-loop` behind a relay process over a Unix socket, and a double-parse `cat`. The D-SS-47 key harness run against **monolithic** (baseline) and the relay; the combined-memory and resize baselines (D-SS-48); the in-place bundle overwrite check (D-SS-60). Numbers into `docs/PERF.md`. | **DONE (2026-11-26).** Results recorded as D-SS-67..D-SS-71: D-SS-21 holds for latency and throughput, X = 1 ms confirmed, memory budgets amended, resize redesigned (D-SS-69), resync gate added (D-SS-70), D-SS-60 resolved (D-SS-71). Numbers into `docs/PERF.md`. |
 | WP-SS1 | Protocol crate | `inkterm-mux-proto`: frames, messages, negotiation. | T-SS-PROTO, fuzz target type-checks. |
-| WP-SS2 | Engine support | Mirror mode, replay mode, `replay()` serialiser, in-stream resize; serde for `PtyOptions` / `TerminalConfig` wire forms. | T-SS-MIRROR, T-SS-RESIZE. |
-| WP-SS3 | Server core | Directory, lock, peer check, lifetime, allow-listed environment and per-pane env (D-SS-46), spawn, kill, `Fault`, data connections, backpressure, GUI takeover (D-SS-54), log. | T-SS-REAL (without model and agent parts), T-SS-SEC, AC-1.5 guard. |
-| WP-SS4 | Server model and state | Document store, facts, events, status tracker, tombstones (D-SS-53), freeze (D-SS-45), stated deadlines (D-SS-59), own state file and import (D-SS-61), writer and cold load. | T-SS-MODEL, T-SS-STATE. |
+| WP-SS2 | Engine support | Mirror mode, replay mode, `replay()` serialiser, in-stream resize; serde for `PtyOptions` / `TerminalConfig` wire forms. Prototype of the concurrent reflow (D-SS-69); measurement of 200x60 memory (D-SS-68). | T-SS-MIRROR, T-SS-RESIZE; session-mode resize p95 gate as amended by D-SS-73 (flood <= +2.0 ms and <= 8.3 ms absolute, idle +1.0 ms, 0 blank frames; measured flood delta of the medians +2.26 ms (median of per-round deltas +2.62 ms) = gate NOT met, 7.91 ms absolute, PROVISIONAL, NOT VERIFIED, re-gated in WP-SS5c / WP-SS11, D-SS-73); resync p95 <= 16.7 ms with no blank frame (D-SS-70): measured 3 of 7 rounds above, PROVISIONAL, NOT VERIFIED, re-gated in WP-SS5c / WP-SS11; 200x60 per-pane cost reported, stop and report if above 2x the D-SS-68 values. |
+| WP-SS3 | Server core | Directory, lock, peer check, lifetime, allow-listed environment and per-pane env (D-SS-46), spawn, kill, `Fault`, data connections, the PTY output tap that registers a subscriber at the exact replay position (D-SS-73 gap 4), backpressure, GUI takeover (D-SS-54), log; the server never calls `answer_clipboard_load` (D-SS-73 gap 6). Input backpressure and the idle grace (D-SS-74); `InputFull` is gone. | T-SS-REAL (without model and agent parts), T-SS-SEC, AC-1.5 guard. |
+| WP-SS4 | Server model and state | Document store, facts, events, status tracker, tombstones (D-SS-53), freeze (D-SS-45), stated deadlines (D-SS-59), own state file and import (D-SS-61), writer and cold load. Also answers `Model.Get`, `Model.Put`, `Server.Freeze` (server side), deferred from WP-SS3 (D-SS-74). | T-SS-MODEL, T-SS-STATE. |
 | WP-SS5a | GUI client: transport | Spawn-on-demand (double fork, D-SS-56), crash-loop cap (D-SS-57), handshake, `Bye { replaced }` handling, `session.persistent` (default `false`), `--no-session`, D-SS-7. | AC-1.7, AC-1.8; all existing stages green monolithic. |
-| WP-SS5b | GUI client: pane backend | Remote pane backend behind the unchanged `Terminal` surface: mirror feed, input, focus, clipboard path. | T-SS-E2E attach cases (AC-9.1 shape, opt-in config). |
-| WP-SS5c | GUI client: resize | D-SS-19 as reworked: coalesced `Resize`, `Sized` handling, no blank frame. | AC-3.4 through the GUI; `ss_resize` measured (gate in WP-SS11). |
-| WP-SS6 | GUI model sync | `Saver` -> `Model.Put`, reconciliation with tombstones, server-driven status, sounds and notifications, lazy mirrors. | AC-2.3..AC-2.5; `e2e-sidebar` session case. |
-| WP-SS7 | Quit, close, menus | FR-SS-9 complete: detach, hidden windows, both ending actions, dialogs through `Pane.Procs`, logout handling with D80 and freeze (D-SS-64, D-SS-45), Option+Cmd+Q, Window and Dock menus. | AC-9.1..AC-9.6; render check of the menus and the notice. |
+| WP-SS5b | GUI client: pane backend | Remote pane backend behind the unchanged `Terminal` surface: mirror feed, input, focus, clipboard path. Also `Pane.Config` (deferred from WP-SS3) and the input writer of D-SS-74 (own 16 MiB queue, a paste that would overflow is refused whole with a banner). The GUI also owns two server hand-offs (D-SS-74.18): it must detect a dead client while the server's input retry loop is blocked on a full silent pane queue, and it must always send `Pane.Kill` for exited panes (they stay in the server's map until killed). The mirror must also keep consuming and applying the data stream (`Sized`, resync image) after `Exit`, because a `Resize` after the exit still produces `Sized` or a resync. | T-SS-E2E attach cases (AC-9.1 shape, opt-in config). |
+| WP-SS5c | GUI client: resize | D-SS-69 (concurrent reflow, replaces D-SS-19 ordering): coalesced `Resize`, immediate mirror reflow, `Sized` confirmation and resync on mismatch, no blank frame; resync avoidance (D-SS-73 b): local reflow and a grid digest in `Sized`, resync only when the digests differ. | AC-3.4 through the GUI; `ss_resize` measured (gate in WP-SS11); **HARD gates (D-SS-73 d)**, on the real GUI path, quiet machine (load < 2.0, load recorded per round, a round with load >= 2.0 discarded), after resync avoidance: flood p95 <= mono + 2.0 ms and <= 8.3 ms, and resync p95 <= 16.7 ms; +1.0 ms stays a stretch target; if the resync p95 stays > 16.7 ms on a quiet machine: STOP and report. |
+| WP-SS6 | GUI model sync | `Saver` -> `Model.Put`, reconciliation with tombstones, server-driven status, sounds and notifications, lazy mirrors. Also `Pane.Seen` (deferred from WP-SS3). | AC-2.3..AC-2.5; `e2e-sidebar` session case. |
+| WP-SS7 | Quit, close, menus | FR-SS-9 complete: detach, hidden windows, both ending actions, dialogs through `Pane.Procs`, logout handling with D80 and freeze (D-SS-64, D-SS-45), Option+Cmd+Q, Window and Dock menus. Also `Pane.Procs`, `Server.Shutdown` and the GUI side of `Server.Freeze` (deferred from WP-SS3). | AC-9.1..AC-9.6; render check of the menus and the notice. |
 | WP-SS8 | Cold restore and recovery | D-SS-35, server-crash recovery (D-SS-5), `.bak` rule. | AC-1.4, AC-6.2..AC-6.4. |
 | WP-SS9a | Agent notes | Shim entry point (D-SS-49), pane token and environment, `Agent.Note` with cwd (D-SS-50), id check (D-SS-52), note lifetime and deferred clear (D-SS-37, D-SS-44). | AC-5.6, AC-7.4, AC-7.5, AC-7.7. |
-| WP-SS9b | Agent resume | Resume on restore (D-SS-38, D-SS-51, D-SS-65), `resume_agents`. | AC-7.1..AC-7.3, AC-7.8. |
+| WP-SS9b | Agent resume | Resume on restore (D-SS-38, D-SS-51, D-SS-65), `resume_agents`. Also the `resume` field of `Pane.Spawn` (ignored by WP-SS3). | AC-7.1..AC-7.3, AC-7.8. |
 | WP-SS9c | Claude hook install | Settings actions **Enable / Remove Claude resume** (D-SS-63): backup, shim install, merge, remove; render check of the Settings rows. | T-SS-INTEG (AC-7.6). |
 | WP-SS10 | Version handling | `N-1` support, transcripts, banner. | T-SS-COMPAT, AC-8.2. |
-| WP-SS11 | Budgets, default and release | Bench rows, ci stages, bundle and signing of `inkterm-mux`, `docs/MAP.md`, security audit pass (`docs/SECURITY-AUDIT.md`), D105 owner run in session mode, real-app checklist with the owner, then **`session.persistent` defaults to `true`**. | `bench-session` PASS; `just ci` green; checklist 5.1 done; the default flip is the last commit of the package. |
+| WP-SS11 | Budgets, default and release | Bench rows, ci stages, bundle and signing of `inkterm-mux`, `docs/MAP.md`, security audit pass (`docs/SECURITY-AUDIT.md`), D105 owner run in session mode, real Developer ID / notarised bundle overwrite check (D-SS-71), real-app checklist with the owner, then **`session.persistent` defaults to `true`**. | `bench-session` PASS **including the two hard gates of D-SS-73 (d) (flood resize delta, resync p95 <= 16.7 ms) on the real GUI path, quiet machine, load < 2.0 recorded per round; the package cannot close and `session.persistent` cannot flip until both pass**; `just ci` green; checklist 5.1 done; the default flip is the last commit of the package. |
 
 ---
 
@@ -772,6 +982,7 @@ D254 `gui` row (the five places of `docs/specs/sidebar.md` section 7).
 | `mux-guard` | `cargo tree -p inkterm-mux` has no GUI crate; release `inkterm-mux` links no AppKit / Metal / WebKit (AC-1.5) | - | 900 s | 20 s (unverified) |
 | `e2e-session` | T-SS-E2E, real binaries, hidden, `e2e-hooks` | gui | 900 s | 1-2 min (unverified) |
 | `bench-session` | T-BENCH `ss_*`, release, hidden, median of 5 | gui | 1800 s | 8-10 min (unverified) |
+| `bench-session-prov` | PROVISIONAL (D-SS-73), `session_provisional` bench, release, in-process: replay serialise + apply at 100x30 / 200x60, flood-resize step mirror vs monolithic; WARN on a miss, never FAIL, not a gate | - | 900 s | 5 s |
 
 T-SS-PROTO, T-SS-MIRROR, T-SS-RESIZE, T-SS-MODEL, T-SS-STATE, T-SS-SEC, T-SS-REAL, T-SS-AGENT,
 T-SS-INTEG and T-SS-COMPAT run inside the existing `test` stage (real PTYs need no Aqua
@@ -808,9 +1019,9 @@ finding of the independent review of 2026-11-25.
 | D-SS-16 | FR-SS-3 | Frame = 4-byte BE length + type byte + payload; JSON control, raw data; caps 4 MiB / 64 KiB | default |
 | D-SS-17 | FR-SS-3 | `Hello` / `Welcome` / `Refuse` with a protocol range; additive changes need no raise; second `gui` per D-SS-54 | default |
 | D-SS-18 | FR-SS-3 | Attach image is a VT replay stream; images blank after reattach in v1 | owner (was Q-SS-8) |
-| D-SS-19 | FR-SS-3 | The server owns the size; `Sized` marker in the stream; `Resize` applied at once, resync instead of a backlog, one `Resize` per frame | default; reworked (review MED 3) |
+| D-SS-19 | FR-SS-3 | The server owns the size; `Sized` marker in the stream; `Resize` applied at once, resync instead of a backlog, one `Resize` per frame | default; reworked (review MED 3); superseded by D-SS-69 |
 | D-SS-20 | FR-SS-3 | Bounded per-subscriber queue, drop and resync; the PTY is never blocked by a client | default (tmux) |
-| D-SS-21 | FR-SS-4 | Sockets, not shared memory | default; re-opened only by a failed budget |
+| D-SS-21 | FR-SS-4 | Sockets, not shared memory | default; re-opened only by a failed budget; held in WP-SS0 (D-SS-67) |
 | D-SS-22 | FR-SS-4 | Hot-path order: parse, enqueue under the lock, write outside it | default |
 | D-SS-23 | FR-SS-4 | No periodic timer in the server; superseded in detail by D-SS-59 | default (zero-idle rule) |
 | D-SS-24 | FR-SS-5 | 0700 directory, 0600 socket, `getpeereid` both ends, close-on-exec | owner (task brief), `ipc.rs` pattern |
@@ -836,8 +1047,8 @@ finding of the independent review of 2026-11-25.
 | D-SS-44 | FR-SS-7 | A note clear from session end or return to the shell is persisted only after later liveness in that pane (`CommandRunning true` or client `Input`) | review (HIGH 1) |
 | D-SS-45 | FR-SS-1 | `Server.Freeze` on a logout / restart / shutdown quit and on power-off: immediate write, then nothing persisted until a GUI attaches | review (HIGH 1) |
 | D-SS-46 | FR-SS-1 | Server environment = allow-list from the login environment; `Pane.Spawn` carries the per-pane env; inherited env cleared; Finder and CLI launches equal | review (HIGH 2) |
-| D-SS-47 | FR-SS-4 | Key latency gate = session p99 <= monolithic p99 + 1 ms with one harness measured from WP-SS0; absolute 8 ms stays the D105 owner run | review (MED 3); X proposed |
-| D-SS-48 | FR-SS-4 | Combined GUI + server memory row; SPEC 9 resize row measured in both modes (`ss_resize`) | review (MED 3); budgets proposed |
+| D-SS-47 | FR-SS-4 | Key latency gate = session p99 <= monolithic p99 + 1 ms with one harness measured from WP-SS0; absolute 8 ms stays the D105 owner run | review (MED 3); X = 1 ms confirmed (D-SS-67) |
+| D-SS-48 | FR-SS-4 | Combined GUI + server memory row; SPEC 9 resize row measured in both modes (`ss_resize`) | review (MED 3); budgets amended (D-SS-68), resize row relative (D-SS-69) |
 | D-SS-49 | FR-SS-7 | The hook runs a fixed shim installed by Inkterm; never a program path from the environment; socket resolved by the shim | review (MED 4) |
 | D-SS-50 | FR-SS-7 | Resume folder from the hook input / shim cwd, never OSC 7 | review (MED 4) |
 | D-SS-51 | FR-SS-7 | No prompt mark in 5 s: nothing typed, one notice; client input held while the resume line is typed | review (MED 4) |
@@ -849,13 +1060,21 @@ finding of the independent review of 2026-11-25.
 | D-SS-57 | FR-SS-1 | Respawn cap: 3 in 60 s, then a notice and monolithic for that run | review (LOW 8) |
 | D-SS-58 | FR-SS-3 | `PaneEvent::Fault { code }` for spawn failures and contained panics | review (LOW 8) |
 | D-SS-59 | FR-SS-4 | Timers stated: event-armed one-shot deadlines only; idle = none armed = 0 wake-ups; foreground facts sampled on events | review (LOW 8) |
-| D-SS-60 | FR-SS-8 | In-place bundle overwrite under a running server is tested in WP-SS0 | review (LOW 8) |
+| D-SS-60 | FR-SS-8 | In-place bundle overwrite under a running server is tested in WP-SS0; resolved by D-SS-71 | review (LOW 8) |
 | D-SS-61 | FR-SS-6 | Server state in `mux/session.json`; top-level file for monolithic only; one-time read-only import | review (LOW 8) |
 | D-SS-62 | FR-SS-1 | Server at default QoS, no background class; throttling checked on the real app | review (LOW 8) |
 | D-SS-63 | FR-SS-7 | Claude hook only via Settings **Enable / Remove Claude resume**: backup, merge, never overwrite other hooks | owner (was Q-SS-2) |
 | D-SS-64 | FR-SS-9 | Logout, restart, shutdown keep the D80 dialog; Cmd+Q and the red X detach without one | owner (was Q-SS-7) |
 | D-SS-65 | FR-SS-7 | All agents resume at launch after a reboot | owner (was Q-SS-3) |
 | D-SS-66 | FR-SS-9 | "Quit and End All Sessions" = Option+Cmd+Q, Option alternate of Quit | owner (was Q-SS-9) |
+| D-SS-67 | FR-SS-4 | (D-SS-47 X) X stays 1 ms: key p99 monolithic 0.60 ms, relay 0.69 ms (+0.09 ms), server parse about 0; `cat` 100 MB mono 70.2 MB/s, relay 64.7 MB/s (min 52.8), max frame gap 10.5 ms; D-SS-21 holds | coordinator, WP-SS0 |
+| D-SS-68 | FR-SS-4 | (D-SS-48 memory) At 100x30 / 10 000 lines: server pane 30 MB, mirror 30 MB, server base 1.2 MB (harness only), GUI mono 128 MB, combined about 161 MB. Budgets: server pane <= 35 MB, never-shown <= 35 MB, extra shown pane <= 70 MB; 180 MB and base 15 MB unchanged; 200x60 measured in WP-SS2 (stop if above 2x) | coordinator, WP-SS0 |
+| D-SS-69 | FR-SS-3, FR-SS-4 | Concurrent reflow replaces the sequential resize of D-SS-19: GUI reflows its mirror at once and sends `Resize`, server reflows in parallel, `Sized` confirms, mismatch -> resync; gate relative: resize p95 <= monolithic p95 + 1 ms, 0 blank frames; prototype in WP-SS2 | coordinator, WP-SS0 |
+| D-SS-70 | FR-SS-4 | Resync is a hot path (`Sized` behind > 256 KiB in up to 20% of flood steps, up to 1.64 MB): WP-SS2 gates it, no blank frame, p95 <= 16.7 ms, else stop and report | coordinator, WP-SS0 |
+| D-SS-71 | FR-SS-8 | (resolves D-SS-60) Bundle replacement by `ditto` or `mv` swap, never `cp` over the binary (in-place `cp` and `cp -R` make every new launch SIGKILL, exit 137); private-copy fallback stays; real Developer ID / notarised check in WP-SS11 | coordinator, WP-SS0 |
+| D-SS-72 | FR-SS-3 | Wire details: type bytes 0x01..0x0B and caps, `FrameError`, Control tagging (`msg`) and `Err` / `Fault` codes, `Hello` / `Welcome` fields, spawn and fact fields, exit status, `negotiate` rule, `Redacted` token, `Refuse` reasons, `PROTO_MIN = PROTO_MAX = 1`, frame length rule | coordinator, WP-SS1 |
+| D-SS-73 | FR-SS-3, FR-SS-4 | WP-SS2 results: flood resize gate <= mono p95 + 2.0 ms and absolute p95 <= 8.3 ms (median of the rounds; final provisional run delta of the medians +2.26 ms (median of per-round deltas +2.62 ms) / 7.91 ms: delta gate NOT met, NOT VERIFIED, re-gated as HARD gates in WP-SS5c / WP-SS11 on a quiet machine, load < 2.0), idle stays +1.0 ms; resync p95 <= 16.7 ms likewise a hard gate there (3 of 7 provisional rounds above); resync avoidance and a +1.0 ms stretch go to WP-SS5c; client bookkeeping replaces the sequence number; `Resync` frame `0x0B`; `Sized.resync`; WP-SS3 PTY output tap; exact `alacritty_terminal =0.26.0` pin with guard test; the server never answers an OSC 52 load | coordinator, WP-SS2 |
+| D-SS-74 | FR-SS-3, FR-SS-1 | WP-SS3 decisions: data connection ownership, note client limit, spawn fault shape, input never dropped (`InputFull` removed, server stops reading), 30 s idle grace with a test-only override, log path, defensive limits, deferred requests per WP, exit signal TODO | coordinator, WP-SS3 |
 
 ---
 
@@ -869,16 +1088,36 @@ finding of the independent review of 2026-11-25.
 | `docs/specs/ci.md` 2.2, 5 | the rows of section 7 |
 | `docs/MAP.md`, `docs/TESTING.md`, `docs/PERF.md`, `RELEASE.md` | new crates, test instructions, bench rows, bundle contents |
 
+### Known limits (WP-SS2)
+
+For WP-SS11 to re-check. Source: the header of `crates/inkterm-term/src/engine/replay.rs`
+(`Engine::replay`, D-SS-18). A replay or a resync rebuilds the state exactly except for:
+
+- The order of the marks, and the running-command state when the mark that started the command
+  was evicted or marks are off; the marks of a primary screen resized while the alternate one hid it.
+- A pending-wrap cursor that is not on the last column (a tab motion leaves it so) or that sits
+  on a cell with the wrap flag; a cursor outside the scroll region under origin mode.
+- Halves of wide characters in the last column, next to another half, or at the end of a wrapped
+  row; grids of two or three columns holding wide characters.
+- `Row::occ` (the per-row count of the last cell written) after heavy erasing: about 3% of heavy
+  random resize schedules differ after resync + reflow. Also the attributes of a leading spacer
+  and the alternate screen's saved cursor while it is hidden.
+- Selection, search and scroll position are lost on a resync (accepted; the GUI owns them).
+- Images are not covered (D-SS-18): their cells replay blank.
+
 ---
 
 ## 10. Unverified statements (collected)
 
 - tmux, Zellij, WezTerm and iTerm2 behaviour in 2.2 (common knowledge, not re-read).
 - What herdr runs on restore and whether it staggers resumes (2.1).
-- The cost of a Unix socket hop and of the second parse (D-SS-21): WP-SS0 measures both.
-- Every budget marked "proposed" in FR-SS-4.
-- Which process macOS privacy prompts treat as responsible for a detached server, and whether
-  replacing the bundle on disk affects a running signed binary (5.1 items 1 and 2, FR-SS-8).
+- The cost of a Unix socket hop and of the second parse (D-SS-21) is measured (D-SS-67, harness at
+  engine level, release, 100x30, 10 000 lines, M5, load 3-5). Still NOT VERIFIED: the real
+  `Win::key` path (the harness injects at engine level), the real `inkterm-mux` base memory
+  (1.2 MB is the harness only), the resync cost (D-SS-70: WP-SS2 provisional, 3 of 7 rounds above 16.7 ms at load 3.6-7.9, NOT VERIFIED, re-gated as a HARD gate in WP-SS5c / WP-SS11 on a quiet machine, load < 2.0) and 200x60 memory (D-SS-68: WP-SS2 measured 57.7 MB server, 111.0 MB server + mirror, 1.65x / 1.59x of budget, harness only, NOT VERIFIED on the real path in WP-SS11).
+- Every budget still marked "proposed" in FR-SS-4 (idle, attach, first show rows).
+- Which process macOS privacy prompts treat as responsible for a detached server (5.1
+  item 2). Replacing the bundle under a running ad-hoc signed stub is measured (D-SS-71); with a real Developer ID / notarised bundle it is NOT VERIFIED until WP-SS11 (5.1 item 1).
 - The Dock menu mechanism of D-APP-REOPEN-1 (`dock.rs`) is uncommitted work of another package
   (FR-SS-9 depends on it).
 - The Claude Code hook settings schema and event names (FR-SS-7); the `--resume <id>` form is
@@ -892,7 +1131,7 @@ finding of the independent review of 2026-11-25.
 - The quit Apple Event's reason attribute for logout, restart and shutdown (D-SS-64).
 - The `cwd` key of the Claude Code hook input (D-SS-50).
 - That App Nap does not apply to a process without AppKit (D-SS-62).
-- X = 1 ms of D-SS-47 and the combined memory budgets of D-SS-48 (proposed, set at WP-SS0).
+- The concurrent-reflow resize gate of D-SS-69: prototyped and measured in WP-SS2, amended by D-SS-73; WP-SS2 final run delta of the medians +2.26 ms (median of per-round deltas +2.62 ms) (gate +2.0 ms NOT met), 7.91 ms absolute, load 3.6-7.9: PROVISIONAL, NOT VERIFIED, re-gated as a HARD gate in WP-SS5c / WP-SS11 on the real GUI path, quiet machine (load < 2.0, load recorded per round, rounds with load >= 2.0 discarded).
 - Lines of the files under edit by another package (`app.rs`, `session_glue.rs`,
   `apple_events.rs`), cited by function name where possible; `apple_events.rs:180`, `:277`
   and `instance.rs:284` were read today and may move.

@@ -1,0 +1,18 @@
+[package]
+name = "inkterm-mux-proto"
+description = "Inkterm session server wire protocol: frame codec, control and data messages, version negotiation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+# Control messages are JSON (D-SS-16); serde only, no network or GUI crates (D-SS-1, D-SS-25).
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

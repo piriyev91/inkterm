@@ -37,7 +37,7 @@ const DECRQSS_MAX: usize = 64;
 /// XTGETTCAP request limit.
 const XTGETTCAP_MAX: usize = 4096;
 /// OSC 7 / `CurrentDir=` limit (a percent-encoded `PATH_MAX` path plus host).
-const CWD_MAX: usize = 8192;
+pub(crate) const CWD_MAX: usize = 8192;
 /// OSC 133 limit.
 const OSC133_MAX: usize = 4096;
 /// Room for `52;` and the selector characters on top of the base64 payload.

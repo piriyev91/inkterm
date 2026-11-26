@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 use polling::Poller;
 
 use crate::engine::{Engine, SearchError, window_size};
-use crate::pane::{self, QueueFull, Shared};
+use crate::pane::{self, OutputTap, QueueFull, Shared};
 use crate::snapshot::Snapshot;
 use crate::sys;
 use crate::types::{
@@ -38,6 +38,52 @@ enum Backend {
     },
     /// Fed synchronously by the caller (headless tests).
     Headless,
+    /// A mirror of a server pane (D-SS-8): fed by the caller, never answers a query. The
+    /// writer carries the caller's own input and a confirmed OSC 52 answer, nothing else.
+    Mirror {
+        writer: Arc<Mutex<Box<dyn Write + Send>>>,
+        /// Bookkeeping of the concurrent reflow (D-SS-69).
+        sync: Mutex<ResizeSync>,
+        /// The engine a replay is being built in (D-SS-70): the live engine keeps serving
+        /// frames and local resizes, `end_replay` puts this one in its place.
+        replay: Mutex<Option<Box<Engine>>>,
+    },
+}
+
+/// What a mirror does with a `Sized` marker of the data stream (D-SS-69).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SizedVerdict {
+    /// The server reached the size this mirror already reflowed to, at the same stream
+    /// position and by the same steps: both engines are the same. Nothing to do.
+    Confirmed,
+    /// The mirror has reflowed further (a newer `Resize` is in flight) and nothing was lost
+    /// so far; the next `Sized` decides.
+    Ahead,
+    /// The engines may differ (bytes were parsed at different sizes, a different path of
+    /// reflows, or a `Sized` nobody asked for): ask the server for a resync (`Sized` +
+    /// `Replay` + `Live`, D-SS-20). The mirror keeps showing its last frame until the replay
+    /// ends.
+    Resync,
+}
+
+/// Mirror side of the concurrent reflow (D-SS-69).
+///
+/// The GUI reflows its mirror at once and sends a `Resize`; the server reflows in parallel and
+/// answers with `Sized` in the stream. The engines agree at a `Sized` only if the same bytes
+/// were parsed at the same sizes and the grid took the same steps. The wire form carries
+/// neither a sequence number nor a byte offset, so the mirror records what it needs itself:
+/// `server` is the size the server is known to have, `diverged` is set when bytes were fed
+/// while the mirror's grid had another size, `steps` counts the reflows since the last
+/// agreement and `in_flight` the `Resize` frames sent and not yet answered.
+#[derive(Debug, Default)]
+pub(crate) struct ResizeSync {
+    /// The last size the GUI asked for with [`Terminal::resize_local`]; a replay that ends
+    /// while the window is another size than the server's is reflowed to it before it is shown.
+    wanted: Option<TermSize>,
+    server: Option<(u16, u16)>,
+    diverged: bool,
+    steps: u32,
+    in_flight: u32,
 }
 
 /// One terminal pane: the VT core, the pre-parser, line identity, side stores, and (for
@@ -70,6 +116,31 @@ impl Terminal {
         options: &PtyOptions,
         wakeup: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
+        Self::spawn_inner(size, config, options, wakeup, None)
+    }
+
+    /// [`Terminal::spawn`] for the session server: every chunk the pane thread parses, and every
+    /// resize, is also handed to `tap` under the pane lock (D-SS-73 gap 4, see [`OutputTap`]).
+    ///
+    /// # Errors
+    /// PTY creation or spawning the child failed.
+    pub fn spawn_tapped(
+        size: TermSize,
+        config: TerminalConfig,
+        options: &PtyOptions,
+        wakeup: impl Fn() + Send + Sync + 'static,
+        tap: Arc<dyn OutputTap>,
+    ) -> io::Result<Self> {
+        Self::spawn_inner(size, config, options, wakeup, Some(tap))
+    }
+
+    fn spawn_inner(
+        size: TermSize,
+        config: TerminalConfig,
+        options: &PtyOptions,
+        wakeup: impl Fn() + Send + Sync + 'static,
+        tap: Option<Arc<dyn OutputTap>>,
+    ) -> io::Result<Self> {
         let size = size.sanitized();
         let (program, args) = sys::command(options);
         let pty_options = Options {
@@ -86,7 +157,9 @@ impl Terminal {
         let master = pty.file().try_clone()?;
         let pid = pty.child().id();
         let poller = Arc::new(Poller::new()?);
-        let shared = Arc::new(Shared::new(Engine::new(size, config), Box::new(wakeup)));
+        let mut shared = Shared::new(Engine::new(size, config), Box::new(wakeup));
+        shared.tap = tap;
+        let shared = Arc::new(shared);
         let thread_shared = Arc::clone(&shared);
         let thread_poller = Arc::clone(&poller);
         std::thread::Builder::new()
@@ -119,7 +192,35 @@ impl Terminal {
         writer: impl Write + Send + 'static,
         wakeup: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self> {
-        let shared = Arc::new(Shared::new(Engine::new(size, config), Box::new(wakeup)));
+        Self::source_pane(size, config, reader, writer, wakeup, false)
+    }
+
+    /// [`Terminal::with_source`] as a mirror (D-SS-9): the engine never writes a reply to
+    /// `writer`; only [`Terminal::write_input`] and [`Terminal::answer_clipboard_load`] do.
+    ///
+    /// # Errors
+    /// The thread could not be started.
+    pub fn mirror_with_source(
+        size: TermSize,
+        config: TerminalConfig,
+        reader: impl Read + Send + 'static,
+        writer: impl Write + Send + 'static,
+        wakeup: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Self::source_pane(size, config, reader, writer, wakeup, true)
+    }
+
+    fn source_pane(
+        size: TermSize,
+        config: TerminalConfig,
+        reader: impl Read + Send + 'static,
+        writer: impl Write + Send + 'static,
+        wakeup: impl Fn() + Send + Sync + 'static,
+        mirror: bool,
+    ) -> io::Result<Self> {
+        let mut engine = Engine::new(size, config);
+        engine.set_mirror(mirror);
+        let shared = Arc::new(Shared::new(engine, Box::new(wakeup)));
         let writer: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(Box::new(writer)));
         let thread_shared = Arc::clone(&shared);
         let thread_writer = Arc::clone(&writer);
@@ -137,6 +238,34 @@ impl Terminal {
         })
     }
 
+    /// A mirror of a server pane (D-SS-8, D-SS-9) with no thread of its own: the caller (the
+    /// GUI's data-connection thread) feeds the bytes with [`Terminal::feed`] and frames a
+    /// replay with [`Terminal::begin_replay`] / [`Terminal::end_replay`]. The whole public
+    /// surface works as on any pane. The engine never writes a reply; `writer` receives only
+    /// [`Terminal::write_input`] and a confirmed [`Terminal::answer_clipboard_load`] (the
+    /// GUI sends them on as `Input`). `wakeup` is called (coalesced) when there is something
+    /// new to draw.
+    #[must_use]
+    pub fn mirror(
+        size: TermSize,
+        config: TerminalConfig,
+        writer: impl Write + Send + 'static,
+        wakeup: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        let mut engine = Engine::new(size, config);
+        engine.set_mirror(true);
+        let shared = Arc::new(Shared::new(engine, Box::new(wakeup)));
+        let writer: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(Box::new(writer)));
+        Self {
+            shared,
+            backend: Backend::Mirror {
+                writer,
+                sync: Mutex::new(ResizeSync::default()),
+                replay: Mutex::new(None),
+            },
+        }
+    }
+
     /// A pane without a child or thread: bytes are fed with [`Terminal::feed`] and everything
     /// the pane would write to the PTY is collected for [`Terminal::take_pty_output`].
     #[must_use]
@@ -148,13 +277,187 @@ impl Terminal {
         }
     }
 
-    /// Feeds child output synchronously (headless panes; ignored otherwise).
+    /// Feeds child output synchronously (headless and mirror panes; ignored otherwise). A
+    /// mirror posts its coalesced wakeup when the bytes changed what is drawn.
     pub fn feed(&self, bytes: &[u8]) {
-        if !matches!(self.backend, Backend::Headless) {
-            return;
-        }
         let mut outputs = Vec::new();
-        self.shared.process(bytes, &mut outputs);
+        match self.backend {
+            Backend::Headless => {
+                self.shared.process(bytes, &mut outputs);
+            }
+            Backend::Mirror {
+                ref sync,
+                ref replay,
+                ..
+            } => {
+                // A replay is built in its own engine: the frame engine is not locked while it
+                // is parsed (D-SS-70).
+                if let Some(built) = replay.lock().as_mut() {
+                    for chunk in bytes.chunks(pane::LOCK_CHUNK) {
+                        built.advance(chunk, Instant::now(), &mut outputs);
+                        outputs.clear();
+                    }
+                    return;
+                }
+                // Bytes parsed while the grid is not the size the server has are the ones
+                // the two engines may read differently (D-SS-69). Per chunk the sync lock is
+                // held from the check to the end of the parse (lock order: sync, then
+                // engine), so a `resize_local` cannot land in between and the GUI thread
+                // waits for at most one chunk.
+                for chunk in bytes.chunks(pane::LOCK_CHUNK) {
+                    let mut sync = sync.lock();
+                    let size = self.shared.engine.lock().size();
+                    if sync.server.is_some_and(|s| s != (size.cols, size.rows)) {
+                        sync.diverged = true;
+                    }
+                    #[cfg(test)]
+                    window_hook();
+                    if self.shared.process(chunk, &mut outputs) {
+                        drop(sync);
+                        self.shared.wake();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The attach image of this pane (D-SS-18): a VT byte stream that rebuilds, in an empty
+    /// engine of the same size and configuration, the scrollback and both screens (text,
+    /// attributes, wide and zero-width characters, soft-wrap flags), the cursor and its style,
+    /// the input modes, scroll region, tab stops, title, colour overrides, OSC 8 links, OSC 133
+    /// marks with their exit status and the OSC 7 directory. Images are not covered. The
+    /// engine lock is held while it is built.
+    #[must_use]
+    pub fn replay(&self) -> Vec<u8> {
+        self.shared.engine.lock().replay()
+    }
+
+    /// [`Terminal::replay`] with the stream handed to `f` while the engine lock is still held,
+    /// so that the caller can register a subscriber at exactly this stream position: bytes the
+    /// pane parses afterwards are not in the replay, bytes before it are.
+    pub fn replay_with<T>(&self, f: impl FnOnce(&[u8]) -> T) -> T {
+        let mut engine = self.shared.engine.lock();
+        let bytes = engine.replay();
+        f(&bytes)
+    }
+
+    /// Starts a replay on a mirror (a `Sized` marker and `Replay` frames follow): the bytes fed
+    /// from now on build an empty engine of `size` with every side effect (bell, clipboard,
+    /// notifications, effects, status events) suppressed, until [`Terminal::end_replay`]
+    /// (D-SS-18). The mirror keeps serving frames and local resizes from the engine it has, so
+    /// a frame is never blank or of the wrong size (D-SS-70). Config and the clear-fall switches
+    /// carry over.
+    pub fn begin_replay(&self, size: TermSize) {
+        let Backend::Mirror { sync, replay, .. } = &self.backend else {
+            return;
+        };
+        let size = size.sanitized();
+        let built = self.shared.engine.lock().build_replay_engine(size);
+        *replay.lock() = Some(Box::new(built));
+        let mut sync = sync.lock();
+        sync.server = Some((size.cols, size.rows));
+        sync.diverged = false;
+        sync.steps = 0;
+        sync.in_flight = 0;
+    }
+
+    /// Ends a replay (the `Live` frame): the engine built from it replaces the mirror's, reflowed
+    /// to the size of the last [`Terminal::resize_local`] when that differs from the size the
+    /// replay was produced for (the GUI then sends the `Resize` it has not sent, see
+    /// [`Terminal::size`]); events are delivered again. The selection and the search of the
+    /// replaced engine are gone.
+    pub fn end_replay(&self) {
+        let Backend::Mirror { sync, replay, .. } = &self.backend else {
+            return;
+        };
+        let Some(mut built) = replay.lock().take() else {
+            return;
+        };
+        built.finish_replay();
+        // The window may have moved on while the image was on its way: the engine is reflowed
+        // to it here, outside the frame engine's lock, so that no frame of the server's size
+        // is shown in between.
+        {
+            let mut sync = sync.lock();
+            if let Some(want) = sync.wanted
+                && (want.cols, want.rows) != (built.size().cols, built.size().rows)
+            {
+                built.resize(want);
+                sync.steps = 1;
+            }
+        }
+        // The old engine (tens of MB for a long scrollback) is freed outside the lock.
+        let old = std::mem::replace(&mut *self.shared.engine.lock(), *built);
+        drop(old);
+        self.shared.wake();
+    }
+
+    /// Mirror: the local half of a live resize (D-SS-69): reflows now, so that the frame of
+    /// the new size can be drawn at once; the GUI sends the `Resize` and calls
+    /// [`Terminal::resize_sent`] for each one it sends. On any other pane this is
+    /// [`Terminal::resize`].
+    pub fn resize_local(&self, size: TermSize) {
+        if let Backend::Mirror { sync, .. } = &self.backend {
+            // Held across the engine resize (lock order: sync, then engine): `feed` sees the
+            // bookkeeping and the grid change together.
+            let mut sync = sync.lock();
+            // A mirror that has not been told the server's size yet takes its own as the
+            // server's: it was created at the size the pane was spawned with.
+            let cur = self.shared.engine.lock().size();
+            sync.server.get_or_insert((cur.cols, cur.rows));
+            self.resize(size);
+            sync.steps += 1;
+            sync.wanted = Some(size.sanitized());
+        } else {
+            self.resize(size);
+        }
+    }
+
+    /// Mirror: a `Resize` frame went out (D-SS-69, at most one in flight, latest wins).
+    pub fn resize_sent(&self) {
+        if let Backend::Mirror { sync, .. } = &self.backend {
+            sync.lock().in_flight += 1;
+        }
+    }
+
+    /// Mirror: a `Sized { cols, rows }` marker was read from the data stream (D-SS-69). The
+    /// mirror does not resize here (it already did): it only decides whether the engines can
+    /// still be the same.
+    #[must_use]
+    pub fn sized(&self, cols: u16, rows: u16) -> SizedVerdict {
+        let Backend::Mirror { sync, .. } = &self.backend else {
+            return SizedVerdict::Confirmed;
+        };
+        let mut sync = sync.lock();
+        let asked = sync.in_flight > 0;
+        sync.in_flight = sync.in_flight.saturating_sub(1);
+        sync.server = Some((cols, rows));
+        let local = self.shared.engine.lock().size();
+        let same_size = (local.cols, local.rows) == (cols, rows);
+        if sync.diverged || !asked {
+            return SizedVerdict::Resync;
+        }
+        if same_size {
+            if sync.steps <= 1 {
+                sync.steps = 0;
+                return SizedVerdict::Confirmed;
+            }
+            // The mirror took more reflow steps than the server (steps in between were not
+            // sent): reflowing is not path independent, so only a replay makes sure.
+            return SizedVerdict::Resync;
+        }
+        if sync.in_flight > 0 {
+            SizedVerdict::Ahead
+        } else {
+            SizedVerdict::Resync
+        }
+    }
+
+    /// Current grid size, columns and rows (the cell size is the last one given).
+    #[must_use]
+    pub fn size(&self) -> TermSize {
+        self.shared.engine.lock().size()
     }
 
     /// Bytes written to the PTY so far (headless panes): replies and input, in order.
@@ -171,7 +474,9 @@ impl Terminal {
             Backend::Pty { poller, .. } => {
                 let _ = poller.notify();
             }
-            Backend::Source { writer } => pane::flush_source(&self.shared, writer),
+            Backend::Source { writer } | Backend::Mirror { writer, .. } => {
+                pane::flush_source(&self.shared, writer);
+            }
             Backend::Headless => {}
         }
     }
@@ -223,7 +528,14 @@ impl Terminal {
     /// Resizes the grid and the PTY (rows, columns and pixel size, FR-PTY-3).
     pub fn resize(&self, size: TermSize) {
         let size = size.sanitized();
-        self.shared.engine.lock().resize(size);
+        {
+            let mut engine = self.shared.engine.lock();
+            engine.resize(size);
+            // Same stream position as the reflow (session server, D-SS-69).
+            if let Some(tap) = &self.shared.tap {
+                tap.resized(size.cols, size.rows);
+            }
+        }
         if let Backend::Pty { master, .. } = &self.backend {
             let ws = rustix::termios::Winsize {
                 ws_row: size.rows,
@@ -453,7 +765,10 @@ impl Terminal {
     /// Reports a focus change: writes `CSI I` (focused) or `CSI O` when the application
     /// enabled focus reporting (mode 1004); nothing otherwise.
     pub fn focus_changed(&self, focused: bool) {
-        if !self.shared.engine.lock().input_modes().focus_reporting {
+        // A mirror sends a `Focus` frame instead; the server writes the report.
+        if matches!(self.backend, Backend::Mirror { .. })
+            || !self.shared.engine.lock().input_modes().focus_reporting
+        {
             return;
         }
         let report: &[u8] = if focused { b"\x1b[I" } else { b"\x1b[O" };
@@ -558,6 +873,19 @@ impl Terminal {
     }
 }
 
+impl Terminal {
+    /// Ends the child now, without dropping the pane (session server `Pane.Kill`): asks the
+    /// pane thread to stop; it drops the PTY, whose `Drop` sends SIGHUP to the child it still
+    /// owns and waits for it. No pid is signalled from outside, so a reaped and reused pid is
+    /// never hit.
+    pub fn hangup(&self) {
+        self.shared.shutdown.store(true, Ordering::Release);
+        if let Backend::Pty { poller, .. } = &self.backend {
+            let _ = poller.notify();
+        }
+    }
+}
+
 impl Drop for Terminal {
     /// Asks the pane thread to stop and returns at once. The thread drops the PTY, whose
     /// `Drop` sends SIGHUP and waits for the child; that never runs on the caller's thread.
@@ -567,4 +895,26 @@ impl Drop for Terminal {
             let _ = poller.notify();
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook of the feeding thread: called between the divergence check and the parse of a
+    /// mirror chunk, where a `resize_local` must not be able to land.
+    static WINDOW_HOOK: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn window_hook() {
+    WINDOW_HOOK.with(|h| {
+        if let Some(f) = h.borrow().as_ref() {
+            f();
+        }
+    });
+}
+
+/// Sets the hook of the calling thread (crate tests).
+#[cfg(test)]
+pub(crate) fn set_window_hook(hook: Option<Box<dyn Fn()>>) {
+    WINDOW_HOOK.with(|h| *h.borrow_mut() = hook);
 }

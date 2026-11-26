@@ -3,6 +3,8 @@
 mod engine;
 mod fall;
 mod line_identity;
+mod mirror;
+mod mirror_race;
 mod preparse_props;
 mod pty;
 mod ref_upstream;

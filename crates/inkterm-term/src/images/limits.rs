@@ -5,7 +5,8 @@
 const MAX_PAYLOAD_CAP: u64 = 1 << 30;
 
 /// Limits of the image layer, taken from the `[images]` config section.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ImageLimits {
     /// Pixels per image (`images.max_pixels`, 1..268435456).
     pub max_pixels: u64,

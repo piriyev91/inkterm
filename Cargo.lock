@@ -1162,6 +1162,26 @@ name = "inkterm-input"
 version = "0.1.0"
 
 [[package]]
+name = "inkterm-mux"
+version = "0.1.0"
+dependencies = [
+ "inkterm-mux-proto",
+ "inkterm-term",
+ "libc",
+ "rustix 1.1.6",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "inkterm-mux-proto"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "inkterm-render"
 version = "0.1.0"
 dependencies = [
@@ -1196,6 +1216,7 @@ dependencies = [
  "polling",
  "proptest",
  "rustix 1.1.6",
+ "serde",
  "serde_json",
  "tempfile",
  "unicode-width",

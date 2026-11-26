@@ -1,0 +1,33 @@
+[package]
+name = "inkterm-mux"
+description = "Inkterm session server: owns the PTYs and the authoritative terminal state, GUI clients attach over a Unix socket"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[lib]
+name = "inkterm_mux"
+path = "src/lib.rs"
+
+[[bin]]
+name = "inkterm-mux"
+path = "src/main.rs"
+
+[dependencies]
+# D-SS-1: wire protocol and terminal core only; no winit, wgpu or AppKit crate (AC-1.5).
+inkterm-mux-proto = { path = "../inkterm-mux-proto" }
+inkterm-term.workspace = true
+libc.workspace = true
+# `flock` (fs) has a safe wrapper; `process` is used by the tests (signal probes by pid).
+rustix = { workspace = true, features = ["fs", "process"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

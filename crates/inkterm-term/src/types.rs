@@ -5,6 +5,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 /// Minimum grid width in cells (D123, Alacritty's `MIN_COLUMNS`); the minimum height is 1.
 pub const MIN_COLS: u16 = 2;
 
@@ -46,7 +48,7 @@ impl TermSize {
 }
 
 /// 24-bit colour.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Rgb {
     pub r: u8,
     pub g: u8,
@@ -538,7 +540,8 @@ pub enum TermEvent {
 }
 
 /// Effective palette used to answer colour queries (OSC 4/10/11/12) with the exact-mode colour.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Palette {
     pub foreground: Rgb,
     pub background: Rgb,
@@ -605,8 +608,12 @@ impl Palette {
     }
 }
 
-/// Terminal configuration (the parts the core needs).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Terminal configuration (the parts the core needs). Also the wire form of the pane
+/// configuration the GUI sends to the session server (FR-SS-3): JSON, every field optional on
+/// read (a missing one takes its default, an unknown one is ignored), so builds a version apart
+/// still understand each other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TerminalConfig {
     /// Scrollback lines (0..=1 000 000, FR-VT-3).
     pub scrollback: usize,
@@ -634,7 +641,8 @@ pub struct TerminalConfig {
 /// in O(1) memory (as in M1), nothing is answered and DA1 does not advertise sixel.
 // Independent switches, one per protocol.
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ImageConfig {
     /// `images.enabled`: the master switch.
     pub enabled: bool,
@@ -797,8 +805,11 @@ pub const WORD_SEPARATORS: &str = " \t\"'`()[]{}<>|,;:";
 /// Maximum scrollback (FR-VT-3).
 pub const MAX_SCROLLBACK: usize = 1_000_000;
 
-/// How to start the child process.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// How to start the child process. Also the wire form of the spawn request (FR-SS-3): JSON, every
+/// field optional on read. `Debug` prints the names of the environment entries, never their values
+/// (they can carry tokens).
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PtyOptions {
     /// Profile `command` (program and arguments); `None` runs the user's login shell (FR-PTY-1).
     pub command: Option<Vec<String>>,
@@ -817,9 +828,26 @@ pub struct PtyOptions {
     pub editor_defaults: bool,
 }
 
+impl std::fmt::Debug for PtyOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.env.iter().map(|(k, _)| k.as_str()).collect();
+        f.debug_struct("PtyOptions")
+            .field("command", &self.command)
+            .field("cwd", &self.cwd)
+            .field("env", &names)
+            .field("pane_id", &self.pane_id)
+            .field("locale", &self.locale)
+            .field("inject", &self.inject)
+            .field("night_scheme", &self.night_scheme)
+            .field("editor_defaults", &self.editor_defaults)
+            .finish()
+    }
+}
+
 /// Where the shell integration files are, and the `ZDOTDIR` the app itself was started with.
 /// The app sets both from its bundle or repository, never from the environment of the child.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ShellInjection {
     /// The folder with `inkterm.zsh`, `inkterm.bash` and the `zsh/` and `bash/` injection files.
     pub scripts: PathBuf,

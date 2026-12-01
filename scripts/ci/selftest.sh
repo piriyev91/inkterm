@@ -123,6 +123,22 @@ check "T-CI-1 bare timestamps line (no libtest prefix) is SKIP with its proxy" g
 # D261: high load -> PASS with provisional=max-frame-gap; low load -> FAIL.
 check "T-CI-1 D261 high load: PASS, loadavg, cores, provisional=max-frame-gap" grep -q '^stage fixture-bench-high PASS t=[0-9]*s pass=2 fail=0 info=1 loadavg=6.12,7.40 cores=10 provisional=max-frame-gap$' "$D1/last.txt"
 check "T-CI-1 D261 low load: FAIL with the gap row" grep -q '^stage fixture-bench-low FAIL t=[0-9]*s pass=2 fail=1 info=1 loadavg=0.80,1.10 cores=10$' "$D1/last.txt"
+check "T-CI-1 B8 hidden key-latency keys on the bench stage line" grep -q '^stage fixture-bench-latency PASS t=[0-9]*s pass=2 fail=0 info=1 loadavg=0.80,1.10 cores=10 latency-p50=9.10ms latency-p99=17.20ms latency-p999=21.40ms latency-n=2000 latency-lost=0$' "$D1/last.txt"
+check "T-CI-1 latency lost=na: keys latency-lost=na latency=not-verified, no stray tokens" grep -q '^stage fixture-bench-latency-na PASS t=[0-9]*s pass=2 fail=0 info=1 loadavg=0.80,1.10 cores=10 latency-p50=9.10ms latency-p99=17.20ms latency-p999=21.40ms latency-n=2000 latency-lost=na latency=not-verified$' "$D1/last.txt"
+# B4 / review: latency-summary.py --e2e status rules (counts, 1 % lost, missing done line).
+LSD="$OUT/lat-e2e"
+mkdir -p "$LSD"
+for k in 1 2 3 4 5 6 7 8 9 10; do
+    printf 'key_e2e seq=%s post_recv_us=100 post_write_us=200 post_snap_us=600 post_submit_us=9000 post_gpu_us=12000\n' "$k"
+done >"$LSD/samples.log"
+{ cat "$LSD/samples.log"; echo "latency_e2e_done n=10 lost=0"; } >"$LSD/ok.log"
+{ cat "$LSD/samples.log"; echo "latency_e2e_done n=12 lost=1"; } >"$LSD/mismatch.log"
+head -9 "$LSD/samples.log" >"$LSD/lost1.log"; echo "latency_e2e_done n=10 lost=1" >>"$LSD/lost1.log"
+check "T-CI-1 latency e2e: counts add up and load ok -> status=ok, lost=0" bash -c "python3 -I '$REPO/tests/tools/latency-summary.py' --e2e '$LSD/ok.log' --load 1.0,1.0 --cores 10 | grep -q ' lost=0 .* status=ok\$'"
+check "T-CI-1 latency e2e: missing done line -> lost=na, not-verified" bash -c "python3 -I '$REPO/tests/tools/latency-summary.py' --e2e '$LSD/samples.log' --load 1.0,1.0 --cores 10 | grep -q ' lost=na .* status=not-verified\$'"
+check "T-CI-1 latency e2e: done n - lost != samples -> not-verified" bash -c "python3 -I '$REPO/tests/tools/latency-summary.py' --e2e '$LSD/mismatch.log' --load 1.0,1.0 --cores 10 | grep -q ' status=not-verified\$'"
+check "T-CI-1 latency e2e: lost above 1 % -> not-verified" bash -c "python3 -I '$REPO/tests/tools/latency-summary.py' --e2e '$LSD/lost1.log' --load 1.0,1.0 --cores 10 | grep -q ' status=not-verified\$'"
+check "T-CI-1 latency e2e: load at half the cores -> not-verified" bash -c "python3 -I '$REPO/tests/tools/latency-summary.py' --e2e '$LSD/ok.log' --load 5.0,6.0 --cores 10 | grep -q ' status=not-verified\$'"
 # CI_STRICT=1 turns the PROVISIONAL row into a FAIL.
 D1S="$OUT/t1s"
 mkdir -p "$D1S"

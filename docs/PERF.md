@@ -401,3 +401,43 @@ Finding (memory, 2026-11-25): an earlier smoke showed +62..+66 MB for shown vs h
 
 The 64-pane per-pane budget is derived (to confirm with the coordinator): the spec names "64 x the 40 MB per-pane budget of SPEC 9" as the
 worst case (FR-SB-2) and asks for the measurement (R6), but gives no separate 64-pane number.
+
+## Refactor baseline (step 0, 2026-12-01)
+
+Machine: Apple M5, macOS 27.0.1, rustc 1.98.1, branch `session-server` at `82634d8`, cores 10.
+App Nap (S-1c): a hidden run is throttled like an App Nap process, read indirectly (`taskinfo` needs root, `pmset` and `lsappinfo` list nothing for the isolated binary): a 0.05 s timer of a 75 s hidden run alternated between 50 and 100-150 ms after the first 10 s (`docs/specs/refactor-step0.md` section 11). The baseline rows run without any nap guard; the latency harness holds its activity token (D-R0-28).
+Load rule (D261): 1-minute load average before / after each run and the core count; a run whose smaller sample is >= cores / 2 is NOT VERIFIED and retried (at most 3 attempts). Tools: `just timings`, `just baseline`, the latency harness
+(`bench-latency:` line, docs/specs/refactor-step0.md). Load cells are `before,after` per run, `;` between runs, `/` between attempts of one run. The hot rows T3-T7 touch a file (mtime only, no edit), so incremental caches make them a floor, not an edit-compile cycle. A row that is NOT VERIFIED shows `-` instead of a number and its loads in a note (none is, in this run).
+
+### Build timings (`just timings`)
+| Row | Command | Median s | Max s | Runs | Load per run | Status |
+|---|---|---|---|---|---|---|
+| T1 | `cargo clean`, then `cargo build --workspace` | 73.19 | 73.19 | 1 | 1.73,27.01 | ok |
+| T2 | `cargo test --workspace --no-run` on top of T1 | 31.87 | 31.87 | 1 | 4.78,23.94 | ok |
+| T3 | `cargo check -p inkterm-app`, app `main.rs` touched | 0.50 | 1.15 | 3 | 4.62,4.62;4.62,4.62;4.62,4.41 | ok |
+| T4 | `cargo build -p inkterm-app`, app `main.rs` touched | 0.98 | 0.98 | 3 | 4.41,4.41;4.41,4.41;4.41,4.21 | ok |
+| T5 | `cargo check --workspace`, term `lib.rs` touched | 0.67 | 0.70 | 3 | 4.21,4.21;4.21,4.21;4.21,4.21 | ok |
+| T6 | `cargo build --workspace`, term `lib.rs` touched | 1.36 | 1.36 | 3 | 4.44,4.44;4.44,4.44;4.44,4.44 | ok |
+| T7 | `cargo test --workspace --no-run`, app `main.rs` touched | 1.43 | 1.44 | 3 | 4.56,4.56;4.56,4.60;4.60,4.60 | ok |
+
+T1 to T7 are all ok in this run. T2 follows T1, which drives the 1-minute load to about 27-31; the quiet wait before T2 is up to 300 s (D-R0-31). In an earlier run with a 120 s wait T2 stayed NOT VERIFIED (loads 5.67,16.29 / 5.50,13.89 / 6.86,30.95).
+
+### Idle CPU and memory (`just baseline`, hidden, release)
+| Row | Scenario | Median | Min - max | Runs | Load per run | Status |
+|---|---|---|---|---|---|---|
+| I1 | idle, flicker off, blink off, 200x60, `echo-loop`, % of one core over 18 s | 0.00% | 0.00% - 0.11% | 5 | 4.84,4.81;4.81,3.59;3.59,3.78;3.78,4.25;4.25,3.80 | ok |
+| I2 | idle, blink on, flicker off, 200x60, `echo-loop` | 0.44% | 0.39% - 0.56% | 5 | 3.80,3.57;3.57,3.12;3.12,2.61;2.61,2.46;2.46,2.32 | ok |
+| I3 | idle, flicker on, 200x60, `echo-loop` | 2.11% | 1.89% - 2.44% | 5 | 2.61,2.50;2.50,3.42;3.42,2.89;2.89,2.60;2.60,2.51 | ok |
+| I4 | idle, 64 panes (4 tabs x 16), one 1 Hz ticker, 300x100, 30 s from the log line `sidebar e2e: armed bench64` (`e2e-hooks`) | 0.67% | 0.30% - 1.27% | 5 | 2.51,2.84;2.84,1.87;1.87,1.48;1.48,1.54;1.54,4.25 | ok |
+| M1 | footprint, 1 pane, 20 000 lines into 10 000 scrollback, 300x100 (`e2e-hooks`) | 579.00MB | 573.0MB - 581.0MB | 5 | 4.25,2.96;2.96,2.68;2.68,2.04;2.04,1.61;1.61,1.78 | ok |
+| M2 | footprint, 64 panes, full scrollback, 300x100 (`e2e-hooks`) | 1858.00MB | 1834.0MB - 1925.0MB | 5 | 1.78,1.52;1.52,2.78;2.78,1.67;1.67,3.15;3.15,3.11 | ok |
+| M3 | per additional pane, (M2 - M1) / 63 per run | 20.30MB | 19.89MB - 21.46MB | 5 | 4.25,2.96;2.96,2.68;2.68,2.04;2.04,1.61;1.61,1.78 (M1 runs) and 1.78,1.52;1.52,2.78;2.78,1.67;1.67,3.15;3.15,3.11 | ok |
+
+Frames drawn in the 18 s window of each run (debug log, I1-I3): I1: 0 0 0 0 0; I2: 30 30 30 30 30; I3: 211 217 212 212 204.
+
+### Key latency, hidden harness (key_to_gpu_done, not photon)
+The metric ends at the GPU completion of the offscreen frame that holds the echo, not at present or photon (D-R0-9), and is therefore not judged against the SPEC 9 key-latency budget; the owner's visible method stays `just latency-owner`.
+
+| Run | n | lost | p50 ms | p99 ms | p99.9 ms | max ms | Load (cores 10) | Status |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 2000 | 0 | 16.61 | 26.19 | 31.07 | 31.98 | 2.87,1.36 | ok |

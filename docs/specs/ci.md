@@ -112,7 +112,7 @@ mostly in the first stage that builds each profile; the timeouts allow for it.
 | 19 | `e2e-sound` | real audio engine on the real device at volume 1e-4 (no device: FAIL) | - | 300 s | 10 s |
 | 20 | `e2e-audit` | functional audit 2026-11 real path, hidden, `e2e-hooks`, release: `audit_e2e_settings` + `audit_e2e_features`, `--skip deferred_` (deferred items stay out; `docs/audit/`) | gui | 900 s | 1-2 min (unverified) |
 | 21 | `e2e-hotkey` | D119 hotkey panel lifecycle (shows a real panel for about 2 s) | gui, visible | 600 s | 30 s (default SKIP) |
-| 22 | `bench` | T-BENCH, `tests/tools/bench.sh` in its default hidden mode; the max frame gap row is load-gated (D261, section 16); the settings drag rows (P-5, `docs/PERF.md` "Live settings drag", now including `sidebar.width`) run a second release binary built with `e2e-hooks` (`target/bench-e2e`) | gui | 1800 s | 6-9 min |
+| 22 | `bench` | T-BENCH, `tests/tools/bench.sh` in its default hidden mode; the max frame gap row is load-gated (D261, section 16); the settings drag rows (P-5, `docs/PERF.md` "Live settings drag", now including `sidebar.width`) run a second release binary built with `e2e-hooks` (`target/bench-e2e`); an informational hidden key-latency row (`docs/specs/refactor-step0.md`) uses the same binary | gui | 1800 s | 6-9 min |
 | 23 | `bench-wanderer` | T-BENCH `wan_cpu` (FR-WAN-8), release; an honest FAIL until the M9 WP2 GPU port (D195 status, section 16) | gui | 1200 s | 3-4 min |
 | 24 | `bench-mark` | T-BENCH `mark_cost` (FR-MARK-9, D241), release, hidden, median of 5 rounds against 150 ms | gui | 1200 s | 2-4 min (unverified) |
 | 25 | `bench-sidebar` | T-BENCH `sb_cpu`, `sb_mem`, `sb_mem64` (FR-SB-15, FR-SB-16 R6 and R7, D264), release, hidden, `--no-flicker`, `e2e-hooks`: 5 rounds of shown vs hidden (60 s warm-up + 60 s measured, both runs of a round at once), CPU <= 0.3% of one core and <= 2 frames, memory delta <= 2 MB; 64 panes <= 40 MB per additional pane, 0 frames idle | gui | 1500 s | 12-13 min (unverified) |
@@ -282,7 +282,7 @@ logs target/ci/<run>/
   - `esc`: `passed=`, `failed=`, `notrun=` from the harness line `T-ESC: N tests: ...`
     (`crates/inkterm-term/src/bin/esctest_harness.rs:229-234`, verified);
   - `bench`: `pass=`, `fail=`, `info=` (rows of `bench.sh`), `loadavg=<before>,<after>` and
-    `cores=<n>` (D261), `mem=<median>MB peak=<max>MB gpu=<MB>|n/a runs=<n> unsettled=<k>` (D264: the
+    `cores=<n>` (D261), `latency-p50=<x>ms latency-p99=<y>ms latency-p999=<z>ms latency-n=<n> latency-lost=<l>` (and `latency=not-verified`) from the informational hidden key-latency line `bench-latency:` (`docs/specs/refactor-step0.md`; never changes the stage status), `mem=<median>MB peak=<max>MB gpu=<MB>|n/a runs=<n> unsettled=<k>` (D264: the
     median steady phys_footprint of the 100x30 memory row, the largest transient peak, the
     "Owned physical footprint (unmapped) (graphics)" category or `n/a` when it is missing, the
     valid runs, the unsettled runs; verified: `scripts/ci/run.sh:580-588`), `provisional=<token>[,<token>...]` when a row is PROVISIONAL: `fuzz-load`

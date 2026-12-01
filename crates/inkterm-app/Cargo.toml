@@ -16,7 +16,7 @@ soak = []
 # Test hooks of the real-path tests (T-WAN `wan_e2e`, the release CPU measurement): the debug hook
 # `INKTERM_WANDERER_E2E`. Off by default; never enabled by `just dist` or `bundle`; a default
 # build contains no trace of it (tests/hook_guard.rs).
-e2e-hooks = ["inkterm-render/e2e-hooks"]
+e2e-hooks = ["inkterm-render/e2e-hooks", "objc2-foundation/NSTimer", "objc2-foundation/NSProcessInfo"]
 
 [[bin]]
 name = "inkterm"

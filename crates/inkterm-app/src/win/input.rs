@@ -446,6 +446,13 @@ impl Win {
                 && let Some(at) = received
             {
                 probe.key(at);
+                // The entry stamp on the ns clock: now minus the time since `Win::key` began.
+                #[cfg(feature = "e2e-hooks")]
+                {
+                    let write = super::latency_e2e::now_ns();
+                    let held = u64::try_from(at.elapsed().as_nanos()).unwrap_or(0);
+                    probe.key_e2e(write.saturating_sub(held), write);
+                }
             }
         }
         false

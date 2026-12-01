@@ -18,6 +18,8 @@
 # runs (after a bounded wait of at most 60 s for it to drop below half the logical cores); over
 # 100 ms the row is FAIL when the smaller sample is below half the cores, else PROVISIONAL
 # (never PASS; the driver's CI_STRICT=1 turns it into a FAIL).
+# The hidden key-latency row (key_to_gpu_done, INKTERM_LATENCY_E2E harness, docs/specs/refactor-step0.md)
+# is informational until a budget is set: it never FAILs and never changes the exit status.
 # Exit 1 when a row FAILs.
 set -uo pipefail
 
@@ -110,6 +112,38 @@ ge() { awk -v v="$1" -v l="$2" 'BEGIN { exit !(v >= l) }'; }
 # judge_le NAME VALUE LIMIT UNIT BUDGET-TEXT
 judge_le() { if le "$2" "$3"; then s=PASS; else s=FAIL; fi; row "$1" "$2 $4" "$5" "$s"; }
 judge_ge() { if ge "$2" "$3"; then s=PASS; else s=FAIL; fi; row "$1" "$2 $4" "$5" "$s"; }
+# lt VALUE LIMIT: exit 0 when VALUE < LIMIT.
+lt() { awk -v v="$1" -v l="$2" 'BEGIN { exit !(v + 0 < l + 0) }'; }
+
+# lat_report LOG LOAD-BEFORE LOAD-AFTER [BUSY]: summarises one hidden key-latency log (D-R0-14):
+# prints the bench-latency line (when there is one) and one INFO row; BUSY=1 (a cargo / rustc
+# process ran during the attempt) makes the result NOT VERIFIED. Sets LAT_LINE.
+lat_report() {
+    local log="$1" lb="$2" la="$3" busy="${4:-0}" name="key latency, hidden (key_to_gpu_done)"
+    local p50 p99 p999 n lost
+    LAT_LINE="$(python3 -I "$root/tests/tools/latency-summary.py" --e2e "$log" --load "$lb,$la" --cores "${cores:-1}" 2>/dev/null)" || LAT_LINE=""
+    if [[ "$busy" == 1 ]]; then LAT_LINE="${LAT_LINE/status=ok/status=not-verified}"; fi
+    if [[ -z "$LAT_LINE" ]]; then
+        row "$name" "no result" "none yet (info)" INFO
+    elif [[ "$LAT_LINE" == *"status=not-verified" ]]; then
+        row "$name" "NOT VERIFIED (load $lb,$la)" "none yet (info)" INFO
+    else
+        p50="$(sed -nE 's/.* p50_ms=([0-9.]+) .*/\1/p' <<<"$LAT_LINE")"
+        p99="$(sed -nE 's/.* p99_ms=([0-9.]+) .*/\1/p' <<<"$LAT_LINE")"
+        p999="$(sed -nE 's/.* p999_ms=([0-9.]+) .*/\1/p' <<<"$LAT_LINE")"
+        n="$(sed -nE 's/^bench-latency: n=([0-9]+) .*/\1/p' <<<"$LAT_LINE")"
+        lost="$(sed -nE 's/.* lost=([0-9]+) .*/\1/p' <<<"$LAT_LINE")"
+        row "$name" "p50 $p50 / p99 $p99 / p99.9 $p999 ms ($n, $lost lost)" "none yet (info)" INFO
+    fi
+    [[ -n "$LAT_LINE" ]] && echo "$LAT_LINE"
+    return 0
+}
+# Scripted check hook (B-5): only the summary and row step, on a given log, no build, no app run.
+if [[ "${INKTERM_BENCH_ONLY:-}" == latency ]]; then
+    lat_report "${INKTERM_BENCH_LAT_LOG:?INKTERM_BENCH_LAT_LOG is required}" 0.00 0.00
+    printf 'bench-load: loadavg=%s,%s cores=%s\n' "${load_before:-na}" "${load_after:-na}" "${cores:-na}"
+    exit "$fail"
+fi
 
 echo "== bench: $(date '+%Y-%m-%d %H:%M') | $(sysctl -n machdep.cpu.brand_string) | macOS $(sw_vers -productVersion) | $(rustc -V) | load $(uptime | sed 's/.*load averages*: //') =="
 [[ -n "$note" ]] && echo "!! a fuzz run is loading the machine: all rows are PROVISIONAL"
@@ -558,6 +592,56 @@ if sb_num "$sbp_frames" && sb_num "$sbp_applies" && sb_num "$sbp_recomputes"; th
 else
     row "idle at 64 panes, sidebar shown" "no result ($many_span)" "0 frames" FAIL
 fi
+
+# ---- Key latency, hidden harness (refactor step 0, B5): informational ----
+# The e2e-hooks binary above types 50 + 2000 letters into itself (INKTERM_LATENCY_E2E, hidden,
+# isolated: env -i, own HOME and TMPDIR, sound off) and the probe stamps key_to_gpu_done (the end of
+# the GPU work of the echo frame; not present, not photon). Load rule D261 / D-R0-26: wait up to
+# 120 s for load < cores / 2 and for no cargo / rustc process, sample the load before and after,
+# at most 2 attempts. Always INFO: the row never changes the exit status. The app is ended by its
+# own pid.
+lat_busy() { pgrep -x cargo >/dev/null 2>&1 || pgrep -x rustc >/dev/null 2>&1; }
+lat_attempt() { # K: sets LAT_LOG LAT_LB LAT_LA LAT_BUSY
+    local k="$1" home tmp err p waited=0 l
+    home="$work/lat-home-$k"
+    tmp="$work/lat-tmp-$k"
+    err="$work/lat-err-$k.txt"
+    LAT_LOG="$work/lat-$k.log"
+    LAT_BUSY=0
+    mkdir -p "$home/.config/inkterm" "$tmp"
+    printf '[sound]\nenabled = false\n' >"$home/.config/inkterm/inkterm.toml"
+    while [[ "$waited" -lt 120 ]]; do
+        l="$(loadavg1)"
+        if [[ -n "$l" && -n "$cores" ]] && awk -v l="$l" -v c="$cores" 'BEGIN { exit !(l + 0 < c / 2) }' && ! lat_busy; then break; fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+    LAT_LB="$(loadavg1)"
+    lat_busy && LAT_BUSY=1
+    (cd "$work" && exec env -i PATH=/usr/bin:/bin HOME="$home" TMPDIR="$tmp/" INKTERM_LATENCY_LOG="$LAT_LOG" \
+        INKTERM_LATENCY_E2E=2000 INKTERM_LOG=info "$sb_bin" --bench-hidden --focus on --no-flicker \
+        --cursor-blink off --exit-after 300000 -e "$echo_loop" 2>"$err") &
+    p=$!
+    for _ in $(seq 1 300); do
+        grep -q '^latency_e2e_done' "$LAT_LOG" 2>/dev/null && break
+        kill -0 "$p" 2>/dev/null || break
+        sleep 1
+    done
+    LAT_LA="$(loadavg1)"
+    lat_busy && LAT_BUSY=1
+    kill "$p" 2>/dev/null
+    wait "$p" 2>/dev/null
+    return 0
+}
+for lat_k in 1 2; do
+    lat_attempt "$lat_k"
+    lat_line_now="$(python3 -I "$root/tests/tools/latency-summary.py" --e2e "$LAT_LOG" --load "${LAT_LB:-na},${LAT_LA:-na}" --cores "${cores:-1}" 2>/dev/null)"
+    # Retry once only when the attempt was NOT VERIFIED (load, concurrent build or a bad sample).
+    if [[ "$LAT_BUSY" != 1 && "$lat_line_now" == *"status=ok" ]]; then break; fi
+    [[ -z "$lat_line_now" ]] && break
+    [[ "$lat_k" == 2 ]] || echo "bench: key latency attempt $lat_k not verified (load ${LAT_LB:-na},${LAT_LA:-na}); retrying"
+done
+lat_report "$LAT_LOG" "${LAT_LB:-na}" "${LAT_LA:-na}" "$LAT_BUSY"
 
 printf 'bench-load: loadavg=%s,%s cores=%s\n' "${load_before:-na}" "${load_after:-na}" "${cores:-na}"
 

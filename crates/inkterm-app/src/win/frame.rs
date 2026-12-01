@@ -117,6 +117,8 @@ impl Win {
                 .any(|c| c.ch != ' ' && c.ch != '\0')
         {
             self.output_seen = true;
+            #[cfg(feature = "e2e-hooks")]
+            super::latency_e2e::set_ready();
         }
         if damaged && let Some(probe) = &mut self.latency {
             probe.snapshot();
@@ -727,7 +729,13 @@ impl Win {
             let timing = self
                 .renderer
                 .render_scene(&off.view, &scene, &panes, &chrome);
+            #[cfg(feature = "e2e-hooks")]
+            let submitted = super::latency_e2e::now_ns();
             let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            #[cfg(feature = "e2e-hooks")]
+            if let Some(probe) = &mut self.latency {
+                probe.frame_done(submitted, super::latency_e2e::now_ns());
+            }
             timing
         };
         let now = Instant::now();

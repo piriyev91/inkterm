@@ -23,7 +23,7 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
 
 FULL_STAGES="ci-meta ci-selftest fmt-check clippy test esc deny single-pane-guard net-guard fuzz-check wanderer-hook-guard e2e-fall e2e-lamp e2e-wanderer e2e-mark e2e-sidebar e2e-reopen e2e-si e2e-settings e2e-sound e2e-audit e2e-hotkey bench bench-wanderer bench-mark bench-sidebar bench-stroke-gpu bench-session-prov"
 FAST_STAGES="fmt-check clippy-fast test-unit"
-FIXTURE_STAGES="fixture-pass fixture-fail fixture-skip fixture-skip-unlisted fixture-silent fixture-silent-tsq fixture-timestamps fixture-crash fixture-declared fixture-timeout fixture-leak fixture-env fixture-many fixture-many-b fixture-many-c fixture-notests fixture-silent-bare fixture-timestamps-bare fixture-bench-high fixture-bench-low fixture-bench-mem fixture-bench-peak fixture-bench-nogpu fixture-bench-fewruns fixture-silent-zdotdir fixture-silent-login"
+FIXTURE_STAGES="fixture-pass fixture-fail fixture-skip fixture-skip-unlisted fixture-silent fixture-silent-tsq fixture-timestamps fixture-crash fixture-declared fixture-timeout fixture-leak fixture-env fixture-many fixture-many-b fixture-many-c fixture-notests fixture-silent-bare fixture-timestamps-bare fixture-bench-high fixture-bench-low fixture-bench-mem fixture-bench-peak fixture-bench-nogpu fixture-bench-fewruns fixture-bench-latency fixture-bench-latency-na fixture-silent-zdotdir fixture-silent-login"
 
 # e2e-* / bench* recipes that are deliberately not stages (D251); ci-meta checks the rest.
 EXCLUDED_RECIPES="bench-cat:part of bench (throughput run, builds and measures the release binary)
@@ -615,6 +615,17 @@ judge() { # name log rc
             # mem=<median>MB peak=<max>MB gpu=<MB> from bench.sh's `bench-mem:` line (D264).
             bl="$(grep -E '^bench-mem: mem=[0-9.]+MB peak=[0-9.]+MB gpu=([0-9.]+MB|n/a) runs=[0-9]+ unsettled=[0-9]+$' "$log" | tail -1)"
             if [ -n "$bl" ]; then KEYS="$KEYS ${bl#bench-mem: }"; fi
+            # latency-* keys from the hidden key-latency line (refactor step 0, D-R0-15): informational,
+            # never a change of STATUS or REASON, also not under CI_STRICT=1.
+            bl="$(grep -E '^bench-latency: n=[0-9]+ lost=([0-9]+|na) metric=[a-z_]+ p50_ms=[0-9.]+ p99_ms=[0-9.]+ p999_ms=[0-9.]+ max_ms=[0-9.]+ .* load=[^ ]+ cores=[0-9]+ status=(ok|not-verified)$' "$log" | tail -1)"
+            if [ -n "$bl" ]; then
+                KEYS="$KEYS latency-p50=$(sed -E 's/.* p50_ms=([0-9.]+) .*/\1/' <<<"$bl")ms"
+                KEYS="$KEYS latency-p99=$(sed -E 's/.* p99_ms=([0-9.]+) .*/\1/' <<<"$bl")ms"
+                KEYS="$KEYS latency-p999=$(sed -E 's/.* p999_ms=([0-9.]+) .*/\1/' <<<"$bl")ms"
+                KEYS="$KEYS latency-n=$(sed -E 's/^bench-latency: n=([0-9]+) .*/\1/' <<<"$bl")"
+                KEYS="$KEYS latency-lost=$(sed -E 's/.* lost=([0-9]+|na) .*/\1/' <<<"$bl")"
+                case "$bl" in *"status=not-verified") KEYS="$KEYS latency=not-verified" ;; esac
+            fi
             # Fewer than 3 valid memory runs: FAIL reason=insufficient-runs (the row is a FAIL too).
             bl="$(grep -E '^bench-mem: insufficient-runs runs=[0-9]+$' "$log" | tail -1)"
             if [ -n "$bl" ]; then

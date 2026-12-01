@@ -7,6 +7,8 @@ mod act;
 mod app;
 mod apple_events;
 #[cfg(test)]
+mod arch_rules;
+#[cfg(test)]
 mod audit_b_tests;
 mod carry;
 mod cli;

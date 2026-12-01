@@ -416,6 +416,17 @@ bench-cat *ARGS:
 bench:
     tests/tools/bench.sh
 
+# Build timings of the workspace (refactor step 0, docs/specs/refactor-step0.md 2.2): cold build, test
+# targets and hot check / build after touching the app or term, in the dedicated target/timings
+# (the owner's target/debug is never cleaned). Needs a quiet machine; owner-run, not a ci stage.
+timings:
+    tests/tools/timings.sh
+
+# Idle CPU and per-pane memory baselines of the release app (refactor step 0, 2.3): rows I1..I4 and
+# M1..M3, 5 isolated hidden runs each. Needs a quiet machine; owner-run, not a ci stage.
+baseline:
+    tests/tools/baseline.sh
+
 # Key latency of SPEC 9 (D105, D113): you type for 60 s in a live Inkterm window running
 # `echo-loop`; the app's own key -> present timestamps are summarised as p50 / p95 / p99 (<= 8 ms).
 latency-owner:

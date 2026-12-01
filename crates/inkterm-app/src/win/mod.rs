@@ -19,6 +19,8 @@ mod ime;
 mod input;
 mod lamp_e2e;
 mod latency;
+#[cfg(feature = "e2e-hooks")]
+mod latency_e2e;
 mod mark;
 mod panes;
 mod quickbar;
@@ -1162,6 +1164,8 @@ impl Win {
         // A new window is visible; it is key when it is bench-hidden or pinned key (D-SB-s).
         win.sidebar_visible(true);
         win.sidebar_key(opts.bench_hidden || opts.focus == Some(true));
+        #[cfg(feature = "e2e-hooks")]
+        latency_e2e::start(&win, opts.bench_hidden);
         Ok(win)
     }
 

@@ -1,8 +1,12 @@
 # Refactor step 1: build hygiene - implementation specification
 
-Status: **draft, amendment 1 after the independent review (2026-12-01).** Step 1 of the 13-step
+Status: **draft, amendment 2 after Part A (commit `128ae48`) and the S-R1 spikes (2026-12-03).**
+Step 1 of the 13-step
 migration (`docs/specs/target-architecture.md`, row 1: "one `tests/it/main.rs` per crate,
-`doctest = false`, a faster dev profile, nextest"). Decisions **D-R1-1..D-R1-37** (section 9).
+`doctest = false`, a faster dev profile, nextest"). Decisions **D-R1-1..D-R1-37** (section 9) and
+**D-R1-38..D-R1-129** (section 17, "Amendments after Part A"). **Where section 17 and an earlier
+section differ, section 17 wins**; Parts B, C and D are built from section 17 first. No open
+question remains (section 17.6).
 The former open questions Q1-Q3 were ruled by the coordinator on 2026-12-01 (section 10); no item
 waits for the owner. cargo-nextest 0.9.152 is installed through Homebrew (owner-approved).
 
@@ -29,12 +33,13 @@ builder re-greps before editing.
 | A | Test layout: one integration-test target `it` per crate, `doctest = false`, `test = false` on test-less binaries, the layout rule in `arch_rules`, recipe and script filters | `crates/*/tests/it/main.rs` (new, 9), `git mv` of the 61 `crates/*/tests/*.rs` into `crates/*/tests/it/`, `git mv` of `tests/common/mod.rs` (render, mux, workspace) to `tests/it/common/mod.rs`, `git mv` + rename of 73 insta snapshots (term), edits of 2 `include_*!` paths, 10 `mod common;` lines and the 2 helper-name strings of `mux_real.rs` (D-R1-22), 8 crate manifests (`[lib] doctest = false`, `[[bin]] test = false`), `crates/inkterm-app/src/arch_rules.rs` (edit), `justfile` (edit: `--test` filters, per-filter checks), `tests/tools/bench.sh` (edit: line 357), `tests/tools/m5/images.sh` (edit: lines 95-96) |
 | B | Dev profile, only if S-R2 passes the threshold (5.2) | `Cargo.toml` (edit: `[profile.dev.package."*"]` lines 110-112, and for P3 also `[profile.dev]` and a new `[profile.debugging]`) |
 | C | nextest as the runner of `just test` and `just test-unit`, with a cargo test fallback; **blocked until the S-R1c fixtures are captured from real nextest 0.9.152 output** (D-R1-30) | `.config/nextest.toml` (new), `scripts/test-run.sh` (new), `justfile` (edit: recipes `test`, `test-unit`), `scripts/ci/run.sh` (edit: runner detection, nextest parser, `runner=` key, `CI_STRICT` runner rule), `scripts/ci/fixtures/fixture-nx-*.sh` (new), `scripts/ci/fixtures/last.golden` (edit), `scripts/ci/selftest.sh` (edit, only if a new check is needed), `crates/inkterm-app/tests/it/audit_e2e_settings.rs` (edit: `audit_a016`, D-R1-23) |
-| D | Docs and measurement | `docs/PERF.md` (append "Refactor step 1"), `docs/specs/ci.md` (stage texts of `test` and `test-unit`, fail-subject form, `runner=` key, `reason=runner`, amendment line; the stage table rows stay), `ARCHITECTURE.md` (hook_guard path, one invariant), `docs/MAP.md`, `docs/TESTING.md`, `CONTRIBUTING.md` (paths and commands), `docs/STACK.md` (cargo-nextest 0.9.152) |
+| D | Docs and measurement | `docs/PERF.md` (append "Refactor step 1"), `docs/specs/ci.md` (stage texts of `test` and `test-unit`, fail-subject form, `runner=` key, `reason=runner`, amendment line; the stage table rows stay), `ARCHITECTURE.md` (hook_guard path, one invariant), `docs/MAP.md`, `docs/TESTING.md`, `CONTRIBUTING.md` (paths and commands), `docs/STACK.md` (cargo-nextest 0.9.152), `tests/tools/timings.sh` (edit: fail-loud lines, D-R1-111, D-R1-120) |
 
 Order (D-R1-18): AC-0 capture first (before any edit), then A, then B, then C, D last. Each part
 is its own commit and is reviewed on its own diff; A and B can merge without C. `.gitignore` is
 not touched (`target/` already covers `target/nextest` and `target/r1-head-artifacts`).
-`tests/tools/timings.sh` is not changed in the repository (D-R1-15, D-R1-25).
+`tests/tools/timings.sh` changes only in Part D, by the fail-loud edits of D-R1-111 and D-R1-120;
+its rows and commands stay as D-R1-15 and D-R1-25 fix them (D-R1-116).
 
 ---
 
@@ -498,7 +503,7 @@ S-R2 runs before commit B, on the tree with Part A applied, under D-R0-26 (1.9):
    --exclude target --exclude .git ./ "$R/$p/"; done`, then edit only `"$R/$p/Cargo.toml"` to the
    candidate of 5.1, and in each copy patch only `tests/tools/timings.sh` so that the header uses a
    label instead of `git rev-parse` (`sed -i '' 's/\$(git rev-parse --short HEAD)/${TIMINGS_LABEL:?}/'
-   "$R/$p/tests/tools/timings.sh"`; D-R1-25). The repository's `timings.sh` is not changed.
+   "$R/$p/tests/tools/timings.sh"`; D-R1-25). The repository's `timings.sh` is not changed (amended by D-R1-116).
 2. Three rounds; in each round run `TIMINGS_LABEL=<p>-r<k> "$R/$p/tests/tools/timings.sh"` once
    per profile, rotating the order (round 1: P0 P1 P2 P3, round 2: P1 P2 P3 P0, round 3: P2 P3 P0
    P1), so every profile sees early and late machine states. Each run's rows are valid only under
@@ -837,6 +842,7 @@ git diff a4d8d4f --stat -- Cargo.lock 'crates/*/src'          # only arch_rules.
 just ci fast && just ci full && cat target/ci/last.txt
 CI_STRICT=1 CI_PATH="$PWD/target/no-nextest:/usr/bin:/bin:/usr/sbin" just ci full test   # FAIL reason=runner
 just clippy && just fmt-check
+# D0, after the D-R1-111 / D-R1-120 edits, before AC-9: the D-R1-115 block   # precheck: ok
 git worktree list | wc -l                                      # 1
 ```
 
@@ -889,7 +895,7 @@ the gate is the 10 % threshold of AC-9.
 | D-R1-12 | `.config/nextest.toml`: `nextest-version = { required = "0.9.152" }` (a minimum), `ci` profile with `fail-fast = false`, `retries = 0`, `slow-timeout` 60 s without terminate, success output immediate | Same semantics as `--no-fail-fast` and the libtest 60 s notice; no retries so flakes are not hidden; output for the silent-skip check |
 | D-R1-13 | `run.sh` gets a nextest parser selected by the `test-runner:` line, real-output fixtures `fixture-nx-*`, golden lines; the libtest parser and all other stages are unchanged apart from the subject rule of D-R1-29 | Keep T-CI coverage of every parser; no stage loses its checks |
 | D-R1-14 | Recipes and scripts select `--test it` plus `<file>::` module filters (20 lines, 4.6); the `e2e-audit` bootstrap line is deleted | Same tests per recipe (AC-5); `::` prevents substring collisions |
-| D-R1-15 | `tests/tools/timings.sh` is not changed in the repository; T2 / T7 keep `cargo test --no-run` | The rows stay comparable with the step 0 baseline; nextest builds through the same cargo build |
+| D-R1-15 | `tests/tools/timings.sh` is not changed in the repository; T2 / T7 keep `cargo test --no-run` (amended by D-R1-111 and D-R1-116: Part D adds the fail-loud edits; rows and commands unchanged) | The rows stay comparable with the step 0 baseline; nextest builds through the same cargo build |
 | D-R1-16 | Timings for HEAD and the tree are taken in the same session, 3 alternating rounds, medians, under D-R0-26, and appended to PERF.md | The baseline was taken at `82634d8`; alternating rounds cancel machine drift |
 | D-R1-17 | Spikes: S-R1 (nextest 0.9.152 behaviour, output and `--bins` build set) and S-R2 (profile candidates) run before their parts are written; results in section 12 | Same method as step 0's S-1: facts first, then code |
 | D-R1-18 | Order: AC-0 capture, then A, B, C, D; each part one commit, reviewed alone; A and B do not wait for C | HEAD evidence must exist before the tree changes; C has its own blocking spike |
@@ -899,7 +905,7 @@ the gate is the 10 % threshold of AC-9.
 | D-R1-22 | `mux_real.rs` self-invocation filters become `"mux_real::helper_a"` / `"mux_real::helper_b"`; this is the only test-body change of Part A; commit A greps for any other self-invocation (4.2 step 6) | Inside `it` the test path is module-qualified, so `--exact helper_a` would match nothing and `result_field` would panic (review finding, verified at `mux_real.rs:18-19,103,113`) |
 | D-R1-23 | Commit C changes `audit_a016` to check `--nocapture` on the cargo test lines of `scripts/test-run.sh` and `success-output = "immediate"` in `[profile.ci]` of `.config/nextest.toml`; `bug_b_026` unchanged, ci.md table rows kept | The audit's intent (skip lines of passing tests are printed) moves with the runner; without the change Part C fails `just test` |
 | D-R1-24 | Multi-filter recipes (`e2e-si`, `e2e-audit`, `bench-stroke-gpu`) and `images.sh` check each filter lists at least one test before running | A filter typo in an OR'ed list would otherwise drop tests silently |
-| D-R1-25 | No `git worktree` in step 1: HEAD artefacts are captured before the first edit (AC-0); HEAD timings use `git archive a4d8d4f` extracted outside the repository; measurement copies get only a label patch of `timings.sh` (`TIMINGS_LABEL` instead of `git rev-parse`) | Coordinator ruling; an archive copy has no `.git`, so the header needs an explicit label; the repository script stays unchanged (D-R1-15) |
+| D-R1-25 | No `git worktree` in step 1: HEAD artefacts are captured before the first edit (AC-0); HEAD timings use `git archive a4d8d4f` extracted outside the repository; measurement copies get only a label patch of `timings.sh` (`TIMINGS_LABEL` instead of `git rev-parse`) | Coordinator ruling; an archive copy has no `.git`, so the header needs an explicit label; the repository script stays unchanged (D-R1-15) (amended by D-R1-116) |
 | D-R1-26 | `scripts/test-run.sh` compares `cargo nextest --version` with the pin 0.9.152; a mismatch runs nextest anyway and shows `runner=cargo-nextest-mismatch:<ver>`; never a silent fallback | `nextest-version.required` is only a minimum; the output grammar the parser and fixtures rely on belongs to one version |
 | D-R1-27 | `ignored` means, in both runners, the number of `#[ignore]` tests in the selected set; nextest's is printed by `test-run.sh` as `test-ignored:` from `cargo nextest list --run-ignored only` with the run's selection | nextest's `skipped` mixes ignored and filtered-out tests (the soak line filters 655 of 660); one definition makes AC-6 comparable |
 | D-R1-28 | `CI_STRICT=1` turns `runner=cargo-test` and `runner=cargo-nextest-mismatch:*` into FAIL `reason=runner`; off by default; switching it on is a step-12 gate decision of the overall coordinator | Coordinator ruling on former Q3 |
@@ -953,6 +959,52 @@ The former open questions are decided; no item waits for the owner.
 with loads and the profile decision, S-R1a-e answers, the 4.2 step 6 grep output, any test group
 and any snapshot-name correction, each with the commands used.)
 
+### S-R2 record (2026-12-03, 3 rotated rounds, copies /tmp/r1-s2.2QGpoE, D-R0-26, load1 before each run < 5.0 on 10 cores)
+
+| Profile | Row | r1 s | r2 s | r3 s | r4 s | Median s | vs P0 % | Loads (before,after per run) | Status |
+|---|---|---|---|---|---|---|---|---|---|
+| P0 | T1 | 72.94 | 76.21 | 73.76 | - | 73.76 | - | 2.80,16.28; 3.97,15.52; 4.47,16.09 | ok |
+| P0 | T2 | 33.35 | 28.36 | 26.47 | - | 28.36 | - | 4.77,20.80; 4.97,18.16; 4.73,14.35 | ok |
+| P0 | T3 | 0.53 | 0.53 | 0.50 | - | 0.53 | - | 4.96,4.72;4.72,4.72;4.72,4.72; 4.69,4.69;4.69,5.04;4.79,4.79; 4.95,4.63;4.63,4.63;4.63,4.63 | ok |
+| P0 | T4 | 1.03 | 1.00 | 1.01 | - | 1.01 | - | 4.72,4.72;4.72,4.42;4.42,4.42; 4.79,4.79;4.79,4.65;4.65,4.65; 4.63,4.42;4.42,4.42;4.42,4.42 | ok |
+| P0 | T5 | 0.65 | 0.64 | 0.64 | - | 0.64 | - | 4.42,4.42;4.42,4.42;4.42,4.42; 4.65,4.65;4.65,4.65;4.65,4.65; 4.42,4.42;4.42,4.42;4.42,4.15 | ok |
+| P0 | T6 | 1.44 | 1.38 | 1.38 | - | 1.38 | - | 4.31,4.31;4.31,4.31;4.31,4.29; 4.90,4.90;4.90,4.90;4.90,4.75; 4.15,4.15;4.15,4.15;4.15,4.05 | ok |
+| P0 | T7 | 1.51 | 1.40 | 1.42 | - | 1.42 | - | 4.29,4.82;4.82,4.82;4.82,4.82; 4.75,4.75;4.75,4.53;4.53,4.53; 4.05,4.13;4.13,4.13;4.13,4.13 | ok |
+| P1 | T1 | 68.80 | 66.65 | 63.60 | - | 66.65 | -9.6 | 4.88,19.07; 4.87,28.24; 4.44,18.59 | ok |
+| P1 | T2 | 25.56 | 23.44 | 24.84 | - | 24.84 | -12.4 | 4.80,16.17; 4.74,9.65; 4.64,10.10 | ok |
+| P1 | T3 | 0.67 | 0.50 | 0.50 | - | 0.50 | -5.7 | 4.97,4.89;4.89,4.89;4.89,4.89; 4.72,4.72;4.72,4.72;4.72,4.72; 4.72,4.72;4.72,4.72;4.72,4.72 | ok |
+| P1 | T4 | 1.02 | 1.00 | 1.02 | - | 1.02 | 1.0 | 4.89,4.66;4.66,4.66;4.66,4.66; 4.72,4.72;4.72,4.58;4.58,4.58; 4.50,4.50;4.50,4.50;4.50,4.50 | ok |
+| P1 | T5 | 0.68 | 0.65 | 0.64 | - | 0.65 | 1.6 | 4.66,4.66;4.66,4.66;4.66,4.45; 4.58,4.58;4.58,4.58;4.58,4.77; 4.50,4.22;4.22,4.22;4.22,4.22 | ok |
+| P1 | T6 | 1.41 | 1.38 | 1.38 | - | 1.38 | 0.0 | 4.45,4.45;4.45,4.33;4.33,4.33; 4.77,4.77;4.77,4.77;4.77,4.63; 4.22,4.22;4.22,4.12;4.12,4.12 | ok |
+| P1 | T7 | 1.41 | 1.41 | 1.41 | - | 1.41 | -0.7 | 4.33,4.46;4.46,4.46;4.46,4.46; 4.63,4.66;4.66,4.66;4.66,4.66; 4.19,4.19;4.19,4.19;4.19,4.02 | ok |
+| P2 | T1 | 61.84 | 59.71 | 61.98 | - | 61.84 | -16.2 | 4.19,10.63; 4.53,11.50; 4.49,12.14 | ok |
+| P2 | T2 | 21.87 | 21.01 | 22.30 | - | 21.87 | -22.9 | 4.78,10.16; 4.69,8.44; 4.75,10.42 | ok |
+| P2 | T3 | 0.50 | 0.50 | 0.51 | - | 0.50 | -5.7 | 4.72,4.72;4.72,4.72;4.72,4.72; 4.68,4.68;4.68,4.68;4.68,4.55; 4.74,4.74;4.74,4.74;4.74,4.92 | ok |
+| P2 | T4 | 1.00 | 1.01 | 1.03 | - | 1.01 | 0.0 | 4.50,4.50;4.50,4.50;4.50,4.50; 4.55,4.55;4.55,4.55;4.55,4.58; 4.92,4.92;4.92,4.92;4.92,5.01 | ok |
+| P2 | T5 | 0.65 | 0.67 | 0.65 | - | 0.65 | 1.6 | 4.50,4.50;4.50,4.30;4.30,4.30; 4.58,4.58;4.58,4.58;4.58,4.58; 4.69,4.69;4.69,4.69;4.69,4.69 | ok |
+| P2 | T6 | 1.37 | 1.37 | 1.37 | - | 1.37 | -0.7 | 4.30,4.30;4.30,4.27;4.27,4.27; 4.58,4.38;4.38,4.38;4.38,4.38; 4.70,4.70;4.70,4.70;4.70,4.70 | ok |
+| P2 | T7 | 1.41 | 1.39 | 1.40 | - | 1.40 | -1.4 | 4.33,4.33;4.33,4.33;4.33,4.33; 4.97,4.97;4.97,4.97;4.97,6.73; 4.97,4.97;4.97,4.81;4.81,4.81 | ok |
+| P3 | T1 | 56.24 | 55.10 | 56.12 | - | 56.12 | -23.9 | 4.06,10.15; 4.70,10.36; 4.81,14.63 | ok |
+| P3 | T2 | 19.84 | 19.97 | 20.04 | - | 19.97 | -29.6 | 4.81,7.72; 4.86,6.73; 4.71,10.12 | ok |
+| P3 | T3 | 0.50 | 0.51 | 0.50 | - | 0.50 | -5.7 | 4.97,4.97;4.97,4.65;4.65,4.65; 4.98,4.66;4.66,4.66;4.66,4.66; 4.94,4.94;4.94,4.94;4.94,4.94 | ok |
+| P3 | T4 | 0.99 | 1.02 | 0.98 | - | 0.99 | -2.0 | 4.65,4.65;4.65,4.65;4.65,4.60; 4.66,4.66;4.66,5.65;4.90,4.90; 4.86,4.86;4.86,4.86;4.86,4.86 | ok |
+| P3 | T5 | 0.65 | 0.68 | 0.64 | - | 0.65 | 1.6 | 4.60,4.60;4.60,4.60;4.60,4.60; 4.90,4.90;4.90,4.90;4.90,4.83; 4.86,4.86;4.86,4.71;4.71,4.71 | ok |
+| P3 | T6 | 1.36 | 1.43 | 1.36 | - | 1.36 | -1.4 | 4.60,4.63;4.63,4.63;4.63,4.63; 4.83,4.83;4.83,4.60;4.60,4.60; 4.71,4.71;4.71,5.61;4.83,4.83 | ok |
+| P3 | T7 | 1.40 | 1.51 | 1.40 | - | 1.40 | -1.4 | 4.68,4.68;4.68,4.68;4.68,4.87; 4.74,4.74;4.74,4.74;4.74,5.64; 4.83,4.68;4.68,4.68;4.68,4.68 | ok |
+
+Decision: no change (5.2 step 5: neither P1 nor P3 passes; Part B is empty)
+
+### Runner comparison (D-R1-59; 2026-12-03, `target/r1-runner.sh`, evidence `target/r1-runner/runs.txt` and `outcome.txt`)
+
+```
+median stage=test ct=78 nx=110 ratio=1.4103 outcome=cargo
+median stage=test-unit ct=36 nx=29 ratio=0.8056 outcome=nextest
+```
+
+loads: counted load_before 2.97-4.57, cores=10, 16/16 runs PASS, 12/12 counted
+
+Decision: O-unit (test stays cargo test; test-unit runs on nextest)
+
 ---
 
 ## 13. Risks
@@ -985,6 +1037,12 @@ and any snapshot-name correction, each with the commands used.)
   already puts `$HOME/.cargo-tools/bin` on `CI_PATH`. Until then hosted runs show
   `runner=cargo-test`.
 - **F-2** Whether `CI_STRICT=1` becomes part of the merge gate (step 12).
+- **F-3** Comment-only commit: the 24 stale `--test <file>` / `tests/<file>.rs` comment lines of
+  D-R1-48 (11 in `crates/*/tests/it/`, 13 in `crates/*/src`) become `--test it <file>::` /
+  `tests/it/<file>.rs`; no test name, body or ignore state changes.
+- **F-4** If `just test` stays on cargo test (D-R1-59), find why nextest is about 1.6x slower for
+  the full suite (one process per test; Metal device and PTY start-up first) before step 12 sets
+  test budgets.
 
 ---
 
@@ -1025,3 +1083,1093 @@ migration, and the shipped app is unaffected by any of them.
 - AC-0..AC-11 met, outputs of section 7 kept in the reviewer hand-off; section 12 filled.
 - `docs/PERF.md` "Refactor step 1" appended; regressions named (AC-9).
 - Independent review of each part's diff against this spec.
+
+---
+
+## 17. Amendments after Part A
+
+Written 2026-12-03 by the coordinator's spec writer, against commit `128ae48` (Part A), the
+notes `target/step1-progress.md` and `docs/specs/refactor-step1-progress.md`, the logs
+`target/r1-*` and the S-R1 logs `target/r1-s1/*`. **Owner rule (in force from 2026-12-03): the
+spec decides everything before the build** (names, paths, types and formats, errors and limits,
+edge cases, test cases with expected results, acceptance numbers); the developer never chooses.
+A point this section does not close is a gap: the developer stops and reports it.
+
+Evidence marks: **(verified)** = read in the commit, a file or a log named in the line;
+**(unverified)** = not yet run.
+
+### 17.1 Look-back: decisions taken during AC-0 and Part A that the spec did not cover
+
+| # | What the developer chose | Coordinator ruling |
+|---|---|---|
+| D-R1-38 | `mod common;` stood on **15** lines, not 10 (render 8: `model_vs_render`, `t_fall`, `t_gold`, `t_lottie`, `t_multipane`, `t_render_config`, `t_stroke`, `t_wanderer`; mux 3: `inproc`, `mux_real`, `sec`; workspace 4: `t_sb_apply`, `t_sb_hit`, `t_sb_layout`, `t_sb_narrow`). The 8 render lines became `use crate::common;`; in the 7 files that also had `use common::...` the `mod common;` line was dropped and only `use crate::common::...` kept, because a separate `use crate::common;` would be unused (verified: `git show -M 128ae48`). | **Accepted**: smallest change, no test body touched. Corrects the counts in section 0, 1.4 and 4.2 item 1. |
+| D-R1-39 | Path fixes went into `docs/STACK.md` (`:695`, `:802`, `:818`) and `docs/PERF.md` (`:322`, `:381-382`) in commit A, although section 0 gives both files to Part D (verified: `128ae48` diff). | **Accepted**: path-only, living docs (D-R1-19). Consequences: 8.1 "nothing above it edited" now reads "nothing above it edited by Part D"; Part D's STACK.md edit is only the toolchain row of D-R1-90. |
+| D-R1-40 | `docs/DEVIATIONS.md` and `docs/SECURITY-AUDIT.md` keep `tests/<file>.rs` paths as history. | **Accepted**: both are records. `docs/SECURITY-AUDIT.md` joins the historical list of 4.7. |
+| D-R1-41 | AC-4 negatives used stems `extra` (R-T1, `crates/inkterm-app/tests/extra.rs`) and `t_sec` (R-T4, `crates/inkterm-app/tests/it/t_sec.rs`, the stem term uses), both in **inkterm-app**, not inkterm-input as AC-4 says (verified: `target/r1-a-ac4.txt`, lines 1, 27-28, 39, 65). | **Accepted**: equivalent. AC-4 now names these two paths; a re-run uses them. |
+| D-R1-42 | Part A ran before the S-R1 spikes; S-R1 then ran without Part B (S-R2 is still open). | **Accepted, no conflict**: D-R1-17 binds each spike to its own part (S-R1 -> C, S-R2 -> B), and 6.5 requires Part A applied. S-R1's grammar and behaviour results do not depend on the dev profile; S-R1d's timings are superseded by the runner comparison of D-R1-59, which runs after Part B. D-R1-17 is read this way from now on. |
+| D-R1-43 | The negative evidence of the per-filter loop (D-R1-24) is a copy `target/r1-neg/justfile` whose three loops carry `nope_zzz::` / `t_stroke::nope_zzz`, instead of reverted in-tree edits (verified: `diff target/r1-neg/justfile justfile`, lines 220, 260, 293). The outputs of those runs were not saved (`target/r1-ac5.txt` holds only the positive counts). | **Method accepted** (tree untouched). **Correction:** the evidence is NOT VERIFIED until re-run once during Part C's verification: `for r in e2e-si bench-stroke-gpu e2e-audit; do just --justfile target/r1-neg/justfile --working-directory . "$r"; echo "rc=$?"; done 2>&1 \| tee target/r1-ac5-neg.txt`. Expected: the lines `e2e-si: filter nope_zzz:: matches no test`, `bench-stroke-gpu: filter t_stroke::nope_zzz matches no test`, `e2e-audit: filter nope_zzz:: matches no test`, each followed by `rc=1`, and no `running` line of libtest. |
+| D-R1-44 | `images.sh` term line: cargo takes one positional filter before `--`, so it reads `cargo test -p inkterm-term --test it -- t_img:: t_img_core::` (verified: `tests/tools/m5/images.sh`, commit diff). | **Accepted**; 4.6 row 19 is corrected to this form. The render line keeps its single positional filter `t_images::`. |
+| D-R1-45 | AC-1's `find crates -path '*/tests/*.rs' -not -path '*/tests/it/*'` also matches the 9 files of `crates/inkterm-term/src/tests/`; the developer added `-not -path '*/src/*'`. | **Accepted**; AC-1 and the verification block now read `find crates -path '*/tests/*.rs' -not -path '*/tests/it/*' -not -path '*/src/*' \| wc -l` -> `0`. |
+| D-R1-46 | AC-2's doctest proof: an explicit `cargo test --workspace --doc` still prints 8 `running 0 tests` blocks; the developer used a plain `cargo test`, which shows no `Doc-tests` section. | **Accepted**; the AC-2 check becomes `cargo test --workspace --locked --offline -- --list 2>&1 \| grep -c 'Doc-tests'` -> `0`. |
+| D-R1-47 | `arch_rules` got 4 sensitivity tests (`clean_layout_has_no_violation`, `a_second_test_target_is_r_t1`, `a_lib_with_doctests_is_r_t2_and_a_testing_bin_is_r_t3`, `the_same_module_stem_in_two_members_is_r_t4`, module `arch_rules::layout_sensitivity`) plus `test_layout_holds`: 5 new tests in the `inkterm` bin (verified: `crates/inkterm-app/src/arch_rules.rs:745-819`, `target/r1-a-ac4.txt` "running 14 tests"). | **Accepted** (R-T3 is covered too). Every count after Part A is HEAD + 5: default build 1803 listed / 50 ignored, `-p inkterm-app --features e2e-hooks` 760 / 55, `-p inkterm-app --features soak --bin inkterm` 665 / 3; stage `test` passed=1758 failed=0 ignored=50 (AC-0: 1753), `test-unit` passed=1121 failed=0 ignored=4 (AC-0: 1116) (verified: `target/r1-a-ci-full.txt`, `target/r1-a-ci-fast.txt`). AC-2 now reads: the tree listing equals the AC-0 listing plus exactly these five `inkterm-app` names, in each of the three builds. |
+| D-R1-48 | Stale `--test <file>` / `tests/<file>.rs` text was left in comments of moved files (11 lines in `crates/*/tests/it/`: `ui_selftest_e2e.rs:3,9` (line 9 is an `#[ignore = "..."]` reason), `audit_e2e_features.rs:17`, `audit_e2e_settings.rs:8,10`, `sidebar_gallery_e2e.rs:11`, `inproc.rs:78`, `t_contrast.rs:5`, `audit_b_protocols.rs:7`, `t_multipane.rs:1611`, `t_gold.rs:7`) and in 13 comment lines of `crates/*/src` (verified: grep of 2026-12-03). | **Accepted for step 1**: `src/` is frozen by section 3 and 4.2 allowed no comment edits. New follow-up **F-3** (13.1): one comment-only commit after step 1 rewrites these 24 lines to `--test it <file>::` / `tests/it/<file>.rs`; no test name, body or ignore state changes. |
+| D-R1-49 | Commit A also added this spec file (`docs/specs/refactor-step1.md`), which section 0 does not list. | **Accepted.** Rule from now on: each later amendment of this spec is committed together with the next part's commit (B, or C if B is empty, else D). `docs/specs/refactor-step1-progress.md` stays untracked and is never committed (D-R1-99). |
+| D-R1-50 | AC-0 also wrote `liveapp-before.txt` and a copy of the artefacts to `~/.local/share/inkterm-refactor/r1-head-artifacts/`; the aborted S-R2 left `/tmp/r1-s2.4qVQjm` because the tool refused `rm -rf`. | **Accepted.** Cleanup rule for every measurement copy of step 1: `rm -rf -- "<the exact mktemp path>"`; if the tool refuses, the hand-off lists that exact command for the owner and the work goes on; an old copy is never reused (S-R2 builds fresh copies, D-R1-64). **Addition (2026-12-03):** each S-R2 or AC-9 run makes its copies in a fresh `mktemp -d /tmp/r1-s2.XXXXXX` (S-R2) or `mktemp -d /tmp/r1-head.XXXXXX` / `mktemp -d /tmp/r1-tree.XXXXXX` (AC-9); stale copies from earlier attempts are listed in the hand-off for the owner's cleanup and are never reused. |
+
+### 17.2 S-R1 results and coordinator rulings (2026-12-03)
+
+S-R1a-e are done (verified: `docs/specs/refactor-step1-progress.md` "S-R1", logs
+`target/r1-s1/a.log`, `b1..b3.log`, `c-*.log`, `d*.log`, `e-*.txt`). Section 12 gets these
+answers verbatim from that note. Decisions:
+
+- **D-R1-51 Summary grammar and counts (nextest 0.9.152).** The line is
+  `^ +Summary \[ *[0-9.]+s\] <N> tests? run: <item>(, <item>)*$`, each `<item>` = `<count> <word>`
+  optionally followed by one parenthesised note (`(1 slow)`); words seen: `passed`, `failed`,
+  `timed out`, `skipped`; a zero count is omitted; the singular reads `1 test run`.
+  `passed=` = sum of `passed`; **`failed=` = sum of every other word except `skipped`**
+  (`failed`, `timed out`, and any word not seen in S-R1c, so an unknown outcome makes the stage
+  FAIL loudly); `skipped` is never used (it mixes ignored and filtered-out tests, D-R1-27).
+  Summed over every Summary line of the log (`all` mode has two). Code: D-R1-73.
+- **D-R1-52 Deduplication.** nextest prints each `FAIL`, `SIG<name>` and `TIMEOUT` line twice (in
+  the stream and again after the Summary, `final-status-level = "fail"`). The parser reads status
+  lines only inside a run segment: from a `^ +Starting [0-9]+ tests? across ` line to the next
+  `^ +Summary \[` line. Lines after a Summary are never read. Code: D-R1-74.
+- **D-R1-53 Subject.** A nextest status line ends in `<binary-id> <test name>` separated by one
+  space (`fx-term::it t_ref::sgr`, `inkterm-app::bin/inkterm x::y`, a lib unit test
+  `fx-term tests::unit_ok`), not `::`. This replaces the `<binary-id>::<test>` form of 6.4,
+  D-R1-29 and 13; ci.md documents the line form (D-R1-89 E5). The `fail` record of `last.txt` is
+  space-separated and `add_fail` squashes blanks to `_`, so the record joins the two parts with
+  **`@`** (`fail test test fx-term::it@t_ref::sgr <log>:<n>`), decided by D-R1-106. The libtest subject stays `it::<module>::<test>` (D-R1-29).
+- **D-R1-54 Exit codes.** nextest exits 100 with `error: test run failed` after a failed run and
+  4 with `error: no tests to run` after an empty selection (the Summary line still prints, `0
+  tests run: 0 passed, <k> skipped`); a bad config exits 92 / 96 before any `Starting` line.
+  `scripts/test-run.sh` maps every non-zero exit to its own `rc=1`, so a stage never sees 4 or 100;
+  the judge works from the text: an empty selection is `reason=no-tests` (D-R1-73); a run that
+  never printed `Starting` (config or build error) is FAIL with the generic record
+  `fail <stage> exit code=1 <log>:<last non-empty line>` (today's fallback record, no new reason).
+- **D-R1-55 Silent skips.** Under nextest a skip line is indented in the captured-output block on
+  a line of its own; the pattern prefix is `^[[:space:]]*` instead of `LIBTEST_PREFIX`
+  (`^[[:space:]]*skipped: ZDOTDIR is set in the test environment` matches
+  `    skipped: ZDOTDIR is set in the test environment (run with env -i)`). Code: D-R1-75.
+- **D-R1-56 Fallback PATH (spec defect of S-R1d).** A `CI_PATH` holding only the symlink
+  directory has no `bash`, `awk`, `grep` (exit 127). The forced fallback is always
+  `CI_PATH="$PWD/target/no-nextest:/usr/bin:/bin:/usr/sbin"` (no `/opt/homebrew/bin`, which holds
+  `cargo-nextest`), with the directory made by
+  `mkdir -p target/no-nextest && for t in cargo rustc rustdoc cargo-clippy clippy-driver rustfmt cargo-fmt just cargo-deny node; do ln -sf "/opt/homebrew/bin/$t" "target/no-nextest/$t"; done`;
+  (`node` because `t_lottie` runs `scripts/lottie-bake-fail.mjs` with it, `t_lottie.rs:707`); check:
+  `ls target/no-nextest | wc -l` -> `10`;
+  `env -i PATH="$PWD/target/no-nextest:/usr/bin:/bin:/usr/sbin" /bin/bash -c 'command -v cargo-nextest'` prints nothing (exit 1); and
+  `env -i PATH="$PWD/target/no-nextest:/usr/bin:/bin:/usr/sbin" HOME="$HOME" /bin/bash -c 'cargo nextest --version'` exits non-zero (`error: no such command: nextest`) (L1).
+  This replaces the PATH text of 6.5 S-R1d, AC-6 (b) and the verification block line `CI_STRICT=1 CI_PATH=...`.
+- **D-R1-57 Expected numbers after Part A** (replace every older figure of 6.5, 7 and 8):
+  `cargo nextest list --workspace` 1803 tests (1753 run + 50 ignored; S-R1b "1753 tests run: 1753
+  passed, 50 skipped"); soak selection (`-p inkterm-app --features soak --bin inkterm -E
+  'test(/^soak::/)'`) 5 tests, 0 ignored, so its line prints `test-ignored: 0` (AC-0's "3" were
+  ignored non-soak tests of the bin); unit selection `--workspace --lib --bin inkterm` 1121 run,
+  4 ignored (`test-ignored: 4`). Stage keys under either runner: `test` passed=1758 failed=0
+  ignored=50; `test-unit` passed=1121 failed=0 ignored=4.
+- **D-R1-58 Unit selection (D-R1-31 applied).** S-R1e: `--lib --bins` still builds the four
+  `test = false` binaries (13 `Executable` lines; `--lib --bin inkterm`: 9) (verified:
+  `target/r1-s1/e-bins.txt`, `e-bin1.txt`). In every outcome of D-R1-59 the unit tests run with
+  exactly one of:
+  `cargo nextest run --workspace --lib --bin inkterm --locked --offline --profile ci --no-fail-fast`
+  (counted by `cargo nextest list --workspace --lib --bin inkterm --locked --offline --run-ignored only --message-format oneline`)
+  or `cargo test --workspace --locked --offline --lib --bin inkterm --no-fail-fast -- --nocapture`.
+  AC-1 gains: `cargo test --workspace --lib --bin inkterm --no-run --locked --offline 2>&1 | grep -c Executable` -> `9`.
+- **D-R1-59 Runner comparison and per-recipe adoption (coordinator ruling, 2026-12-03).** S-R1d
+  (informational, load1 5-12, not D-R0-26) gave `test` nextest 130 / 116 / 117 s vs cargo test
+  76 / 74 / 74 s (about 1.6x slower) and `test-unit` 30 / 29 / 30 s vs 37 / 36 / 37 s. Ruling: a
+  runner comparison under D-R0-26 decides each recipe separately; **nextest is used for a recipe
+  only if its median stage time is at most 5 % above the cargo test median**
+  (`median_nx <= 1.05 * median_ct`, computed by `awk`, no rounding); otherwise that recipe stays
+  on cargo test with `--nocapture` as today. The measurement is part of AC-9 (its results are
+  printed in PERF.md with AC-9's) but **runs before commit C** (step C2 of D-R1-68), because its
+  outcome decides what commit C contains. Procedure:
+  1. Preconditions: Part B committed or declared empty; the "both" files of D-R1-85 written into
+     the working tree uncommitted (C1); `just ci full ci-selftest` PASS; the fallback directory of
+     D-R1-56 made and checked.
+  2. Runners: NX = default `CI_PATH` (unset); CT = `CI_PATH` of D-R1-56. Stages: `test` (`just ci
+     full test`) and `test-unit` (`just ci fast test-unit`).
+  3. Warm-up, not counted: each of the four (runner, stage) pairs once, in the order NX-test,
+     CT-test, NX-unit, CT-unit.
+  4. Three rounds. Order: round 1 and 3: NX-test, CT-test, NX-unit, CT-unit; round 2: CT-test,
+     NX-test, CT-unit, NX-unit.
+  5. Validity (D-R0-26, 1.9): before each run sample `load1="$(sysctl -n vm.loadavg | awk '{print $2}')"`
+     and `cores="$(sysctl -n hw.logicalcpu)"`; the run starts only when `load1 < cores / 2` and
+     `pgrep -x cargo` and `pgrep rustc` print nothing; otherwise wait 30 s and sample again, at most
+     20 samples (10 minutes); then the run is skipped as NOT VERIFIED and retried once at the end
+     of the same round under the same rule. After each run sample load1 again (recorded, not a
+     condition: D-R0-26 uses the smaller sample, which is the one before).
+  6. The value is the `t=` of the stage line in `target/ci/last.txt`. A run counts only when that
+     line is PASS with the D-R1-57 keys and `runner=nextest` (NX) or `runner=cargo-test` (CT); a
+     run that is not PASS is not counted, **not retried**, and the comparison goes on; that pair
+     then has fewer than 3 counted values and ends NOT VERIFIED under step 8, so the recipe stays
+     on cargo test; the failure is reported to the coordinator as a finding (CP5). A warm-up run
+     of step 3 that is not PASS stops the comparison: back to C1, report to the coordinator.
+  7. Every run appends one line to `target/r1-runner/runs.txt`:
+     `round=<k> runner=<nx|ct> stage=<test|test-unit> t=<s> load_before=<x> load_after=<y> cores=<n> status=<PASS|FAIL|NOT-VERIFIED> counted=<0|1>`.
+  8. Per (runner, stage): the median of the counted values (3 values: the middle one). A stage
+     with fewer than 3 counted values for either runner is **NOT VERIFIED and stays on cargo
+     test**.
+  9. Outcome = which of `test` and `test-unit` pass the 5 % rule: **O-both**, **O-unit** (only
+     `test-unit`), **O-all** (only `test`), **O-none**. Expected from S-R1d (not a prediction to
+     rely on): O-unit. The files of each outcome are fixed in D-R1-85. Results go to section 12 and
+     to the PERF.md table of D-R1-88.
+- **D-R1-60 TMPDIR outside the work tree (added to S-R1c and to every nextest or cargo run of
+  step 1 outside `just ci`).** `TMPDIR` (and `HOME`) of a manual spike run must be outside any git
+  work tree: with `TMPDIR` inside the repository, `t_lottie::assets_notice` fails its "nogit" case
+  (`crates/inkterm-render/tests/it/t_lottie.rs:874`, a `tempfile::TempDir` that must not be inside
+  a work tree) (verified: `target/r1-s1/b1-tmpdir-in-repo.log`). Use
+  `mktemp -d /tmp/r1-<name>.XXXXXX` for both. `just ci` already does this (`/tmp/ikci.XXXXXX`).
+
+### 17.3 Part B: closed choice points
+
+- **D-R1-61 Exact `Cargo.toml` text.** Each candidate replaces lines 110-112 (the
+  `[profile.dev.package."*"]` block, comment included) and nothing else.
+  P1:
+  ```toml
+  [profile.dev.package."*"]
+  # Dependencies (font rasteriser, shader compiler) are unusably slow unoptimised. Line tables only
+  # for them: faster dev builds; own crates keep full debug info (refactor step 1, D-R1-9, S-R2).
+  opt-level = 2
+  debug = "line-tables-only"
+  ```
+  P2 (reference, never shipped): P1's block followed by a blank line and
+  `[profile.dev]` / `debug = "line-tables-only"`.
+  P3:
+  ```toml
+  [profile.dev]
+  # Refactor step 1 (D-R1-9, D-R1-33, S-R2): line tables for own crates, none for dependencies;
+  # full debug info for lldb comes from `cargo build --profile debugging`.
+  debug = "line-tables-only"
+
+  [profile.dev.package."*"]
+  # Dependencies (font rasteriser, shader compiler) are unusably slow unoptimised.
+  opt-level = 2
+  debug = false
+
+  [profile.debugging]
+  # lldb builds (`cargo build --profile debugging`, output in target/debugging): dev with full debug info.
+  inherits = "dev"
+  debug = true
+
+  [profile.debugging.package."*"]
+  opt-level = 2
+  debug = true
+  ```
+  (`[profile.debugging.package."*"]` repeats `opt-level = 2` so the debugging build never depends
+  on whether Cargo copies package overrides through `inherits`; unverified either way, so written
+  out.)
+- **D-R1-62 Threshold arithmetic (5.2 step 4, AC-9).** With the medians as `timings.sh` prints
+  them (seconds, 2 decimals): "at least 10 % below P0" = `(P0 - Pk) / P0 >= 0.10`; "more than 10 %
+  above P0" = `(Pk - P0) / P0 > 0.10`; computed with `awk`, the ratio is not rounded. The same
+  formulas with HEAD in place of P0 serve AC-9. **5.2 step 5, "both pass" (CP2):** ship P3
+  only when `(P1 - P3) / P1 >= 0.10` holds for the T1 medians **and** for the T6 medians
+  (same `awk`, no rounding); otherwise ship P1.
+- **D-R1-63 Missing values.** A row of a profile is NOT VERIFIED when fewer than 2 of its rounds
+  are valid. If after the 3 rounds any row of P0, P1 or P3 is NOT VERIFIED, **one** extra round 4
+  runs all four profiles in the order P3 P0 P1 P2; the median is then taken over the valid values
+  of rounds 1-4. **Every median of step 1 over valid values (5.2 step 3, AC-9, D-R1-59) is
+  computed by `timings.sh`'s `median` function** (`tests/tools/timings.sh:34`): 3 values -> the
+  middle one; 2 or 4 values -> the mean of the two middle values, printed with 2 decimals (CP1). A
+  candidate passes only when all 7 of its rows **and** all 7 of P0's rows are verified and the
+  rule holds; otherwise it does not pass. P2's verification never blocks a decision.
+- **D-R1-64 S-R2 run.** Fresh copies (never `/tmp/r1-s2.4qVQjm`): the commands of 5.2 step 1 with
+  the candidate text of D-R1-61; the copy directory is written to `target/r1-s2-dir.txt`; the
+  driver is `target/r1-s2-run.sh` as it exists (rounds 1-3 rotated as 5.2 step 2), plus round 4
+  of D-R1-63 when needed, writing `target/step1-s2/<P>-r<k>.txt` and
+  `target/step1-s2/progress.txt`. Before **each** `timings.sh` run the driver applies the wait rule of D-R1-59 step 5 (sample
+  every 30 s, at most 20 samples); when the wait is exhausted, S-R2 **stops** (no retry, no
+  skipped run) and the developer reports the samples to the coordinator (CP3); inside a run
+  `timings.sh` applies its own per-run rule. The owner is asked beforehand to close heavy apps. Copies are removed by D-R1-50 afterwards.
+- **D-R1-65 Section 12 S-R2 record.** One table:
+  `| Profile | Row | r1 s | r2 s | r3 s | r4 s | Median s | vs P0 % | Loads (before,after per run) | Status |`
+  with one line per profile and row (28 lines), `vs P0 %` = `(Pk - P0) / P0 * 100` with one
+  decimal, `-` for P0 itself and for a missing value, Status `ok` or `NOT VERIFIED`; then one line
+  `Decision: <P1 | P3 | no change> (<the 5.2 step 5 branch that applied>)`.
+- **D-R1-66 Commit B.** Only when P1 or P3 ships. Content: `Cargo.toml` (D-R1-61 text),
+  `CONTRIBUTING.md` (only with P3, D-R1-67), this spec (sections 12 and 17), nothing else.
+  Message subject `refactor: step 1 part B, dev profile <P1|P3>`; body, two lines:
+  `S-R2 (3 rotated rounds under D-R0-26): T1 <x> % and T6 <y> % below P0, no row above +10 %.`
+  (`<x>`, `<y>`: the `vs P0 %` cells of the shipped profile's T1 and T6 rows in the D-R1-65
+  table, one decimal, written without the sign; CP4)
+  and `Spec: docs/specs/refactor-step1.md D-R1-9, D-R1-32, D-R1-33, D-R1-61..67.`; no trailer.
+  When nothing ships there is no commit B; PERF.md (D-R1-88) says
+  `Profile: no change (S-R2: <the 5.2 step 5 branch>)` and the spec amendment rides with commit C.
+- **D-R1-67 CONTRIBUTING text for P3** (only if P3 ships): one paragraph appended at the end of
+  "### Recipes" (after the fuzz paragraph, before "## Continuous integration"):
+  `For lldb, build with full debug info: \`cargo build --profile debugging\` (output in
+  \`target/debugging/\`) or \`cargo test --profile debugging\`; the dev profile carries line tables
+  only for the workspace and no debug info for dependencies (refactor step 1, Part B).`
+
+### 17.4 Part C: closed choice points
+
+- **D-R1-68 Sequence of Part C.** C1: write the **O-both** versions of every Part C file
+  (D-R1-70..82) into the working tree, uncommitted; `just ci full ci-selftest` PASS and
+  `just fmt-check`, `just clippy` PASS. C2: the runner comparison of D-R1-59. C3: reduce the tree
+  to the outcome's file set (D-R1-85); run AC-1 (incl. the D-R1-58 line), AC-6 for the adopted
+  recipes (D-R1-83), the D-R1-43 negative re-run, `just ci full ci-selftest`, `just ci fast`; then
+  commit C (D-R1-86).
+- **D-R1-69 Parser selection and the runner token.** The judge reads the **first** line of the
+  stage log matching `^test-runner: ` (with the recipe prefix `@` of D-R1-72, `just` echoes
+  nothing, so it is line 1). If that line starts with `test-runner: nextest ` the nextest branch
+  applies, otherwise (another `test-runner:` line or none at all, as in every existing fixture)
+  the libtest branch. The runner token is `sed -nE 's/^test-runner: .* runner=([^ ]+)( .*)?$/\1/p'`
+  on that line; no token -> no `runner=` key and no runner rule (cannot come from
+  `scripts/test-run.sh`). Stages whose log has no `test-runner:` line never get `runner=`.
+- **D-R1-70 `.config/nextest.toml`**: exactly the text of 6.2 (accepted by 0.9.152 in S-R1a, a
+  bad `required` exits 92 and a bad `status-level` 96, verified `target/r1-s1/a.log`). Mode
+  100644. Present in O-both, O-unit and O-all; absent in O-none.
+- **D-R1-71 `scripts/test-run.sh`, mode 100755, O-both text:**
+  ```bash
+  #!/usr/bin/env bash
+  # Runner of `just test` (mode `all`) and `just test-unit` (mode `unit`), refactor step 1
+  # (docs/specs/refactor-step1.md 6.3 and 17.4, D-R1-11, D-R1-26, D-R1-27, D-R1-34, D-R1-58).
+  #
+  # cargo-nextest 0.9.152 when `cargo nextest` works, else the cargo test lines of the old recipes.
+  # The first output line says which runner is in use (`test-runner: ...`); scripts/ci/run.sh copies
+  # it into the stage key `runner=`. A version other than the pin is never a silent fallback: nextest
+  # still runs and the line carries `runner=cargo-nextest-mismatch:<ver>`.
+  # Both runs of `all` happen even when the first fails (D251); the script exits 1 if any failed.
+  # Exit codes: 0 all passed, 1 a run or a count failed, 2 usage.
+  set -uo pipefail
+  rc=0
+  PIN=0.9.152
+  mode="${1:-}"
+  case "$mode" in
+      all | unit) ;;
+      *)
+          echo "usage: scripts/test-run.sh all|unit" >&2
+          exit 2
+          ;;
+  esac
+  cd "$(dirname "$0")/.." || exit 1
+
+  # Number of `#[ignore]` tests of a selection (D-R1-27); on a failed `cargo nextest list` no
+  # `test-ignored:` line is printed (never `ignored=0`) and the script fails.
+  ignored_count() {
+      local n
+      n="$(cargo nextest list "$@" --locked --offline --run-ignored only --message-format oneline)" || {
+          rc=1
+          return
+      }
+      echo "test-ignored: $(printf '%s\n' "$n" | grep -c .)"
+  }
+
+  if ver="$(cargo nextest --version 2>/dev/null | head -1 | awk '{print $2}')" && [ -n "$ver" ]; then
+      if [ "$ver" = "$PIN" ]; then
+          echo "test-runner: nextest $ver runner=nextest"
+      else
+          echo "test-runner: nextest $ver runner=cargo-nextest-mismatch:$ver (pinned $PIN)"
+      fi
+      case "$mode" in
+          all)
+              cargo nextest run --workspace --locked --offline --profile ci --no-fail-fast || rc=1
+              ignored_count --workspace
+              cargo nextest run -p inkterm-app --features soak --bin inkterm --locked --offline \
+                  --profile ci --no-fail-fast -E 'test(/^soak::/)' || rc=1
+              ignored_count -p inkterm-app --features soak --bin inkterm -E 'test(/^soak::/)'
+              ;;
+          unit)
+              cargo nextest run --workspace --lib --bin inkterm --locked --offline --profile ci --no-fail-fast || rc=1
+              ignored_count --workspace --lib --bin inkterm
+              ;;
+      esac
+  else
+      echo "test-runner: cargo-test (cargo-nextest not found) runner=cargo-test"
+      case "$mode" in
+          all)
+              cargo test --workspace --locked --offline --no-fail-fast -- --nocapture || rc=1
+              cargo test -p inkterm-app --features soak --locked --offline --no-fail-fast --bin inkterm soak:: -- --nocapture || rc=1
+              ;;
+          unit)
+              cargo test --workspace --locked --offline --lib --bin inkterm --no-fail-fast -- --nocapture || rc=1
+              ;;
+      esac
+  fi
+  exit "$rc"
+  ```
+  **O-unit** text: the same file minus both `all)` arms (the nextest arm with its 4 commands and
+  the fallback arm with its 2 commands), with `all | unit) ;;` -> `unit) ;;`, the usage line
+  `usage: scripts/test-run.sh unit`, the first comment line `# Runner of \`just test-unit\` (mode
+  \`unit\`), refactor step 1`, and the comment line about "Both runs of `all`" deleted. **O-all**
+  text: the same file minus both `unit)` arms, `all | unit) ;;` -> `all) ;;`, usage
+  `usage: scripts/test-run.sh all`, first comment line `# Runner of \`just test\` (mode \`all\`),
+  refactor step 1`. **O-none**: no file. Edge cases (all outcomes): no argument or an unknown
+  mode -> the usage line on stderr, exit 2, no `test-runner:` line; `cargo nextest --version`
+  failing or printing an empty second field -> fallback; an older nextest than the minimum ->
+  nextest itself refuses (exit 92) and the stage is FAIL `exit code=1` (D-R1-54).
+- **D-R1-72 justfile recipes.** Adopted recipe(s) (O-both: both; O-unit: `test-unit`; O-all:
+  `test`):
+  ```
+  # Both runs go through scripts/test-run.sh (refactor step 1, D-R1-11): cargo-nextest 0.9.152, or
+  # the cargo test lines when it is missing; both run even when the first fails (D251).
+  test:
+      @scripts/test-run.sh all
+
+  # `just ci fast` stage (D251): unit tests in src/ only (no tests/ targets, no doc tests), through
+  # scripts/test-run.sh (refactor step 1, D-R1-11, D-R1-58).
+  test-unit:
+      @scripts/test-run.sh unit
+  ```
+  Each replaces the recipe of the same name and its comment block (`justfile:87-94` for `test`,
+  `:100-102` for `test-unit` at `128ae48`). A `test` recipe that stays on cargo test is unchanged.
+  A `test-unit` recipe that stays on cargo test (O-all, O-none) becomes:
+  ```
+  # `just ci fast` stage (D251): unit tests in src/ only (no tests/ targets, no doc tests);
+  # `--bin inkterm`, not `--bins`: the other binaries are `test = false` (D-R1-31, D-R1-58).
+  test-unit:
+      cargo test --workspace --locked --offline --lib --bin inkterm --no-fail-fast -- --nocapture
+  ```
+- **D-R1-73 `run.sh`: counts and no-tests (nextest branch).** A new global directly after
+  `scripts/ci/run.sh:92` (the line `LIBTEST_PREFIX='^(test [^ ]+ \.\.\. )?'`; D-R1-121):
+  ```bash
+  # nextest 0.9.152 Summary lines (refactor step 1, D-R1-51): passed, failed (= every count but
+  # passed and skipped), test-ignored: lines, number of Summary lines, number with 0 tests run.
+  NX_COUNTS='
+  /^ +Summary \[ *[0-9.]+s\] [0-9]+ tests? run: / {
+      runs++
+      s = $0
+      sub(/^ +Summary \[ *[0-9.]+s\] /, "", s)
+      if (s ~ /^0 tests run: /) zero++
+      sub(/^[0-9]+ tests? run: /, "", s)
+      gsub(/ \([^)]*\)/, "", s)
+      n = split(s, item, ", ")
+      for (i = 1; i <= n; i++) {
+          x = item[i]
+          sub(/ \([^)]*\)$/, "", x)
+          if (match(x, /^[0-9]+ /) == 0) continue
+          c = substr(x, 1, RLENGTH - 1) + 0
+          w = substr(x, RLENGTH + 1)
+          if (w == "passed") p += c
+          else if (w != "skipped") f += c
+      }
+  }
+  /^test-ignored: [0-9]+$/ { ig += $2 }
+  END { printf "%d %d %d %d %d\n", p, f, ig, runs, zero }'
+  ```
+  In `judge`, the runner detection of D-R1-69 runs first (locals `nx=0 runner="" runln="" runs=0
+  zero=0`); for kind `libtest` or `fixture` with `nx=1` the counts come from
+  `read -r p f ig runs zero < <(awk "$NX_COUNTS" "$log")` and `have_result="$runs"`; with `nx=0`
+  nothing changes. The libtest no-tests block runs only when `nx=0`. For `nx=1` it is replaced by:
+  when `STAGE_TIMEOUT != 1`, `INTERRUPTED != 1` and `REASON != crash`, and either
+  (`STATUS = PASS` and `runs = 0`) or (`runs > 0` and (`zero > 0` or `p + f = 0`)): `STATUS=FAIL`,
+  `REASON=no-tests`, `add_fail "$name" exit "no-tests" <last non-empty line>` (same line rule as
+  today). `zero > 0` makes a stage with one empty run FAIL even when the other run had tests
+  (each nextest run of `test-run.sh` must run at least one test).
+- **D-R1-74 `run.sh`: fail, crash and hang records (nextest branch).** Globals:
+  ```bash
+  # Status lines inside a run segment only (D-R1-52): the copies after a Summary are not read.
+  NX_FAILS='
+  /^ +Starting [0-9]+ tests? across / { inrun = 1; next }
+  /^ +Summary \[/ { inrun = 0; next }
+  inrun && /^ *(FAIL|TIMEOUT|SIG[A-Z0-9]+) \[/ {
+      s = $0; sub(/^ *[A-Z0-9]+ \[[^)]*\) /, "", s); sp = index(s, " ")
+      printf "%d\t%s@%s\n", NR, substr(s, 1, sp - 1), substr(s, sp + 1)
+  }'
+  NX_CRASH='
+  /^ +Starting [0-9]+ tests? across / { inrun = 1; next }
+  /^ +Summary \[/ { inrun = 0; next }
+  inrun && /^ *SIG[A-Z0-9]+ \[/ { printf "%d\t%s\n", NR, $1; exit }'
+  NX_HANGS='
+  /^ +Starting [0-9]+ tests? across / { inrun = 1; next }
+  /^ +Summary \[/ { inrun = 0; next }
+  inrun && /^ *SLOW \[/ { s = $0; sub(/^ *SLOW \[[^)]*\) /, "", s); if (!(s in first)) { first[s] = NR; order[++k] = s }; next }
+  inrun && /^ *(PASS|FAIL|TIMEOUT|LEAK|SKIP|SIG[A-Z0-9]+) \[/ { s = $0; sub(/^ *[A-Z0-9]+ \[[^)]*\) /, "", s); done[s] = 1 }
+  END { for (i = 1; i <= k; i++) if (!(order[i] in done)) { s = order[i]; sp = index(s, " "); printf "%d\t%s@%s\n", first[s], substr(s, 1, sp - 1), substr(s, sp + 1) } }'
+  ```
+  With `nx=1`: (a) right after the exit-status block, if `STATUS = FAIL`, `REASON` is empty and
+  `awk "$NX_CRASH" "$log"` prints a line, `REASON=crash`; (b) in the fail-record block the test
+  records come from `awk "$NX_FAILS" "$log"` instead of the libtest awk (kind `test`); (c) under
+  `STAGE_TIMEOUT = 1` the hang records come from `awk "$NX_HANGS" "$log"` (kind `hang`; a test
+  with a `SLOW` line and no later terminal status line), followed by today's `timeout` record;
+  (d) the crash record uses the `NX_CRASH` line: `add_fail "$name" crash "signal=<SIGNAME>" <its
+  line>`. Expected on the fixtures: D-R1-80.
+- **D-R1-75 `run.sh`: silent skips.** In the silent-skip loop, with `nx=1` each pattern becomes
+  `pat="^[[:space:]]*${pat#"$LIBTEST_PREFIX"}"` before the `grep -nE`, and the subject extraction
+  becomes `sed -n "${n}p" "$log" | sed -E 's/^test [^ ]+ \.\.\. //; s/^[[:space:]]+//' | awk '{ print $1 }'`
+  (it yields `skipped:` as today). The `timestamps` rule is not changed (its stage stays on cargo test).
+- **D-R1-76 `run.sh`: keys and the `CI_STRICT` runner rule.** Kind `libtest`:
+  `KEYS="passed=$p failed=$f ignored=$ig"` then `[ -n "$runner" ] && KEYS="$KEYS runner=$runner"`.
+  Right after the keys block and before the fail-record block:
+  ```bash
+  # CI_STRICT=1 (D-R1-28): a cargo test fallback or another nextest version is a FAIL.
+  if [ "${CI_STRICT:-}" = 1 ] && { [ "$runner" = cargo-test ] || [ "${runner#cargo-nextest-mismatch:}" != "$runner" ]; }; then
+      if [ "$STATUS" != FAIL ]; then STATUS=FAIL; REASON=runner; fi
+      add_fail "$name" runner "$runner" "$runln"
+  fi
+  ```
+  The generic record guard gains `[ "$REASON" != runner ]` (no `exit code=0` record for a runner
+  FAIL). A stage already FAIL for another reason keeps that reason and gets the runner record too.
+  Example lines: `stage test-unit FAIL t=31s reason=runner passed=1121 failed=0 ignored=4 runner=cargo-test`,
+  `fail test-unit runner cargo-test target/ci/<run>/test-unit.log:1`.
+- **D-R1-77 Fixture exit codes.** The real stage exits through `scripts/test-run.sh` (0 or 1), so
+  `fixture-nx-fail.sh` and `fixture-nx-crash.sh` end with `exit 1` (not 100) and
+  `fixture-nx-notests.sh` with `exit 1` (not 4), and the first comment line of
+  `fixture-nx-notests.sh` becomes `# T-CI fixture: a nextest run whose filter matches no test (\`0 tests run\`, exit 1).`
+  (L2); their printed text stays the captured 0.9.152
+  output. The other three end with exit 0 (no `exit` line).
+- **D-R1-78 Seventh fixture `scripts/ci/fixtures/fixture-nx-fallback.sh`** (covers
+  `runner=cargo-test`), exact text:
+  ```bash
+  # T-CI fixture: the cargo test fallback of scripts/test-run.sh (runner=cargo-test, D-R1-11, D-R1-78).
+  echo "test-runner: cargo-test (cargo-nextest not found) runner=cargo-test"
+  echo "running 1 test"
+  echo "test a::ok ... ok"
+  echo
+  echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+  ```
+- **D-R1-79 `run.sh` stage tables.** `stage_kind`: a new line `fixture-nx-*) echo libtest ;;`
+  directly after `fixture-notests) echo libtest ;;`. `FIXTURE_STAGES` appends, in this order,
+  `fixture-nx-pass fixture-nx-fail fixture-nx-crash fixture-nx-silent fixture-nx-notests fixture-nx-mismatch fixture-nx-fallback fixture-nx-notes`
+  (`fixture-nx-notes`: D-R1-101).
+  `silent_skip_patterns` gains `fixture-nx-silent) echo "${LIBTEST_PREFIX}skipped: ZDOTDIR is set in the test environment" ;;`
+  after the `fixture-silent-login` line. `stage_timeout`, `FULL_STAGES`, `FAST_STAGES` unchanged.
+- **D-R1-80 `scripts/ci/fixtures/last.golden`.** Header becomes
+  `ci fixtures FAIL run=RUN sha=SHA dirty=D t=Ns pass=12 fail=20 skip=4`; after the line of
+  `fixture-silent-login` eight lines are inserted:
+  ```
+  stage fixture-nx-pass PASS t=Ns passed=5 failed=0 ignored=2 runner=nextest
+  stage fixture-nx-fail FAIL t=Ns passed=1 failed=1 ignored=2 runner=nextest
+  stage fixture-nx-crash FAIL t=Ns reason=crash passed=1 failed=1 ignored=2 runner=nextest
+  stage fixture-nx-silent FAIL t=Ns reason=unexpected-skip passed=15 failed=0 ignored=0 runner=nextest
+  stage fixture-nx-notests FAIL t=Ns reason=no-tests passed=0 failed=0 ignored=0 runner=nextest
+  stage fixture-nx-mismatch PASS t=Ns passed=5 failed=0 ignored=2 runner=cargo-nextest-mismatch:0.9.999
+  stage fixture-nx-fallback PASS t=Ns passed=1 failed=0 ignored=0 runner=cargo-test
+  stage fixture-nx-notes PASS t=Ns passed=5 failed=0 ignored=2 runner=nextest
+  ```
+  and `fail all more 63` becomes `fail all more 68` (the 5 new records fold into the overflow;
+  every earlier line is unchanged, so the 28 existing fixtures keep their golden lines).
+  The 5 records themselves (checked by D-R1-81, line numbers verified by running the fixture
+  scripts on 2026-12-03): `fixture-nx-fail test fx-term::it@t_bad::forced_failure <log>:15`;
+  `fixture-nx-crash test fx-term::it@t_bad::forced_abort <log>:5`;
+  `fixture-nx-crash crash signal=SIGABRT <log>:5`; `fixture-nx-silent skip skipped: <log>:59`;
+  `fixture-nx-notests exit no-tests <log>:9`.
+- **D-R1-81 `scripts/ci/selftest.sh` additions**, inserted after the D261 `CI_STRICT=1` block
+  (`selftest.sh:143-147` at `128ae48`):
+  ```bash
+  # Refactor step 1 (D-R1-52, D-R1-74): nextest records, each counted once.
+  DNX="$OUT/tnx"
+  mkdir -p "$DNX"
+  drv "$DNX" fixture-nx-fail fixture-nx-crash fixture-nx-silent fixture-nx-notests
+  eq "T-CI-1 nextest fixtures: exit 1" "$RC" 1
+  check "T-CI-1 nextest FAIL record" grep -q '^fail fixture-nx-fail test fx-term::it@t_bad::forced_failure .*/fixture-nx-fail\.log:15$' "$DNX/last.txt"
+  check "T-CI-1 nextest FAIL record not repeated" test "$(grep -c '^fail fixture-nx-fail test ' "$DNX/last.txt")" = 1
+  check "T-CI-1 nextest SIGABRT test record" grep -q '^fail fixture-nx-crash test fx-term::it@t_bad::forced_abort .*/fixture-nx-crash\.log:5$' "$DNX/last.txt"
+  check "T-CI-1 nextest SIGABRT crash record" grep -q '^fail fixture-nx-crash crash signal=SIGABRT .*/fixture-nx-crash\.log:5$' "$DNX/last.txt"
+  check "T-CI-1 nextest silent skip (indented)" grep -q '^fail fixture-nx-silent skip skipped: .*/fixture-nx-silent\.log:59$' "$DNX/last.txt"
+  check "T-CI-1 nextest empty selection is no-tests" grep -q '^fail fixture-nx-notests exit no-tests .*/fixture-nx-notests\.log:9$' "$DNX/last.txt"
+  # D-R1-28, D-R1-76: CI_STRICT=1 fails a fallback or another nextest version, not the pinned one.
+  DNS="$OUT/tnxs"
+  mkdir -p "$DNS"
+  CI_STRICT=1 drv "$DNS" fixture-nx-pass fixture-nx-mismatch fixture-nx-fallback
+  eq "T-CI-1 CI_STRICT=1 runner rule: exit 1" "$RC" 1
+  check "T-CI-1 CI_STRICT=1 pinned nextest stays PASS" grep -q '^stage fixture-nx-pass PASS t=[0-9]*s passed=5 failed=0 ignored=2 runner=nextest$' "$DNS/last.txt"
+  check "T-CI-1 CI_STRICT=1 version mismatch is FAIL reason=runner" grep -q '^stage fixture-nx-mismatch FAIL t=[0-9]*s reason=runner passed=5 failed=0 ignored=2 runner=cargo-nextest-mismatch:0\.9\.999$' "$DNS/last.txt"
+  check "T-CI-1 CI_STRICT=1 fallback is FAIL reason=runner" grep -q '^stage fixture-nx-fallback FAIL t=[0-9]*s reason=runner passed=1 failed=0 ignored=0 runner=cargo-test$' "$DNS/last.txt"
+  check "T-CI-1 CI_STRICT=1 runner record" grep -q '^fail fixture-nx-mismatch runner cargo-nextest-mismatch:0\.9\.999 .*/fixture-nx-mismatch\.log:1$' "$DNS/last.txt"
+  ```
+  The fixtures are part of the step in every outcome except O-none (D-R1-85).
+- **D-R1-82 `audit_a016` (D-R1-23), exact new body** (one test, same name, not ignored; it holds
+  in every outcome, so commit C edits it in O-both, O-unit and O-all and leaves it unchanged in
+  O-none):
+  ```rust
+  #[test]
+  fn audit_a016_test_recipes_print_the_skip_lines() {
+      let just = repo_file("justfile");
+      for recipe in ["test:", "test-unit:"] {
+          let body: String = just
+              .lines()
+              .skip_while(|l| !l.starts_with(recipe))
+              .skip(1)
+              .take_while(|l| l.starts_with(' ') || l.is_empty())
+              .collect::<Vec<_>>()
+              .join("\n");
+          if body.contains("scripts/test-run.sh") {
+              let script = repo_file("scripts/test-run.sh");
+              let fallback: Vec<&str> = script
+                  .lines()
+                  .map(str::trim_start)
+                  .filter(|l| l.starts_with("cargo test "))
+                  .collect();
+              assert!(
+                  !fallback.is_empty() && fallback.iter().all(|l| l.contains("--nocapture")),
+                  "recipe `{recipe}` runs scripts/test-run.sh, whose cargo test fallback lines must all carry \
+                   --nocapture, or `skipped: ...` lines of passing tests are never printed and \
+                   `silent_skip_patterns` of scripts/ci/run.sh cannot match:\n{}",
+                  fallback.join("\n")
+              );
+              let nextest = repo_file(".config/nextest.toml");
+              let ci: Vec<&str> = nextest
+                  .lines()
+                  .skip_while(|l| l.trim() != "[profile.ci]")
+                  .skip(1)
+                  .take_while(|l| !l.trim_start().starts_with('['))
+                  .collect();
+              assert!(
+                  ci.iter().any(|l| l.trim() == r#"success-output = "immediate""#),
+                  "recipe `{recipe}` runs scripts/test-run.sh, so [profile.ci] of .config/nextest.toml must \
+                   set success-output = \"immediate\", or `skipped: ...` lines of passing tests are never \
+                   printed under nextest:\n{}",
+                  ci.join("\n")
+              );
+          } else {
+              assert!(
+                  body.contains("--nocapture"),
+                  "recipe `{recipe}` runs `cargo test` without --nocapture, so `skipped: ...` lines of passing \
+                   tests are never printed and `silent_skip_patterns` of scripts/ci/run.sh cannot match:\n{body}"
+              );
+          }
+      }
+  }
+  ```
+  Test cases (run once each by hand during C3, reverted, `git status` unchanged afterwards):
+  remove `-- --nocapture` from the fallback `unit` line of `scripts/test-run.sh` -> the test fails
+  with the first message; change `success-output = "immediate"` to `"final"` -> fails with the
+  second message (only in outcomes where a recipe calls `scripts/test-run.sh`); remove
+  `-- --nocapture` from a recipe that stays on cargo test -> fails with the third message.
+- **D-R1-83 AC-6, amended.** Applies to each adopted recipe only. (a) `cargo nextest list
+  --workspace --run-ignored all --message-format oneline` normalised to `<package> <test>`
+  (binary id cut at its first `::`, the test name after the space) equals the AC-2 tree listing
+  (1803 lines); the e2e-hooks selection (760) and the soak bin selection (665) likewise; the
+  `--run-ignored only` lists equal the AC-2 `ign-*` lists (50 / 55 / 3). (b) For each adopted
+  stage, `passed`, `failed`, `ignored` are equal under `runner=nextest` and under the forced
+  fallback (D-R1-56): `test` 1758 / 0 / 50, `test-unit` 1121 / 0 / 4. (c) With the forced
+  fallback, `CI_STRICT=1 just ci full test` (O-both, O-all) and `CI_STRICT=1 just ci fast
+  test-unit` (O-both, O-unit) are FAIL `reason=runner`; without `CI_STRICT` they are PASS with
+  `runner=cargo-test`. A recipe that stays on cargo test has no AC-6 item.
+- **D-R1-84 AC-1, amended.** The D-R1-45 `find` and the D-R1-58 `--lib --bin inkterm` count (9)
+  join AC-1 and the verification block.
+- **D-R1-85 Files of commit C per outcome** (the only files commit C may contain; the spec
+  amendment rides along per D-R1-49):
+
+  | File | O-both | O-unit | O-all | O-none |
+  |---|---|---|---|---|
+  | `.config/nextest.toml` (new, D-R1-70) | yes | yes | yes | no |
+  | `scripts/test-run.sh` (new, D-R1-71) | both modes | `unit` only | `all` only | no |
+  | `justfile` `test:` | `@scripts/test-run.sh all` | unchanged | `@scripts/test-run.sh all` | unchanged |
+  | `justfile` `test-unit:` | `@scripts/test-run.sh unit` | `@scripts/test-run.sh unit` | cargo line with `--bin inkterm` | cargo line with `--bin inkterm` |
+  | `scripts/ci/run.sh` (D-R1-69, 73-76, 79) | yes | yes | yes | no |
+  | `scripts/ci/fixtures/fixture-nx-*.sh` (8, D-R1-77, 78, 101) | yes | yes | yes | no: the 6 untracked spike files move to `target/r1-s1/fixtures-unused/` |
+  | `scripts/ci/fixtures/last.golden` (D-R1-80) | yes | yes | yes | no |
+  | `scripts/ci/selftest.sh` (D-R1-81) | yes | yes | yes | no |
+  | `audit_e2e_settings.rs` `audit_a016` (D-R1-82) | yes | yes | yes | no |
+
+  In O-none, commit C is the one `test-unit` line (plus the spec); the nextest install stays on
+  the machine (removing it is the owner's choice, not part of step 1).
+- **D-R1-86 Commit C message.** Subject by outcome: O-both `refactor: step 1 part C, nextest for
+  test and test-unit`; O-unit `refactor: step 1 part C, nextest for test-unit`; O-all
+  `refactor: step 1 part C, nextest for test`; O-none `refactor: step 1 part C, test-unit selects
+  the inkterm bin only`. Body, two lines: `Runner comparison (D-R1-59, 3 rounds under D-R0-26):
+  test <nx> s vs <ct> s, test-unit <nx> s vs <ct> s (medians).` and `Spec:
+  docs/specs/refactor-step1.md D-R1-10..13, D-R1-23, D-R1-26..31, D-R1-51..86.`; no trailer.
+
+### 17.5 Part D and acceptance: closed choice points
+
+- **D-R1-87 Order after commit C.** D1: AC-9 build timings on the tree at commit C (the `T`
+  copy of AC-9 is `rsync` of that tree; HEAD copy as in AC-9). D2: the Part D doc edits
+  (D-R1-88..93) in the working tree. D3: AC-7 (`just ci fast`, `just ci full`, `just ci full
+  ci-selftest`, `just clippy`, `just fmt-check`) on that tree, because `bug_b_026` reads
+  `docs/specs/ci.md`; AC-8, AC-10. D4: commit D (D-R1-94). AC-7's expected stage keys: `test`
+  passed=1758 failed=0 ignored=50, `test-unit` passed=1121 failed=0 ignored=4, each with
+  `runner=nextest` if adopted (D-R1-59), without `runner=` otherwise; every other stage the status
+  of AC-0's `ci-full-last.txt` (`bench-wanderer` may differ, step 0 DoD). If any other stage's
+  status differs from AC-0's, the developer **stops** before D4 and reports the stage line and
+  its `fail` lines to the coordinator; no fix, no re-run to get a pass (CP7).
+- **D-R1-88 `docs/PERF.md` section, exact form** (appended after the last line of the file; 8.1
+  is replaced by this):
+  ```
+  ## Refactor step 1 (build hygiene, <YYYY-MM-DD of D1>)
+
+  Machine: <sysctl -n machdep.cpu.brand_string>, macOS <sw_vers -productVersion>, <rustc -V>, cargo-nextest 0.9.152, cores <hw.logicalcpu>. HEAD `a4d8d4f` (git archive copy) vs tree `<short sha of commit C>` (rsync copy). Load rule D-R0-26 (docs/specs/refactor-step0.md section 8).
+  Test binaries: 74 -> 18 (default), 20 -> 2 (app, e2e-hooks); rustdoc passes 8 -> 0; tests 1798 / 50 ignored at HEAD, 1803 / 50 in the tree (+5 `arch_rules` layout tests).
+  Profile: <P1 | P3 | no change (S-R2: <branch>)>; S-R2 medians in docs/specs/refactor-step1.md section 12.
+  Runners: <one of: `just test` and `just test-unit` on cargo-nextest 0.9.152 | `just test-unit` on cargo-nextest 0.9.152, `just test` on cargo test | `just test` on cargo-nextest 0.9.152, `just test-unit` on cargo test | both on cargo test> (D-R1-59).
+
+  ### Build timings, 3 alternating rounds, medians
+  | Row | HEAD median s | Tree median s | Change % | Threshold / expectation | Valid rounds (HEAD / tree) | Loads HEAD | Loads tree | Status |
+  |---|---|---|---|---|---|---|---|---|
+
+  ### Test runners (D-R1-59), 3 alternating rounds, medians of the stage `t=`
+  | Stage | nextest median s | cargo test median s | nextest / cargo | Rule | Counted runs (nextest / cargo) | Loads before,after | Decision |
+  |---|---|---|---|---|---|---|---|
+  ```
+  Rows T1..T7 in that order. `Change %` = `(tree - HEAD) / HEAD * 100`, one decimal, with sign.
+  `Threshold / expectation` cells, exactly: T1 and T6 `gate: <= +10 %` and, if a profile
+  shipped, `; profile gate: <= -10 %`; T2 `expected <= -30 % (not a gate); gate: <= +10 %`; T7
+  `expected <= -20 % (not a gate); gate: <= +10 %`; T3 and T5 `not expected to move; gate: <= +10 %`;
+  T4 `gate: <= +10 %`. `Status`: `ok`, `REGRESSION` (a gate is missed: one more line under the
+  table, `Regression T<n>: <numbers>, cause: <cause>`, and step 1 waits for the coordinator) or
+  `NOT VERIFIED` (`-` in the number cells, loads kept). Runner table: `nextest / cargo` = ratio
+  with 3 decimals; `Rule` = `nextest if <= 1.050`; `Decision` = `nextest`, `cargo test` or
+  `cargo test (NOT VERIFIED)`. Loads are `before,after` per run, `;` between runs. Nothing above
+  this section is edited by Part D (D-R1-39).
+- **D-R1-89 `docs/specs/ci.md` edits, exact** (E-numbers for the hand-off; "adopted" = per
+  D-R1-59):
+  - E1, line 98 (`test` row): O-both / O-all: `` `just test` with `--no-fail-fast`, both lines
+    run before it fails (D251): every unit, integration and doc test, `` ->
+    `` `just test` through `scripts/test-run.sh all`: cargo-nextest 0.9.152 (profile `ci`) or,
+    when it is not installed, the two cargo test lines with `--no-fail-fast`; both runs happen
+    before it fails (D251): every unit and integration test (no library has doctests,
+    `doctest = false`), ``. O-unit / O-none: only `every unit, integration and doc test` ->
+    `every unit and integration test (no library has doctests, \`doctest = false\`)`.
+  - E2, line 131 (`test-unit` row, "Runs" cell): O-both / O-unit: `` `just test-unit` through
+    `scripts/test-run.sh unit`: cargo-nextest 0.9.152 (profile `ci`, `--workspace --lib --bin
+    inkterm`) or, when it is not installed, `cargo test --workspace --locked --offline --lib --bin
+    inkterm --no-fail-fast -- --nocapture` (unit tests in `src/`, no `tests/` targets, no doc
+    tests) ``. O-all / O-none: `` `cargo test --workspace --locked --offline --lib --bin inkterm
+    --no-fail-fast -- --nocapture` (unit tests in `src/`, no `tests/` targets, no doc tests) ``.
+  - E3, lines 134-136, the sentence starting "Whether `--lib --bins` with" through "the target
+    filters per package." -> `` `--workspace --lib --bin inkterm` is accepted although
+    `inkterm-app` has no library target (refactor step 1, S-R1a); `--bin inkterm` replaced
+    `--bins`, which also links the four `test = false` binaries (D-R1-31). ``
+  - E4, after "the sums of every `test result:` line in the log;" (line 279), O-both / O-unit /
+    O-all: `` under nextest (a log whose first `test-runner:` line starts with
+    `test-runner: nextest `), `passed=` and `failed=` come from the nextest `Summary` lines
+    (`failed` also counts `timed out` and every other count except `skipped`) and `ignored=` is the
+    sum of the `test-ignored:` lines printed by `scripts/test-run.sh`; a stage whose log has a
+    `test-runner:` line also carries `runner=nextest`, `runner=cargo-test` or
+    `runner=cargo-nextest-mismatch:<ver>` after the counts (refactor step 1, D-R1-11, D-R1-27); ``
+  - E5, fail-record subjects: a new bullet inserted between the "Silent early-return skips"
+    bullet (ends at line 427, "signal.") and the "No tests:" bullet (line 428), all outcomes; the
+    nextest sentences only when a recipe is adopted: `` - Subjects of `test` records: libtest
+    `<bin>::<test>`, `<bin>` being the deps file name without its hash; for the merged integration
+    target of a crate (refactor step 1) that is `it::<module>::<test>` (e.g. `it::t_ref::sgr`):
+    module stems are unique across crates (`arch_rules` R-T4), so the module names the crate; a
+    failure in a shared helper module reads `it::common::...`. nextest prints a status line
+    `FAIL [ <time>] (<i>/<n>) <binary-id> <test>` (also `SIG<name>`, `TIMEOUT`), e.g.
+    `inkterm-term::it t_ref::sgr` or `inkterm-app::bin/inkterm x::y`, and repeats it after its
+    `Summary`; the driver reads only the first copy and writes the subject
+    `<binary-id>@<test>` (e.g. `inkterm-term::it@t_ref::sgr`). ``
+  - E6, silent skips (adopted outcomes): after "the bare form on a line of its own still matches
+    (verified: ...)." add: `` Under nextest a skip line sits indented in the captured-output block,
+    so for a nextest log each pattern's optional libtest prefix is replaced by `^[[:space:]]*`
+    (refactor step 1, D-R1-55). ``
+  - E7, no tests (adopted outcomes): after the "No tests:" bullet's first sentence add: `` Under
+    nextest: a log with no `Summary` line that would otherwise PASS, a `Summary` line with `0 tests
+    run` (nextest itself prints `error: no tests to run`), or passed + failed = 0 is FAIL
+    `reason=no-tests`. ``
+  - E8, FAIL reasons (adopted outcomes): in the FAIL-reason list (lines 296-300) add after the `provisional`
+    item: `` `runner` (`CI_STRICT=1` and `runner=cargo-test` or `runner=cargo-nextest-mismatch:<ver>`,
+    refactor step 1, D-R1-28) ``; in the D253 row (line 848) the list `(... , \`provisional\`)`
+    becomes `(... , \`provisional\`, \`runner\`)`.
+  - E9, fixture table (adopted outcomes): eight rows after `fixture-notests` (line 754), verbatim
+    (CP9):
+    ```
+    | `fixture-nx-pass` | real cargo-nextest 0.9.152 log of 5 passing tests (two print a `skipped:` line that is not this stage's pattern) after `test-runner: nextest 0.9.152 runner=nextest`, then `test-ignored: 2`; exits 0 | `PASS passed=5 failed=0 ignored=2 runner=nextest` |
+    | `fixture-nx-fail` | real 0.9.152 log with one `FAIL` line, repeated after the `Summary` line, then `error: test run failed` and `test-ignored: 2`; exits 1 | `FAIL passed=1 failed=1 ignored=2 runner=nextest`, `fail ... test fx-term::it@t_bad::forced_failure <log>:15` (once) |
+    | `fixture-nx-crash` | real 0.9.152 log with one `SIGABRT` line, repeated after the `Summary` line, then `error: test run failed` and `test-ignored: 2`; exits 1 | `FAIL reason=crash passed=1 failed=1 ignored=2 runner=nextest`, `fail ... test fx-term::it@t_bad::forced_abort <log>:5`, `fail ... crash signal=SIGABRT <log>:5` |
+    | `fixture-nx-silent` | real 0.9.152 log of 15 passing tests, one printing `skipped: ZDOTDIR is set in the test environment (run with env -i)` indented in its captured output, then `test-ignored: 0`; exits 0 | `FAIL reason=unexpected-skip passed=15 failed=0 ignored=0 runner=nextest`, `fail ... skip skipped: <log>:59` |
+    | `fixture-nx-notests` | real 0.9.152 log of an empty selection (`0 tests run: 0 passed, 660 skipped`, `error: no tests to run`), then `test-ignored: 0`; exits 1 | `FAIL reason=no-tests passed=0 failed=0 ignored=0 runner=nextest`, `fail ... exit no-tests <log>:9` |
+    | `fixture-nx-mismatch` | the `fixture-nx-pass` log after `test-runner: nextest 0.9.999 runner=cargo-nextest-mismatch:0.9.999 (pinned 0.9.152)`; exits 0 | `PASS passed=5 failed=0 ignored=2 runner=cargo-nextest-mismatch:0.9.999`; with `CI_STRICT=1`: `FAIL reason=runner`, `fail ... runner cargo-nextest-mismatch:0.9.999 <log>:1` |
+    | `fixture-nx-fallback` | `test-runner: cargo-test (cargo-nextest not found) runner=cargo-test` and the libtest block of `fixture-pass`; exits 0 | `PASS passed=1 failed=0 ignored=0 runner=cargo-test`; with `CI_STRICT=1`: `FAIL reason=runner` |
+    | `fixture-nx-notes` | the `fixture-nx-pass` log whose `Summary` line reads `5 tests run: 5 passed (1 slow, 1 leaky), 6 skipped` (derived, not captured); exits 0 | `PASS passed=5 failed=0 ignored=2 runner=nextest` (parenthesised notes are not counts) |
+    ```
+  - E10, D251 row (line 846), appended at the end of its "Decision" cell: O-both `` Refactor step 1
+    (2026-12, D-R1-10..13, D-R1-26..29, D-R1-51..86): `test` and `test-unit` run through
+    `scripts/test-run.sh` (cargo-nextest 0.9.152 with a cargo test fallback); `CI_STRICT=1` fails a
+    fallback or version mismatch. ``; O-unit: the same with `` `test-unit` runs through ... ;
+    `test` stays on cargo test (D-R1-59) ``; O-all: mirrored; O-none: `` Refactor step 1 (2026-12,
+    D-R1-31, D-R1-59): both stay on cargo test; `test-unit` selects `--lib --bin inkterm`. `` The
+    `| \`<stage>\` |` cells of the stage table do not change (`bug_b_026`).
+- **D-R1-90 `docs/STACK.md`**: one row added at the end of the "## Toolchain" table (after the
+  `rust-version` row): adopted outcomes `` | cargo-nextest | 0.9.152 (Homebrew, `/opt/homebrew/bin/cargo-nextest`); exact pin checked by `scripts/test-run.sh`, minimum in `.config/nextest.toml`; runs <`just test` and `just test-unit` / `just test-unit` / `just test`> (refactor step 1, D-R1-59) | ``;
+  O-none `` | cargo-nextest | 0.9.152 installed (Homebrew), not used: slower than cargo test here (refactor step 1, D-R1-59, PERF.md) | ``.
+- **D-R1-91 `CONTRIBUTING.md`.** (a) The "Integration tests" bullet of "## Workspace and test
+  layout" (`CONTRIBUTING.md:119-122` at `128ae48`, four lines from "- **Integration tests**" to "(app, ignored by default).") becomes: `` - **Integration tests** are in
+  `crates/<crate>/tests/it/`, one test target `it` per crate whose `main.rs` lists the modules
+  (refactor step 1): `t_ref.rs`, `t_sec.rs`, `t_img.rs`, `t_sh.rs`, `vttest.rs` (term);
+  `t_key*.rs`, `t_mouse.rs` (input); `t_cfg.rs` (config); `t_gold.rs`, `t_contrast.rs`,
+  `t_multipane.rs` and others (render); `hotkey_lifecycle.rs` (app, ignored by default). Run one
+  file with `cargo test -p <crate> --test it <file>::`. A new file needs a `mod <file>;` line in
+  `main.rs` and a stem no other crate uses (`arch_rules` R-T4). `` (b) Adopted outcomes: one
+  paragraph at the end of "### Recipes" (before D-R1-67's paragraph if P3 shipped): `` `just test`
+  / `just test-unit` <both | `just test-unit` only | `just test` only> run cargo-nextest 0.9.152
+  through `scripts/test-run.sh` and fall back to cargo test when it is not installed
+  (`brew install cargo-nextest`). Interactively, `cargo nextest run -p <crate>` uses the
+  `default` profile of `.config/nextest.toml` (stops at the first failure, prints the output of
+  failing tests only; add `--no-capture` to see all output). ``
+- **D-R1-92 `docs/MAP.md`** (adopted outcomes): two lines directly after the
+  `- scripts/ci/run.sh - ...` line (`docs/MAP.md:260`): `` - scripts/test-run.sh - runner of
+  <`just test` / `just test-unit` per outcome>: cargo-nextest 0.9.152 (pin checked) or the cargo
+  test fallback; first output line `test-runner: ... runner=<key>` (refactor step 1, D-R1-11) ``
+  and `` - .config/nextest.toml - nextest profiles `default` (interactive) and `ci` (scripts),
+  minimum version 0.9.152 (refactor step 1, D-R1-12) ``. O-none: no MAP change.
+- **D-R1-93 `docs/TESTING.md`** (O-both, O-all only; O-unit, O-none: no TESTING change; CP8).
+  Lines 4-5 (the wrapped `` `cargo test`` / ``--workspace` ``) become exactly these two lines (the
+  rest of line 5 after `` --workspace`, `` is kept unchanged):
+  ```
+  --all-targets -- -D warnings` (pedantic, reviewed exceptions in `Cargo.toml`), `just test`
+  (cargo-nextest 0.9.152 through `scripts/test-run.sh`, or `cargo test --workspace` without it), T-ESC (`just esc`, needs `just setup` once), ...
+  ```
+  where `...` stands for the unchanged remainder of today's line 5 (`` `cargo deny check licenses
+  bans sources`, `` through `` allowed). `just audit` runs the advisory ``). Line 457 becomes:
+  ```
+  All rows below run inside `just check` (`just test`: cargo-nextest 0.9.152, or `cargo test --workspace` without it) unless marked otherwise.
+  ```
+- **D-R1-94 Commit D.** Files: `docs/PERF.md`, `docs/specs/ci.md`, `docs/STACK.md`,
+  `CONTRIBUTING.md`, `docs/MAP.md` (adopted outcomes), `docs/TESTING.md` (O-both, O-all),
+  `tests/tools/timings.sh` (D-R1-111, D-R1-120; D-R1-116), this spec (section 12 and amendments). Subject `docs: step 1 part D, measurements and docs`; body two
+  lines: `AC-9 timings (3 alternating rounds under D-R0-26) and the runner comparison in
+  docs/PERF.md; ci.md documents the runner, keys and subjects.` and `Spec:
+  docs/specs/refactor-step1.md D-R1-87..99, D-R1-111, D-R1-120.`; no trailer.
+- **D-R1-95 AC-10, amended.** Allowed in `git status --short` besides section 0's paths: the
+  pre-existing `.gitignore` change and the untracked `docs/specs/refactor-step1-progress.md`.
+  From D0 until commit D, ` M tests/tools/timings.sh` is also allowed (a section 0 Part D path,
+  D-R1-116); after commit D it is clean.
+  In O-none, `scripts/ci/fixtures/fixture-nx-*.sh` are gone from the tree (moved, D-R1-85).
+- **D-R1-96 AC-9 copies.** `T` is the tree at commit C (Parts A-C); Part D does not change build
+  inputs. AC-9's threshold is unchanged (D-R1-32, arithmetic D-R1-62).
+- **D-R1-97 Expected-number sweep.** Every older figure in sections 6.5 (S-R1b "1798"), 7 (AC-2
+  totals, AC-6 "ignored = 50 + the soak line's") and 8.1 is read through D-R1-47 and D-R1-57;
+  where they differ, those two win.
+- **D-R1-98 Follow-ups added to 13.1.** **F-3** comment-only path fix (D-R1-48). **F-4** if
+  `test` stays on cargo test, find why nextest is about 1.6x slower for the full suite (one
+  process per test; Metal device and PTY start-up are the first suspects) before step 12 sets
+  test budgets.
+- **D-R1-99 Working notes.** `docs/specs/refactor-step1-progress.md`, `target/step1-progress.md`
+  and the `target/r1-*` scratch files are never committed; the spec is the record (section 12
+  copies their answers).
+
+### 17.6 Open questions for the coordinator
+
+None. Former Q-R1-4 (record subject separator) is decided as D-R1-106.
+
+### 17.7 Count
+
+Look-back amendments: D-R1-38..D-R1-50 (13). Choice points closed for Parts B-D, the spikes and
+the scripts: D-R1-51..D-R1-99 (49), review round 1: D-R1-100..D-R1-105 (6 new) plus CP1-CP9,
+M1, M2, L1, L2 amended in place (D-R1-56, 59, 62, 63, 64, 66, 73, 77, 79, 80, 85, 87, 89, 93).
+Later rulings: D-R1-106..D-R1-108 (3, end of 17.8), D-R1-109..D-R1-114 (6, 17.9),
+D-R1-115..D-R1-126 (12, 17.10; amended in place: section 0, 5.2 step 1, D-R1-15, 25, 73, 94, 95,
+110, 111, 113, 117, 118 and the section 7 verification block), D-R1-127..D-R1-129 (3, 17.11;
+section 12 runner record added). Total D-R1-38..D-R1-129: 92 decisions.
+Open: none (Q-R1-4 decided as D-R1-106).
+
+### 17.8 Review round 1 (2026-12-03): new decisions
+
+- **D-R1-100 AC-9 missing values and waits (CP6).** AC-9 applies D-R1-63 with **HEAD and tree in
+  place of P0..P3**: a row is NOT VERIFIED with fewer than 2 valid rounds; if any row of HEAD or
+  tree is NOT VERIFIED after 3 rounds, one round 4 runs, tree first (the alternation continues);
+  medians by `timings.sh`'s `median` (CP1). Before each `timings.sh` run the wait rule of
+  D-R1-64 applies (exhausted -> stop AC-9 and report). After round 4, a row still NOT VERIFIED is
+  written `NOT VERIFIED` in PERF.md (D-R1-88); if it is a gated row of a shipped profile (T1 or
+  T6), step 1 is not done until the coordinator rules; any other NOT VERIFIED row is reported,
+  not counted as a regression.
+- **D-R1-101 Fixture `scripts/ci/fixtures/fixture-nx-notes.sh` (M1).** Made from
+  `fixture-nx-pass.sh` by exactly:
+  `sed -e '1s/.*/# T-CI fixture: fixture-nx-pass with two notes on the Summary line (1 slow, 1 leaky) (D-R1-101)./' -e '2s/.*/# Derived from real cargo-nextest 0.9.152 output (S-R1c); only the Summary notes are synthetic./' -e 's/5 tests run: 5 passed, 6 skipped/5 tests run: 5 passed (1 slow, 1 leaky), 6 skipped/' scripts/ci/fixtures/fixture-nx-pass.sh > scripts/ci/fixtures/fixture-nx-notes.sh`.
+  Expected: golden line `stage fixture-nx-notes PASS t=Ns passed=5 failed=0 ignored=2 runner=nextest`
+  (D-R1-80); `awk "$NX_COUNTS"` on its output prints `5 0 2 1 0` (without the `gsub` of D-R1-73 it
+  would print `5 1 2 1 0`: `1 leaky)` counted as failed). Selftest line after the D-R1-81 block:
+  `check "T-CI-1 nextest Summary notes are not counts" grep -q '^stage fixture-nx-notes PASS t=[0-9]*s passed=5 failed=0 ignored=2 runner=nextest$' "$D1/last.txt"`.
+- **D-R1-102 The three manual `audit_a016` cases of D-R1-82, exact.** Each: `mkdir -p
+  target/r1-a016 && cp <file> target/r1-a016/orig`; apply the edit; run
+  `cargo test --locked --offline -p inkterm-app --test it audit_e2e_settings::audit_a016`; expect
+  `test result: FAILED. 0 passed; 1 failed` and a panic message starting `` recipe `test:` `` or
+  `` recipe `test-unit:` `` (the first recipe checked, in that order) followed by the words of
+  the message named below; restore with `cp target/r1-a016/orig <file>` and check
+  `cmp target/r1-a016/orig <file>` exits 0. Edits: (1) `scripts/test-run.sh`:
+  `sed -i '' 's/ -- --nocapture || rc=1$/ || rc=1/' scripts/test-run.sh` -> "whose cargo test
+  fallback lines must all carry"; (2) `.config/nextest.toml`:
+  `sed -i '' 's/^success-output = "immediate"$/success-output = "final"/' .config/nextest.toml`
+  -> "must set success-output"; (3) only in O-unit and O-all, `justfile`:
+  `sed -i '' 's/ -- --nocapture || rc=1$/ || rc=1/; s/--lib --bin inkterm --no-fail-fast -- --nocapture$/--lib --bin inkterm --no-fail-fast/' justfile`
+  -> "runs `cargo test` without --nocapture". Outputs go to `target/r1-a016/cases.txt`.
+- **D-R1-103 Outcome wording.** RUNSET = O-both `` `just test` and `just test-unit` ``, O-unit
+  `` `just test-unit` ``, O-all `` `just test` ``. Every `<...>` outcome placeholder of
+  D-R1-88, D-R1-90, D-R1-91 (b) and D-R1-92 is filled with RUNSET; D-R1-91 (b) starts O-both
+  `` `just test` and `just test-unit` run cargo-nextest 0.9.152 through `scripts/test-run.sh` and
+  fall back to cargo test when it is not installed ``, O-unit / O-all `` <RUNSET> runs
+  cargo-nextest 0.9.152 through `scripts/test-run.sh` and falls back to cargo test when it is not
+  installed ``, the rest of the paragraph as written.
+- **D-R1-104 Number formats of the runner comparison.** Stage times are the integer `t=` values;
+  a median of 3 integers is written as an integer; a NOT VERIFIED median is `-` in PERF.md and
+  `n/a` in the commit C body (D-R1-86); `nextest / cargo` has 3 decimals.
+- **D-R1-105 PERF.md, AC-7 stage times (informational).** A third table at the end of the
+  D-R1-88 section: `### Stage times vs AC-0 (AC-7, informational)` /
+  `| Stage | AC-0 t s | Tree t s | Change % | Note |` with the rows `wanderer-hook-guard`,
+  `e2e-audit`, `bench-mark`, `bench-sidebar`, `bench-wanderer`, `test`, `test-unit` (AC-0 values
+  from `target/r1-head-artifacts/ci-full-last.txt` / `ci-fast-last.txt`, tree values from the D3
+  run); `Change %` one decimal with sign; `Note` = `rise above 10 %` when Change % > 10.0, else
+  empty.
+- **D-R1-106 Record subject separator (former Q-R1-4, coordinator decision 2026-12-03).** A
+  nextest `fail` record joins `<binary-id>` and `<test>` with `@` (`fx-term::it@t_ref::sgr`),
+  because the record is space-separated and `add_fail` turns blanks into `_`; `@` never occurs in
+  a binary id or a Rust test path, so it cannot collide. Used by D-R1-74, D-R1-80, D-R1-81 and
+  D-R1-89 E5 as written.
+- **D-R1-107 `target/` in every measurement copy (coordinator ruling, 2026-12-03).** `rsync
+  --exclude target` (5.2 step 1, AC-9 tree copy) and `git archive` (AC-9 HEAD copy; `target/` is
+  not tracked) leave no `target/` directory, and `timings.sh` then fails at
+  `mktemp "$root/target/timings-time.XXXXXX"` (`tests/tools/timings.sh:37`, verified). Rule:
+  right after each copy is made, `mkdir -p "<copy>/target"`: for S-R2 `mkdir -p "$R/$p/target"`
+  for each of P0, P1, P2, P3 right after its `rsync`; for AC-9 `mkdir -p "$H/target"` right after
+  the `git archive ... | tar -x -C "$H"` and `mkdir -p "$T/target"` right after its `rsync`. The
+  AC-9 text of section 7 did not have this step; this line adds it.
+- **D-R1-108 S-R2 driver `target/r1-s2-run.sh` (coordinator ruling, 2026-12-03; replaces "as it
+  exists" in D-R1-64; accepted as now built).** Required behaviour, exactly:
+  1. Reads the copy root `R` from `target/r1-s2-dir.txt`; writes to `target/step1-s2/`.
+  2. Exports `CARGO_HOME="$HOME/.cargo"` and `RUSTUP_HOME="$HOME/.rustup"` (the real ones, read
+     before `HOME` changes; cargo runs `--offline`), then `HOME` and `TMPDIR` set to two fresh
+     `mktemp -d /tmp/r1-home.XXXXXX` / `mktemp -d /tmp/r1-tmp.XXXXXX` directories, outside the
+     repository (D-R1-60).
+  3. Rounds are its arguments (default `1 2 3`; `4` for D-R1-63); orders: round 1 `P0 P1 P2 P3`,
+     round 2 `P1 P2 P3 P0`, round 3 `P2 P3 P0 P1`, round 4 `P3 P0 P1 P2`.
+  4. Before each `timings.sh` run, the wait rule of D-R1-59 step 5: sample load1
+     (`sysctl -n vm.loadavg`, field 2) and `hw.logicalcpu`; go when `load1 < cores / 2` and
+     `pgrep -x cargo` and `pgrep rustc` print nothing; else `sleep 30` and sample again, at most 20
+     samples. Each sample appends `SAMPLE <P> r<k> n=<i> load1=<x> cores=<n> <HH:MM:SS>` to
+     `target/step1-s2/progress.txt`.
+  5. When the 20 samples run out: append `WAIT-EXHAUSTED <P> round <k> <time>: STOP` and `EXIT`,
+     exit 3, no further run (CP3, D-R1-64: the developer reports to the coordinator).
+  6. Each run: append `START <P> round <k> <time> load=<vm.loadavg> cores=<n>`, run
+     `TIMINGS_LABEL="<P>-r<k>" "$R/<P>/tests/tools/timings.sh" > target/step1-s2/<P>-r<k>.txt 2>&1`,
+     append `END <P> round <k> rc=<rc> <time>`; after the last round append `DONE rounds <list>`.
+  The file stays a scratch file under `target/` (never committed, D-R1-99); its text is the
+  evidence of section 12.
+
+### 17.9 After the Part B review (2026-12-03; Part B PASS, outcome "no change", no commit B)
+
+- **D-R1-109 Section 12 S-R2 record.** The record follows D-R1-65 exactly: the table, then one
+  line `Decision: no change (5.2 step 5: neither P1 nor P3 passes; Part B is empty)`. No summary
+  line before it and no list of stale copies (those exist only in the owner's command of
+  D-R1-112). Applied in section 12.
+- **D-R1-110 Old S-R2 outputs.** `target/step1-s2-old/` and `target/step1-s2-invalid1/` may stay;
+  they are never an input to any decision. AC-9 and every later spike write only to fresh
+  directories (`target/r1-ac9/`, `target/r1-runner/`, `target/r1-ac9pre/`, each created empty;
+  if one already exists, the run prints its STOP line and exits 3 instead of reusing it: D-R1-115,
+  D-R1-117, D-R1-119).
+- **D-R1-111 `tests/tools/timings.sh` fails loudly (Part D; amends D-R1-15 and D-R1-25).** This
+  is the one repository change to `timings.sh` in step 1; rows, commands and medians are
+  unchanged. Exact edits of `tests/tools/timings.sh` (line numbers at `128ae48`):
+  1. Lines 37-38 (`tf="$(mktemp "$root/target/timings-time.XXXXXX")"` and the `trap` line) become:
+     ```bash
+     tf="$(mktemp "${TMPDIR:-/tmp}/timings-time.XXXXXX" 2>/dev/null)" || tf=""
+     if [[ -z "$tf" ]]; then
+         echo "timings: status=fail reason=tempfile dir=${TMPDIR:-/tmp}"
+         exit 2
+     fi
+     trap 'rm -f "$tf"' EXIT
+     ```
+     (the time file moves to `TMPDIR`, so a copy without `target/` no longer breaks it; D-R1-107
+     stays as written).
+  2. In `print_row`, after `[[ "$oks" == *0* ]] && st=not-verified` add:
+     ```bash
+         local nv
+         nv="$(printf '%s\n' $list | grep -c .)"
+         if [[ "$nv" -lt "$runs" ]]; then st=fail; fail=1; fi
+     ```
+     (a run without a wall time leaves a gap in `list`, so fewer values than `runs` = `fail`).
+  3. Before the two `printf 'timings: T1 ...'` / `T2` lines add
+     `st_of() { if [[ -z "$1" ]]; then echo fail; elif [[ "$2" == 1 ]]; then echo ok; else echo not-verified; fi; }`
+     and `[[ -z "$t1s" || -z "$t2s" ]] && fail=1`; in the two lines the status argument
+     `"$([[ "$t1ok" == 1 ]] && echo ok || echo not-verified)"` becomes `"$(st_of "$t1s" "$t1ok")"`
+     (T2: `"$(st_of "$t2s" "$t2ok")"`).
+  4. Header comment: `Exit 0 always (it is a measurement), 2` / `# when a cargo command itself
+     fails.` becomes `Exit 0 always (it is a measurement), 2` / `# when a cargo command fails, the
+     time file cannot be created or a row has no wall time (status=fail, refactor step 1, D-R1-111).`
+  The existing `[[ "$fail" -ne 0 ]] && exit 2` gives rc 2. Order (amends D-R1-87): **D0**, before
+  AC-9: these edits in the working tree, then the precheck; D1 (AC-9) then measures **both**
+  copies with this script: `mkdir -p "$H/target"` and then `cp tests/tools/timings.sh
+  "$H/tests/tools/timings.sh"` right after the HEAD archive is extracted (before the label patch;
+  D-R1-119), so HEAD and tree use the same
+  measuring script (the `T` copy gets it by `rsync`). Commit D carries the file.
+  Edit 5 (`attempt()`) is D-R1-120. **AC-9 precheck: superseded by the block of D-R1-115** (the
+  text below is the old form, kept for the record; do not run it):
+  ```bash
+  mkdir target/r1-ac9pre && d="$(mktemp -d /tmp/r1-nowrite.XXXXXX)" && chmod 500 "$d"
+  TMPDIR="$d" tests/tools/timings.sh > target/r1-ac9pre/out.txt 2>&1; echo "rc=$?" >> target/r1-ac9pre/out.txt
+  chmod 700 "$d" && rmdir "$d"
+  ```
+  Expected `target/r1-ac9pre/out.txt`, exactly two lines: `timings: status=fail reason=tempfile
+  dir=<the mktemp path>` and `rc=2`; no cargo command runs (the script stops before the header
+  line). Any other content: AC-9 does not start; report to the coordinator.
+- **D-R1-112 Owner cleanup of S-R2 leftovers.** Exactly
+  `rm -rf -- /tmp/r1-s2.2QGpoE /tmp/r1-s2.4qVQjm /tmp/r1-s2.UE6dmA /tmp/r1-home.3xhR1L /tmp/r1-home.SR091r /tmp/r1-tmp.9vSImy /tmp/r1-tmp.zAfjeD`.
+  Only the owner runs it; no agent runs it or any part of it.
+- **D-R1-113 Runner-comparison driver `target/r1-runner.sh`** (C2 of D-R1-68; scratch, never
+  committed; location D-R1-117, runs.txt and exit rules D-R1-118, which win over this item where
+  they differ). Required behaviour, exactly: (1) refuses to start if `target/r1-runner/` exists:
+  prints `r1-runner: STOP exists target/r1-runner` and exits 3; (2) checks
+  the fallback directory of D-R1-56 (10 entries, `cargo nextest --version` failing) and exits 2
+  with `r1-runner: fallback dir not ready` otherwise, having created nothing; only then
+  `mkdir target/r1-runner` (order D-R1-123); (3) runs the warm-up of D-R1-59 step 3, then
+  rounds 1-3 in the orders of step 4, each run as `just ci full test` or `just ci fast test-unit`
+  with `CI_PATH` unset (NX) or `CI_PATH="$PWD/target/no-nextest:/usr/bin:/bin:/usr/sbin"` (CT);
+  (4) before each run the wait rule of D-R1-59 step 5; a run skipped by an exhausted wait is
+  retried once after the round's fourth run, in the round's order; (5) after each run copies
+  `target/ci/last.txt` to `target/r1-runner/<round>-<nx|ct>-<stage>.last.txt` and appends the
+  step 7 line to `runs.txt` (`round=0` for warm-up runs, `counted=0`); (6) a warm-up run that is
+  not PASS: append `WARMUP-FAIL <runner> <stage>`, exit 3 (CP5 rule); (7) at the end appends
+  `DONE`. The medians and the outcome are computed afterwards from `runs.txt` by the exact `awk`
+  command of D-R1-118.
+- **D-R1-114 Part C placements left open.** (a) `NX_FAILS`, `NX_CRASH`, `NX_HANGS` are defined
+  directly after `NX_COUNTS`, in that order, which itself follows the `LIBTEST_PREFIX=` line of
+  `scripts/ci/run.sh`. (b) The D-R1-81 block is inserted directly after
+  `scripts/ci/selftest.sh:147` (the line `check "T-CI-1 D261 CI_STRICT=1: stage FAIL
+  reason=provisional" ...`); the D-R1-101 check follows it. (c) New fixture files have mode
+  100644 like the existing ones (`fixture-pass.sh` is 100644); `scripts/test-run.sh` is 100755.
+  (d) If `just ci full ci-selftest` fails in C1, the developer stops and reports; C2 does not
+  start.
+
+
+### 17.10 After the 17.9 spec review (2026-12-03; coordinator rulings)
+
+- **D-R1-115 AC-9 precheck, one fail-closed block (replaces the D-R1-111 precheck).** Run in D0,
+  from the repository root, after the D-R1-111 and D-R1-120 edits and before AC-9; it is also the
+  `D0` line of the section 7 verification block. Exact text:
+  ```bash
+  ( set -eu
+    d=target/r1-ac9pre
+    if [ -e "$d" ]; then echo "precheck: STOP exists $d"; exit 3; fi
+    mkdir -p target
+    mkdir "$d"
+    nw="$(mktemp -d /tmp/r1-nowrite.XXXXXX)"
+    chmod 500 "$nw"
+    rc=0
+    TMPDIR="$nw" tests/tools/timings.sh > "$d/out.txt" 2>&1 || rc=$?
+    echo "rc=$rc" >> "$d/out.txt"
+    chmod 700 "$nw"
+    if printf 'timings: status=fail reason=tempfile dir=%s\nrc=2\n' "$nw" | cmp -s - "$d/out.txt"; then ok=1; else ok=0; fi
+    rmdir "$nw"
+    if [ "$ok" = 1 ]; then echo "precheck: ok"; else echo "precheck: FAIL"; cat "$d/out.txt"; exit 4; fi )
+  ```
+  Expected: stdout exactly `precheck: ok`, exit status 0; `target/r1-ac9pre/out.txt` holds exactly
+  `timings: status=fail reason=tempfile dir=/tmp/r1-nowrite.<6 chars>` and `rc=2`; no cargo
+  command runs. Exit 3 (`precheck: STOP exists ...`) or 4 (`precheck: FAIL` plus the file): AC-9
+  does not start, the developer reports to the coordinator. Verified on a scratch copy of
+  `timings.sh` with the D-R1-111 edit 1 applied: first run `precheck: ok` / exit 0, second run
+  `precheck: STOP exists target/r1-ac9pre` / exit 3.
+- **D-R1-116 `tests/tools/timings.sh` is a Part D file.** It is listed in section 0 (Part D row),
+  in commit D (D-R1-94, with its Spec line) and allowed by AC-10 (D-R1-95) from D0 until commit D.
+  D-R1-15 and the section 0 order paragraph are amended in place: the rows and commands of
+  `timings.sh` stay; only the fail-loud lines of D-R1-111 and D-R1-120 change.
+- **D-R1-117 Runner driver location.** The driver of D-R1-113 is the file `target/r1-runner.sh`
+  (scratch, never committed). Its output directory `target/r1-runner/` must not exist when it
+  starts; if it exists the driver prints `r1-runner: STOP exists target/r1-runner` and exits 3,
+  nothing else. Otherwise, after the fallback check (D-R1-123), it runs `mkdir target/r1-runner`
+  and writes only there:
+  `runs.txt`, `progress.txt` and the `<round>-<nx|ct>-<stage>.last.txt` copies (round `0` for
+  warm-up). D-R1-110 and D-R1-113 are amended in place.
+- **D-R1-118 `runs.txt`, waits, exit codes and the outcome command (amends D-R1-59 steps 5, 7, 8
+  and D-R1-113).**
+  1. Run id: `<round>-<nx|ct>-<stage>` (`0-` for warm-up), e.g. `1-nx-test`, `2-ct-test-unit`.
+  2. Line of a run that ran: `run=<id> round=<k> runner=<nx|ct> stage=<test|test-unit> t=<s>
+     load_before=<x> load_after=<y> cores=<n> status=<PASS|FAIL> counted=<0|1>`, one
+     line, fields in this order. `t=` is plain seconds without the trailing `s`, taken from the
+     stage line of `target/ci/last.txt` with
+     `awk -v s="<stage>" '$1 == "stage" && $2 == s { v = $4; sub(/^t=/, "", v); sub(/s$/, "", v); print v; exit }' target/ci/last.txt`;
+     `status` is field 3 of that line, read and recorded per D-R1-124. `load_before` is the `load1` of the sample that let the run
+     start, `load_after` one `load1` sample taken right after the run. `counted=1` only when round >= 1, status PASS and the
+     runner key matches (D-R1-59 step 6).
+  3. Wait (D-R1-59 step 5) before **every** run, warm-up included. Each sample appends
+     `SAMPLE <id> n=<i> load1=<x> cores=<n> <HH:MM:SS>` to `progress.txt`; each run appends
+     `START <id> <HH:MM:SS>` before and `END <id> rc=<rc> <HH:MM:SS>` after.
+  4. Exhausted wait of a counted-round run: append `run=<id> t=- status=skipped-wait` to
+     `runs.txt` and go on with the round; the run is retried once after the round's fourth run, in
+     the round's order. If the retry's wait is exhausted too: append
+     `run=<id> t=- status=skipped-wait-final` to `runs.txt` and `WAIT-EXHAUSTED <id>: STOP` and
+     `EXIT` to `progress.txt`, exit 3; no outcome is computed and the developer reports to the
+     coordinator.
+  5. Warm-up: an exhausted wait appends `WARMUP-FAIL <nx|ct> <stage> wait`, a run that is not PASS
+     appends `WARMUP-FAIL <nx|ct> <stage> <status>`, each to `runs.txt` and `progress.txt`; then
+     exit 3 (back to C1, D-R1-59 step 6).
+  6. Normal end: append `DONE` to `runs.txt` and `progress.txt`, exit 0.
+  7. Outcome, run by the developer after exit 0, exact command (prints two lines, `test` then
+     `test-unit`):
+     ```bash
+     awk '
+     function med(k,   a, b, c) { a = v[k, 1]; b = v[k, 2]; c = v[k, 3]; if ((a <= b && b <= c) || (c <= b && b <= a)) return b; if ((b <= a && a <= c) || (c <= a && a <= b)) return a; return c }
+     / counted=1( |$)/ { r = ""; s = ""; t = ""; for (i = 1; i <= NF; i++) { split($i, kv, "="); if (kv[1] == "runner") r = kv[2]; else if (kv[1] == "stage") s = kv[2]; else if (kv[1] == "t") t = kv[2] }; k = s SUBSEP r; n[k]++; v[k, n[k]] = t + 0 }
+     END { split("test test-unit", st, " "); for (j = 1; j <= 2; j++) { s = st[j]; kc = s SUBSEP "ct"; kn = s SUBSEP "nx"; if (n[kc] != 3 || n[kn] != 3) { printf "median stage=%s ct=- nx=- ratio=- outcome=cargo status=NOT-VERIFIED\n", s; continue }; c = med(kc); x = med(kn); printf "median stage=%s ct=%s nx=%s ratio=%.4f outcome=%s\n", s, c, x, x / c, (x <= 1.05 * c) ? "nextest" : "cargo" } }
+     ' target/r1-runner/runs.txt
+     ```
+     Line form `median stage=<test|test-unit> ct=<s> nx=<s> ratio=<nx/ct> outcome=<nextest|cargo>`;
+     `outcome=nextest` iff `median_nx <= 1.05 * median_ct` on the unrounded values (the 4-decimal
+     `ratio` is for reading only). With exactly 3 counted values the median is the middle value,
+     the same result as `timings.sh`'s `median` (D-R1-63). A stage with other than 3 counted
+     values per runner prints `ct=- nx=- ratio=- outcome=cargo status=NOT-VERIFIED` (D-R1-59 step
+     8). D-R1-59 step 9 maps the two `outcome=` values to O-both / O-unit / O-all / O-none.
+     Verified with the macOS `awk` on a sample `runs.txt` (one stage with 3 + 3 values, one with
+     3 + 2): `median stage=test ct=74 nx=117 ratio=1.5811 outcome=cargo` and the NOT-VERIFIED line.
+- **D-R1-119 AC-9 copies and driver `target/r1-ac9.sh`** (scratch, never committed).
+  1. Copies, in D1, in this order: `H="$(mktemp -d /tmp/r1-head.XXXXXX)"; git archive a4d8d4f | tar
+     -x -C "$H"`; `mkdir -p "$H/target"`; `cp tests/tools/timings.sh "$H/tests/tools/timings.sh"`;
+     the label patch of 5.2 step 1 in `$H`; then
+     `T="$(mktemp -d /tmp/r1-tree.XXXXXX)"; rsync -a --exclude target --exclude .git ./ "$T/"`;
+     `mkdir -p "$T/target"`; the label patch in `$T`. Then
+     `printf '%s\n%s\n' "$H" "$T" > target/r1-ac9-dirs.txt` (line 1 HEAD, line 2 tree; overwritten
+     on each attempt).
+  2. Start: with no argument or `1 2 3`, if `target/r1-ac9/` exists the driver prints
+     `r1-ac9: STOP exists target/r1-ac9` and exits 3; otherwise `mkdir target/r1-ac9`. With the
+     argument `4` (D-R1-100), it requires `target/r1-ac9/progress.txt` ending in
+     `DONE rounds 1 2 3` and no `head-r4.txt` / `tree-r4.txt`; otherwise it prints
+     `r1-ac9: STOP round 4 not allowed` and exits 3. If either path of `target/r1-ac9-dirs.txt`
+     lacks an executable `tests/tools/timings.sh`, it prints `r1-ac9: STOP copies not ready` and
+     exits 3.
+  3. Environment as D-R1-108 item 2 (real `CARGO_HOME` / `RUSTUP_HOME` exported, fresh
+     `mktemp -d /tmp/r1-home.XXXXXX` / `mktemp -d /tmp/r1-tmp.XXXXXX` as `HOME` / `TMPDIR`).
+  4. Orders: rounds 1 and 3 `head tree`; round 2 `tree head`; round 4 `tree head` (D-R1-100).
+  5. Wait before each run exactly as D-R1-108 items 4 and 5, with `<P>` = `head` or `tree`, lines
+     to `target/r1-ac9/progress.txt`: `SAMPLE <head|tree> r<k> n=<i> load1=<x> cores=<n>
+     <HH:MM:SS>`; exhausted: `WAIT-EXHAUSTED <head|tree> round <k> <HH:MM:SS>: STOP`, `EXIT`,
+     exit 3 (stop AC-9 and report, D-R1-100).
+  6. Each run: `START <head|tree> round <k> <HH:MM:SS> load=<vm.loadavg> cores=<n>`, then
+     `TIMINGS_LABEL="<head|tree>-r<k>" "<H|T>/tests/tools/timings.sh" >
+     target/r1-ac9/<head|tree>-r<k>.txt 2>&1`, then `END <head|tree> round <k> rc=<rc>
+     <HH:MM:SS>`; a non-zero `rc` is recorded and the rounds go on (the rows it leaves are judged
+     by D-R1-100). After the last round of the call: `DONE rounds <list>`, exit 0.
+  7. Output files, exactly: `target/r1-ac9/progress.txt`, `target/r1-ac9/head-r<k>.txt`,
+     `target/r1-ac9/tree-r<k>.txt` (k = 1..3, and 4 if run). Copies are removed by D-R1-50.
+- **D-R1-120 `attempt()` truncates the time file.** In `tests/tools/timings.sh` `attempt()`, the
+  line `: > "$tf"` is inserted directly before `/usr/bin/time -p -o "$tf" "$@" >/dev/null 2>&1`
+  (`tests/tools/timings.sh:46` at `128ae48`), with the same indentation, so a run whose
+  `/usr/bin/time` writes nothing cannot reuse the previous run's `real` line. Part D, commit D
+  (D-R1-116).
+- **D-R1-121 `NX_COUNTS` placement.** `NX_COUNTS` is inserted directly after
+  `scripts/ci/run.sh:92` (`LIBTEST_PREFIX='^(test [^ ]+ \.\.\. )?'`), then `NX_FAILS`,
+  `NX_CRASH`, `NX_HANGS` (D-R1-114 a). D-R1-73's wording is fixed in place.
+- **D-R1-122 Stale-copy listing.** The hand-off listing of D-R1-50 stays: every S-R2 or AC-9
+  hand-off lists the exact stale paths for the owner's cleanup. D-R1-109 limits only the section
+  12 record (no stale-copy list there); the two do not conflict.
+- **D-R1-123 Runner driver start order.** `target/r1-runner.sh` starts in exactly this order:
+  (1) if `target/r1-runner/` exists: `r1-runner: STOP exists target/r1-runner`, exit 3; (2) the
+  fallback check of D-R1-113 (2): on failure `r1-runner: fallback dir not ready`, exit 2, nothing
+  created; (3) `mkdir target/r1-runner`. A stale `target/r1-runner/` left by any STOP is removed
+  only by the owner: the developer stops and reports the exact command
+  `rm -rf -- target/r1-runner` (run from the repository root) and never runs it. D-R1-113 and
+  D-R1-117 are amended in place.
+- **D-R1-124 `last.txt` freshness and status.** Before each run (warm-up included) the runner
+  driver runs `rm -f target/ci/last.txt`. After the run, if `target/ci/last.txt` is missing or has
+  no `stage <stage> ` line, the runs.txt line carries `t=- status=FAIL counted=0` (the other fields
+  as D-R1-118 item 2), and the `.last.txt` copy is skipped. A stage line whose field 3 is anything
+  other than `PASS` is recorded `status=FAIL counted=0` with its `t=`. A warm-up run recorded
+  `status=FAIL` is a WARMUP-FAIL (D-R1-118 item 5). `target/r1-ac9.sh` does not read `last.txt`
+  (it reads only `timings.sh` output, D-R1-119), so this rule does not apply to it.
+- **D-R1-125 Stale "not changed" wording.** 5.2 step 1 ("The repository's `timings.sh` is not
+  changed") and the D-R1-25 row ("the repository script stays unchanged") are marked
+  `(amended by D-R1-116)` in place.
+- **D-R1-126 Precheck leftovers.** If the D-R1-115 block is interrupted, any `/tmp/r1-nowrite.*`
+  directory it leaves (possibly mode 500) goes into the D-R1-122 stale listing of the hand-off with
+  its exact path, for the owner's cleanup (`chmod 700 -- <path> && rmdir -- <path>`); the developer
+  never removes it. A left `target/r1-ac9pre/` is handled like D-R1-123: the developer reports
+  `rm -rf -- target/r1-ac9pre` for the owner and does not rerun the precheck until it is gone.
+
+### 17.11 After Part C (2026-12-03; runner comparison done, outcome O-unit)
+
+- **D-R1-127 rustfmt wins on formatting only.** The developer wrapped one line of the D-R1-82
+  `audit_a016` body (the `ci.iter().any(...)` line) as rustfmt prints it, because the exact spec
+  text failed `just fmt-check`. Accepted. General rule for every code body in this spec: the
+  content (tokens, order, strings, logic) is normative; where `cargo fmt` formats it differently,
+  the rustfmt output is used and no ruling is needed.
+- **D-R1-128 Runner comparison record (D-R1-59 step 9).** Section 12 holds a "Runner comparison
+  (D-R1-59)" record: the two lines of the D-R1-118 `awk` command copied from
+  `target/r1-runner/outcome.txt`, one `loads:` line and one `Decision:` line. Result: `test`
+  ct=78 nx=110 (stays on cargo test), `test-unit` ct=36 nx=29 (nextest): **O-unit**; the files
+  of commit C are the O-unit set of D-R1-85. The `loads:` line is computed from `runs.txt`
+  (verified 2026-12-03): `load_before` of the 12 `counted=1` runs spans 2.97-4.57 (2.13 is the
+  first warm-up run, counted=0), `cores=10`, 16 of 16 lines PASS, 12 of them counted.
+- **D-R1-129 AC-6 evidence under O-unit.** Only `test-unit` is adopted, so the blocking AC-6 (a)
+  evidence is the unit selection: 1125 listed, 4 of them ignored (coordinator figure, not checked
+  here). The workspace, e2e-hooks and soak listings of D-R1-83 (a) are extra evidence and do
+  not block. D-R1-83 (b) and (c) apply to `test-unit` only.

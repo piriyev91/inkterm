@@ -97,9 +97,10 @@ test:
 clippy-fast:
     cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 
-# `just ci fast` stage (D251): unit tests in src/ only (no tests/ targets, no doc tests).
+# `just ci fast` stage (D251): unit tests in src/ only (no tests/ targets, no doc tests), through
+# scripts/test-run.sh (refactor step 1, D-R1-11, D-R1-58).
 test-unit:
-    cargo test --workspace --locked --offline --lib --bins --no-fail-fast -- --nocapture
+    @scripts/test-run.sh unit
 
 # T-ESC (SPEC 10): esctest2 in a PTY pane at 80x24 through the production path, compared with
 # tests/esctest/known-good.txt (must pass) and known-fail.txt. Also checks that no other crate

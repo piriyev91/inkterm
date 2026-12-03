@@ -4,7 +4,7 @@ Status: **draft, amendment 2 after Part A (commit `128ae48`) and the S-R1 spikes
 Step 1 of the 13-step
 migration (`docs/specs/target-architecture.md`, row 1: "one `tests/it/main.rs` per crate,
 `doctest = false`, a faster dev profile, nextest"). Decisions **D-R1-1..D-R1-37** (section 9) and
-**D-R1-38..D-R1-129** (section 17, "Amendments after Part A"). **Where section 17 and an earlier
+**D-R1-38..D-R1-139** (section 17, "Amendments after Part A"). **Where section 17 and an earlier
 section differ, section 17 wins**; Parts B, C and D are built from section 17 first. No open
 question remains (section 17.6).
 The former open questions Q1-Q3 were ruled by the coordinator on 2026-12-01 (section 10); no item
@@ -792,7 +792,7 @@ copy outside the repository (AC-9). All cargo commands carry `--locked --offline
   a4d8d4f -- Cargo.toml` shows only Part B's lines (if any) and no `[profile.release]` /
   `[profile.dist]` line; `cargo test --release -p inkterm-app --test it hook_guard::` and `cargo
   test -p inkterm-app --features e2e-hooks --test it hook_guard::` pass. `git diff a4d8d4f --
-  Cargo.lock` is empty. `git diff a4d8d4f --stat -- 'crates/*/src'` lists only
+  Cargo.lock` is empty. `git diff a4d8d4f --stat -- ':(glob)crates/*/src/**'` lists only
   `crates/inkterm-app/src/arch_rules.rs`.
 - **AC-9 Build timings (D-R1-16, D-R1-25).** Two copies outside the repository, both with only
   the label patch of 5.2 step 1 in `tests/tools/timings.sh`:
@@ -838,7 +838,7 @@ diff <(strings target/r1-head-artifacts/inkterm-release | grep -o 'INKTERM_[A-Z0
      <(strings target/release/inkterm | grep -o 'INKTERM_[A-Z0-9_]*' | sort -u) && echo AC-8-ok
 cargo test --release --locked --offline -p inkterm-app --test it hook_guard::
 cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it hook_guard::
-git diff a4d8d4f --stat -- Cargo.lock 'crates/*/src'          # only arch_rules.rs
+git diff a4d8d4f --stat -- Cargo.lock ':(glob)crates/*/src/**'          # only arch_rules.rs
 just ci fast && just ci full && cat target/ci/last.txt
 CI_STRICT=1 CI_PATH="$PWD/target/no-nextest:/usr/bin:/bin:/usr/sbin" just ci full test   # FAIL reason=runner
 just clippy && just fmt-check
@@ -1004,6 +1004,22 @@ median stage=test-unit ct=36 nx=29 ratio=0.8056 outcome=nextest
 loads: counted load_before 2.97-4.57, cores=10, 16/16 runs PASS, 12/12 counted
 
 Decision: O-unit (test stays cargo test; test-unit runs on nextest)
+
+### AC-9 build timings (D-R1-119)
+
+| Row | HEAD r1 r2 r3 | HEAD median | tree r1 r2 r3 | tree median | tree vs HEAD % |
+|---|---|---|---|---|---|
+| T1 | 75.52 73.98 74.26 | 74.26 | 71.65 74.74 73.63 | 73.63 | -0.8 |
+| T2 | 31.78 32.28 32.57 | 32.28 | 28.05 27.10 27.46 | 27.46 | -14.9 |
+| T3 | 0.50 0.52 0.76 | 0.52 | 0.49 0.50 0.49 | 0.49 | -5.8 |
+| T4 | 1.00 1.02 1.01 | 1.01 | 1.00 1.01 1.00 | 1.00 | -1.0 |
+| T5 | 0.65 0.66 0.64 | 0.65 | 0.64 0.65 0.65 | 0.65 | +0.0 |
+| T6 | 1.38 1.38 1.39 | 1.38 | 1.40 1.38 1.38 | 1.38 | +0.0 |
+| T7 | 1.44 1.43 1.45 | 1.44 | 1.40 1.41 1.40 | 1.40 | -2.8 |
+
+loads: load_before 1.68-4.91, cores=10, rounds 3
+
+Decision: AC-9 PASS ("with or without a profile, no T-row is more than 10 % above HEAD's median"; no profile shipped, so the T1 / T6 profile gate does not apply)
 
 ---
 
@@ -1809,7 +1825,7 @@ answers verbatim from that note. Decisions:
   ```
 - **D-R1-94 Commit D.** Files: `docs/PERF.md`, `docs/specs/ci.md`, `docs/STACK.md`,
   `CONTRIBUTING.md`, `docs/MAP.md` (adopted outcomes), `docs/TESTING.md` (O-both, O-all),
-  `tests/tools/timings.sh` (D-R1-111, D-R1-120; D-R1-116), this spec (section 12 and amendments). Subject `docs: step 1 part D, measurements and docs`; body two
+  `tests/tools/timings.sh` (D-R1-111, D-R1-120; D-R1-116), this spec (section 12 and amendments), `docs/specs/refactor-step0.md` (D-R1-136). Subject `docs: step 1 part D, measurements and docs`; body two
   lines: `AC-9 timings (3 alternating rounds under D-R0-26) and the runner comparison in
   docs/PERF.md; ci.md documents the runner, keys and subjects.` and `Spec:
   docs/specs/refactor-step1.md D-R1-87..99, D-R1-111, D-R1-120.`; no trailer.
@@ -1843,7 +1859,7 @@ M1, M2, L1, L2 amended in place (D-R1-56, 59, 62, 63, 64, 66, 73, 77, 79, 80, 85
 Later rulings: D-R1-106..D-R1-108 (3, end of 17.8), D-R1-109..D-R1-114 (6, 17.9),
 D-R1-115..D-R1-126 (12, 17.10; amended in place: section 0, 5.2 step 1, D-R1-15, 25, 73, 94, 95,
 110, 111, 113, 117, 118 and the section 7 verification block), D-R1-127..D-R1-129 (3, 17.11;
-section 12 runner record added). Total D-R1-38..D-R1-129: 92 decisions.
+section 12 runner record added), D-R1-130..D-R1-134 (5, 17.12), D-R1-135..D-R1-139 (5, 17.13). Total D-R1-38..D-R1-139: 102 decisions.
 Open: none (Q-R1-4 decided as D-R1-106).
 
 ### 17.8 Review round 1 (2026-12-03): new decisions
@@ -2173,3 +2189,19 @@ Open: none (Q-R1-4 decided as D-R1-106).
   evidence is the unit selection: 1125 listed, 4 of them ignored (coordinator figure, not checked
   here). The workspace, e2e-hooks and soak listings of D-R1-83 (a) are extra evidence and do
   not block. D-R1-83 (b) and (c) apply to `test-unit` only.
+
+### 17.12 Part D rulings
+
+- D-R1-130: D-R1-89 E2. The ci.md line 131 "Runs" cell is replaced entirely by the E2 O-unit text; the "new recipe:" prefix is dropped.
+- D-R1-131: D-R1-89 E10. Append to the end of the D251 "Deviation / interpretation" cell, exactly: "Refactor step 1 (2026-12, D-R1-10..13, D-R1-26..29, D-R1-51..86): `test-unit` runs through `scripts/test-run.sh` (cargo-nextest 0.9.152 with a cargo test fallback); `CI_STRICT=1` fails a fallback or version mismatch; `test` stays on cargo test (D-R1-59)."
+- D-R1-132: D-R1-94 spec content for commit D. Section 12 gets an "AC-9 build timings (D-R1-119)" record. It is a table with columns Row | HEAD r1 r2 r3 | HEAD median | tree r1 r2 r3 | tree median | tree vs HEAD % (one decimal), one row per T1-T7. Then one line `loads: load_before <min>-<max>, cores=10, rounds <n>`. Then one line `Decision: AC-9 <PASS|FAIL> (<the AC-9 criterion from the spec, quoted>)`. Copy the numbers from the AC-9 output files by script; do not retype them. Add 17.12, these rulings, and the AC-9 record to the commit D file list.
+- D-R1-133: the minor readings are accepted as stated: the D-R1-88 Profile line "no change (S-R2: neither P1 nor P3 passes)"; the Runners line "`just test-unit` on cargo-nextest 0.9.152, `just test` on cargo test"; the E8 `runner` item goes after the `provisional` item in the same list.
+- D-R1-134: the `e2e-sound` failure of the D3 `just ci full` run is classified, not fixed. Exact steps, each gated by D-R0-26: (1) record the audio state: `system_profiler SPAudioDataType | grep -E 'Default Output Device|Output Source|^ {8}[A-Za-z].*:$'`, saved to target/r1-d3/audio.txt; (2) on the tree, run only that stage with the single-stage form of `just ci` (if run.sh has none, STOP and report) and copy last.txt to target/r1-d3/e2e-sound-rerun1.txt; (3a) if step 2 PASSes: run `just ci full` once more; if every stage matches AC-0, that run supplies the D3 stage times and progress.md records "e2e-sound: one transient device failure, rerun PASS (D-R1-134)", then PERF.md, AC-8 and staging per D-R1-94 continue; if `ci full` fails again in any stage, STOP; (3b) if step 2 FAILs: run the same stage in the HEAD copy /tmp/r1-head.wiLfXa (a4d8d4f) with the same isolated HOME/TMPDIR rules, save the result to target/r1-d3/e2e-sound-head.txt, then STOP and report both results plus audio.txt. The live app and the system audio settings are never touched. (amended by D-R1-135)
+
+### 17.13 Amendments of 2026-12-03
+
+- D-R1-135: coordinator ruling D-R0-26a (owner decision, 2026-12-03; docs/specs/refactor-step0.md 2.1 and section 8) applies to every run made after this date: no wait for load1 (load1 and cores still recorded per run/round); the wait loops of the drivers of this spec keep only the "no cargo / rustc of ours" condition (20 samples, 30 s apart, exhausted = the old WAIT-EXHAUSTED stop); A/B rows keep interleaved rounds and medians; an absolute-number gate does not block and is reported with its loads as NOT VERIFIED; runs already made under D-R0-26 (S-R2 record, runner comparison, AC-9 of commit D) stay valid and are not re-run.
+- D-R1-136: the bench GPU time/frame row (4.165 ms against the 4 ms budget) is an absolute-number gate. Under D-R0-26a it does not block: it is reported with its load as NOT VERIFIED. Step 1 changes no runtime code, so this is decided by AC-8, not by more ci runs; no third `ci full`. (1) AC-8 runs now, exactly as specified, including the release-binary comparison against the HEAD artifacts, and all of it is recorded. (2) If AC-8 PASSes: both `ci full` failures (e2e-sound in run 1, the bench GPU row in run 2) are classified as machine state, NOT VERIFIED, non-blocking; run 2 (20261203T105604Z-11731) is the D3 run for the D-R1-105 stage-times table, with the bench row annotated "GPU time/frame 4.165 ms > 4 ms budget, NOT VERIFIED (D-R0-26a, load1 1.95), release binary identical to HEAD (AC-8)"; docs/PERF.md is written per D-R1-88 and D-R1-105; exactly the planned commit D list (D-R1-94 plus docs/specs/refactor-step0.md) is staged; the cached stat and status are reported. (3) If AC-8 FAILs or cannot determine identity: STOP and report. /tmp/r1-head.wiLfXa is kept until the coordinator says otherwise.
+- D-R1-137: AC-8 (line ~795) uses `git diff a4d8d4f --stat -- ':(glob)crates/*/src/**'`, expected to list only crates/inkterm-app/src/arch_rules.rs; the plain 'crates/*/src' pathspec matches no file. AC-8 runs its cmp of target/release/inkterm after the hook_guard --release tests, or compares the deps binary named in ac8.txt. The 2026-12-03 run is valid: its cmp ran before the rebuild.
+- D-R1-138: ratify these Part D choices as recorded: the CONTRIBUTING (b) wording "`just test-unit` runs ... and falls back"; the Decision-line suffix; loads from the per-round SAMPLE values; the bench, Tree values and e2e-sound lines under the stage-times table (D-R1-105 has no bench row); keeping "bash 3.2 compatible." in the timings.sh header.
+- D-R1-139: in-place fixes. 17.7 enumeration adds "D-R1-130..D-R1-134 (5, 17.12), D-R1-135..D-R1-139 (5, 17.13)". D-R1-134 gets "(amended by D-R1-135)". The D-R1-94 file list adds docs/specs/refactor-step0.md (D-R1-136).

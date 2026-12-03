@@ -441,3 +441,42 @@ The metric ends at the GPU completion of the offscreen frame that holds the echo
 | Run | n | lost | p50 ms | p99 ms | p99.9 ms | max ms | Load (cores 10) | Status |
 |---|---|---|---|---|---|---|---|---|
 | 1 | 2000 | 0 | 16.61 | 26.19 | 31.07 | 31.98 | 2.87,1.36 | ok |
+
+## Refactor step 1 (build hygiene, 2026-12-03)
+
+Machine: Apple M5, macOS 27.0.1, rustc 1.98.1 (48a229cea 2026-09-01) (Homebrew), cargo-nextest 0.9.152, cores 10. HEAD `a4d8d4f` (git archive copy) vs tree `dc7ffbe` (rsync copy). Load rule D-R0-26 (docs/specs/refactor-step0.md section 8).
+Test binaries: 74 -> 18 (default), 20 -> 2 (app, e2e-hooks); rustdoc passes 8 -> 0; tests 1798 / 50 ignored at HEAD, 1803 / 50 in the tree (+5 `arch_rules` layout tests).
+Profile: no change (S-R2: neither P1 nor P3 passes); S-R2 medians in docs/specs/refactor-step1.md section 12.
+Runners: `just test-unit` on cargo-nextest 0.9.152, `just test` on cargo test (D-R1-59).
+
+### Build timings, 3 alternating rounds, medians
+| Row | HEAD median s | Tree median s | Change % | Threshold / expectation | Valid rounds (HEAD / tree) | Loads HEAD | Loads tree | Status |
+|---|---|---|---|---|---|---|---|---|
+| T1 | 74.26 | 73.63 | -0.8 | gate: <= +10 % | 3 / 3 | 1.68,17.19;3.99,20.03;4.76,13.55 | 4.28,14.27;4.30,23.71;4.00,12.48 | ok |
+| T2 | 32.28 | 27.46 | -14.9 | expected <= -30 % (not a gate); gate: <= +10 % | 3 / 3 | 4.64,14.24;4.76,19.19;4.88,21.24 | 4.83,13.34;4.63,11.92;4.89,9.30 | ok |
+| T3 | 0.52 | 0.49 | -5.8 | not expected to move; gate: <= +10 % | 3 / 3 | 4.74,4.44;4.44,4.44;4.44,4.44;4.79,4.79;4.79,4.79;4.79,4.57;4.94,4.94;4.94,5.51;4.82,4.82 | 4.79,4.79;4.79,4.79;4.79,4.48;4.89,4.58;4.58,4.58;4.58,4.58;4.90,4.90;4.90,4.67;4.67,4.67 | ok |
+| T4 | 1.01 | 1.00 | -1.0 | gate: <= +10 % | 3 / 3 | 4.44,4.33;4.33,4.33;4.33,4.33;4.57,4.57;4.57,4.57;4.68,4.68;4.82,4.82;4.82,4.67;4.67,4.67 | 4.48,4.48;4.48,4.48;4.48,4.28;4.58,4.58;4.58,4.45;4.45,4.45;4.67,4.67;4.67,4.46;4.46,4.46 | ok |
+| T5 | 0.65 | 0.65 | +0.0 | not expected to move; gate: <= +10 % | 3 / 3 | 4.33,4.33;4.33,4.14;4.14,4.14;4.68,4.68;4.68,4.68;4.68,4.68;4.67,4.67;4.67,4.67;4.67,4.67 | 4.28,4.28;4.28,4.28;4.28,4.28;4.45,4.45;4.45,4.45;4.45,4.17;4.46,4.46;4.46,4.46;4.46,4.46 | ok |
+| T6 | 1.38 | 1.38 | +0.0 | gate: <= +10 % | 3 / 3 | 4.14,4.14;4.14,3.97;3.97,3.97;4.86,4.86;4.86,4.86;4.86,4.63;4.38,4.38;4.38,4.38;4.38,4.19 | 4.18,4.18;4.18,4.18;4.18,4.18;4.17,4.17;4.17,4.17;4.17,4.00;4.10,4.10;4.10,4.10;4.10,4.09 | ok |
+| T7 | 1.44 | 1.40 | -2.8 | expected <= -20 % (not a gate); gate: <= +10 % | 3 / 3 | 4.13,4.13;4.13,4.13;4.13,4.28;4.63,5.62;4.91,4.91;4.91,4.91;4.17,4.17;4.17,4.17;4.17,4.17 | 4.33,4.33;4.33,4.30;4.30,4.30;4.00,4.08;4.08,4.08;4.08,4.08;4.09,4.09;4.09,4.24;4.24,4.24 | ok |
+
+### Test runners (D-R1-59), 3 alternating rounds, medians of the stage `t=`
+| Stage | nextest median s | cargo test median s | nextest / cargo | Rule | Counted runs (nextest / cargo) | Loads before,after | Decision |
+|---|---|---|---|---|---|---|---|
+| test | 110 | 78 | 1.410 | nextest if <= 1.050 | 3 / 3 | 3.67,13.60;3.67,6.81;2.97,5.90;3.95,3.73;3.27,3.67;4.47,3.03 | cargo test |
+| test-unit | 29 | 36 | 0.806 | nextest if <= 1.050 | 3 / 3 | 3.73,3.89;3.52,2.97;3.03,3.13;3.89,3.27;4.57,3.52;3.13,3.09 | nextest |
+
+### Stage times vs AC-0 (AC-7, informational)
+| Stage | AC-0 t s | Tree t s | Change % | Note |
+|---|---|---|---|---|
+| wanderer-hook-guard | 14 | 0 | -100.0 |  |
+| e2e-audit | 100 | 65 | -35.0 |  |
+| bench-mark | 58 | 54 | -6.9 |  |
+| bench-sidebar | 707 | 703 | -0.6 |  |
+| bench-wanderer | 163 | 165 | +1.2 |  |
+| test | 146 | 79 | -45.9 |  |
+| test-unit | 37 | 29 | -21.6 |  |
+
+Tree values: run 20261203T105604Z-11731 (D3 `just ci full`, second run; `test-unit` from the D3 `just ci fast`).
+bench: GPU time/frame 4.165 ms > 4 ms budget, NOT VERIFIED (D-R0-26a, load1 1.95), release binary identical to HEAD (AC-8).
+e2e-sound failed once in the first D3 `just ci full` (run 20261203T102429Z-23245: device never opened); a single-stage rerun passed: machine state, NOT VERIFIED, non-blocking (D-R1-134, D-R1-136).

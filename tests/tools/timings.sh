@@ -6,7 +6,7 @@
 # before and after is below half the logical cores and no other cargo / rustc / fuzz process runs
 # (the process list is matched, nothing is killed); the script waits up to 120 s before an
 # attempt and retries a not-verified run at most 3 times. Exit 0 always (it is a measurement), 2
-# when a cargo command itself fails. bash 3.2 compatible.
+# when a cargo command fails, the time file cannot be created or a row has no wall time (status=fail, refactor step 1, D-R1-111). bash 3.2 compatible.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -34,7 +34,11 @@ wait_quiet() {
 median() { sort -n | awk '{a[NR]=$1} END { if (NR % 2) print a[(NR+1)/2]; else if (NR) printf "%.2f\n", (a[NR/2] + a[NR/2+1]) / 2 }'; }
 CARGO_FLAGS=(--locked --offline --timings)
 fail=0
-tf="$(mktemp "$root/target/timings-time.XXXXXX")"
+tf="$(mktemp "${TMPDIR:-/tmp}/timings-time.XXXXXX" 2>/dev/null)" || tf=""
+if [[ -z "$tf" ]]; then
+    echo "timings: status=fail reason=tempfile dir=${TMPDIR:-/tmp}"
+    exit 2
+fi
 trap 'rm -f "$tf"' EXIT
 
 # attempt CMD...: one measured run. Sets A_S (wall seconds), A_LOAD ("b,a"), A_OK (1 valid).
@@ -43,6 +47,7 @@ attempt() {
     wait_quiet "${WAIT_S:-120}" || ok=0
     b="$(loadavg1)"
     busy && ok=0
+    : > "$tf"
     /usr/bin/time -p -o "$tf" "$@" >/dev/null 2>&1
     local rc=$?
     a="$(loadavg1)"
@@ -74,6 +79,9 @@ one_run() {
 print_row() { # ROW SECONDS-LIST OKS LOADS RUNS
     local row="$1" list="$2" oks="$3" loads="$4" runs="$5" st=ok
     [[ "$oks" == *0* ]] && st=not-verified
+    local nv
+    nv="$(printf '%s\n' $list | grep -c .)"
+    if [[ "$nv" -lt "$runs" ]]; then st=fail; fail=1; fi
     printf 'timings: %s wall_s=%s max_s=%s runs=%s load=%s status=%s html=%s\n' "$row" \
         "$(printf '%s\n' $list | median)" "$(printf '%s\n' $list | sort -n | tail -1)" "$runs" "$loads" "$st" "$(html)"
 }
@@ -114,8 +122,10 @@ while [[ "$n" -lt 3 ]]; do
     if [[ "$A_OK" == 1 || "$t2ok" != 1 ]]; then t2s="$A_S"; t2ok="$A_OK"; t2h="$(html)"; fi
     [[ "$t1ok" == 1 && "$t2ok" == 1 ]] && break
 done
-printf 'timings: T1 wall_s=%s max_s=%s runs=1 load=%s status=%s html=%s\n' "$t1s" "$t1s" "$t1l" "$([[ "$t1ok" == 1 ]] && echo ok || echo not-verified)" "$t1h"
-printf 'timings: T2 wall_s=%s max_s=%s runs=1 load=%s status=%s html=%s\n' "$t2s" "$t2s" "$t2l" "$([[ "$t2ok" == 1 ]] && echo ok || echo not-verified)" "$t2h"
+st_of() { if [[ -z "$1" ]]; then echo fail; elif [[ "$2" == 1 ]]; then echo ok; else echo not-verified; fi; }
+[[ -z "$t1s" || -z "$t2s" ]] && fail=1
+printf 'timings: T1 wall_s=%s max_s=%s runs=1 load=%s status=%s html=%s\n' "$t1s" "$t1s" "$t1l" "$(st_of "$t1s" "$t1ok")" "$t1h"
+printf 'timings: T2 wall_s=%s max_s=%s runs=1 load=%s status=%s html=%s\n' "$t2s" "$t2s" "$t2l" "$(st_of "$t2s" "$t2ok")" "$t2h"
 
 APP=crates/inkterm-app/src/main.rs
 TERM=crates/inkterm-term/src/lib.rs

@@ -1,0 +1,29 @@
+---
+source: crates/inkterm-term/tests/it/vttest.rs
+expression: text
+---
+cursor Some(22) 30
+00|                   Graphic rendition test pattern:|
+01||
+02||
+03|vanilla                                bold|
+04||
+05|     underline                              bold underline|
+06||
+07|blink                                  bold blink|
+08||
+09|     underline blink                        bold underline blink|
+10||
+11|negative                               bold negative|
+12||
+13|     underline negative                     bold underline negative|
+14||
+15|blink negative                         bold blink negative|
+16||
+17|     underline blink negative               bold underline blink negative|
+18||
+19||
+20||
+21||
+22|Dark background. Push <RETURN>|
+23||

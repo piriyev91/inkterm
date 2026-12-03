@@ -9,6 +9,9 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 
+[lib]
+doctest = false
+
 [dependencies]
 wgpu.workspace = true
 cosmic-text.workspace = true

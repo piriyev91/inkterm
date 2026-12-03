@@ -9,6 +9,9 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 
+[lib]
+doctest = false
+
 [dependencies]
 # Session schema: additive serde fields, the same serde the app's session file uses.
 serde = { workspace = true, features = ["derive"] }

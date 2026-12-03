@@ -60,7 +60,7 @@ repository is published, so nothing has been tested on a hosted runner.
   skipped on hosted runners (D111, D135): CI sets `INKTERM_SKIP_PIXEL_GOLDENS=1` and runs the
   normal `just test`. A test that compares rendered pixels with a golden image, the CPU model
   or fixed colours starts with `if common::skip_pixel_goldens() { return; }`
-  (`crates/inkterm-render/tests/common/mod.rs`); logic checks do not. `just` and `cargo-deny`
+  (`crates/inkterm-render/tests/it/common/mod.rs`); logic checks do not. `just` and `cargo-deny`
   are installed with `cargo install --locked --version` at the versions pinned in the
   workflow (`JUST_VERSION`, `CARGO_DENY_VERSION`).
 - `release.yml` (tag `v*` or manual run): runs `just dist` and creates a **draft** release with
@@ -123,7 +123,7 @@ docs/               STACK.md, DEVIATIONS.md, TESTING.md, PERF.md, SECURITY-AUDIT
 - **Snapshots**: `insta` snapshots next to the tests that own them. After an intended change,
   run the test with `INSTA_UPDATE=always` and review the diff.
 - **Golden images**: `tests/golden/*.png`, rendered headless through Metal. Regenerate with
-  `INKTERM_UPDATE_GOLDEN=1 cargo test -p inkterm-render --test t_gold` and review every changed
+  `INKTERM_UPDATE_GOLDEN=1 cargo test -p inkterm-render --test it t_gold::` and review every changed
   image; GPU tests skip without a Metal adapter.
 
 `docs/TESTING.md` lists every suite, how to run it and what it covers.

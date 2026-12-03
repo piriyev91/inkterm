@@ -1,0 +1,22 @@
+//! Integration tests of `inkterm-app`: one test target (`it`) per crate, one module per former
+//! `tests/<file>.rs` (refactor step 1, `docs/specs/refactor-step1.md`, D-R1-2).
+
+mod audit_e2e_features;
+mod audit_e2e_settings;
+mod fall_e2e;
+mod hook_guard;
+mod hotkey_lifecycle;
+mod lamp_e2e;
+mod mark_cpu;
+mod mark_e2e;
+mod reopen_e2e;
+mod settings_e2e;
+mod shell_inject_e2e;
+mod sidebar_cpu;
+mod sidebar_e2e;
+mod sidebar_gallery_e2e;
+mod ui_selftest_e2e;
+mod vim_defaults;
+mod vim_render_e2e;
+mod wanderer_cpu;
+mod wanderer_e2e;

@@ -9,6 +9,9 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 
+[lib]
+doctest = false
+
 [dependencies]
 # Spanned document tree (`toml::de::DeTable`): every key and value keeps its byte span, so
 # warnings and errors carry line and column (FR-CFG-1).

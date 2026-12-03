@@ -9,6 +9,9 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 
+[lib]
+doctest = false
+
 [lints]
 workspace = true
 
@@ -23,7 +26,9 @@ toml = { workspace = true }
 [[bin]]
 name = "gen-sounds"
 path = "src/bin/gen_sounds.rs"
+test = false
 
 [[bin]]
 name = "trim-sounds"
 path = "src/bin/trim_sounds.rs"
+test = false

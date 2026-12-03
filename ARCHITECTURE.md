@@ -119,8 +119,11 @@ Only invariants a check enforces are listed, each with its guard.
 - **No `unsafe` in config, audio, workspace, input and mux-proto (`forbid`), and none in term,
   render and mux except audited, annotated spots (`deny`).** Guard: the
   `#![forbid(unsafe_code)]` / `#![deny(unsafe_code)]` attribute in each `lib.rs`.
-- **A default build carries no end-to-end test hook.** Guard: `crates/inkterm-app/tests/hook_guard.rs`
+- **A default build carries no end-to-end test hook.** Guard: `crates/inkterm-app/tests/it/hook_guard.rs`
   (run in release by the `wanderer-hook-guard` stage).
+- **Each crate has at most one integration test target, `tests/it/main.rs`, with module names unique
+  across crates; libraries have no doctests; binaries without unit tests are not test targets.**
+  Guard: `arch_rules` (`test_layout_holds`).
 - **No network crate or network API anywhere (SEC-7).** Guard: `just net-guard`.
 - **The `esctest-harness` and `single-pane` features are never enabled by the app.** Guard:
   `just single-pane-guard` and `just esc`.

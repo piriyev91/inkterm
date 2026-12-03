@@ -23,7 +23,7 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
 
 FULL_STAGES="ci-meta ci-selftest fmt-check clippy test esc deny single-pane-guard net-guard fuzz-check wanderer-hook-guard e2e-fall e2e-lamp e2e-wanderer e2e-mark e2e-sidebar e2e-reopen e2e-si e2e-settings e2e-sound e2e-audit e2e-hotkey bench bench-wanderer bench-mark bench-sidebar bench-stroke-gpu bench-session-prov"
 FAST_STAGES="fmt-check clippy-fast test-unit"
-FIXTURE_STAGES="fixture-pass fixture-fail fixture-skip fixture-skip-unlisted fixture-silent fixture-silent-tsq fixture-timestamps fixture-crash fixture-declared fixture-timeout fixture-leak fixture-env fixture-many fixture-many-b fixture-many-c fixture-notests fixture-silent-bare fixture-timestamps-bare fixture-bench-high fixture-bench-low fixture-bench-mem fixture-bench-peak fixture-bench-nogpu fixture-bench-fewruns fixture-bench-latency fixture-bench-latency-na fixture-silent-zdotdir fixture-silent-login"
+FIXTURE_STAGES="fixture-pass fixture-fail fixture-skip fixture-skip-unlisted fixture-silent fixture-silent-tsq fixture-timestamps fixture-crash fixture-declared fixture-timeout fixture-leak fixture-env fixture-many fixture-many-b fixture-many-c fixture-notests fixture-silent-bare fixture-timestamps-bare fixture-bench-high fixture-bench-low fixture-bench-mem fixture-bench-peak fixture-bench-nogpu fixture-bench-fewruns fixture-bench-latency fixture-bench-latency-na fixture-silent-zdotdir fixture-silent-login fixture-nx-pass fixture-nx-fail fixture-nx-crash fixture-nx-silent fixture-nx-notests fixture-nx-mismatch fixture-nx-fallback fixture-nx-notes"
 
 # e2e-* / bench* recipes that are deliberately not stages (D251); ci-meta checks the rest.
 EXCLUDED_RECIPES="bench-cat:part of bench (throughput run, builds and measures the release binary)
@@ -90,6 +90,48 @@ recipe_skip_tool_glob() {
 # Silent early-return skips (D254): anchored patterns, one per line. With --nocapture libtest
 # prints `test NAME ... ` without a newline, so the test's own line may start with that prefix.
 LIBTEST_PREFIX='^(test [^ ]+ \.\.\. )?'
+
+# nextest 0.9.152 Summary lines (refactor step 1, D-R1-51): passed, failed (= every count but
+# passed and skipped), test-ignored: lines, number of Summary lines, number with 0 tests run.
+NX_COUNTS='
+/^ +Summary \[ *[0-9.]+s\] [0-9]+ tests? run: / {
+    runs++
+    s = $0
+    sub(/^ +Summary \[ *[0-9.]+s\] /, "", s)
+    if (s ~ /^0 tests run: /) zero++
+    sub(/^[0-9]+ tests? run: /, "", s)
+    gsub(/ \([^)]*\)/, "", s)
+    n = split(s, item, ", ")
+    for (i = 1; i <= n; i++) {
+        x = item[i]
+        sub(/ \([^)]*\)$/, "", x)
+        if (match(x, /^[0-9]+ /) == 0) continue
+        c = substr(x, 1, RLENGTH - 1) + 0
+        w = substr(x, RLENGTH + 1)
+        if (w == "passed") p += c
+        else if (w != "skipped") f += c
+    }
+}
+/^test-ignored: [0-9]+$/ { ig += $2 }
+END { printf "%d %d %d %d %d\n", p, f, ig, runs, zero }'
+# Status lines inside a run segment only (D-R1-52): the copies after a Summary are not read.
+NX_FAILS='
+/^ +Starting [0-9]+ tests? across / { inrun = 1; next }
+/^ +Summary \[/ { inrun = 0; next }
+inrun && /^ *(FAIL|TIMEOUT|SIG[A-Z0-9]+) \[/ {
+    s = $0; sub(/^ *[A-Z0-9]+ \[[^)]*\) /, "", s); sp = index(s, " ")
+    printf "%d\t%s@%s\n", NR, substr(s, 1, sp - 1), substr(s, sp + 1)
+}'
+NX_CRASH='
+/^ +Starting [0-9]+ tests? across / { inrun = 1; next }
+/^ +Summary \[/ { inrun = 0; next }
+inrun && /^ *SIG[A-Z0-9]+ \[/ { printf "%d\t%s\n", NR, $1; exit }'
+NX_HANGS='
+/^ +Starting [0-9]+ tests? across / { inrun = 1; next }
+/^ +Summary \[/ { inrun = 0; next }
+inrun && /^ *SLOW \[/ { s = $0; sub(/^ *SLOW \[[^)]*\) /, "", s); if (!(s in first)) { first[s] = NR; order[++k] = s }; next }
+inrun && /^ *(PASS|FAIL|TIMEOUT|LEAK|SKIP|SIG[A-Z0-9]+) \[/ { s = $0; sub(/^ *[A-Z0-9]+ \[[^)]*\) /, "", s); done[s] = 1 }
+END { for (i = 1; i <= k; i++) if (!(order[i] in done)) { s = order[i]; sp = index(s, " "); printf "%d\t%s@%s\n", first[s], substr(s, 1, sp - 1), substr(s, sp + 1) } }'
 silent_skip_patterns() {
     case "$1" in
         bench-stroke-gpu)
@@ -107,6 +149,7 @@ silent_skip_patterns() {
             ;;
         fixture-silent-zdotdir) echo "${LIBTEST_PREFIX}skipped: ZDOTDIR is set in the test environment" ;;
         fixture-silent-login) echo "${LIBTEST_PREFIX}skipped: the login shell is [^ ]+, not zsh" ;;
+        fixture-nx-silent) echo "${LIBTEST_PREFIX}skipped: ZDOTDIR is set in the test environment" ;;
     esac
 }
 
@@ -123,6 +166,7 @@ stage_kind() {
     case "$1" in
         test | test-unit | wanderer-hook-guard | e2e-* | bench-wanderer | bench-mark | bench-sidebar | bench-stroke-gpu) echo libtest ;;
         fixture-notests) echo libtest ;;
+        fixture-nx-*) echo libtest ;;
         fixture-bench-*) echo bench ;;
         fixture-*) echo fixture ;;
         fmt-check) echo fmt ;;
@@ -497,11 +541,29 @@ judge() { # name log rc
     REASON=""
     KEYS=""
     local p=0 f=0 ig=0
+    # Runner of the stage (D-R1-69): the first `test-runner:` line of the log, written by
+    # scripts/test-run.sh. `nextest ...` selects the nextest parser; no line keeps the libtest one.
+    local nx=0 runner="" runln="" runs=0 zero=0 rline rtext
+    rline="$(grep -nE -m1 '^test-runner: ' "$log" 2>/dev/null)"
+    if [ -n "$rline" ]; then
+        runln="${rline%%:*}"
+        rtext="${rline#*:}"
+        case "$rtext" in "test-runner: nextest "*) nx=1 ;; esac
+        runner="$(sed -nE 's/^test-runner: .* runner=([^ ]+)( .*)?$/\1/p' <<<"$rtext")"
+    fi
     if [ "$kind" = libtest ] || [ "$kind" = fixture ]; then
-        read -r p f ig < <(awk '/^test result: /{ for (i = 1; i <= NF; i++) { if ($i == "passed;") p += $(i-1); if ($i == "failed;") f += $(i-1); if ($i == "ignored;") ig += $(i-1) } } END { printf "%d %d %d\n", p, f, ig }' "$log")
+        if [ "$nx" = 1 ]; then
+            read -r p f ig runs zero < <(awk "$NX_COUNTS" "$log")
+        else
+            read -r p f ig < <(awk '/^test result: /{ for (i = 1; i <= NF; i++) { if ($i == "passed;") p += $(i-1); if ($i == "failed;") f += $(i-1); if ($i == "ignored;") ig += $(i-1) } } END { printf "%d %d %d\n", p, f, ig }' "$log")
+        fi
     fi
     local have_result
-    have_result="$(grep -c '^test result: ' "$log" 2>/dev/null)"
+    if [ "$nx" = 1 ]; then
+        have_result="$runs"
+    else
+        have_result="$(grep -c '^test result: ' "$log" 2>/dev/null)"
+    fi
     [ -z "$have_result" ] && have_result=0
 
     # --- exit status ---
@@ -519,8 +581,21 @@ judge() { # name log rc
         if grep -q "process didn't exit successfully.*(signal: " "$log" 2>/dev/null; then REASON=crash; fi
     fi
 
+    # nextest: a signal line inside a run segment is a crash (D-R1-74 a).
+    if [ "$nx" = 1 ] && [ "$STATUS" = FAIL ] && [ -z "$REASON" ] && [ -n "$(awk "$NX_CRASH" "$log")" ]; then
+        REASON=crash
+    fi
+
     # --- a libtest stage must have run at least one test ---
-    if [ "$kind" = libtest ] && [ "$STATUS" = PASS ] && { [ "$have_result" -eq 0 ] || [ $((p + f)) -eq 0 ]; }; then
+    if [ "$kind" = libtest ] && [ "$nx" = 0 ] && [ "$STATUS" = PASS ] && { [ "$have_result" -eq 0 ] || [ $((p + f)) -eq 0 ]; }; then
+        STATUS=FAIL
+        REASON=no-tests
+        n="$(awk 'NF { l = NR } END { print l + 0 }' "$log")"
+        add_fail "$name" exit "no-tests" "$n"
+    fi
+    # nextest (D-R1-73): no Summary line, or an empty run (even when another run had tests).
+    if [ "$kind" = libtest ] && [ "$nx" = 1 ] && [ "$STAGE_TIMEOUT" != 1 ] && [ "$INTERRUPTED" != 1 ] && [ "$REASON" != crash ] &&
+        { { [ "$STATUS" = PASS ] && [ "$runs" -eq 0 ]; } || { [ "$runs" -gt 0 ] && { [ "$zero" -gt 0 ] || [ $((p + f)) -eq 0 ]; }; }; }; then
         STATUS=FAIL
         REASON=no-tests
         n="$(awk 'NF { l = NR } END { print l + 0 }' "$log")"
@@ -558,11 +633,17 @@ judge() { # name log rc
     if [ "$STATUS" = PASS ] && [ "$f" -eq 0 ]; then
         while IFS= read -r pat; do
             [ -z "$pat" ] && continue
+            # nextest prints captured output in its own, possibly indented, block (D-R1-75).
+            if [ "$nx" = 1 ]; then pat="^[[:space:]]*${pat#"$LIBTEST_PREFIX"}"; fi
             n="$(grep -nE "$pat" "$log" | head -1 | cut -d: -f1)"
             if [ -n "$n" ]; then
                 STATUS=FAIL
                 REASON=unexpected-skip
-                first="$(sed -n "${n}p" "$log" | sed -E 's/^test [^ ]+ \.\.\. //' | awk '{ print $1 }')"
+                if [ "$nx" = 1 ]; then
+                    first="$(sed -n "${n}p" "$log" | sed -E 's/^test [^ ]+ \.\.\. //; s/^[[:space:]]+//' | awk '{ print $1 }')"
+                else
+                    first="$(sed -n "${n}p" "$log" | sed -E 's/^test [^ ]+ \.\.\. //' | awk '{ print $1 }')"
+                fi
                 add_fail "$name" skip "$first" "$n"
             fi
         done < <(silent_skip_patterns "$name")
@@ -578,7 +659,10 @@ judge() { # name log rc
 
     # --- keys by kind ---
     case "$kind" in
-        libtest) KEYS="passed=$p failed=$f ignored=$ig" ;;
+        libtest)
+            KEYS="passed=$p failed=$f ignored=$ig"
+            [ -n "$runner" ] && KEYS="$KEYS runner=$runner"
+            ;;
         fixture) [ "$have_result" -gt 0 ] && KEYS="passed=$p failed=$f ignored=$ig" ;;
         fmt)
             n="$(grep -E '^Diff in ' "$log" | sed -E 's/^Diff in //; s/ at line [0-9]+:$//; s/:[0-9]+:$//' | sort -u | wc -l | tr -d ' ')"
@@ -655,27 +739,33 @@ judge() { # name log rc
             ;;
     esac
 
+    # CI_STRICT=1 (D-R1-28): a cargo test fallback or another nextest version is a FAIL.
+    if [ "${CI_STRICT:-}" = 1 ] && { [ "$runner" = cargo-test ] || [ "${runner#cargo-nextest-mismatch:}" != "$runner" ]; }; then
+        if [ "$STATUS" != FAIL ]; then STATUS=FAIL; REASON=runner; fi
+        add_fail "$name" runner "$runner" "$runln"
+    fi
+
     # --- fail records ---
     if [ "$STATUS" = FAIL ]; then
-        local found=0
+        local found=0 nxcrash
         # test failures
         while IFS="$(printf '\t')" read -r ln subj; do
             [ -z "$ln" ] && continue
             add_fail "$name" test "$subj" "$ln"
             found=1
-        done < <(awk '
+        done < <(if [ "$nx" = 1 ]; then awk "$NX_FAILS" "$log"; else awk '
             /^ *Running .*\(/ { s = $0; sub(/.*\(/, "", s); sub(/\)$/, "", s); n = split(s, a, "/"); b = a[n]; sub(/-[0-9a-f]+$/, "", b); bin = b }
             /^ *Doc-tests / { bin = "doc-" $2 }
             /^test .* \.\.\. FAILED$/ { printf "%d\t%s::%s\n", NR, bin, $2 }
-        ' "$log")
+        ' "$log"; fi)
         if [ "$STAGE_TIMEOUT" = 1 ]; then
             while IFS="$(printf '\t')" read -r ln subj; do
                 [ -z "$ln" ] && continue
                 add_fail "$name" hang "$subj" "$ln"
-            done < <(awk '
+            done < <(if [ "$nx" = 1 ]; then awk "$NX_HANGS" "$log"; else awk '
                 /^ *Running .*\(/ { s = $0; sub(/.*\(/, "", s); sub(/\)$/, "", s); n = split(s, a, "/"); b = a[n]; sub(/-[0-9a-f]+$/, "", b); bin = b }
                 /^test .* has been running for over [0-9]+ seconds$/ { printf "%d\t%s::%s\n", NR, bin, $2 }
-            ' "$log")
+            ' "$log"; fi)
             n="$(grep -n '^ci: timeout after ' "$log" | tail -1 | cut -d: -f1)"
             add_fail "$name" timeout "$(stage_timeout "$name")s" "$n"
             found=1
@@ -736,7 +826,12 @@ judge() { # name log rc
             ' "$log")
         fi
         # crash
-        if [ "$REASON" = crash ]; then
+        nxcrash=""
+        if [ "$nx" = 1 ]; then nxcrash="$(awk "$NX_CRASH" "$log")"; fi
+        if [ "$REASON" = crash ] && [ -n "$nxcrash" ]; then
+            add_fail "$name" crash "signal=${nxcrash#*"$(printf '\t')"}" "${nxcrash%%"$(printf '\t')"*}"
+            found=1
+        elif [ "$REASON" = crash ]; then
             line="$(grep -nE "process didn't exit successfully.*\(signal: [0-9]+, SIG[A-Z]+" "$log" | head -1)"
             if [ -n "$line" ]; then
                 n="${line%%:*}"
@@ -748,7 +843,7 @@ judge() { # name log rc
             add_fail "$name" crash "signal=$first" "$n"
             found=1
         fi
-        if [ "$found" = 0 ] && [ "$REASON" != unexpected-skip ] && [ "$REASON" != no-tests ] && [ "$REASON" != provisional ]; then
+        if [ "$found" = 0 ] && [ "$REASON" != unexpected-skip ] && [ "$REASON" != no-tests ] && [ "$REASON" != provisional ] && [ "$REASON" != runner ]; then
             n="$(awk 'NF { l = NR } END { print l + 0 }' "$log")"
             add_fail "$name" exit "code=$rc" "$n"
         fi

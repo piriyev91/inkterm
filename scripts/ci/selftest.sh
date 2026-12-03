@@ -145,6 +145,27 @@ mkdir -p "$D1S"
 CI_STRICT=1 drv "$D1S" fixture-bench-high
 eq "T-CI-1 D261 CI_STRICT=1: provisional row is a FAIL (exit 1)" "$RC" 1
 check "T-CI-1 D261 CI_STRICT=1: stage FAIL reason=provisional" grep -q '^stage fixture-bench-high FAIL t=[0-9]*s reason=provisional ' "$D1S/last.txt"
+# Refactor step 1 (D-R1-52, D-R1-74): nextest records, each counted once.
+DNX="$OUT/tnx"
+mkdir -p "$DNX"
+drv "$DNX" fixture-nx-fail fixture-nx-crash fixture-nx-silent fixture-nx-notests
+eq "T-CI-1 nextest fixtures: exit 1" "$RC" 1
+check "T-CI-1 nextest FAIL record" grep -q '^fail fixture-nx-fail test fx-term::it@t_bad::forced_failure .*/fixture-nx-fail\.log:15$' "$DNX/last.txt"
+check "T-CI-1 nextest FAIL record not repeated" test "$(grep -c '^fail fixture-nx-fail test ' "$DNX/last.txt")" = 1
+check "T-CI-1 nextest SIGABRT test record" grep -q '^fail fixture-nx-crash test fx-term::it@t_bad::forced_abort .*/fixture-nx-crash\.log:5$' "$DNX/last.txt"
+check "T-CI-1 nextest SIGABRT crash record" grep -q '^fail fixture-nx-crash crash signal=SIGABRT .*/fixture-nx-crash\.log:5$' "$DNX/last.txt"
+check "T-CI-1 nextest silent skip (indented)" grep -q '^fail fixture-nx-silent skip skipped: .*/fixture-nx-silent\.log:59$' "$DNX/last.txt"
+check "T-CI-1 nextest empty selection is no-tests" grep -q '^fail fixture-nx-notests exit no-tests .*/fixture-nx-notests\.log:9$' "$DNX/last.txt"
+# D-R1-28, D-R1-76: CI_STRICT=1 fails a fallback or another nextest version, not the pinned one.
+DNS="$OUT/tnxs"
+mkdir -p "$DNS"
+CI_STRICT=1 drv "$DNS" fixture-nx-pass fixture-nx-mismatch fixture-nx-fallback
+eq "T-CI-1 CI_STRICT=1 runner rule: exit 1" "$RC" 1
+check "T-CI-1 CI_STRICT=1 pinned nextest stays PASS" grep -q '^stage fixture-nx-pass PASS t=[0-9]*s passed=5 failed=0 ignored=2 runner=nextest$' "$DNS/last.txt"
+check "T-CI-1 CI_STRICT=1 version mismatch is FAIL reason=runner" grep -q '^stage fixture-nx-mismatch FAIL t=[0-9]*s reason=runner passed=5 failed=0 ignored=2 runner=cargo-nextest-mismatch:0\.9\.999$' "$DNS/last.txt"
+check "T-CI-1 CI_STRICT=1 fallback is FAIL reason=runner" grep -q '^stage fixture-nx-fallback FAIL t=[0-9]*s reason=runner passed=1 failed=0 ignored=0 runner=cargo-test$' "$DNS/last.txt"
+check "T-CI-1 CI_STRICT=1 runner record" grep -q '^fail fixture-nx-mismatch runner cargo-nextest-mismatch:0\.9\.999 .*/fixture-nx-mismatch\.log:1$' "$DNS/last.txt"
+check "T-CI-1 nextest Summary notes are not counts" grep -q '^stage fixture-nx-notes PASS t=[0-9]*s passed=5 failed=0 ignored=2 runner=nextest$' "$D1/last.txt"
 # D264: the memory keys, a peak over 300 MB, and bench.sh's settle / footprint parsing.
 check "T-CI-1 D264 mem= peak= gpu= on the bench stage line" grep -q '^stage fixture-bench-mem PASS t=[0-9]*s pass=3 fail=0 info=1 mem=125.4MB peak=255.0MB gpu=68.1MB runs=5 unsettled=0$' "$D1/last.txt"
 check "T-CI-1 D264 peak over 300 MB is a FAIL stage" grep -q '^stage fixture-bench-peak FAIL t=[0-9]*s pass=2 fail=1 info=1 mem=126.0MB peak=312.5MB gpu=68.1MB runs=5 unsettled=2$' "$D1/last.txt"

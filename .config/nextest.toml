@@ -1,0 +1,23 @@
+# Refactor step 1 (docs/specs/refactor-step1.md, D-R1-12). `required` is a minimum only: nextest
+# refuses an older version; the exact pin (0.9.152) is checked by scripts/test-run.sh (D-R1-26).
+nextest-version = { required = "0.9.152" }
+
+[store]
+dir = "target/nextest"
+
+[profile.default]
+# Interactive runs: stop early, show output of failures only (nextest defaults otherwise).
+retries = 0
+slow-timeout = { period = "60s" }
+
+[profile.ci]
+# `just test` / `just test-unit` in ci: like `--no-fail-fast` today; no retries (a flaky test fails
+# as under cargo test); a slow test is reported, never killed (the stage timeout stays the bound);
+# successful tests' output is printed so the driver can find silent-skip lines (audit_a016).
+fail-fast = false
+retries = 0
+slow-timeout = { period = "60s" }
+success-output = "immediate"
+failure-output = "immediate-final"
+status-level = "pass"
+final-status-level = "fail"

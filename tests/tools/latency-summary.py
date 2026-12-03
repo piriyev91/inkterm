@@ -6,10 +6,10 @@ ignored. Usage: latency-summary.py LOG [--budget-ms 8]. Exit 1 on FAIL or an emp
 Mode `--e2e LOG [--load B,A] [--attempt K] [--cores N]` summarises the hidden harness
 (docs/specs/refactor-step0.md, B4): it reads `key_e2e` and `latency_e2e_done` lines and prints one
 `bench-latency:` line (metric key_to_gpu_done, not present or photon). In that line n is the
-sample count (= the keys asked for minus lost). Status is not-verified when the load is missing or
-at or above half the cores, when the done line is missing (lost is then `na`), when done n - lost
-differs from the sample count, or when lost is more than 1% of done n (B-3). Exit 0 when the line
-was printed, 1 when there are no samples."""
+sample count (= the keys asked for minus lost). Status is not-verified when the done line is
+missing (lost is then `na`), when done n - lost differs from the sample count, or when lost is more
+than 1% of done n (B-3). The load is recorded, never judged (load rule D-R0-26a, refactor step 2
+D-R2-86). Exit 0 when the line was printed, 1 when there are no samples."""
 import math
 import subprocess
 import sys
@@ -94,9 +94,9 @@ def e2e_main(argv):
         print("latency: no key_e2e samples in the log", file=sys.stderr)
         return 1
     ms = lambda us: us / 1000.0  # noqa: E731
-    # An unmeasured load, a load at or above half the cores, a run without its done line (the app
-    # ended early), counts that do not add up, or more than 1% lost is never ok.
-    ok = load is not None and min(load) < cores / 2.0 and done is not None
+    # A run without its done line (the app ended early), counts that do not add up, or more than
+    # 1% lost is never ok. The load is recorded only (D-R0-26a, refactor step 2 D-R2-86).
+    ok = done is not None
     if done is not None:
         asked, lost = done
         ok = ok and asked - lost == len(gpu) and lost * 100 <= asked

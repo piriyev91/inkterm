@@ -4,6 +4,7 @@ Purpose: look things up here first, then `Read` only the needed range (offset/li
 Keep current: any agent that adds, renames or removes a file or a key type updates its line here.
 Line counts are approximate (snapshot 2026-11-17); regenerate with `wc -l`, never trust them for ranges.
 Integration tests moved to `tests/it/<file>.rs` in refactor step 1; older documents cite `tests/<file>.rs`.
+The app's start-up code moved from `crates/inkterm-app/src/main.rs` to `src/lib.rs` (`run`) in refactor step 2; older documents cite `main.rs`.
 
 ## Development process
 
@@ -17,9 +18,10 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 
 ## Crates
 
-### inkterm-app (binary `inkterm`: windows, tabs, panes, menus, IPC, glue)
+### inkterm-app (library `inkterm` + thin binary `inkterm`: windows, tabs, panes, menus, IPC, glue)
 
-- crates/inkterm-app/src/main.rs (162) - entry; logging, CLI, single-instance, event loop start; `main`
+- crates/inkterm-app/src/lib.rs (242) - library root: the module list and `run` (logging, CLI, config load, single-instance, event loop start)
+- crates/inkterm-app/src/main.rs (7) - binary entry: only `inkterm::run()` (`arch_rules` R-M1)
 - crates/inkterm-app/src/app.rs (1696) - application object and winit handler; `App`, `UserEvent`, `add_win`, config/menu hookup; the event loop's wake-up is the earliest deadline of every source, `Win::mark_deadline` included
 - crates/inkterm-app/src/cli.rs (944) - command line (FR-CFG-5) plus look/measurement flags; `Options` (incl. `Options.images`, set from the config file only), `Parsed`, `Tuning`, `CursorSkin`, `OnExit`
 - crates/inkterm-app/src/config_bridge.rs (957) - config file -> app/render options; `apply_look`, `apply_lamp`, `lamp_overrides`, `tuning`, `expand_tilde`, `image_config` (`[images]` -> `ImageConfig`)
@@ -78,6 +80,7 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-app/tests/it/mark_e2e.rs - T-MARK `mark_idle`: real binary hidden (cargo feature `e2e-hooks`, hook `INKTERM_MARK_E2E`), a shell prints OSC 133 `D;0` then `D;1`: each mark about 2.0 s with 40..61 drawn frames, at most the removal frame after the last end (ignored; `just e2e-mark`)
 - crates/inkterm-app/tests/it/mark_cpu.rs - T-BENCH `mark_cost` (FR-MARK-9, D241): release binary hidden with one OK mark minus a no-mark baseline, 5 rounds, median of user+sys CPU against 150 ms (ignored; `just bench-mark`)
 - crates/inkterm-app/tests/it/hook_guard.rs - a default build has no trace of the e2e hook strings, wanderer, mark (`INKTERM_MARK_E2E`) and sidebar (`INKTERM_SIDEBAR_E2E`, `INKTERM_SIDEBAR_E2E_SPAN`, `script:bench64`) (`just test`; `just wanderer-hook-guard` for release)
+- crates/inkterm-app/tests/it/lib_api.rs - the library `inkterm` is reachable from the integration tests (`inkterm::run` named, never called)
 - crates/inkterm-app/src/win/sidebar_e2e.rs - `e2e-hooks` only: the gallery hook `INKTERM_SIDEBAR_E2E=rows|hover` (scripted two-workspace model for the render check) and the scripted scenarios `script:status|status2|idle|move|cpu|bench64` (steps after the first output through the real action dispatch / PTY, `sidebar e2e: ...` lines on stderr: rows, counters of a span, the tab move); called from `win/frame.rs`
 - crates/inkterm-app/src/sidebar_pty.rs - test only, T-SB-PTY `sidebar_pty_real`: real PTY + real engine feeding `inkterm_workspace::Sidebar` (zsh, /bin/bash, Homebrew bash >= 4.4 and fish when installed; marks on and off)
 - crates/inkterm-app/tests/it/sidebar_e2e.rs - T-SB-E2E: real binary hidden with the sidebar hook: statuses and elapsed from real zsh PTYs, two and three workspaces, idle 0 frames shown / no view built hidden, a child keeps its pid across a tab move to another window (ignored; `just e2e-sidebar`)

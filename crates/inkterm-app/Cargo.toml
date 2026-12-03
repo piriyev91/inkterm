@@ -18,9 +18,19 @@ soak = []
 # build contains no trace of it (tests/hook_guard.rs).
 e2e-hooks = ["inkterm-render/e2e-hooks", "objc2-foundation/NSTimer", "objc2-foundation/NSProcessInfo"]
 
+# Refactor step 2 (docs/specs/refactor-step2.md, D-R2-2, D-R2-3): the app code is a library and
+# src/main.rs only calls `inkterm::run()`. The library is named `inkterm`, not the default
+# `inkterm_app`, so module paths and the log targets stay `inkterm::...`.
+[lib]
+name = "inkterm"
+path = "src/lib.rs"
+doctest = false
+
+# The unit tests live in the library; the binary has none (arch_rules R-T3).
 [[bin]]
 name = "inkterm"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 # Hotkey window (FR-HK-2): Carbon RegisterEventHotKey, no Accessibility permission.

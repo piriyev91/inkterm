@@ -71,7 +71,7 @@ is unchanged and stays the SPEC 10 gate.
   `inkterm-<hash>.plist` (the `secure_input` defaults test; the plist is empty after the run, no scratch key).
 - **T-CI-11.** No stage reported `leaks`; the `inkterm-*` / `ik-*` entries of the real `$TMPDIR` are the same
   before and after the run.
-- **IPC flake (D256, T-CI-10).** `cargo test -p inkterm-app --bin inkterm ipc::tests --test-threads=16`
+- **IPC flake (D256, T-CI-10).** `cargo test -p inkterm-app --lib ipc::tests --test-threads=16`
   passed 200 consecutive times while one `yes >/dev/null` per logical core (10) loaded the machine.
 
 ## Suites present in M0
@@ -133,7 +133,7 @@ Older SEC-1 / SEC-6 checks remain in `src/tests/engine.rs` (`sec1_unanswered_rep
 
 ### T-SEC, app side (M6 WP2)
 
-`crates/inkterm-app/src/t_sec_app.rs`, run with `cargo test -p inkterm-app t_sec_app`. The crate is a binary, so these are unit tests of the crate; each drives the production function the window code calls (the window itself needs a GUI).
+`crates/inkterm-app/src/t_sec_app.rs`, run with `cargo test -p inkterm-app t_sec_app`. They are unit tests of the app library (`--lib`); each drives the production function the window code calls (the window itself needs a GUI).
 
 | Test | SEC item | Checks |
 |---|---|---|

@@ -5,6 +5,8 @@ Status: **draft for the owner's review (2026-12-01).** Step 0 of the 13-step mig
 default "Step 0 baselines and the key-latency harness before any refactor"). Decisions
 **D-R0-1..D-R0-29** (section 8). The two former trade-offs T-R0-1 and T-R0-2 were ruled by
 the coordinator on 2026-12-01 (D-R0-25, D-R0-26; section 9); no item waits for the owner.
+**Amended 2026-12-03 by coordinator ruling D-R0-26a (owner decision): the load threshold of D-R0-26
+no longer gates new runs; see 2.1 and section 9.**
 
 Step 0 is **measurement and guard rails only**. It changes no behaviour of the shipped app:
 every new runtime line is behind the existing cargo feature `e2e-hooks` (off in `just dist` and
@@ -171,6 +173,15 @@ changed. The same threshold replaces the 2.0 load threshold of the provisional s
 gates noted in D-SS-73: `docs/specs/session-server.md` is amended in Part A so that every
 "load < 2.0" (or equivalent) line there states the D-R0-26 rule instead, with a pointer to this
 spec; nothing else in that file changes (D-R0-27).
+
+**Amendment D-R0-26a (coordinator ruling, owner decision, 2026-12-03).** The background load on
+this Mac is permanent, so tests and measurements no longer wait for low load. From this date the
+threshold and the waits above no longer decide whether a new run counts; what holds is, verbatim:
+(1) No wait for load1. Every run starts immediately. load1 (field 2 of `sysctl -n vm.loadavg`) and the core count are still recorded for every run/round. (2) The guard stays: no other cargo/rustc of ours (pgrep check) runs during a measurement. If one runs, wait in 30 s samples, at most 20, and on exhaustion behave exactly as the old wait-exhausted rule. (3) A/B comparisons keep interleaved rounds and are judged on medians, as already specified. (4) An absolute-number gate (a comparison against fixed numbers or old baselines, not same-session A/B) does not block. It is reported with its loads and marked NOT VERIFIED. (5) Runs already made under D-R0-26 stay valid.
+The tools of this step (`tests/tools/timings.sh`, `tests/tools/baseline.sh`, the latency line of
+`tests/tools/bench.sh`) still implement D-R0-26 internally (their own waits and their
+`status=not-verified` on load); they are not changed by this amendment. A spec that uses them
+states how it reads their output under D-R0-26a.
 
 ### 2.2 `just timings` (D-R0-3)
 
@@ -864,6 +875,7 @@ The pids and the lock / socket files (names and mtimes) must be the same before 
 | D-R0-23 | Manifest: only `"objc2-foundation/NSTimer"` (and `"objc2-foundation/NSProcessInfo"` only if D-R0-28 applies) added to the `e2e-hooks` feature list; no new crate or direct dependency | Owner constraint; a default build enables nothing new; `Cargo.lock` unchanged |
 | D-R0-25 | Real present (photon) time is deferred to step 9 (coordinator ruling on former T-R0-1, option 1). Step 0 ships `key_to_gpu_done` under that name; step 9 adds the present timestamp (`MTLDrawable` presented time) together with its pacing and drawable rework | The drawable is private in wgpu-hal 30.0.2 and a hidden run has none; step 9 reworks that path anyway |
 | D-R0-26 | Load threshold = the D261 rule: valid when the smaller 1-minute load sample is below `hw.logicalcpu / 2` (5.0 here); load and core count recorded with every number. The same threshold replaces the 2.0 threshold of the provisional session-server gates of D-SS-73 (coordinator ruling on former T-R0-2) | One load rule across benches; this machine rests at about 2-3. Coordinator addition (2026-12-01): a run is valid only if load1 < hw.logicalcpu/2 AND no agent or cargo/rustc process of ours is running (`pgrep -x cargo; pgrep rustc`, ignoring the measured app's own pid); load1 and the core count are recorded every round; a run above the limit is discarded, not counted |
+| D-R0-26a | **Coordinator ruling (owner decision, 2026-12-03), amends D-R0-26, D-R0-2 and D-R0-31 for new runs:** (1) No wait for load1. Every run starts immediately. load1 (field 2 of `sysctl -n vm.loadavg`) and the core count are still recorded for every run/round. (2) The guard stays: no other cargo/rustc of ours (pgrep check) runs during a measurement. If one runs, wait in 30 s samples, at most 20, and on exhaustion behave exactly as the old wait-exhausted rule. (3) A/B comparisons keep interleaved rounds and are judged on medians, as already specified. (4) An absolute-number gate (a comparison against fixed numbers or old baselines, not same-session A/B) does not block. It is reported with its loads and marked NOT VERIFIED. (5) Runs already made under D-R0-26 stay valid. | The background load on this Mac is permanent; a load threshold of `hw.logicalcpu / 2` can no longer be met, so waiting for it only stops every measurement. The no-concurrent-build guard keeps our own work from distorting a run; same-session interleaved A/B on medians cancels a steady background load |
 | D-R0-27 | `docs/specs/session-server.md` is amended in Part A: its load < 2.0 lines (provisional gates, D-SS-73) state the D-R0-26 rule instead | One load rule; coordinator ruling |
 | D-R0-28 | S-1c checks App Nap in a hidden run and its observation goes into the PERF.md baseline header. Only if the process naps, the latency driver takes an `NSProcessInfo` activity (`UserInitiated | LatencyCritical`) when it is created, i.e. only when `INKTERM_LATENCY_E2E` is set, under `e2e-hooks`. The baseline rows I1-I4, M1-M3 never use it | The harness measures the input-to-frame path, not timer coalescing; the baselines measure real behaviour, nap included |
 | D-R0-29 | Wording correction of the owner's architecture notes (migration row 0): it said core/term/render/config/workspace never reach winit, wgpu or objc2; measured E1 and E3 show render reaches wgpu (its job) and config reaches the Objective-C runtime through `notify`. The notes were corrected on 2026-12-01; the rules of section 5 follow the measured graph | The rule test must encode the real, decided graph, not a wording that fails on HEAD |
@@ -881,6 +893,9 @@ The pids and the lock / socket files (names and mtimes) must be the same before 
 - Former T-R0-2 (2.0 load threshold against a resting load of about 2-3): the D261 rule, half
   the logical cores. Recorded as D-R0-26; it also replaces the 2.0 threshold of the provisional
   session-server gates of D-SS-73.
+- 2026-12-03, owner decision relayed by the coordinator: the background load is permanent; no new
+  run waits for low load. Recorded as D-R0-26a (2.1, section 8); runs made under D-R0-26 stay
+  valid.
 
 ---
 
@@ -894,7 +909,8 @@ The pids and the lock / socket files (names and mtimes) must be the same before 
   conflict); D-3 checks it.
 - With `--no-flicker --cursor-blink off` and gaps of at least 40 ms the 60 Hz offscreen pacing
   rarely delays the echo frame; `post_snap_us` and `post_submit_us` show it if not.
-- That baseline runs reach load < cores / 2 on this machine within the wait (D-R0-26).
+- That baseline runs reach load < cores / 2 on this machine within the wait (D-R0-26). Superseded
+  for new runs by D-R0-26a (2026-12-03): the load is permanently above that limit.
 
 ## 11. Spike S-1 results
 

@@ -22,6 +22,7 @@ below (merged from the former `docs/STACK-audit.md`).
 | Host | macOS 27, arm64 (Darwin 27.0.0) |
 | Edition | 2024 |
 | Workspace `rust-version` | 1.91 (D137: `notify-types` 2.3.1 requires 1.91; before that `muda` 1.90 was the highest MSRV in the table) |
+| cargo-nextest | 0.9.152 (Homebrew, `/opt/homebrew/bin/cargo-nextest`); exact pin checked by `scripts/test-run.sh`, minimum in `.config/nextest.toml`; runs `just test-unit` (refactor step 1, D-R1-59) |
 
 Note: `cargo fetch` of `libloading` fails on this network (the download is truncated at
 16 KiB). Workaround used: fetch the `.crate` in two HTTP range requests, verify its SHA-256

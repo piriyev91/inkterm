@@ -5,6 +5,9 @@
 //! edges count; dev edges never ship. A change that adds a crate or a cross-crate edge updates
 //! the rule table here in the same commit.
 //!
+//! The module also holds the test-layout guard (refactor step 1, R-T1..R-T4) and the guards of
+//! the app's own shape (refactor step 2: R-M1 thin `main.rs`, R-M2 lib and bin targets).
+//!
 //! Test hook: `INKTERM_ARCH_METADATA=<file>` makes the test read that one metadata JSON file
 //! instead of running `cargo metadata` (used only for negative checks).
 
@@ -180,6 +183,8 @@ struct Rule {
 }
 
 const TYPES: &str = "inkterm-types";
+/// The application package (refactor step 2: library `inkterm` plus the thin binary `inkterm`).
+const APP: &str = "inkterm-app";
 /// Every crate the table knows (today's and the planned ones). An unknown member fails R-12.
 const KNOWN: &[&str] = &[
     "inkterm-input",
@@ -660,7 +665,7 @@ fn it_modules(dirs: &[(String, PathBuf)]) -> Vec<(String, String)> {
     out
 }
 
-/// Violations of R-T1..R-T4, sorted.
+/// Violations of R-T1..R-T4 and R-M2, sorted.
 fn layout_violations(targets: &[TargetInfo], modules: &[(String, String)]) -> Vec<String> {
     let mut out = Vec::new();
     let mut tests: BTreeMap<&str, Vec<&TargetInfo>> = BTreeMap::new();
@@ -671,7 +676,7 @@ fn layout_violations(targets: &[TargetInfo], modules: &[(String, String)]) -> Ve
                 "R-T2: {} lib `{}` has doctests enabled (set `doctest = false` in its [lib])",
                 t.member, t.name
             )),
-            "bin" if t.test && t.name != "inkterm" && t.name != "esctest-harness" => {
+            "bin" if t.test && t.name != "esctest-harness" => {
                 out.push(format!(
                     "R-T3: {} bin `{}` is a test target (set `test = false` on its [[bin]])",
                     t.member, t.name
@@ -713,6 +718,23 @@ fn layout_violations(targets: &[TargetInfo], modules: &[(String, String)]) -> Ve
             ));
         }
     }
+    // R-M2 (refactor step 2): the app is the library `inkterm` plus the thin binary `inkterm`.
+    if targets.iter().any(|t| t.member == APP) {
+        let has = |kind: &str, file: &str| {
+            targets.iter().any(|t| {
+                t.member == APP
+                    && t.kind == kind
+                    && t.name == "inkterm"
+                    && t.src_path.ends_with(file)
+            })
+        };
+        if !has("lib", "src/lib.rs") {
+            out.push("R-M2: inkterm-app has no lib target `inkterm` at src/lib.rs".to_string());
+        }
+        if !has("bin", "src/main.rs") {
+            out.push("R-M2: inkterm-app has no bin target `inkterm` at src/main.rs".to_string());
+        }
+    }
     out.sort();
     out
 }
@@ -748,7 +770,7 @@ fn test_layout_holds() {
     let v = layout_violations(&targets, &modules);
     assert!(
         v.is_empty(),
-        "test layout violations (docs/specs/refactor-step1.md 4.5):\n{}",
+        "test layout violations (refactor-step1.md 4.5, refactor-step2.md 4.4):\n{}",
         v.join("\n")
     );
 }
@@ -783,7 +805,7 @@ mod layout_sensitivity {
             target("a", "lib", "a", true, false),
             target("a", "test", "it", true, false),
             target("a", "bin", "tool", false, false),
-            target("a", "bin", "inkterm", true, false),
+            target("a", "bin", "inkterm", false, false),
         ];
         assert!(layout_violations(&t, &[m("a", "x"), m("b", "y")]).is_empty());
     }
@@ -822,6 +844,140 @@ mod layout_sensitivity {
         assert!(
             v[0].starts_with("R-T4: module `t_sec` is used by a, b"),
             "{v:?}"
+        );
+    }
+
+    #[test]
+    fn a_testing_inkterm_bin_is_r_t3() {
+        let t = [target("a", "bin", "inkterm", true, false)];
+        let v = layout_violations(&t, &[]);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].starts_with("R-T3: a bin `inkterm`"), "{v:?}");
+    }
+
+    #[test]
+    fn the_app_lib_must_be_named_inkterm() {
+        let at = |kind: &str, name: &str, file: &str| TargetInfo {
+            member: "inkterm-app".to_string(),
+            kind: kind.to_string(),
+            name: name.to_string(),
+            src_path: format!("/w/inkterm-app/src/{file}"),
+            test: kind == "lib",
+            doctest: false,
+        };
+        let good = [
+            at("lib", "inkterm", "lib.rs"),
+            at("bin", "inkterm", "main.rs"),
+        ];
+        assert!(layout_violations(&good, &[]).is_empty());
+        let renamed = [
+            at("lib", "inkterm_app", "lib.rs"),
+            at("bin", "inkterm", "main.rs"),
+        ];
+        assert_eq!(
+            layout_violations(&renamed, &[]),
+            vec!["R-M2: inkterm-app has no lib target `inkterm` at src/lib.rs"]
+        );
+        let bin_only = [at("bin", "inkterm", "main.rs")];
+        assert_eq!(
+            layout_violations(&bin_only, &[]),
+            vec!["R-M2: inkterm-app has no lib target `inkterm` at src/lib.rs"]
+        );
+    }
+}
+
+// ---- thin main (refactor step 2, `docs/specs/refactor-step2.md` 4.4) -------------------------
+
+/// The only code lines `src/main.rs` may hold; blank lines and `//` comment lines are ignored.
+const THIN_MAIN: &[&str] = &[
+    "fn main() -> std::process::ExitCode {",
+    "inkterm::run()",
+    "}",
+];
+
+/// Violations of R-M1 in the text of `src/main.rs`.
+fn thin_main_violations(src: &str) -> Vec<String> {
+    let code: Vec<(usize, &str)> = src
+        .lines()
+        .enumerate()
+        .map(|(i, l)| (i + 1, l.trim()))
+        .filter(|(_, l)| !l.is_empty() && !l.starts_with("//"))
+        .collect();
+    let mut out = Vec::new();
+    for (k, (n, line)) in code.iter().enumerate() {
+        if THIN_MAIN.get(k) != Some(line) {
+            out.push(format!(
+                "R-M1: src/main.rs line {n} is `{line}`; the thin main allows only `{}`",
+                THIN_MAIN.get(k).copied().unwrap_or("<nothing more>")
+            ));
+        }
+    }
+    if code.len() < THIN_MAIN.len() {
+        out.push(format!(
+            "R-M1: src/main.rs has {} code lines, the thin main has {}",
+            code.len(),
+            THIN_MAIN.len()
+        ));
+    }
+    out
+}
+
+#[test]
+fn thin_main_holds() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/main.rs");
+    let src = std::fs::read_to_string(&path).expect("src/main.rs is readable");
+    let v = thin_main_violations(&src);
+    assert!(
+        v.is_empty(),
+        "thin main violations (docs/specs/refactor-step2.md 4.4):\n{}",
+        v.join("\n")
+    );
+}
+
+#[cfg(test)]
+mod main_sensitivity {
+    use super::*;
+
+    const THIN: &str = "//! doc\n\nfn main() -> std::process::ExitCode {\n    inkterm::run()\n}\n";
+
+    #[test]
+    fn the_thin_main_has_no_violation() {
+        assert!(thin_main_violations(THIN).is_empty());
+    }
+
+    #[test]
+    fn a_mod_line_is_r_m1() {
+        let src = format!("mod app;\n{THIN}");
+        let v = thin_main_violations(&src);
+        assert_eq!(v.len(), 4, "{v:?}");
+        assert!(
+            v[0].starts_with("R-M1: src/main.rs line 1 is `mod app;`"),
+            "{v:?}"
+        );
+    }
+
+    #[test]
+    fn an_extra_statement_is_r_m1() {
+        let src = THIN.replace(
+            "    inkterm::run()\n",
+            "    let code = inkterm::run();\n    code\n",
+        );
+        let v = thin_main_violations(&src);
+        assert_eq!(v.len(), 3, "{v:?}");
+        assert!(
+            v[0].starts_with("R-M1: src/main.rs line 4 is `let code = inkterm::run();`"),
+            "{v:?}"
+        );
+    }
+
+    #[test]
+    fn a_missing_call_is_r_m1() {
+        let v = thin_main_violations("fn main() -> std::process::ExitCode {\n}\n");
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(v[0].starts_with("R-M1: src/main.rs line 2 is `}`"), "{v:?}");
+        assert_eq!(
+            v[1],
+            "R-M1: src/main.rs has 2 code lines, the thin main has 3"
         );
     }
 }

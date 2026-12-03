@@ -111,7 +111,7 @@ crates/
   inkterm-config/   schema, defaults, validation, reload (headless)
   inkterm-audio/    sound bank and mixer
   inkterm-render/   glyph atlas, passes A and B, golden-image harness
-  inkterm-app/      the `inkterm` binary: windows, tabs, splits, menus, IME, hotkey, session
+  inkterm-app/      the app library `inkterm` and the thin `inkterm` binary: windows, tabs, splits, menus, IME, hotkey, session
 assets/             fonts, sounds, shell integration, icon; provenance in assets/ASSETS.md
 shaders/            WGSL shaders
 tests/              workspace test data: golden images, esctest known-good / known-fail lists
@@ -121,6 +121,7 @@ docs/               STACK.md, DEVIATIONS.md, TESTING.md, PERF.md, SECURITY-AUDIT
 
 - **Unit tests** sit next to the code (`#[cfg(test)]` modules, and `src/tests/` in
   `inkterm-term`). The app's security tests are in `crates/inkterm-app/src/t_sec_app.rs`.
+  The app's unit tests are in its library target: `cargo test -p inkterm-app --lib <filter>`.
 - **Integration tests** are in `crates/<crate>/tests/it/`, one test target `it` per
   crate whose `main.rs` lists the modules (refactor step 1): `t_ref.rs`, `t_sec.rs`, `t_img.rs`, `t_sh.rs`, `vttest.rs` (term);
   `t_key*.rs`, `t_mouse.rs` (input); `t_cfg.rs` (config); `t_gold.rs`, `t_contrast.rs`,

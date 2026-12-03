@@ -2,10 +2,10 @@
 # `just timings` (refactor step 0, docs/specs/refactor-step0.md 2.2, D-R0-3): build timings of the
 # workspace in the dev profile, in a dedicated target dir (target/timings), so the owner's
 # target/debug is never cleaned. Rows T1..T7, one `timings:` line each; hot rows are the median of
-# 3 runs. Load rule D-R0-2 / D-R0-26: a run is valid only when the smaller of the 1-minute load
-# before and after is below half the logical cores and no other cargo / rustc / fuzz process runs
-# (the process list is matched, nothing is killed); the script waits up to 120 s before an
-# attempt and retries a not-verified run at most 3 times. Exit 0 always (it is a measurement), 2
+# 3 runs. Load rule D-R0-26a (refactor step 2, D-R2-85): no wait for the load; the 1-minute load
+# before and after every attempt is recorded (load=<b>,<a>). A run is valid only when no other
+# cargo / rustc / fuzz process runs (matched, nothing is killed); the script waits up to 120 s for
+# that before an attempt and retries a not-verified run at most 3 times. Exit 0 always (it is a measurement), 2
 # when a cargo command fails, the time file cannot be created or a row has no wall time (status=fail, refactor step 1, D-R1-111). bash 3.2 compatible.
 set -uo pipefail
 
@@ -16,11 +16,10 @@ cores="$(/usr/sbin/sysctl -n hw.logicalcpu 2>/dev/null)"
 loadavg1() { /usr/sbin/sysctl -n vm.loadavg 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+([.][0-9]+)?$/) { print $i; exit } }'; }
 busy() { pgrep -x cargo >/dev/null 2>&1 || pgrep -x rustc >/dev/null 2>&1 || pgrep -f 'cargo-fuzz|libfuzzer' >/dev/null 2>&1; }
 quiet_now() {
-    local l
-    l="$(loadavg1)"
-    [[ -n "$l" && -n "$cores" ]] && awk -v l="$l" -v c="$cores" 'BEGIN { exit !(l + 0 < c / 2) }' && ! busy
+    ! busy
 }
-# wait_quiet [SECONDS]: waits up to SECONDS (default 120, polling every 5 s) for a quiet machine;
+# wait_quiet [SECONDS]: waits up to SECONDS (default 120, polling every 5 s) until no other cargo /
+# rustc / fuzz process runs (no load condition, D-R0-26a);
 # returns 0 when quiet.
 wait_quiet() {
     local w=0 bound="${1:-120}"
@@ -55,7 +54,6 @@ attempt() {
     if [[ "$rc" -ne 0 ]]; then fail=1; fi
     A_S="$(awk '/^real/ { print $2 }' "$tf")"
     A_LOAD="${b:-na},${a:-na}"
-    if ! awk -v b="${b:-}" -v a="${a:-}" -v c="${cores:-0}" 'BEGIN { l = (b + 0 < a + 0) ? b + 0 : a + 0; exit !(c > 0 && b != "" && a != "" && l < c / 2) }'; then ok=0; fi
     A_OK=$ok
 }
 html() { ls -t "$TD"/cargo-timings/cargo-timing-*.html 2>/dev/null | head -1; }
@@ -116,8 +114,8 @@ while [[ "$n" -lt 3 ]]; do
     t1l="${t1l:+$t1l/}$A_LOAD"
     # Keep the last VALID attempt (the last one when none was valid).
     if [[ "$A_OK" == 1 || "$t1ok" != 1 ]]; then t1s="$A_S"; t1ok="$A_OK"; t1h="$(html)"; fi
-    # T1 drives the load up; before T2 the quiet wait is up to 300 s (D-R0-31).
-    WAIT_S=300 attempt cargo test --workspace --no-run "${CARGO_FLAGS[@]}" --target-dir "$TD"
+    # No load wait before T2: D-R0-31's 300 s wait was a load wait and is removed (D-R0-26a, D-R2-85).
+    attempt cargo test --workspace --no-run "${CARGO_FLAGS[@]}" --target-dir "$TD"
     t2l="${t2l:+$t2l/}$A_LOAD"
     if [[ "$A_OK" == 1 || "$t2ok" != 1 ]]; then t2s="$A_S"; t2ok="$A_OK"; t2h="$(html)"; fi
     [[ "$t1ok" == 1 && "$t2ok" == 1 ]] && break
@@ -127,7 +125,9 @@ st_of() { if [[ -z "$1" ]]; then echo fail; elif [[ "$2" == 1 ]]; then echo ok; 
 printf 'timings: T1 wall_s=%s max_s=%s runs=1 load=%s status=%s html=%s\n' "$t1s" "$t1s" "$t1l" "$(st_of "$t1s" "$t1ok")" "$t1h"
 printf 'timings: T2 wall_s=%s max_s=%s runs=1 load=%s status=%s html=%s\n' "$t2s" "$t2s" "$t2l" "$(st_of "$t2s" "$t2ok")" "$t2h"
 
-APP=crates/inkterm-app/src/main.rs
+# The app code is in lib.rs since refactor step 2 (D-R2-10): touching it rebuilds the library, the
+# thin binary and the test targets, as touching main.rs did before.
+APP=crates/inkterm-app/src/lib.rs
 TERM=crates/inkterm-term/src/lib.rs
 hot T3 "check -p inkterm-app" "$APP" "check -p inkterm-app"
 hot T4 "build -p inkterm-app" "$APP" "build -p inkterm-app"

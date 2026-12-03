@@ -5,11 +5,12 @@
 # hidden, `--exit-after`), a background run is the app's own pid and is ended by `kill <pid>` (never
 # by name). The baseline rows never use the App Nap guard of the latency harness: they measure the
 # real behaviour, napping included (D-R0-28).
-# Load rule D-R0-2 / D-R0-26: a run is valid only when the smaller of the 1-minute load before and
-# after is below half the logical cores and no cargo / rustc / fuzz process runs (matched, not
-# killed); wait up to 120 s before an attempt, at most 3 attempts per run; an invalid attempt is
-# discarded, a run that never gets a valid attempt makes the row `not-verified`.
-# Output: `baseline: <row> value=<median><unit> min=<x> max=<y> runs=<n> load=<b>,<a>[;...] status=ok|not-verified`
+# Load rule D-R0-26a (refactor step 2, D-R2-84): no wait for the load and no load threshold; every
+# successful attempt keeps its value, and the 1-minute load before and after it is recorded. An
+# attempt is discarded only when it fails or a cargo / rustc / fuzz process runs (matched, not
+# killed; wait up to 120 s for none before an attempt, at most 3 attempts per run); a run that
+# never gets a kept attempt makes the row `not-verified`.
+# Output: `baseline: <row> value=<median><unit> min=<x> max=<y> runs=<n> load1=<median load1 before the kept runs> load=<b>,<a>[;...] status=ok|not-verified`
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -23,9 +24,7 @@ cores="$(/usr/sbin/sysctl -n hw.logicalcpu 2>/dev/null)"
 loadavg1() { /usr/sbin/sysctl -n vm.loadavg 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+([.][0-9]+)?$/) { print $i; exit } }'; }
 busy() { pgrep -x cargo >/dev/null 2>&1 || pgrep -x rustc >/dev/null 2>&1 || pgrep -f 'cargo-fuzz|libfuzzer' >/dev/null 2>&1; }
 quiet_now() {
-    local l
-    l="$(loadavg1)"
-    [[ -n "$l" && -n "$cores" ]] && awk -v l="$l" -v c="$cores" 'BEGIN { exit !(l + 0 < c / 2) }' && ! busy
+    ! busy
 }
 wait_quiet() {
     local w=0
@@ -176,6 +175,7 @@ measure() {
     M_VALUES=""
     M_IDX=""
     M_FRAMES=""
+    M_L1=""
     M_OK=1
     ALL_LOADS=""
     for RUN in 1 2 3 4 5; do
@@ -193,11 +193,10 @@ measure() {
             M_LOADS="${M_LOADS:+$M_LOADS/}${b:-na},${a:-na}"
             [[ "$rc" -eq 0 ]] || continue
             busy && continue
-            if awk -v b="${b:-}" -v a="${a:-}" -v c="${cores:-0}" 'BEGIN { l = (b + 0 < a + 0) ? b + 0 : a + 0; exit !(c > 0 && b != "" && a != "" && l < c / 2) }'; then
-                ok=1
-                M_VALUES="$M_VALUES $V"
-                M_FRAMES="$M_FRAMES ${FRAMES:-0}"
-            fi
+            ok=1
+            M_VALUES="$M_VALUES $V"
+            M_FRAMES="$M_FRAMES ${FRAMES:-0}"
+            M_L1="$M_L1 ${b:-na}"
         done
         [[ "$ok" == 1 ]] || M_OK=0
         # Per-run index (a run without a valid attempt keeps its slot as na): M3 pairs by run.
@@ -207,16 +206,18 @@ measure() {
     M_LOADS="$ALL_LOADS"
 }
 print_row() { # ROW UNIT [VALUES-OVERRIDE]
-    local vals="${3:-$M_VALUES}" st=ok
+    local vals="${3:-$M_VALUES}" st=ok l1
     [[ "$M_OK" == 1 ]] || st=not-verified
+    # shellcheck disable=SC2086
+    l1="$(printf '%s\n' $M_L1 | grep -E '^[0-9]+([.][0-9]+)?$' | med2)"
     if [[ -z "${vals// /}" ]]; then
-        printf 'baseline: %s value=na min=na max=na runs=0 load=%s status=not-verified\n' "$1" "$M_LOADS"
+        printf 'baseline: %s value=na min=na max=na runs=0 load1=%s load=%s status=not-verified\n' "$1" "${l1:-na}" "$M_LOADS"
         return
     fi
     # shellcheck disable=SC2086
-    printf 'baseline: %s value=%s%s min=%s%s max=%s%s runs=%s load=%s status=%s\n' "$1" \
+    printf 'baseline: %s value=%s%s min=%s%s max=%s%s runs=%s load1=%s load=%s status=%s\n' "$1" \
         "$(printf '%s\n' $vals | med2)" "$2" "$(printf '%s\n' $vals | sort -n | head -1)" "$2" \
-        "$(printf '%s\n' $vals | sort -n | tail -1)" "$2" "$(printf '%s\n' $vals | wc -l | tr -d ' ')" "$M_LOADS" "$st"
+        "$(printf '%s\n' $vals | sort -n | tail -1)" "$2" "$(printf '%s\n' $vals | wc -l | tr -d ' ')" "${l1:-na}" "$M_LOADS" "$st"
 }
 
 FRAMES=0
@@ -236,7 +237,7 @@ print_row I4 %
 
 # M1 and M2 per run; M3 = (M2 - M1) / 63 per run, median of the 5 per-run values.
 measure M1 MB mem_run idle idle
-m1_vals="$M_IDX"; m1_ok="$M_OK"; m1_loads="$M_LOADS"
+m1_vals="$M_IDX"; m1_ok="$M_OK"; m1_loads="$M_LOADS"; m1_l1="$M_L1"
 print_row M1 MB
 measure M2 MB mem_run bench64 bench64
 m2_vals="$M_IDX"; m2_ok="$M_OK"
@@ -246,5 +247,6 @@ m3_vals="$(paste -d' ' <(printf '%s\n' $m1_vals) <(printf '%s\n' $m2_vals) | awk
 M_LOADS="$M_LOADS"
 [[ "$m1_ok" == 1 && "$m2_ok" == 1 ]] && M_OK=1 || M_OK=0
 M_LOADS="$m1_loads | $M_LOADS"
+M_L1="$m1_l1 $M_L1"
 print_row M3 MB "$m3_vals"
 exit 0

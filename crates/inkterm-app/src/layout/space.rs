@@ -2350,7 +2350,7 @@ mod hook_guard {
     //! - Files in `ALLOWED_FILES` are skipped whole: the adapter (`layout/space.rs`) and the
     //!   window storage (`layout/window.rs`), the only places that may call the mutators.
     //! - Files in `TEST_FILES` are skipped whole: they are `#[cfg(test)]` modules gated in
-    //!   their parent (`layout/mod.rs`, `main.rs`).
+    //!   their parent (`layout/mod.rs`, `lib.rs`).
     //! - Inside every other file, `#[cfg(test)] mod ... { }` blocks are skipped by counting
     //!   braces (strings and char literals are not parsed, so a brace inside one can move the
     //!   end of the skip; that errs toward flagging more, not less).

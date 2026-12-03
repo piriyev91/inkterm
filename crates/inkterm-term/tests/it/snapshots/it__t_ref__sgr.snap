@@ -1,0 +1,29 @@
+---
+source: crates/inkterm-term/tests/it/t_ref.rs
+expression: "replay(stringify! (sgr)).expect(\"fixture\")"
+---
+size 6x40 cursor CursorState { row: Some(3), col: 13, shape: Block, visible: true, blinking: false } history 0
+modes InputModes { mouse: None, mouse_encoding: Default, bracketed_paste: false, focus_reporting: false, app_cursor: false, app_keypad: false, alternate_scroll: true, line_feed_new_line: false, alt_screen: false, reverse_video: false, kitty_flags: 0, modify_other_keys: 0 }
+pty replies ""
+events []
+--- screen
+00|bold dim ital under|
+01|curl dbl rev hid strike|
+02|redgreen-bg bright 208 rgb|
+03|ulcolor blink|
+04||
+05||
+  r0 c0-3 fg=Foreground bg=Background [bold]
+  r0 c5-7 fg=Foreground bg=Background [dim]
+  r0 c9-12 fg=Foreground bg=Background [italic]
+  r0 c14-18 fg=Foreground bg=Background [underline]
+  r1 c0-3 fg=Foreground bg=Background [curl]
+  r1 c9-11 fg=Foreground bg=Background [inverse]
+  r1 c13-15 fg=Foreground bg=Background [hidden]
+  r1 c17-22 fg=Foreground bg=Background [strike]
+  r2 c0-2 fg=Red bg=Background []
+  r2 c3-10 fg=Red bg=Green []
+  r2 c12-17 fg=BrightRed bg=Background []
+  r2 c19-21 fg=#208 bg=Background []
+  r2 c23-25 fg=rgb(10,20,30) bg=Background []
+  r3 c0-6 fg=Foreground bg=Background [underline] ul=rgb(255,0,0)

@@ -12,10 +12,12 @@ readme.workspace = true
 [lib]
 name = "inkterm_mux"
 path = "src/lib.rs"
+doctest = false
 
 [[bin]]
 name = "inkterm-mux"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 # D-SS-1: wire protocol and terminal core only; no winit, wgpu or AppKit crate (AC-1.5).

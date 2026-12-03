@@ -115,7 +115,7 @@ esc:
 # docs/TESTING.md. Needs vttest (Homebrew); skips with a message without it; not part of `just check`.
 vttest:
     @if ! command -v vttest >/dev/null && [ ! -x /opt/homebrew/bin/vttest ]; then echo "vttest: SKIPPED - vttest is not installed (brew install vttest)"; exit 0; fi
-    cargo test --locked --offline -p inkterm-term --test vttest -- --ignored --nocapture
+    cargo test --locked --offline -p inkterm-term --test it -- --ignored --nocapture vttest::
 
 # Regenerate tests/esctest/*.new from a fresh run (then categorise known-fail entries by hand).
 esc-lists:
@@ -171,29 +171,29 @@ fuzz-all secs:
 # D119: the hotkey panel shown, hidden, then quit or closed through the real window path
 # (real windows: needs a GUI session, so not part of `just check`).
 e2e-hotkey:
-    cargo test --locked --offline -p inkterm-app --test hotkey_lifecycle -- --ignored --test-threads=1
+    cargo test --locked --offline -p inkterm-app --test it -- --ignored --test-threads=1 hotkey_lifecycle::
 
 # T-FALL real path: the real binary, hidden (--bench-hidden, never a visible window), a real PTY
 # clearing its screen: a fall ran, ended, and nothing rendered afterwards (needs a GUI session).
 e2e-fall:
-    cargo test --locked --offline -p inkterm-app --test fall_e2e -- --ignored --test-threads=1
+    cargo test --locked --offline -p inkterm-app --test it -- --ignored --test-threads=1 fall_e2e::
 
 # T-LAMP real path (D245): the real binary, hidden (--bench-hidden, never a visible window), a child
 # that types, presses Enter, clears and prints in a hidden tab: Enter slides, clear and a pane
 # switch crossfade, a hidden tab's output never sweeps (needs a GUI session).
 e2e-lamp:
-    cargo test --locked --offline -p inkterm-app --test lamp_e2e -- --ignored --test-threads=1
+    cargo test --locked --offline -p inkterm-app --test it -- --ignored --test-threads=1 lamp_e2e::
 
 # T-WAN real path: the real binary, hidden (--bench-hidden, never a visible window), a debug hook
 # forcing the next appearance due: ~24 fps for 8.4 s, then no frame for 5 s (needs a GUI session).
 e2e-wanderer:
-    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test wanderer_e2e -- --ignored --test-threads=1
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 wanderer_e2e::
 
 # T-MARK mark_idle real path: the real binary, hidden (--bench-hidden, never a visible window), a
 # shell printing OSC 133 `D;0` and `D;1`: an OK and a failure mark of 2.0 s each, at most 61
 # frames each, then no frame for 5 s (needs a GUI session).
 e2e-mark:
-    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test mark_e2e -- --ignored --test-threads=1
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 mark_e2e::
 
 # T-SB-E2E (FR-SB-7, FR-SB-15, FR-SB-16 R2 and R7): the workspace sidebar through the production path: the real
 # binary, hidden (--bench-hidden, never a visible window), the hook INKTERM_SIDEBAR_E2E=script:<name>: three
@@ -201,12 +201,12 @@ e2e-mark:
 # deadline recomputes over 5 s idle with the sidebar shown, no view built while it is hidden, and a long-running
 # child that keeps its pid when its tab moves to another window (needs a GUI session).
 e2e-sidebar:
-    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test sidebar_e2e -- --ignored --test-threads=1
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 sidebar_e2e::
 
 # Dock reopen (D-APP-REOPEN-1): the real binary, hidden, closes its last window the way the red X does and
 # the reopen request must open one again (needs a GUI session).
 e2e-reopen:
-    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test reopen_e2e -- --ignored --test-threads=1
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 reopen_e2e::
 
 # Shell integration without an rc edit (`shell_integration.inject`): the real binary, hidden, runs the default login
 # zsh with a temporary ZDOTDIR whose .zshrc has no Inkterm line; `true` and `false` at its real prompt
@@ -214,12 +214,21 @@ e2e-reopen:
 # in the test (a copy with no write bit); nothing may be written into it. Also the vim defaults
 # (shell_integration.editor_defaults): a hidden window shows vim with at least four ink hues on paper and at night, and one without them.
 e2e-si:
-    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test shell_inject_e2e --test vim_render_e2e -- --ignored --test-threads=1
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Each filter must list at least one test (D-R1-24): a typo would silently drop tests.
+    for f in shell_inject_e2e:: vim_render_e2e::; do
+        out="$(cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --list --format terse --ignored "$f")" \
+            || { echo "e2e-si: build or list failed for filter $f"; exit 1; }
+        n="$(printf '%s\n' "$out" | grep -c ': test$' || true)"
+        [ "$n" -gt 0 ] || { echo "e2e-si: filter $f matches no test"; exit 1; }
+    done
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 shell_inject_e2e:: vim_render_e2e::
 
 # T-BENCH mark_cost (FR-MARK-9): whole-window CPU of one OK mark (5 rounds, median, hidden RELEASE
 # binary with the e2e hook minus a no-mark baseline) against the 150 ms target; needs a GUI session.
 bench-mark:
-    cargo test --release --locked --offline -p inkterm-app --features e2e-hooks --test mark_cpu -- --ignored --nocapture --test-threads=1
+    cargo test --release --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --nocapture --test-threads=1 mark_cpu::
 
 # T-BENCH sb_cpu, sb_mem and sb_mem64 (FR-SB-15, FR-SB-16 R6 and R7, D264): whole-window CPU of the sidebar
 # over one minute (3 workspaces, `sleep 120` with OSC 133 marks; shown minus hidden, median of 5 rounds,
@@ -227,7 +236,7 @@ bench-mark:
 # (<= 40 MB per additional pane, 0 frames idle); hidden RELEASE binary with the e2e hook, about 12 minutes;
 # needs a GUI session. INKTERM_SB_BENCH_SMOKE=1 runs one short round without gates.
 bench-sidebar:
-    cargo test --release --locked --offline -p inkterm-app --features e2e-hooks --test sidebar_cpu -- --ignored --nocapture --test-threads=1
+    cargo test --release --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --nocapture --test-threads=1 sidebar_cpu::
 
 # T-BENCH session_provisional (D-SS-73): PROVISIONAL, never fails. replay() serialise + apply at 100x30 and
 # 200x60 (10 000 lines) and a flood-resize step on a mirror vs a monolithic Terminal, in-process, with the load
@@ -239,23 +248,32 @@ bench-session-prov:
 # T-BENCH wan_cpu (FR-WAN-8): CPU of one appearance (5 rounds, median, hidden RELEASE binary with the
 # e2e hook minus a no-hook baseline) against the D192 budgets (12% over the appearance, 1.5% over 60 s hard); needs a GUI session.
 bench-wanderer:
-    cargo test --release --locked --offline -p inkterm-app --features e2e-hooks --test wanderer_cpu -- --ignored --nocapture --test-threads=1
+    cargo test --release --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --nocapture --test-threads=1 wanderer_cpu::
 
 # T-BENCH stroke_gpu (FR-MARK-9): GPU time of a frame that renders the synthetic stroke figure
 # (stroke passes + composite) minus a plain frame at 2x, <= 0.10 ms, with wgpu timestamp queries on
 # the headless Metal adapter (skips and reports without TIMESTAMP_QUERY).
 bench-stroke-gpu:
-    cargo test --release --locked --offline -p inkterm-render --test t_stroke -- --ignored --nocapture --test-threads=1 stroke_gpu mark_gpu mark_cpu
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Each filter must list at least one test (D-R1-24): a typo would silently drop tests.
+    for f in t_stroke::stroke_gpu t_stroke::mark_gpu t_stroke::mark_cpu; do
+        out="$(cargo test --release --locked --offline -p inkterm-render --test it -- --list --format terse --ignored "$f")" \
+            || { echo "bench-stroke-gpu: build or list failed for filter $f"; exit 1; }
+        n="$(printf '%s\n' "$out" | grep -c ': test$' || true)"
+        [ "$n" -gt 0 ] || { echo "bench-stroke-gpu: filter $f matches no test"; exit 1; }
+    done
+    cargo test --release --locked --offline -p inkterm-render --test it -- --ignored --nocapture --test-threads=1 t_stroke::stroke_gpu t_stroke::mark_gpu t_stroke::mark_cpu
 
 # A default RELEASE build carries no trace of the e2e hook (the same test runs in `just test`
 # against the debug build).
 wanderer-hook-guard:
-    cargo test --release --locked --offline -p inkterm-app --test hook_guard
+    cargo test --release --locked --offline -p inkterm-app --test it hook_guard::
 
 # T-SET real path: the real Settings window in an offscreen NSWindow (never shown) on a temp
 # config file, driven with sendAction (needs a window-server connection).
 e2e-settings:
-    cargo test --locked --offline -p inkterm-app --test settings_e2e -- --ignored --test-threads=1 set_offscreen_window_writes_file
+    cargo test --locked --offline -p inkterm-app --test it -- --ignored --test-threads=1 settings_e2e::set_offscreen_window_writes_file
 
 # Real OS path of the app key path: the real audio engine on the real device at an inaudible level
 # (volume 1e-4), a down and an up through `Sounds::mech_event`; prints the latency probe.
@@ -263,15 +281,22 @@ e2e-sound:
     cargo test --locked --offline -p inkterm-app --bin inkterm -- --ignored --nocapture mech_key_path_reaches_the_real_device
 
 # Functional audit (2026-11, docs/audit/): the real-binary tests of the Settings window (area A,
-# audit_e2e_settings.rs) and of every other user-facing feature (area B, audit_e2e_features.rs),
+# tests/it/audit_e2e_settings.rs) and of every other user-facing feature (area B, tests/it/audit_e2e_features.rs),
 # hidden windows and isolated state only (needs a GUI session). Tests of deferred items are named
 # `deferred_<id>_...` and carry `#[ignore = "DEFERRED <id>: ..."]` (DEVIATIONS.md); `--skip deferred_`
 # leaves them out, so the recipe stays green. Run one on its own with
-# `cargo test ... --test audit_e2e_features -- --ignored deferred_b_NNN`.
-# audit_e2e_settings.rs is created with one ignored placeholder test when it is not there yet.
+# `cargo test ... --test it -- --ignored audit_e2e_features::deferred_b_NNN`.
 e2e-audit:
-    @if [ ! -f crates/inkterm-app/tests/audit_e2e_settings.rs ]; then printf '%s\n' '#[test]' '#[ignore]' 'fn placeholder() {}' > crates/inkterm-app/tests/audit_e2e_settings.rs; fi
-    cargo test --release --locked --offline --features e2e-hooks -p inkterm-app --test audit_e2e_settings --test audit_e2e_features -- --ignored --test-threads=1 --skip deferred_
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Each filter must list at least one test (D-R1-24): a typo would silently drop tests.
+    for f in audit_e2e_settings:: audit_e2e_features::; do
+        out="$(cargo test --release --locked --offline --features e2e-hooks -p inkterm-app --test it -- --list --format terse --ignored --skip deferred_ "$f")" \
+            || { echo "e2e-audit: build or list failed for filter $f"; exit 1; }
+        n="$(printf '%s\n' "$out" | grep -c ': test$' || true)"
+        [ "$n" -gt 0 ] || { echo "e2e-audit: filter $f matches no test"; exit 1; }
+    done
+    cargo test --release --locked --offline --features e2e-hooks -p inkterm-app --test it -- --ignored --test-threads=1 --skip deferred_ audit_e2e_settings:: audit_e2e_features::
 
 # Advisory checks (need the network); run and record at the end of every milestone.
 audit:

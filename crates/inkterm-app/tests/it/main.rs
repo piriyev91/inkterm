@@ -7,6 +7,7 @@ mod fall_e2e;
 mod hook_guard;
 mod hotkey_lifecycle;
 mod lamp_e2e;
+mod lib_api;
 mod mark_cpu;
 mod mark_e2e;
 mod reopen_e2e;

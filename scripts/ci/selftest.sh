@@ -138,7 +138,7 @@ check "T-CI-1 latency e2e: counts add up and load ok -> status=ok, lost=0" bash 
 check "T-CI-1 latency e2e: missing done line -> lost=na, not-verified" bash -c "python3 -I '$REPO/tests/tools/latency-summary.py' --e2e '$LSD/samples.log' --load 1.0,1.0 --cores 10 | grep -q ' lost=na .* status=not-verified\$'"
 check "T-CI-1 latency e2e: done n - lost != samples -> not-verified" bash -c "python3 -I '$REPO/tests/tools/latency-summary.py' --e2e '$LSD/mismatch.log' --load 1.0,1.0 --cores 10 | grep -q ' status=not-verified\$'"
 check "T-CI-1 latency e2e: lost above 1 % -> not-verified" bash -c "python3 -I '$REPO/tests/tools/latency-summary.py' --e2e '$LSD/lost1.log' --load 1.0,1.0 --cores 10 | grep -q ' status=not-verified\$'"
-check "T-CI-1 latency e2e: load at half the cores -> not-verified" bash -c "python3 -I '$REPO/tests/tools/latency-summary.py' --e2e '$LSD/ok.log' --load 5.0,6.0 --cores 10 | grep -q ' status=not-verified\$'"
+check "T-CI-1 latency e2e: load at half the cores -> still ok (D-R0-26a, refactor step 2 D-R2-86)" bash -c "python3 -I '$REPO/tests/tools/latency-summary.py' --e2e '$LSD/ok.log' --load 5.0,6.0 --cores 10 | grep -q ' status=ok\$'"
 # CI_STRICT=1 turns the PROVISIONAL row into a FAIL.
 D1S="$OUT/t1s"
 mkdir -p "$D1S"

@@ -94,10 +94,12 @@ on `inkterm-term` and `inkterm-mux-proto`; no window, GPU or AppKit crate.
 
 ### inkterm-app
 
-The binary and the only leaf: `main`, `App` and `UserEvent`, `Win` (one window: panes, tabs,
+The application and the only leaf: a library target `inkterm` (`src/lib.rs`: every module and
+the entry point `run`) plus the binary `inkterm` whose `src/main.rs` only calls
+`inkterm::run()`. The library holds `App` and `UserEvent`, `Win` (one window: panes, tabs,
 sidebar, frame loop), menus, dock, Apple Events, IPC, settings window, hotkey panel, the
-bridge from config values to runtime options, and the test hooks. It is the only crate allowed
-to use `winit`, AppKit and the other GUI crates.
+bridge from config values to runtime options, and the test hooks. Its only public item is
+`run`. It is the only crate allowed to use `winit`, AppKit and the other GUI crates.
 
 ## Invariants
 
@@ -124,6 +126,10 @@ Only invariants a check enforces are listed, each with its guard.
 - **Each crate has at most one integration test target, `tests/it/main.rs`, with module names unique
   across crates; libraries have no doctests; binaries without unit tests are not test targets.**
   Guard: `arch_rules` (`test_layout_holds`).
+- **`inkterm-app` is the library `inkterm` plus a thin binary: `src/main.rs` holds only
+  `fn main` calling `inkterm::run()`, and the library keeps the name `inkterm` (module paths
+  and log targets stay `inkterm::...`).** Guard: `arch_rules` (`thin_main_holds`,
+  `test_layout_holds`).
 - **No network crate or network API anywhere (SEC-7).** Guard: `just net-guard`.
 - **The `esctest-harness` and `single-pane` features are never enabled by the app.** Guard:
   `just single-pane-guard` and `just esc`.

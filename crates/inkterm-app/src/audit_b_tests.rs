@@ -1,7 +1,7 @@
 //! Functional audit, area B (2026-11): window / tab / pane model, keybindings, close
 //! confirmations and the user-interface wiring of the layout features. A test named
 //! `bug_b_NNN_*` is `#[ignore = "BUG B-NNN: ..."]`d while the bug is open and asserts the CORRECT
-//! behaviour; run one with `cargo test -p inkterm-app --bin inkterm audit_b_tests::bug_b_NNN -- --ignored`.
+//! behaviour; run one with `cargo test -p inkterm-app --lib audit_b_tests::bug_b_NNN -- --ignored`.
 //! Every test without the ignore passes today.
 
 use std::collections::BTreeMap;

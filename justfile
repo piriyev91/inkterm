@@ -90,7 +90,7 @@ test:
     set -uo pipefail
     rc=0
     cargo test --workspace --locked --offline --no-fail-fast -- --nocapture || rc=1
-    cargo test -p inkterm-app --features soak --locked --offline --no-fail-fast --bin inkterm soak:: -- --nocapture || rc=1
+    cargo test -p inkterm-app --features soak --locked --offline --no-fail-fast --lib soak:: -- --nocapture || rc=1
     exit "$rc"
 
 # `just ci fast` stage (D251): the workspace line of `clippy` only.
@@ -279,7 +279,7 @@ e2e-settings:
 # Real OS path of the app key path: the real audio engine on the real device at an inaudible level
 # (volume 1e-4), a down and an up through `Sounds::mech_event`; prints the latency probe.
 e2e-sound:
-    cargo test --locked --offline -p inkterm-app --bin inkterm -- --ignored --nocapture mech_key_path_reaches_the_real_device
+    cargo test --locked --offline -p inkterm-app --lib -- --ignored --nocapture mech_key_path_reaches_the_real_device
 
 # Functional audit (2026-11, docs/audit/): the real-binary tests of the Settings window (area A,
 # tests/it/audit_e2e_settings.rs) and of every other user-facing feature (area B, tests/it/audit_e2e_features.rs),

@@ -15,7 +15,7 @@
 # While a fuzz run loads the machine (`cargo-fuzz` / libFuzzer processes) every row is marked
 # PROVISIONAL (the driver shows provisional=fuzz-load). The max frame gap row is load-gated
 # (D261): the 1-minute load average is sampled right before and right after the throughput
-# runs (after a bounded wait of at most 60 s for it to drop below half the logical cores); over
+# runs (taken at once, no wait for the load to drop: D-R0-26a, refactor step 2 D-R2-85); over
 # 100 ms the row is FAIL when the smaller sample is below half the cores, else PROVISIONAL
 # (never PASS; the driver's CI_STRICT=1 turns it into a FAIL).
 # The hidden key-latency row (key_to_gpu_done, INKTERM_LATENCY_E2E harness, docs/specs/refactor-step0.md)
@@ -126,7 +126,7 @@ lat_report() {
     if [[ -z "$LAT_LINE" ]]; then
         row "$name" "no result" "none yet (info)" INFO
     elif [[ "$LAT_LINE" == *"status=not-verified" ]]; then
-        row "$name" "NOT VERIFIED (load $lb,$la)" "none yet (info)" INFO
+        row "$name" "NOT VERIFIED (cargo / rustc ran or bad sample; load $lb,$la)" "none yet (info)" INFO
     else
         p50="$(sed -nE 's/.* p50_ms=([0-9.]+) .*/\1/p' <<<"$LAT_LINE")"
         p99="$(sed -nE 's/.* p99_ms=([0-9.]+) .*/\1/p' <<<"$LAT_LINE")"
@@ -169,15 +169,9 @@ frames_in_log() { grep -c ' frame=' "$log" 2>/dev/null || true; }
 # ---- Throughput: cat of a 100 MB mixed ASCII/UTF-8 file through the real PTY (3 runs, worst) ----
 min_mbs=""
 max_gap=""
-# D261: wait (at most 60 s, polling every 5 s) for the load to drop below half the cores, then
-# take the "before" sample.
+# D-R0-26a (refactor step 2, D-R2-85): no wait for the load; the "before" sample is taken at once.
 load_before="$(loadavg1)"
 waited=0
-while [[ "$waited" -lt 60 && -n "$load_before" && -n "$cores" ]] && awk -v l="$load_before" -v c="$cores" 'BEGIN { exit !(l >= c / 2) }'; do
-    sleep 5
-    waited=$((waited + 5))
-    load_before="$(loadavg1)"
-done
 echo "bench-wait: waited ${waited}s for the load to drop (loadavg ${load_before:-na}, cores ${cores:-na})"
 for i in 1 2 3; do
     # shellcheck disable=SC2086
@@ -596,8 +590,8 @@ fi
 # ---- Key latency, hidden harness (refactor step 0, B5): informational ----
 # The e2e-hooks binary above types 50 + 2000 letters into itself (INKTERM_LATENCY_E2E, hidden,
 # isolated: env -i, own HOME and TMPDIR, sound off) and the probe stamps key_to_gpu_done (the end of
-# the GPU work of the echo frame; not present, not photon). Load rule D261 / D-R0-26: wait up to
-# 120 s for load < cores / 2 and for no cargo / rustc process, sample the load before and after,
+# the GPU work of the echo frame; not present, not photon). Load rule D-R0-26a (D-R2-85): wait up to
+# 120 s only while a cargo / rustc process runs (no load wait), sample the load before and after,
 # at most 2 attempts. Always INFO: the row never changes the exit status. The app is ended by its
 # own pid.
 lat_busy() { pgrep -x cargo >/dev/null 2>&1 || pgrep -x rustc >/dev/null 2>&1; }
@@ -611,8 +605,7 @@ lat_attempt() { # K: sets LAT_LOG LAT_LB LAT_LA LAT_BUSY
     mkdir -p "$home/.config/inkterm" "$tmp"
     printf '[sound]\nenabled = false\n' >"$home/.config/inkterm/inkterm.toml"
     while [[ "$waited" -lt 120 ]]; do
-        l="$(loadavg1)"
-        if [[ -n "$l" && -n "$cores" ]] && awk -v l="$l" -v c="$cores" 'BEGIN { exit !(l + 0 < c / 2) }' && ! lat_busy; then break; fi
+        if ! lat_busy; then break; fi
         sleep 5
         waited=$((waited + 5))
     done
@@ -636,10 +629,10 @@ lat_attempt() { # K: sets LAT_LOG LAT_LB LAT_LA LAT_BUSY
 for lat_k in 1 2; do
     lat_attempt "$lat_k"
     lat_line_now="$(python3 -I "$root/tests/tools/latency-summary.py" --e2e "$LAT_LOG" --load "${LAT_LB:-na},${LAT_LA:-na}" --cores "${cores:-1}" 2>/dev/null)"
-    # Retry once only when the attempt was NOT VERIFIED (load, concurrent build or a bad sample).
+    # Retry once only when the attempt was NOT VERIFIED (concurrent build or a bad sample; D-R2-86).
     if [[ "$LAT_BUSY" != 1 && "$lat_line_now" == *"status=ok" ]]; then break; fi
     [[ -z "$lat_line_now" ]] && break
-    [[ "$lat_k" == 2 ]] || echo "bench: key latency attempt $lat_k not verified (load ${LAT_LB:-na},${LAT_LA:-na}); retrying"
+    [[ "$lat_k" == 2 ]] || echo "bench: key latency attempt $lat_k not verified (cargo / rustc ran or bad sample; load ${LAT_LB:-na},${LAT_LA:-na}); retrying"
 done
 lat_report "$LAT_LOG" "${LAT_LB:-na}" "${LAT_LA:-na}" "$LAT_BUSY"
 

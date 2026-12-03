@@ -590,6 +590,242 @@ fn dependency_rules_hold() {
     );
 }
 
+// ---- test layout (refactor step 1, `docs/specs/refactor-step1.md` 4.5) ------------------------
+
+/// One cargo target of a workspace member, as `cargo metadata --no-deps` lists it.
+#[derive(Clone, Debug)]
+struct TargetInfo {
+    member: String,
+    kind: String,
+    name: String,
+    src_path: String,
+    test: bool,
+    doctest: bool,
+}
+
+/// The targets of every workspace member plus the directory of each member.
+fn layout_from_metadata(json: &str) -> (Vec<TargetInfo>, Vec<(String, PathBuf)>) {
+    let meta: serde_json::Value = serde_json::from_str(json).expect("metadata is valid JSON");
+    let mut targets = Vec::new();
+    let mut dirs = Vec::new();
+    for p in meta["packages"].as_array().expect("packages[]") {
+        let member = p["name"].as_str().expect("package name").to_string();
+        let manifest = PathBuf::from(p["manifest_path"].as_str().expect("manifest_path"));
+        dirs.push((
+            member.clone(),
+            manifest
+                .parent()
+                .expect("manifest has a parent")
+                .to_path_buf(),
+        ));
+        for t in p["targets"].as_array().expect("targets[]") {
+            for kind in t["kind"].as_array().expect("kind[]") {
+                targets.push(TargetInfo {
+                    member: member.clone(),
+                    kind: kind.as_str().expect("kind").to_string(),
+                    name: t["name"].as_str().expect("target name").to_string(),
+                    src_path: t["src_path"].as_str().expect("src_path").to_string(),
+                    test: t["test"].as_bool().expect("test flag"),
+                    doctest: t["doctest"].as_bool().expect("doctest flag"),
+                });
+            }
+        }
+    }
+    (targets, dirs)
+}
+
+/// `(member, module)` for the modules under `<member dir>/tests/it/`: `*.rs` files other than
+/// `main.rs`, and directories with a `mod.rs` other than `common`.
+fn it_modules(dirs: &[(String, PathBuf)]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (member, dir) in dirs {
+        let Ok(entries) = std::fs::read_dir(dir.join("tests").join("it")) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            let name = e.file_name().to_string_lossy().to_string();
+            if path.is_dir() {
+                if name != "common" && path.join("mod.rs").is_file() {
+                    out.push((member.clone(), name));
+                }
+            } else if let Some(stem) = name.strip_suffix(".rs")
+                && stem != "main"
+            {
+                out.push((member.clone(), stem.to_string()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Violations of R-T1..R-T4, sorted.
+fn layout_violations(targets: &[TargetInfo], modules: &[(String, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut tests: BTreeMap<&str, Vec<&TargetInfo>> = BTreeMap::new();
+    for t in targets {
+        match t.kind.as_str() {
+            "test" => tests.entry(t.member.as_str()).or_default().push(t),
+            "lib" if t.doctest => out.push(format!(
+                "R-T2: {} lib `{}` has doctests enabled (set `doctest = false` in its [lib])",
+                t.member, t.name
+            )),
+            "bin" if t.test && t.name != "inkterm" && t.name != "esctest-harness" => {
+                out.push(format!(
+                    "R-T3: {} bin `{}` is a test target (set `test = false` on its [[bin]])",
+                    t.member, t.name
+                ));
+            }
+            _ => {}
+        }
+    }
+    for (member, ts) in &tests {
+        if ts.len() > 1 {
+            let names: Vec<&str> = ts.iter().map(|t| t.name.as_str()).collect();
+            out.push(format!(
+                "R-T1: {member} has {} test targets ({}); only `it` (tests/it/main.rs) is allowed",
+                ts.len(),
+                names.join(", ")
+            ));
+        }
+        for t in ts {
+            if t.name != "it" || !t.src_path.ends_with("tests/it/main.rs") {
+                out.push(format!(
+                    "R-T1: {member} test target `{}` ({}) is not `it` at tests/it/main.rs",
+                    t.name, t.src_path
+                ));
+            }
+        }
+    }
+    let mut owners: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (member, module) in modules {
+        owners
+            .entry(module.as_str())
+            .or_default()
+            .insert(member.as_str());
+    }
+    for (module, members) in &owners {
+        if members.len() > 1 {
+            out.push(format!(
+                "R-T4: module `{module}` is used by {} (stems must be unique across the workspace)",
+                members.iter().copied().collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    out.sort();
+    out
+}
+
+fn cargo_metadata_no_deps() -> String {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let out = Command::new(cargo)
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--offline",
+            "--locked",
+            "--no-deps",
+            "--manifest-path",
+        ])
+        .arg(&manifest)
+        .output()
+        .expect("cargo metadata starts");
+    assert!(
+        out.status.success(),
+        "cargo metadata --no-deps failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).expect("cargo metadata output is UTF-8")
+}
+
+#[test]
+fn test_layout_holds() {
+    let (targets, dirs) = layout_from_metadata(&cargo_metadata_no_deps());
+    let modules = it_modules(&dirs);
+    let v = layout_violations(&targets, &modules);
+    assert!(
+        v.is_empty(),
+        "test layout violations (docs/specs/refactor-step1.md 4.5):\n{}",
+        v.join("\n")
+    );
+}
+
+#[cfg(test)]
+mod layout_sensitivity {
+    use super::*;
+
+    fn target(member: &str, kind: &str, name: &str, test: bool, doctest: bool) -> TargetInfo {
+        let src_path = if kind == "test" {
+            format!("/w/{member}/tests/{name}/main.rs")
+        } else {
+            format!("/w/{member}/src/{name}.rs")
+        };
+        TargetInfo {
+            member: member.to_string(),
+            kind: kind.to_string(),
+            name: name.to_string(),
+            src_path,
+            test,
+            doctest,
+        }
+    }
+
+    fn m(member: &str, module: &str) -> (String, String) {
+        (member.to_string(), module.to_string())
+    }
+
+    #[test]
+    fn clean_layout_has_no_violation() {
+        let t = [
+            target("a", "lib", "a", true, false),
+            target("a", "test", "it", true, false),
+            target("a", "bin", "tool", false, false),
+            target("a", "bin", "inkterm", true, false),
+        ];
+        assert!(layout_violations(&t, &[m("a", "x"), m("b", "y")]).is_empty());
+    }
+
+    #[test]
+    fn a_second_test_target_is_r_t1() {
+        let t = [
+            target("a", "test", "it", true, false),
+            target("a", "test", "foo", true, false),
+        ];
+        let v = layout_violations(&t, &[]);
+        assert!(
+            v.iter()
+                .any(|l| l.starts_with("R-T1: a has 2 test targets")),
+            "{v:?}"
+        );
+        assert!(v.iter().any(|l| l.contains("`foo`")), "{v:?}");
+    }
+
+    #[test]
+    fn a_lib_with_doctests_is_r_t2_and_a_testing_bin_is_r_t3() {
+        let t = [
+            target("a", "lib", "a", true, true),
+            target("a", "bin", "tool", true, false),
+        ];
+        let v = layout_violations(&t, &[]);
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(v[0].starts_with("R-T2: a lib `a`"), "{v:?}");
+        assert!(v[1].starts_with("R-T3: a bin `tool`"), "{v:?}");
+    }
+
+    #[test]
+    fn the_same_module_stem_in_two_members_is_r_t4() {
+        let v = layout_violations(&[], &[m("a", "t_sec"), m("b", "t_sec"), m("a", "only_a")]);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(
+            v[0].starts_with("R-T4: module `t_sec` is used by a, b"),
+            "{v:?}"
+        );
+    }
+}
+
 #[cfg(test)]
 mod sensitivity {
     use super::*;

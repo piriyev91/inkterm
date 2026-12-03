@@ -692,7 +692,7 @@ Additive public API only (no existing item changed or removed); tests in docs/TE
 
 Recomputed in M0 with the final colours by the model that also builds the ink-state map
 (`crates/inkterm-render/src/model/`), printed by
-`cargo test -p inkterm-render --test t_contrast contrast_table -- --nocapture`.
+`cargo test -p inkterm-render --test it t_contrast::contrast_table -- --nocapture`.
 Scene: 100x30 window at 2x (Courier Prime 15 pt, cells 18 x 38 px), cursor at column 50,
 row 15, defaults of SPEC 3.3. Luminances are computed per channel (`Y(albedo x lamp colour)`)
 rather than as a product of luminances: paper `Y(#EADBD0 x lamp)` = 0.5160 (spec estimate
@@ -799,7 +799,7 @@ Daylight and plain mode are unaffected by the preset (same numbers as above).
 
 ### T-CONTRAST results
 
-`crates/inkterm-render/tests/t_contrast.rs`, minimum per region over all 3000 cells. "After
+`crates/inkterm-render/tests/it/t_contrast.rs`, minimum per region over all 3000 cells. "After
 sweep" is the final scene after the cursor sweep (SPEC 3.11), hysteresis history kept.
 
 | Look | G1 fan / else (>= 7 / 3) | G2 fan / else (>= 4.5 / 2.5; Worn >= 3 / 2) | Result |
@@ -815,7 +815,7 @@ Every gate holds with margin for the emissive switch and hysteresis (worst 3.13:
 factor is needed. Non-gating diagnostic (ignored test): taking the minimum over every frame
 of the sweep, i.e. with the cursor next to a window edge, the spec preset's fan cells drop to
 G1 4.24:1 because of the vignette (docs/DEVIATIONS.md D8, owner option). The model-vs-render
-check (`tests/model_vs_render.rs`) finds a worst relative paper error of 0.09% (gate 2%)
+check (`tests/it/model_vs_render.rs`) finds a worst relative paper error of 0.09% (gate 2%)
 over all cells in four scenes.
 
 ## M0 build notes (wgpu 30.0.2 API facts met while building)

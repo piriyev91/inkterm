@@ -1,0 +1,7 @@
+//! Integration tests of `inkterm-mux`: one test target (`it`) per crate, one module per former
+//! `tests/<file>.rs` (refactor step 1, `docs/specs/refactor-step1.md`, D-R1-2).
+
+mod common;
+mod inproc;
+mod mux_real;
+mod sec;

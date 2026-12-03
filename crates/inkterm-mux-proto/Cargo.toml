@@ -9,6 +9,9 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 
+[lib]
+doctest = false
+
 [dependencies]
 # Control messages are JSON (D-SS-16); serde only, no network or GUI crates (D-SS-1, D-SS-25).
 serde = { workspace = true, features = ["derive"] }

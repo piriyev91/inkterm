@@ -319,7 +319,7 @@ finding. The T-BENCH rows with the mark on screen came in WP1e (next section).
 Machine as above (Apple M5), figures from the WP1e build runs.
 
 - **Whole-window CPU per OK mark** (T-BENCH `mark_cost`, FR-MARK-9, D241; `just bench-mark`,
-  `crates/inkterm-app/tests/mark_cpu.rs`): the hidden release binary (`--bench-hidden`,
+  `crates/inkterm-app/tests/it/mark_cpu.rs`): the hidden release binary (`--bench-hidden`,
   `--features e2e-hooks`) with a shell printing OSC 133 `D;0` after one second, minus the same
   run without the `D`; user + sys CPU of the children; 5 rounds, the median gated against the
   150 ms target. Measured median **141 ms** per OK mark: PASS, 9 ms of headroom (pass A/B and
@@ -378,8 +378,8 @@ Before (P-1..P-3 not applied; the 2026-11 measurement, not re-run here): `update
 ## Workspace sidebar (M10, WP-SB10, FR-SB-15, FR-SB-16)
 
 Gates and where they run (`docs/specs/sidebar.md` sections 4, 5 and 7): `just e2e-sidebar` (T-SB-E2E,
-`tests/sidebar_e2e.rs`, debug, `e2e-hooks`, hidden), `just bench-sidebar` (T-BENCH `sb_cpu`, `sb_mem`,
-`sb_mem64`, `tests/sidebar_cpu.rs`, release, `e2e-hooks`, hidden, about 12 minutes) and the 64-pane rows
+`tests/it/sidebar_e2e.rs`, debug, `e2e-hooks`, hidden), `just bench-sidebar` (T-BENCH `sb_cpu`, `sb_mem`,
+`sb_mem64`, `tests/it/sidebar_cpu.rs`, release, `e2e-hooks`, hidden, about 12 minutes) and the 64-pane rows
 of `just bench` (`tests/tools/bench.sh`, the second release binary with `e2e-hooks`). Every run uses the
 hook `INKTERM_SIDEBAR_E2E=script:<name>` (`src/win/sidebar_e2e.rs`), `--bench-hidden --no-flicker`, a
 temporary HOME / XDG / ZDOTDIR / TMPDIR; the span counters are read after the frame that armed them, so

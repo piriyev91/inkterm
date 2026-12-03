@@ -9,6 +9,9 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 
+[lib]
+doctest = false
+
 [features]
 # Answers DECRQCRA (rectangle checksum) for the T-ESC harness only. Never enabled in the app
 # build: the report discloses screen content (SPEC 5.4, 10).
@@ -44,6 +47,7 @@ required-features = ["esctest-harness"]
 [[bin]]
 name = "echo-loop"
 path = "src/bin/echo_loop.rs"
+test = false
 
 [[bench]]
 name = "snapshot"

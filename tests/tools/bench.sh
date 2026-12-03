@@ -354,7 +354,7 @@ fi
 row "memory per additional pane" "see the 64-pane row below" "<= 40 MB" INFO
 
 # ---- Sound latency: enqueue -> first output callback on the real device (gain 0, silent) ----
-sl="$(cargo test --release --locked --offline -p inkterm-audio --test engine -- --ignored latency --nocapture 2>&1 | sed -n 's/^worst enqueue -> callback latency: //p')"
+sl="$(cargo test --release --locked --offline -p inkterm-audio --test it -- --ignored engine::latency --nocapture 2>&1 | sed -n 's/^worst enqueue -> callback latency: //p')"
 if [[ -n "$sl" ]]; then
     # The test prints one "worst ..." line per run (several lines): take the worst of them.
     ms="$(printf '%s\n' "$sl" | LC_ALL=C awk '{

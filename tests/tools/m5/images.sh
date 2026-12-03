@@ -92,8 +92,14 @@ test)
     cargo test -p inkterm-app image_e2e
     cargo test -p inkterm-app convert::tests::images
     cargo test -p inkterm-app images_section_reaches_the_terminal_config
-    cargo test -p inkterm-term --test t_img --test t_img_core
-    cargo test -p inkterm-render --test t_images
+    # Each filter must list at least one test (D-R1-24): a typo would silently drop tests.
+    for f in t_img:: t_img_core::; do
+        out=$(cargo test -p inkterm-term --test it -- --list --format terse "$f") || { echo "images.sh: build or list failed for filter $f"; exit 1; }
+        n=$(printf '%s\n' "$out" | grep -c ': test$' || true)
+        [ "$n" -gt 0 ] || { echo "images.sh: filter $f matches no test"; exit 1; }
+    done
+    cargo test -p inkterm-term --test it -- t_img:: t_img_core::
+    cargo test -p inkterm-render --test it t_images::
     ;;
 scene)
     case ${2:-all} in

@@ -489,10 +489,41 @@ fn audit_a016_test_recipes_print_the_skip_lines() {
             .take_while(|l| l.starts_with(' ') || l.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(
-            body.contains("--nocapture"),
-            "recipe `{recipe}` runs `cargo test` without --nocapture, so `skipped: ...` lines of passing \
-             tests are never printed and `silent_skip_patterns` of scripts/ci/run.sh cannot match:\n{body}"
-        );
+        if body.contains("scripts/test-run.sh") {
+            let script = repo_file("scripts/test-run.sh");
+            let fallback: Vec<&str> = script
+                .lines()
+                .map(str::trim_start)
+                .filter(|l| l.starts_with("cargo test "))
+                .collect();
+            assert!(
+                !fallback.is_empty() && fallback.iter().all(|l| l.contains("--nocapture")),
+                "recipe `{recipe}` runs scripts/test-run.sh, whose cargo test fallback lines must all carry \
+                 --nocapture, or `skipped: ...` lines of passing tests are never printed and \
+                 `silent_skip_patterns` of scripts/ci/run.sh cannot match:\n{}",
+                fallback.join("\n")
+            );
+            let nextest = repo_file(".config/nextest.toml");
+            let ci: Vec<&str> = nextest
+                .lines()
+                .skip_while(|l| l.trim() != "[profile.ci]")
+                .skip(1)
+                .take_while(|l| !l.trim_start().starts_with('['))
+                .collect();
+            assert!(
+                ci.iter()
+                    .any(|l| l.trim() == r#"success-output = "immediate""#),
+                "recipe `{recipe}` runs scripts/test-run.sh, so [profile.ci] of .config/nextest.toml must \
+                 set success-output = \"immediate\", or `skipped: ...` lines of passing tests are never \
+                 printed under nextest:\n{}",
+                ci.join("\n")
+            );
+        } else {
+            assert!(
+                body.contains("--nocapture"),
+                "recipe `{recipe}` runs `cargo test` without --nocapture, so `skipped: ...` lines of passing \
+                 tests are never printed and `silent_skip_patterns` of scripts/ci/run.sh cannot match:\n{body}"
+            );
+        }
     }
 }

@@ -480,3 +480,67 @@ Runners: `just test-unit` on cargo-nextest 0.9.152, `just test` on cargo test (D
 Tree values: run 20261203T105604Z-11731 (D3 `just ci full`, second run; `test-unit` from the D3 `just ci fast`).
 bench: GPU time/frame 4.165 ms > 4 ms budget, NOT VERIFIED (D-R0-26a, load1 1.95), release binary identical to HEAD (AC-8).
 e2e-sound failed once in the first D3 `just ci full` (run 20261203T102429Z-23245: device never opened); a single-stage rerun passed: machine state, NOT VERIFIED, non-blocking (D-R1-134, D-R1-136).
+
+## Refactor step 2 (inkterm-app lib.rs and thin main.rs, 2026-12-03)
+
+Machine: Apple M5, macOS 27.0.1, rustc 1.98.1 (48a229cea 2026-09-01) (Homebrew), cores 10. BASE `1ddc5f0` vs tree `6e23b60` (both `git archive` copies). Load rule D-R0-26a (docs/specs/refactor-step0.md 2.1): no wait for load, load1 recorded per run.
+Targets: `inkterm-app` is the library `inkterm` (`src/lib.rs`, every module, entry point `run`) plus the binary `inkterm` (`src/main.rs`, 3 code lines). Test executables 18 (9 `it`, 9 libraries); tests 1803 / 50 ignored at BASE, 1811 / 50 in the tree (+7 `arch_rules`, +1 `lib_api`).
+The hot rows T3, T4 and T7 touch `crates/inkterm-app/src/main.rs` at BASE and `crates/inkterm-app/src/lib.rs` in the tree: in both the file whose change rebuilds the whole app.
+
+### Build timings, 3 alternating rounds, medians
+| Row | BASE median s | Tree median s | Change % | Change s | Gate | Valid rounds (BASE / tree) | Loads BASE | Loads tree | Step 0 baseline s | Status |
+|---|---|---|---|---|---|---|---|---|---|---|
+| T1 | 84.88 | 83.86 | -1.2 | -1.02 | <= +10 % | 3 / 3 | 3.17,36.87 \| 27.66,29.96 \| 22.88,38.06 | 21.66,42.77 \| 23.27,40.25 \| 22.36,23.97 | 73.19 | ok |
+| T2 | 30.35 | 29.85 | -1.6 | -0.50 | <= +10 % | 3 / 3 | 36.87,31.95 \| 29.96,35.40 \| 38.06,40.76 | 42.77,33.66 \| 40.25,47.07 \| 23.97,25.35 | 31.87 | ok |
+| T3 | 0.53 | 0.62 | +17.0 | +0.09 | <= +10 %, else coordinator review | 3 / 3 | 31.81,29.42;29.42,29.42;29.42,29.42 \| 32.67,32.67;32.67,32.67;32.67,32.67 \| 31.97,31.97;31.97,29.73;29.73,29.73 | 37.00,37.00;37.00,34.28;34.28,34.28 \| 43.77,40.59;40.59,40.59;40.59,40.59 \| 21.30,21.30;21.30,21.30;21.30,21.30 | 0.50 | REVIEW |
+| T4 | 1.03 | 1.24 | +20.4 | +0.21 | <= +10 %, else coordinator review | 3 / 3 | 29.42,27.63;27.63,27.63;27.63,27.63 \| 30.46,30.46;30.46,30.46;30.46,29.22 \| 29.73,29.73;29.73,28.71;28.71,28.71 | 34.28,32.01;32.01,32.01;32.01,32.01 \| 40.59,37.90;37.90,37.90;37.90,37.90 \| 21.30,20.23;20.23,20.23;20.23,20.23 | 0.98 | REVIEW |
+| T5 | 0.67 | 0.75 | +11.9 | +0.08 | <= +10 %, else coordinator review | 3 / 3 | 27.63,27.63;27.63,25.65;25.65,25.65 \| 29.22,29.22;29.22,29.22;29.22,29.22 \| 28.71,28.71;28.71,28.71;28.71,28.71 | 32.01,29.69;29.69,29.69;29.69,29.69 \| 37.90,35.18;35.18,35.18;35.18,35.18 \| 20.23,18.85;18.85,18.85;18.85,18.85 | 0.67 | REVIEW |
+| T6 | 1.51 | 1.55 | +2.6 | +0.04 | <= +10 %, else coordinator review | 3 / 3 | 25.65,25.65;24.00,24.00;24.00,24.00 \| 27.20,27.20;27.20,27.20;27.20,25.34 \| 26.65,26.65;26.65,26.65;26.65,25.31 | 29.69,27.63;27.63,27.63;27.63,27.63 \| 35.18,34.13;34.13,34.13;34.13,34.13 \| 18.85,17.58;17.58,17.58;17.58,17.58 | 1.36 | ok |
+| T7 | 1.45 | 1.59 | +9.7 | +0.14 | <= +10 %, else coordinator review | 3 / 3 | 23.28,23.28;23.28,23.28;23.28,21.66 \| 25.34,24.43;24.43,24.43;24.43,24.43 \| 25.31,23.61;23.61,23.61;23.61,23.61 | 26.14,26.14;26.14,24.69;24.69,24.69 \| 31.95,31.95;31.95,29.63;29.63,29.63 \| 16.58,16.58;16.58,16.58;16.58,15.73 | 1.43 | ok |
+
+Coordinator ruling 2026-12-03 on T3: T3 accepted: +0.09 s is the expected cost of the lib/bin split (an extra bin link after a lib.rs touch, as 9/Q-R2-2 foresaw), within run noise at load1 up to 43.8; not a regression.
+
+Coordinator ruling 2026-12-03 on T4: T4 accepted: +0.21 s is the expected cost of the lib/bin split (an extra bin link after a lib.rs touch, as 9/Q-R2-2 foresaw), within run noise at load1 up to 43.8; not a regression.
+
+Coordinator ruling 2026-12-03 on T5: T5 accepted: +0.08 s is the expected cost of the lib/bin split (an extra bin link after a lib.rs touch, as 9/Q-R2-2 foresaw), within run noise at load1 up to 43.8; not a regression.
+
+### Runtime, BASE vs tree, same session, bench-only series, 3 alternating rounds, target/r2-rt3 (D-R2-88..90), medians
+| Row | BASE median | Tree median | Limit | Valid rounds (BASE / tree) | Step 0 baseline | Status |
+|---|---|---|---|---|---|---|
+| I1 | - | - | - | 0 / 0 | 0.00 % | NOT VERIFIED |
+| I2 | - | - | - | 0 / 0 | 0.44 % | NOT VERIFIED |
+| I3 | - | - | - | 0 / 0 | 2.11 % | NOT VERIFIED |
+| I4 | - | - | - | 0 / 0 | 0.67 % | NOT VERIFIED |
+| M1 | - | - | - | 0 / 0 | 579.00 MB | NOT VERIFIED |
+| M2 | - | - | - | 0 / 0 | 1858.00 MB | NOT VERIFIED |
+| M3 | - | - | - | 0 / 0 | 20.30 MB | NOT VERIFIED |
+| mem (bench, one pane 10k) | - | - | - | 0 / 3 | - | NOT VERIFIED |
+| latency-p50 | - | - | - | 0 / 3 | 16.61 ms | NOT VERIFIED |
+| latency-p99 | - | - | - | 0 / 3 | 26.19 ms | NOT VERIFIED |
+| latency-p999 | - | - | - | 0 / 3 | 31.07 ms | NOT VERIFIED |
+
+Coordinator ruling 2026-12-04 on I1: NOT VERIFIED (D-R2-88): baseline.sh M2 hang in BASE (D-R2-88)
+
+Coordinator ruling 2026-12-04 on I2: NOT VERIFIED (D-R2-88): baseline.sh M2 hang in BASE (D-R2-88)
+
+Coordinator ruling 2026-12-04 on I3: NOT VERIFIED (D-R2-88): baseline.sh M2 hang in BASE (D-R2-88)
+
+Coordinator ruling 2026-12-04 on I4: NOT VERIFIED (D-R2-88): baseline.sh M2 hang in BASE (D-R2-88)
+
+Coordinator ruling 2026-12-04 on M1: NOT VERIFIED (D-R2-88): baseline.sh M2 hang in BASE (D-R2-88)
+
+Coordinator ruling 2026-12-04 on M2: NOT VERIFIED (D-R2-88): baseline.sh M2 hang in BASE (D-R2-88)
+
+Coordinator ruling 2026-12-04 on M3: NOT VERIFIED (D-R2-88): baseline.sh M2 hang in BASE (D-R2-88)
+
+Coordinator ruling 2026-12-04 on mem (bench, one pane 10k): NOT VERIFIED (D-R2-90): BASE stage FAIL on noisy frame rows in all 3 runs; informational all-run medians BASE/tree = 146.0/146.0 MB, within the 5.2 limits; no lib/bin effect. Earlier 164 MB tree reading did not reproduce (146.0 MB in 3/3 tree runs).
+
+Coordinator ruling 2026-12-04 on latency-p50: NOT VERIFIED (D-R2-90): BASE stage FAIL on noisy frame rows in all 3 runs; informational all-run medians BASE/tree = 18.18/18.52 ms, within the 5.2 limits; no lib/bin effect
+
+Coordinator ruling 2026-12-04 on latency-p99: NOT VERIFIED (D-R2-90): BASE stage FAIL on noisy frame rows in all 3 runs; informational all-run medians BASE/tree = 24.43/24.45 ms, within the 5.2 limits; no lib/bin effect
+
+Coordinator ruling 2026-12-04 on latency-p999: NOT VERIFIED (D-R2-90): BASE stage FAIL on noisy frame rows in all 3 runs; informational all-run medians BASE/tree = 29.11/33.36 ms, within the 5.2 limits; no lib/bin effect
+
+Coordinator ruling 2026-12-04 on bench-not-pass: 3 bench stages of target/r2-rt3 are not PASS: base r1, r2, r3 (noisy frame rows); see D-R2-88, D-R2-89, D-R2-90. The tree r1 FAIL of the superseded series target/r2-rt (memory row, did not reproduce) is not counted
+
+loads: base 3.09 | tree 2.76 | tree 3.52 | base 3.28 | base 2.85 | tree 6.05

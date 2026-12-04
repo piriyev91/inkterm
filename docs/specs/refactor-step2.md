@@ -6,8 +6,8 @@ the re-review rulings D-R2-74..D-R2-82, D-R2-83 (load rule D-R0-26a) D-R2-84, D-
 still open (step 2 starts only after its commit exists, D-R2-49).** Step 2 of the 13-step
 migration (`docs/specs/target-architecture.md`, row 2: "`inkterm-app` gets a `lib.rs` and a thin
 `main.rs` | tests can call app code; unblocks steps 3 to 8"). Scope approved by the owner (relayed
-by the coordinator): step 2 only; step 3 and later are out of scope. Decisions **D-R2-1..D-R2-87**
-(87 in total, section 9). Section 16 records the coordinator's rulings on the items of draft 1;
+by the coordinator): step 2 only; step 3 and later are out of scope. Decisions **D-R2-1..D-R2-92**
+(92 in total, section 9). Section 16 records the coordinator's rulings on the items of draft 1;
 section 17 records that the draft 3 open items are closed (D-R2-71..D-R2-73) and that O-4 and O-5,
 opened by D-R0-26a, are closed (D-R2-84, D-R2-85).
 
@@ -2263,8 +2263,9 @@ any other output: stop and report. Then, exactly:
 git commit -F - <<'EOF'
 docs: step 2 part B, measurements
 
-Build timings and runtime rows (idle CPU, memory, key latency) of the tree against BASE, same session, alternating rounds under D-R0-26a, in docs/PERF.md.
-Spec: docs/specs/refactor-step2.md D-R2-21..31, D-R2-47, D-R2-54..56, D-R2-59, D-R2-61, D-R2-64, D-R2-65, D-R2-67, D-R2-83..86, section 12.
+Build timings (T1-T7) of the tree against BASE, same session, 3 alternating rounds under D-R0-26a, in docs/PERF.md; T3-T5 accepted by coordinator ruling.
+Runtime rows (idle CPU, memory, key latency) are NOT VERIFIED: baseline.sh hung in BASE and no BASE bench stage passed; informational all-run medians recorded.
+Spec: docs/specs/refactor-step2.md D-R2-21..31, D-R2-47, D-R2-54..56, D-R2-59, D-R2-61, D-R2-64, D-R2-65, D-R2-67, D-R2-83..92, section 12.
 EOF
 git log -1 --format=%s    # docs: step 2 part B, measurements
 git status --short        # exactly " M .gitignore" and "?? docs/specs/refactor-step1-progress.md"
@@ -2363,6 +2364,11 @@ git status --short        # exactly " M .gitignore" and "?? docs/specs/refactor-
 | D-R2-85 | **Coordinator ruling on O-5 (2026-12-03):** in the same Part A patch (4.9) `timings.sh` and `bench.sh` lose their internal load waits: `quiet_now` and the attempt validity of `timings.sh` no longer test the load, the 300 s wait before T2 (D-R0-31) is removed, the 60 s throughput wait and the load part of the latency wait of `bench.sh` are removed; the 120 s wait while a `cargo` / `rustc` runs and every load1 recording stay. D-R0-31 was read in `docs/specs/refactor-step0.md:884`: its rationale is load decay after T1 ("about 145 s to decay below 5.0"), a load wait, so it is removed, not kept as a cool-down. Same copy-into-BASE rule as D-R2-84. A stub dry run (`target/r2-tools-dry.sh`, 4.9, 14 exact lines; 18 since D-R2-86) checks the patch without cargo, app or sleep | D-R0-26a removes every load wait for new runs; waits that can never end under the permanent load only lengthen each run by minutes and change no value |
 | D-R2-86 | **Coordinator ruling (delta review, 2026-12-03):** after the 4.9 patch `not-verified` means only a guard violation (a `cargo` / `rustc` / fuzz process ran, or the tool's 120 s wait for none timed out), never load. Timings: the rows command of 5.1 item 3 and `build_rounds` of 5.4 count only `status=ok` lines; a row with fewer than 2 valid rounds on a side is `NOT-VERIFIED` and goes to round 4 (D-R2-24). Runtime: the 5.2 table, the verdict command and `rt_round` count a `baseline:` value only with `status=ok` and a latency key only from a `stage bench PASS` line without `latency=not-verified`. The 4.9 patch also changes `tests/tools/latency-summary.py` (`ok = done is not None`: no load condition) and the texts of `lat_report`, so `latency=not-verified` comes only from `LAT_BUSY` or a bad sample (no done line, mismatch, more than 1 % lost). Spec writer's addition, forced by the ruling: `scripts/ci/selftest.sh:141` asserted the old load rule and is changed to expect `status=ok` (otherwise `ci-selftest` fails in AC-7). `latency-summary.py` is copied into the BASE copy (4.10, 5.1 item 1). Part A row, AC-10 (23 lines), commit A (21 paths), AC-13 (five numstat lines, 18 dry-run lines) updated. The coordinator confirmed (2026-12-03) both the `selftest.sh:141` change (21 paths, 23 lines) and that a bad-sample `latency=not-verified` stays excluded alongside `LAT_BUSY` | Counting a `not-verified` line counted runs that violated the no-concurrent-build guard of D-R0-26a (2), the very condition the guard exists to exclude |
 | D-R2-87 | **Coordinator ruling (2026-12-03):** AC-3 PASS - the file content equals the 4.2 L1/L2/L3 text, so the observed diff (hunks 1c1, 2a3, 3a5,7, 98a103,106, 100c108; 2 `<` and 10 `>` lines) is the expected output; the 4.2/AC-3 expected hunk text and counts are replaced with exactly these | `diff` keeps the common `//!` lines; the content was never in doubt, only the printed hunk layout |
+| D-R2-88 | **Coordinator ruling (2026-12-04):** baseline base r1 is hung in M2 (BASE app pid 20996 from /tmp/r2-base.T3g4u4, running 1h44m with about 70 `sleep 600` children, file unchanged since 20:13), so kill by pid exactly `kill 69001 69000 2287 20996` (verify each pid's command first, never touch pid 14706), then confirm with `pgrep -fl r2-base; pgrep -fl r2-tree` that nothing of ours remains; replace the 5.2 series with a bench-only series: run `just ci full bench` in the BASE and tree copies, interleaved base,tree / tree,base / base,tree (3 rounds, same isolation and D-R0-26a guard as r2-rt.sh, outputs target/r2-rt2/bench-<side>-r<k>-last.txt plus progress.txt), judge memory and latency with the existing 5.2 verdict limits on the valid rounds only, and mark the baseline.sh rows I1..M3 NOT VERIFIED with reason "baseline.sh M2 hang in BASE (D-R2-88)"; record D-R2-88 with this text in spec section 9 and bump the header, then take after-6 and report the verdict before step 12 | `baseline.sh` cannot finish in the BASE copy; the bench stage carries the same memory and latency keys |
+| D-R2-89 | **Coordinator ruling (2026-12-04):** the bench timeouts hit BASE and tree alike since about 20:00 (likely the display asleep or the screen locked overnight; this is machine state, not lib/bin), so first run `pgrep -fl r2-rt2`, verify each pid's command, kill only those pids (never 14706), and confirm nothing of ours remains; keep target/r2-rt2/ as evidence; record D-R2-89 with this text in spec section 9 and bump the header; then STOP and wait - the bench-only series is re-run from scratch into target/r2-rt3/ when the coordinator sends "rerun bench" (after the owner confirms the Mac is awake and in use), and no verdict, step 12 or staging happens before that | The 1800 s timeouts are not a measurement of the code |
+| D-R2-90 | **Coordinator ruling (2026-12-04), option (a):** every runtime row is NOT VERIFIED because BASE had 0 valid rounds (each BASE stage failed on a noisy frame row the tree passed, not on memory); write one ruling line per runtime row into target/r2-rulings.txt with text "NOT VERIFIED (D-R2-90): BASE stage FAIL on noisy frame rows in all 3 runs; informational all-run medians BASE/tree = <base>/<tree>, within the 5.2 limits; no lib/bin effect" using the all-run medians mem 146.0/146.0 MB, p50 18.18/18.52 ms, p99 24.43/24.45 ms, p99.9 29.11/33.36 ms, and a note that the earlier 164 MB tree reading did not reproduce (146.0 MB in 3/3 tree runs); the reading of memory from the bench mem= key is confirmed; record D-R2-90 with this text in spec section 9, bump the header, then run step 12 and stage commit B, and stop for review | BASE could not produce a PASS stage in the three bench-only runs |
+| D-R2-91 | **Coordinator ruling (2026-12-04):** the generated runtime text must describe the series that was actually judged, so hand-edit both the docs/PERF.md runtime section and spec section 12 so that: the heading says "bench-only series, 3 alternating rounds, target/r2-rt3 (D-R2-88..90)"; the loads line takes the six START load1 values of target/r2-rt3/progress.txt in run order; the mem and latency rows' round cells take the rt3 per-run values on both sides (BASE cells suffixed " (stage FAIL)"); the I1..M3 round cells are `-` with NOT VERIFIED (D-R2-88); bench-not-pass counts only rt3 (=3) and the r2-rt tree r1 FAIL is mentioned once as superseded; verdict.txt is described as hand-written per D-R2-90; change nothing else; record D-R2-91 with this text in section 9, bump the header to D-R2-1..91, change the 8.2 commit body's "D-R2-83..86" to "D-R2-83..91", re-stage both files | The generated text described the killed first series |
+| D-R2-92 | **Coordinator ruling (2026-12-04, review FAIL fixes):** (1) section 5.4 is restored exactly to its commit A text; (2) section 12.3 is replaced with the corrected rt3 text, naming target/r2-rt3/verdict.txt as hand-written per D-R2-90; (3) PERF.md labels the loads line by side in run order and gets a separate row "mem (bench, one pane 10k)" (BASE/tree medians `-`, valid rounds 0 / 3, NOT VERIFIED) with the bench mem sentence moved from the M1 ruling to a ruling on that row; (4) in the T3-T5 rulings "load1 up to 29.6" becomes "load1 up to 43.8" (rulings file, PERF, 12.4); (5) the 8.2 commit body is the three lines D-R2-92 gives | The first hand edit (D-R2-91) matched the `echo` lines of 5.4 instead of the real 12.3 |
 
 ---
 
@@ -2452,6 +2458,87 @@ goes directly before the line `## 13. Rollback`, followed by one blank line:
 ```bash
 awk -v f=target/r2-record.md '/^## 13\. Rollback$/ { while ((getline l < f) > 0) print l; print "" } { print }' docs/specs/refactor-step2.md > target/r2-spec.new && mv target/r2-spec.new docs/specs/refactor-step2.md
 grep -c '^### 12\.[1-5] ' docs/specs/refactor-step2.md    # 5
+```
+
+### 12.1 BASE and Part A
+
+BASE `1ddc5f0` (`1ddc5f07c0a42a2be384401920a0653dbaff09b1`); commit A `6e23b60` (`6e23b605499f0dca398884761a0bf0747cb936a7`).
+
+| Build | BASE tests | BASE ignored | Tree tests | Tree ignored |
+|---|---|---|---|---|
+| default | 1803 | 50 | 1811 | 50 |
+| e2e | 760 | 55 | 768 | 55 |
+| soak | 665 | 3 | 672 | 3 |
+
+```text
+r2-base-artifacts/ci-fast-last.txt: stage test-unit PASS t=29s passed=1121 failed=0 ignored=4 runner=nextest
+r2-base-artifacts/ci-full-last.txt: stage test PASS t=77s passed=1758 failed=0 ignored=50
+r2-tree-artifacts/ci-fast-last.txt: stage test-unit PASS t=29s passed=1128 failed=0 ignored=4 runner=nextest
+r2-tree-artifacts/ci-full-last.txt: stage test PASS t=130s passed=1766 failed=0 ignored=50
+```
+
+### 12.2 AC-9 build timings record
+
+| Row | BASE r1 | BASE r2 | BASE r3 | BASE r4 | BASE median | Tree r1 | Tree r2 | Tree r3 | Tree r4 | Tree median | Change % | Status |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| T1 | 85.76 | 84.88 | 79.88 | - | 84.88 | 85.48 | 83.86 | 76.27 | - | 83.86 | -1.2 | ok |
+| T2 | 28.98 | 30.63 | 30.35 | - | 30.35 | 33.76 | 29.85 | 29.80 | - | 29.85 | -1.6 | ok |
+| T3 | 0.52 | 0.54 | 0.53 | - | 0.53 | 0.70 | 0.62 | 0.59 | - | 0.62 | +17.0 | REVIEW |
+| T4 | 1.22 | 1.01 | 1.03 | - | 1.03 | 1.24 | 1.26 | 1.15 | - | 1.24 | +20.4 | REVIEW |
+| T5 | 0.76 | 0.67 | 0.67 | - | 0.67 | 0.84 | 0.74 | 0.75 | - | 0.75 | +11.9 | REVIEW |
+| T6 | 1.61 | 1.51 | 1.45 | - | 1.51 | 1.62 | 1.55 | 1.42 | - | 1.55 | +2.6 | ok |
+| T7 | 1.54 | 1.44 | 1.45 | - | 1.45 | 1.96 | 1.59 | 1.56 | - | 1.59 | +9.7 | ok |
+
+loads: load1 at START 3.17-29.63, cores=10, runs 6
+
+Decision: AC-9 RULING (rows not ok: T3 T4 T5; the coordinator rulings are in 12.4 and under the PERF.md table)
+
+### 12.3 AC-12 runtime record
+
+Bench-only series, 3 alternating rounds, `target/r2-rt3` (D-R2-88..90, D-R2-91). `target/r2-rt3/verdict.txt` is hand-written per D-R2-90 (every row NOT-VERIFIED). BASE cells are suffixed " (stage FAIL)": no BASE stage was PASS, so no BASE round is valid.
+
+| Row | BASE r1 | BASE r2 | BASE r3 | BASE median | Tree r1 | Tree r2 | Tree r3 | Tree median | Limit | Status |
+|---|---|---|---|---|---|---|---|---|---|---|
+| I1 | - | - | - | - | - | - | - | - | - | NOT VERIFIED (D-R2-88) |
+| I2 | - | - | - | - | - | - | - | - | - | NOT VERIFIED (D-R2-88) |
+| I3 | - | - | - | - | - | - | - | - | - | NOT VERIFIED (D-R2-88) |
+| I4 | - | - | - | - | - | - | - | - | - | NOT VERIFIED (D-R2-88) |
+| M1 | - | - | - | - | - | - | - | - | - | NOT VERIFIED (D-R2-88) |
+| M2 | - | - | - | - | - | - | - | - | - | NOT VERIFIED (D-R2-88) |
+| M3 | - | - | - | - | - | - | - | - | - | NOT VERIFIED (D-R2-88) |
+| mem (bench `mem=`, MB) | 125.0 (stage FAIL) | 146.0 (stage FAIL) | 146.0 (stage FAIL) | - | 146.0 | 146.0 | 146.0 | - | - | NOT VERIFIED |
+| latency-p50 | 18.18 (stage FAIL) | 17.91 (stage FAIL) | 18.41 (stage FAIL) | - | 15.66 | 19.11 | 18.52 | - | - | NOT VERIFIED |
+| latency-p99 | 25.39 (stage FAIL) | 23.98 (stage FAIL) | 24.43 (stage FAIL) | - | 26.57 | 24.45 | 23.55 | - | - | NOT VERIFIED |
+| latency-p999 | 31.36 (stage FAIL) | 26.70 (stage FAIL) | 29.11 (stage FAIL) | - | 33.36 | 44.70 | 23.78 | - | - | NOT VERIFIED |
+
+bench-not-pass: 3 (base r1, r2, r3 of `target/r2-rt3`; the tree r1 FAIL of the superseded series `target/r2-rt` is not counted)
+
+loads: load1 at START 2.76-6.05, cores=10, runs 6
+
+Decision: AC-12 RULING (not ok: I1 I2 I3 I4 M1 M2 M3 latency-p50 latency-p99 latency-p999 bench-not-pass=3; the coordinator rulings are in 12.4 and under the PERF.md runtime table)
+
+### 12.4 Coordinator rulings
+
+- Coordinator ruling 2026-12-03 on build T3: T3 accepted: +0.09 s is the expected cost of the lib/bin split (an extra bin link after a lib.rs touch, as 9/Q-R2-2 foresaw), within run noise at load1 up to 43.8; not a regression.
+- Coordinator ruling 2026-12-03 on build T4: T4 accepted: +0.21 s is the expected cost of the lib/bin split (an extra bin link after a lib.rs touch, as 9/Q-R2-2 foresaw), within run noise at load1 up to 43.8; not a regression.
+- Coordinator ruling 2026-12-03 on build T5: T5 accepted: +0.08 s is the expected cost of the lib/bin split (an extra bin link after a lib.rs touch, as 9/Q-R2-2 foresaw), within run noise at load1 up to 43.8; not a regression.
+- Coordinator ruling 2026-12-04 on rt I1: NOT VERIFIED (D-R2-88): baseline.sh M2 hang in BASE (D-R2-88)
+- Coordinator ruling 2026-12-04 on rt I2: NOT VERIFIED (D-R2-88): baseline.sh M2 hang in BASE (D-R2-88)
+- Coordinator ruling 2026-12-04 on rt I3: NOT VERIFIED (D-R2-88): baseline.sh M2 hang in BASE (D-R2-88)
+- Coordinator ruling 2026-12-04 on rt I4: NOT VERIFIED (D-R2-88): baseline.sh M2 hang in BASE (D-R2-88)
+- Coordinator ruling 2026-12-04 on rt M2: NOT VERIFIED (D-R2-88): baseline.sh M2 hang in BASE (D-R2-88)
+- Coordinator ruling 2026-12-04 on rt M3: NOT VERIFIED (D-R2-88): baseline.sh M2 hang in BASE (D-R2-88)
+- Coordinator ruling 2026-12-04 on rt mem (bench, one pane 10k): NOT VERIFIED (D-R2-90): BASE stage FAIL on noisy frame rows in all 3 runs; informational all-run medians BASE/tree = 146.0/146.0 MB, within the 5.2 limits; no lib/bin effect. Earlier 164 MB tree reading did not reproduce (146.0 MB in 3/3 tree runs).
+- Coordinator ruling 2026-12-04 on rt M1: NOT VERIFIED (D-R2-88): baseline.sh M2 hang in BASE (D-R2-88)
+- Coordinator ruling 2026-12-04 on rt latency-p50: NOT VERIFIED (D-R2-90): BASE stage FAIL on noisy frame rows in all 3 runs; informational all-run medians BASE/tree = 18.18/18.52 ms, within the 5.2 limits; no lib/bin effect
+- Coordinator ruling 2026-12-04 on rt latency-p99: NOT VERIFIED (D-R2-90): BASE stage FAIL on noisy frame rows in all 3 runs; informational all-run medians BASE/tree = 24.43/24.45 ms, within the 5.2 limits; no lib/bin effect
+- Coordinator ruling 2026-12-04 on rt latency-p999: NOT VERIFIED (D-R2-90): BASE stage FAIL on noisy frame rows in all 3 runs; informational all-run medians BASE/tree = 29.11/33.36 ms, within the 5.2 limits; no lib/bin effect
+- Coordinator ruling 2026-12-04 on rt bench-not-pass: 3 bench stages of target/r2-rt3 are not PASS: base r1, r2, r3 (noisy frame rows); see D-R2-88, D-R2-89, D-R2-90. The tree r1 FAIL of the superseded series target/r2-rt (memory row, did not reproduce) is not counted
+
+### 12.5 Scratch paths for the owner (D-R2-44, D-R2-59)
+
+```bash
+rm -rf -- /tmp/r2-base.T3g4u4 /tmp/r2-tree.C9Qaqz /tmp/r2-home.CuJs6r /tmp/r2-tmp.yXXGLD
 ```
 
 ## 13. Rollback

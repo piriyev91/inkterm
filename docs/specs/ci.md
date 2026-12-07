@@ -119,7 +119,7 @@ mostly in the first stage that builds each profile; the timeouts allow for it.
 | 26 | `bench-stroke-gpu` | T-BENCH `stroke_gpu` (FR-MARK-9), headless Metal; its early-return skip lines are FAIL, except unusable timestamps: SKIP with `proxy=` (5) | - | 900 s | 1 min |
 | 27 | `bench-session-prov` | PROVISIONAL T-BENCH `session_provisional` (`docs/specs/session-server.md` D-SS-73): replay serialise + apply and a flood-resize step, in-process; a miss is WARN, never FAIL; the summary line carries `provisional=session-prov warn= discarded= loadavg=` | - | 900 s | 5 s |
 | 28 | `e2e-reopen` | T-APP-REOPEN `reopen_e2e` (D-APP-REOPEN-1): the real binary, hidden, `e2e-hooks`, closes its last window the way the red X does and the Dock reopen request must open one again | gui | 600 s | ~27 s (measured once) |
-| 29 | `e2e-wake` | T-WAKE `wake_e2e` (`docs/specs/refactor-step3.md`): the real binary, hidden, `e2e-hooks`, two windows; an `echo` loop in one window's real `/bin/sh`; a pane wakeup must serve only the window that holds the pane | gui | 600 s | 15 s (unverified) |
+| 29 | `e2e-wake` | T-WAKE `wake_e2e` (`docs/specs/refactor-step3.md`): the real binary, hidden, `e2e-hooks`, two windows; an `echo` loop in one window's real `/bin/sh`; a pane wakeup must serve only the window that holds the pane; from refactor step 3 Part B also T-KEY: a real key in a two-pane window marks only the focused pane | gui | 600 s | 15 s (unverified) |
 
 Estimated total, warm: about 34-46 minutes with `e2e-mark`, `bench-mark`, `e2e-sidebar` and `bench-sidebar` (unverified; the sidebar stages add about 13 minutes, `docs/specs/sidebar.md` section 7).
 

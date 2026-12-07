@@ -17,6 +17,8 @@ mod fall_e2e;
 mod frame;
 mod ime;
 mod input;
+#[cfg(feature = "e2e-hooks")]
+pub(crate) mod key_e2e;
 mod lamp_e2e;
 mod latency;
 #[cfg(feature = "e2e-hooks")]
@@ -1007,9 +1009,12 @@ impl Win {
         } else {
             let term_size = term_size(&geo);
             let wakeup_proxy = proxy.clone();
-            let wakeup = move || {
-                let _ = wakeup_proxy.send_event(UserEvent::Wakeup);
-            };
+            let wakeup = crate::app::pane_waker(
+                move |event| {
+                    let _ = wakeup_proxy.send_event(event);
+                },
+                first,
+            );
             let pty = PtyOptions {
                 command: test_shell(opts.command.clone()),
                 cwd: cwd.map(std::path::Path::to_path_buf),

@@ -608,8 +608,9 @@ Additive public API only (no existing item changed or removed); tests in docs/TE
   the ink-state map is all "dark" and uploaded on resize only. `FrameParams::clean` gives the
   static pass B inputs.
 - **Frame scheduling.** `Terminal::spawn` gets a wakeup closure that sends
-  `UserEvent::Wakeup` through winit's `EventLoopProxy` (it is `Send + Sync` in 0.30.13). On a
-  wakeup the app drains `take_events` and calls `request_redraw`; `RedrawRequested` copies the
+  `UserEvent::Wakeup(PaneId)` through winit's `EventLoopProxy` (it is `Send + Sync` in 0.30.13). On a
+  wakeup the app drains `take_events` of that pane and calls `request_redraw` on the window that
+  holds it (refactor step 3); `RedrawRequested` copies the
   snapshot (`snapshot_into`), converts the damaged rows, and renders only if a row, the cursor,
   the layout or focus changed. `ControlFlow::Wait` otherwise (timers only for the measurement
   flags). Verified: 0 frames over 5 s at an idle prompt (docs/PERF.md).

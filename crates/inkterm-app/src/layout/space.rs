@@ -1,13 +1,15 @@
 //! The app side of the sidebar model (D-SB-j, FR-SB-1, D-SB-r, D-SB-ai).
 //!
-//! One `inkterm_workspace::Sidebar` per window is held in [`Model`]. It decides the tab order,
-//! the shown tab and the pane limits. [`Window`] keeps its flat tab list as storage for split
-//! trees and titles. Every change of tab membership, tab order or shown tab goes through the
-//! functions below: they ask the sidebar first (`Sidebar::apply`, `can_add_pane`, `can_add_tab`),
-//! then mirror the result into the window, so a refused change touches neither side.
+//! One `inkterm_workspace::Sidebar` per window is held in [`Model`]. It is the window's one
+//! tab model: the spaces, the tab order, the shown tab and the pane limits (refactor step 6).
+//! The model's `store` keeps what the sidebar does not hold, by tab id and without any order:
+//! each tab's split tree, focus, zoom, title and marks. Every change of tab membership, tab
+//! order or shown tab goes through the functions below: they ask the sidebar first
+//! (`Sidebar::apply`, `can_add_pane`, `can_add_tab`), then add or remove the tab's entry in the
+//! store, so a refused change touches neither.
 //!
-//! Only this module and [`super::window`] (its own storage) call the window's tab mutators
-//! outside tests; `hook_guard` below keeps it that way.
+//! `store` is visible inside [`super`] only: no code outside the layout module can add, remove
+//! or reorder a tab except through these functions.
 
 use std::ops::Range;
 
@@ -23,7 +25,7 @@ use super::geom::Direction;
 use super::model::{Model, SplitRefused, alloc_id};
 use super::tab::{PaneClose, Tab, TabId};
 use super::tree::PaneId;
-use super::window::{Window, WindowId, cycle_target, number_target};
+use super::window::{Frame, StoredWindow, WindowId, cycle_target, number_target};
 
 /// The sidebar id of an app tab.
 pub(crate) fn tab_ref(id: TabId) -> TabRef {
@@ -69,14 +71,27 @@ pub(crate) struct PaneMoved {
     pub space_closed: bool,
 }
 
-/// Builds the sidebar of a window from its tabs, in order (FR-SB-1). Used when a window is
-/// created from a stored layout. The shown tab is the window's active tab.
+/// The tabs, the sidebar and the window values [`Model::replace_window`] took out, for
+/// [`Model::restore_window`].
+pub(crate) struct Replaced {
+    id: WindowId,
+    frame: Option<Frame>,
+    fullscreen: bool,
+    store: std::collections::HashMap<TabId, Tab>,
+    sidebar: Sidebar,
+}
+
+/// Builds a sidebar of one space from `tabs`, in order (FR-SB-1), showing `shown`. Used when a
+/// window is created from a stored layout or around one tab.
 ///
 /// # Errors
-/// The window holds more than [`MAX_PANES_PER_WINDOW`] panes, or ids repeat.
-pub(crate) fn sidebar_from_window(window: &Window) -> Result<Sidebar, SidebarError> {
+/// The tabs hold more than [`MAX_PANES_PER_WINDOW`] panes, or ids repeat.
+pub(crate) fn sidebar_from_tabs<'a>(
+    tabs: impl IntoIterator<Item = &'a Tab>,
+    shown: Option<TabId>,
+) -> Result<Sidebar, SidebarError> {
     let mut sidebar = Sidebar::new();
-    for (i, tab) in window.tabs().iter().enumerate() {
+    for (i, tab) in tabs.into_iter().enumerate() {
         let panes = tab.panes();
         let (first, rest) = panes
             .split_first()
@@ -102,8 +117,8 @@ pub(crate) fn sidebar_from_window(window: &Window) -> Result<Sidebar, SidebarErr
             })?;
         }
     }
-    if let Some(active) = window.tabs().get(window.active_index()) {
-        sidebar.apply(Command::SelectTab(tab_ref(active.id)))?;
+    if let Some(shown) = shown {
+        sidebar.apply(Command::SelectTab(tab_ref(shown)))?;
     }
     Ok(sidebar)
 }
@@ -148,30 +163,12 @@ impl Model {
             .map(inkterm_workspace::Space::id)
     }
 
-    /// The flat index range of the active space's tabs in the window's tab list (FR-SB-1: the
-    /// window stores every space's tabs in `flat_tabs()` order, so a space is a contiguous
-    /// range). Everything drawn, numbered or cycled uses this range; pane lookup, counts and
-    /// scans use the whole list. The one adapter between space-local and flat indices: a
-    /// tab's local index is `flat - range.start`.
-    ///
-    /// The whole list when the sidebar and the window disagree on the tab count (a bug the
-    /// mirror check catches in tests), so a bar never reads past the window.
+    /// The flat index range of the active space's tabs in the window's tab order (FR-SB-1: the
+    /// order is the sidebar's `flat_tabs()`, so a space is a contiguous range). Everything drawn,
+    /// numbered or cycled uses this range; pane lookup, counts and scans use every tab. The one
+    /// adapter between space-local and flat indices: a tab's local index is `flat - range.start`.
     pub(crate) fn space_range(&self) -> Range<usize> {
-        let all = self.window.tabs().len();
         let workspaces = self.sidebar.workspaces();
-        if workspaces.tab_count() != all {
-            debug_assert_eq!(
-                workspaces.tab_count(),
-                all,
-                "the sidebar and the window disagree on the tab count"
-            );
-            tracing::error!(
-                sidebar_tabs = workspaces.tab_count(),
-                window_tabs = all,
-                "sidebar and window disagree on the tab count; using the whole list"
-            );
-            return 0..all;
-        }
         let spaces = workspaces.spaces();
         let active = workspaces.active_index().min(spaces.len());
         let start: usize = spaces[..active].iter().map(|s| s.tabs().len()).sum();
@@ -192,7 +189,7 @@ impl Model {
     /// it is the window's only tab, the workspace when it is its own space's only tab, else
     /// the tab.
     pub(crate) fn tab_close_scope(&self, tab: TabId) -> Scope {
-        if self.window.tabs().len() == 1 {
+        if self.tab_count() == 1 {
             Scope::Window
         } else if self.tabs_in_space_of(tab) == 1 {
             Scope::Workspace
@@ -204,10 +201,10 @@ impl Model {
     /// The dialog scope of Cmd+W or a pane row's close button on `pane`, by the pane's own
     /// tab and space (see [`close::pane_scope`]).
     pub(crate) fn pane_close_scope(&self, pane: PaneId) -> Scope {
-        let tab = self.window.tab_of(pane);
+        let tab = self.tab_of(pane);
         close::pane_scope(
             tab.is_none_or(|t| t.panes().len() == 1),
-            self.window.tabs().len(),
+            self.tab_count(),
             tab.map_or(0, |t| self.tabs_in_space_of(t.id)),
         )
     }
@@ -234,34 +231,44 @@ impl Model {
         dead_code,
         reason = "read by the space tests; the drawn set uses space_range"
     )]
-    pub(crate) fn space_tabs(&self) -> &[Tab] {
-        self.window.tabs().get(self.space_range()).unwrap_or(&[])
+    pub(crate) fn space_tabs(&self) -> Vec<&Tab> {
+        let range = self.space_range();
+        self.tabs()
+            .into_iter()
+            .skip(range.start)
+            .take(range.len())
+            .collect()
     }
 
-    /// Keeps the window's active tab equal to the sidebar's shown tab (derived, FR-SB-1).
-    fn sync_active(&mut self) {
-        let Some(shown) = self.sidebar.workspaces().shown_tab() else {
-            return;
-        };
-        let index = self
-            .window
-            .tabs()
-            .iter()
-            .position(|t| tab_ref(t.id) == shown);
-        if let Some(index) = index.filter(|i| *i != self.window.active_index()) {
-            self.window.select(index);
+    /// Clears the activity and bell marks of the shown tab when it is not `was`, the tab the
+    /// marks last followed: a tab loses its marks at the moment it becomes the shown one.
+    fn follow_shown(&mut self, was: Option<TabId>) {
+        let shown = self.shown_id();
+        if shown != was
+            && let Some(t) = shown.and_then(|id| self.store.get_mut(&id))
+        {
+            t.activity = false;
+            t.bell = false;
         }
+    }
+
+    /// Puts a tab into the store without marks (a tab that enters a window starts unmarked).
+    fn store_tab(&mut self, mut tab: Tab) {
+        tab.activity = false;
+        tab.bell = false;
+        self.store.insert(tab.id, tab);
     }
 
     /// Shows a tab by index through the sidebar. `false` for an unknown index.
     fn show_index(&mut self, index: usize) -> bool {
-        let Some(tab) = self.window.tabs().get(index).map(|t| tab_ref(t.id)) else {
+        let Some(tab) = self.tab_at(index).map(|t| tab_ref(t.id)) else {
             return false;
         };
+        let was = self.shown_id();
         if self.sidebar_apply(Command::SelectTab(tab)).is_err() {
             return false;
         }
-        self.sync_active();
+        self.follow_shown(was);
         true
     }
 
@@ -270,7 +277,7 @@ impl Model {
     pub(crate) fn navigate(&mut self, nav: TabNav) -> bool {
         let scope = self.space_range();
         let target = match nav {
-            TabNav::Cycle(forward) => cycle_target(&scope, self.window.active_index(), forward),
+            TabNav::Cycle(forward) => cycle_target(&scope, self.active_index(), forward),
             TabNav::Number(number) => number_target(&scope, number),
             TabNav::Index(index) => Some(index),
         };
@@ -282,8 +289,7 @@ impl Model {
     pub(crate) fn attach_tab(&mut self, tab: Tab) -> Result<(), SplitRefused> {
         self.sidebar.can_add_tab().map_err(refused)?;
         let space = self.space_id().ok_or(SplitRefused::TooSmall)?;
-        // The new tab ends the active space: its flat position is the space's range end.
-        let at = self.space_range().end;
+        // The sidebar puts the new tab at the end of the active space and shows it.
         let (id, pane) = (tab.id, tab.focused());
         self.sidebar_apply(Command::AddTab {
             space,
@@ -291,8 +297,8 @@ impl Model {
             pane: pane_ref(pane),
         })
         .map_err(refused)?;
-        self.window.insert_tab(at, tab);
-        self.sync_active();
+        self.store_tab(tab);
+        self.follow_shown(Some(id));
         Ok(())
     }
 
@@ -305,8 +311,7 @@ impl Model {
         cwd: Option<String>,
     ) -> Result<SpaceId, SplitRefused> {
         self.sidebar.can_add_tab().map_err(refused)?;
-        // The new space sits right after the shown one, so its tab follows the shown space's.
-        let at = self.space_range().end;
+        // The sidebar puts the new space right after the shown one and shows its tab.
         let (id, pane) = (tab.id, tab.focused());
         self.sidebar_apply(Command::AddSpace {
             cwd,
@@ -314,8 +319,8 @@ impl Model {
             pane: pane_ref(pane),
         })
         .map_err(refused)?;
-        self.window.insert_tab(at, tab);
-        self.sync_active();
+        self.store_tab(tab);
+        self.follow_shown(Some(id));
         self.space_id().ok_or(SplitRefused::TooSmall)
     }
 
@@ -333,10 +338,11 @@ impl Model {
         reason = "the space switcher is wired in P6/P7; tests drive it"
     )]
     pub(crate) fn select_space(&mut self, space: SpaceId) -> bool {
+        let was = self.shown_id();
         if self.sidebar_apply(Command::SelectSpace(space)).is_err() {
             return false;
         }
-        self.sync_active();
+        self.follow_shown(was);
         true
     }
 
@@ -348,7 +354,7 @@ impl Model {
         split: impl FnOnce(&mut Tab) -> bool,
         pane: PaneId,
     ) -> Result<(), SplitRefused> {
-        let tab = self.window.active_tab().ok_or(SplitRefused::TooSmall)?.id;
+        let tab = self.active_tab().ok_or(SplitRefused::TooSmall)?.id;
         self.sidebar.can_add_pane(tab_ref(tab)).map_err(refused)?;
         // The sidebar goes first: if it refuses, the tab tree is untouched.
         self.sidebar_apply(Command::AddPane {
@@ -356,7 +362,7 @@ impl Model {
             pane: pane_ref(pane),
         })
         .map_err(refused)?;
-        let split_ok = match self.window.active_tab_mut() {
+        let split_ok = match self.active_tab_mut() {
             Some(active) => split(active),
             None => false,
         };
@@ -368,7 +374,7 @@ impl Model {
         Ok(())
     }
 
-    /// Removes a pane from its tab through the sidebar. The window's tab tree is updated by
+    /// Removes a pane from its tab through the sidebar. The tab's split tree is updated by
     /// the caller (`Tab::close_pane`). The sidebar refuses only a pane it does not hold, which
     /// is a bug in the caller: the check is a debug assertion, the release build ignores it.
     pub(crate) fn detach_pane(&mut self, pane: PaneId) {
@@ -379,57 +385,22 @@ impl Model {
         );
     }
 
-    /// Removes a tab through the sidebar and from storage. The window's active tab follows the
-    /// sidebar's shown tab (when the tab was its space's last, the space goes with it and the
-    /// shown tab may sit in another space). The caller refuses to remove the window's last tab.
+    /// Removes a tab through the sidebar and from the store. The shown tab is the sidebar's
+    /// (when the tab was its space's last, the space goes with it and the shown tab may sit in
+    /// another space). The caller refuses to remove the window's last tab.
     pub(crate) fn detach_tab(&mut self, tab: TabId) -> Option<Tab> {
-        self.window.index_of(tab)?;
-        self.sidebar_apply(Command::RemoveTab(tab_ref(tab))).ok()?;
-        self.remove_tab_storage(tab)
-    }
-
-    /// Takes a tab out of the window's storage after the sidebar dropped it, and follows the
-    /// sidebar's shown tab. `Window::remove_tab` shows a neighbour and clears its marks; with
-    /// several spaces that neighbour may not be the shown tab, so the marks of the others are
-    /// put back.
-    fn remove_tab_storage(&mut self, tab: TabId) -> Option<Tab> {
-        let marks: Vec<(TabId, bool, bool)> = self
-            .window
-            .tabs()
-            .iter()
-            .map(|t| (t.id, t.activity, t.bell))
-            .collect();
-        let removed = self.window.remove_tab(tab);
-        self.sync_active();
-        let shown = self.window.active_tab().map(|t| t.id);
-        for (id, activity, bell) in marks {
-            if Some(id) != shown
-                && let Some(t) = self.window.tab_mut(id)
-            {
-                t.activity = activity;
-                t.bell = bell;
-            }
+        if !self.store.contains_key(&tab) {
+            return None;
         }
+        let was = self.shown_id();
+        self.sidebar_apply(Command::RemoveTab(tab_ref(tab))).ok()?;
+        let removed = self.store.remove(&tab);
+        self.follow_shown(was);
         removed
     }
 
-    /// Puts the window's tabs in the sidebar's `flat_tabs()` order (after a move of a space or
-    /// of a tab between spaces) and keeps the shown tab shown.
-    fn mirror_order(&mut self) {
-        let order: Vec<TabId> = self
-            .sidebar
-            .workspaces()
-            .flat_tabs()
-            .iter()
-            .map(|r| TabId(r.get()))
-            .collect();
-        let arranged = self.window.arrange(&order);
-        debug_assert!(arranged, "the sidebar and the window hold different tabs");
-        self.sync_active();
-    }
-
     /// Moves a space to position `to` of the space list (clamped), taking its tabs with it in
-    /// the window's order (FR-SB-10). The shown space stays shown. `false` when nothing moves.
+    /// the flat order (FR-SB-10). The shown space stays shown. `false` when nothing moves.
     pub(crate) fn move_space(&mut self, space: SpaceId, to: usize) -> bool {
         let ws = self.sidebar.workspaces();
         let Some(from) = ws.spaces().iter().position(|s| s.id() == space) else {
@@ -438,13 +409,14 @@ impl Model {
         if from == to.min(ws.len().saturating_sub(1)) {
             return false;
         }
+        let was = self.shown_id();
         if self
             .sidebar_apply(Command::MoveSpace { space, to })
             .is_err()
         {
             return false;
         }
-        self.mirror_order();
+        self.follow_shown(was);
         true
     }
 
@@ -454,9 +426,10 @@ impl Model {
     /// tab does not become shown (D-SB-g); a source space left empty closes. `false`, with
     /// nothing changed, for an unknown tab or space or a move that changes nothing.
     pub(crate) fn move_tab_to_space(&mut self, tab: TabId, space: SpaceId, index: usize) -> bool {
-        if self.window.index_of(tab).is_none() {
+        if !self.store.contains_key(&tab) {
             return false;
         }
+        let was = self.shown_id();
         let command = Command::MoveTab {
             tab: tab_ref(tab),
             to_space: space,
@@ -468,7 +441,7 @@ impl Model {
             Ok(applied) if applied.changed => {}
             _ => return false,
         }
-        self.mirror_order();
+        self.follow_shown(was);
         true
     }
 
@@ -486,9 +459,10 @@ impl Model {
     /// shell (the tab keeps its panes). Adds no pane, so the window limit does not apply.
     /// `false`, with nothing changed, for an unknown tab or a space's only tab.
     pub(crate) fn move_tab_to_new_space(&mut self, tab: TabId, cwd: Option<String>) -> bool {
-        if self.window.index_of(tab).is_none() {
+        if !self.store.contains_key(&tab) {
             return false;
         }
+        let was = self.shown_id();
         match self.sidebar_apply(Command::MoveTabToNewSpace {
             tab: tab_ref(tab),
             cwd,
@@ -496,7 +470,7 @@ impl Model {
             Ok(applied) if applied.changed => {}
             _ => return false,
         }
-        self.mirror_order();
+        self.follow_shown(was);
         true
     }
 
@@ -510,8 +484,11 @@ impl Model {
         pane: PaneId,
         drop: PaneDrop,
     ) -> Result<PaneMoved, SplitRefused> {
-        let source = self.window.tab_of(pane).ok_or(SplitRefused::TooSmall)?.id;
+        let source = self.tab_of(pane).ok_or(SplitRefused::TooSmall)?.id;
         let snapshot = self.sidebar.clone();
+        // The tab the marks last followed (see `follow_shown`): the shown tab, then a new tab
+        // from the moment it is stored.
+        let mut followed = self.shown_id();
         let mut anchor = None;
         let mut fresh = None;
         let target = match drop {
@@ -519,7 +496,7 @@ impl Model {
                 if dest == source {
                     return Ok(PaneMoved::default());
                 }
-                let dest_tab = self.window.tab(dest).ok_or(SplitRefused::TooSmall)?;
+                let dest_tab = self.tab(dest).ok_or(SplitRefused::TooSmall)?;
                 if dest_tab.panes().len() >= MAX_PANES_PER_TAB {
                     return Err(SplitRefused::TabFull);
                 }
@@ -552,15 +529,14 @@ impl Model {
                 target,
             })
             .map_err(refused)?;
-        // Storage: the pane joins its new tab, then leaves the old one.
+        // The store: the pane joins its new tab, then leaves the old one.
         let joined = match (drop, fresh) {
             (PaneDrop::IntoTab(dest), _) => self
-                .window
                 .tab_mut(dest)
                 .is_some_and(|t| t.split(Direction::Right, pane)),
             (PaneDrop::NewTab { .. }, Some((_, id))) => {
-                let at = self.window.tabs().len();
-                self.window.insert_tab(at, Tab::new(id, pane));
+                self.store_tab(Tab::new(id, pane));
+                followed = Some(id);
                 true
             }
             (PaneDrop::NewTab { .. }, None) => false,
@@ -574,9 +550,11 @@ impl Model {
             moved: true,
             ..PaneMoved::default()
         };
-        let closed = self.window.tab_mut(source).map(|t| t.close_pane(pane));
+        let closed = self.tab_mut(source).map(|t| t.close_pane(pane));
         if closed == Some(PaneClose::LastPane) {
-            self.remove_tab_storage(source);
+            self.store.remove(&source);
+            self.follow_shown(followed);
+            followed = self.shown_id();
             moved.tab_closed = true;
             moved.space_closed = applied.removal == Removal::Space;
         }
@@ -609,13 +587,13 @@ impl Model {
                 });
             }
         }
-        self.mirror_order();
+        self.follow_shown(followed);
         Ok(moved)
     }
 
     /// Moves a tab within the shown space (drag reorder, FR-SB-10). `from` and `to` are flat
     /// window indices; `to` is clamped into the space and `from` must lie in it. The shown tab
-    /// stays shown. `false` when nothing moves, as for [`Window::reorder`].
+    /// stays shown. `false` when nothing moves.
     pub(crate) fn reorder_tabs(&mut self, from: usize, to: usize) -> bool {
         let scope = self.space_range();
         if !scope.contains(&from) {
@@ -628,7 +606,10 @@ impl Model {
         let Some(space) = self.space_id() else {
             return false;
         };
-        let tab = tab_ref(self.window.tabs()[from].id);
+        let Some(tab) = self.tab_at(from).map(|t| tab_ref(t.id)) else {
+            return false;
+        };
+        let was = self.shown_id();
         if self
             .sidebar_apply(Command::MoveTab {
                 tab,
@@ -639,15 +620,14 @@ impl Model {
         {
             return false;
         }
-        let moved = self.window.reorder(from, to);
-        self.sync_active();
-        moved
+        self.follow_shown(was);
+        true
     }
 
     /// The sidebar statuses of the panes of `tab`, read before the tab leaves this window (B-009,
     /// D-SB-l). Empty when the window has no such tab.
     pub(crate) fn tab_statuses(&self, tab: TabId) -> Vec<(PaneRef, PaneStatus)> {
-        let Some(panes) = self.window.tab(tab).map(Tab::panes) else {
+        let Some(panes) = self.tab(tab).map(Tab::panes) else {
             return Vec::new();
         };
         panes
@@ -683,9 +663,10 @@ impl Model {
         }
         let before = self.sidebar.clone();
         match self.add_moved_tab(&tab, index, statuses) {
-            Ok(flat) => {
-                self.window.insert_tab(flat, tab);
-                self.sync_active();
+            Ok(()) => {
+                let id = tab.id;
+                self.store_tab(tab);
+                self.follow_shown(Some(id));
                 self.sidebar_moved();
                 Ok(())
             }
@@ -696,14 +677,14 @@ impl Model {
         }
     }
 
-    /// The sidebar part of [`Self::receive_tab`]. Returns the flat index the tab takes in the
-    /// window. The caller restores the sidebar when this fails.
+    /// The sidebar part of [`Self::receive_tab`]: the tab takes the flat index `index`, clamped
+    /// into the active space. The caller restores the sidebar when this fails.
     fn add_moved_tab(
         &mut self,
         tab: &Tab,
         index: usize,
         statuses: &[(PaneRef, PaneStatus)],
-    ) -> Result<usize, SidebarError> {
+    ) -> Result<(), SidebarError> {
         let id = tab_ref(tab.id);
         let space = self
             .space_id()
@@ -745,45 +726,62 @@ impl Model {
             to_space: space,
             index: within,
         })?;
-        Ok(offset + within)
+        Ok(())
     }
 
     /// Replaces the window with one holding `tab` alone, for a window opened by a tab move
-    /// (B-009, D-SB-z). The sidebar is rebuilt from it and the statuses of its panes are set.
+    /// (B-009, D-SB-z). The sidebar is rebuilt around it and the statuses of its panes are set.
     /// Nothing changes on error.
     pub(crate) fn adopt_window(
         &mut self,
         tab: Tab,
         statuses: &[(PaneRef, PaneStatus)],
     ) -> Result<(), SidebarError> {
-        let window = Window::new(WindowId(alloc_id()), tab);
-        let mut sidebar = sidebar_from_window(&window)?;
+        let id = WindowId(alloc_id());
+        let mut sidebar = sidebar_from_tabs([&tab], Some(tab.id))?;
         for (pane, status) in statuses {
             sidebar.import_status(*pane, *status)?;
         }
-        self.window = window;
+        self.id = id;
+        self.frame = None;
+        self.fullscreen = false;
+        self.store.clear();
+        self.store.insert(tab.id, tab);
         self.sidebar = sidebar;
         self.sidebar_moved();
         Ok(())
     }
 
-    /// Replaces the window with a stored layout, rebuilding its sidebar (D-SB-j). Returns the
-    /// old window and sidebar for [`Model::restore_window`]. Nothing changes on error.
+    /// Replaces the window with a stored layout, building a sidebar of one space for it
+    /// (D-SB-j). Returns what was replaced for [`Model::restore_window`]. Nothing changes on
+    /// error.
     pub(crate) fn replace_window(
         &mut self,
-        window: Window,
-    ) -> Result<(Window, Sidebar), SidebarError> {
-        let sidebar = sidebar_from_window(&window)?;
-        let old_sidebar = std::mem::replace(&mut self.sidebar, sidebar);
-        let old_window = std::mem::replace(&mut self.window, window);
+        window: StoredWindow,
+    ) -> Result<Replaced, SidebarError> {
+        let shown = window.active_tab().map(|t| t.id);
+        let sidebar = sidebar_from_tabs(window.tabs(), shown)?;
+        let (id, frame, fullscreen) = (window.id, window.frame, window.fullscreen);
+        let (tabs, _) = window.into_parts();
+        let store = tabs.into_iter().map(|t| (t.id, t)).collect();
+        let old = Replaced {
+            id: std::mem::replace(&mut self.id, id),
+            frame: std::mem::replace(&mut self.frame, frame),
+            fullscreen: std::mem::replace(&mut self.fullscreen, fullscreen),
+            store: std::mem::replace(&mut self.store, store),
+            sidebar: std::mem::replace(&mut self.sidebar, sidebar),
+        };
         self.sidebar_moved();
-        Ok((old_window, old_sidebar))
+        Ok(old)
     }
 
-    /// Puts back a window and sidebar taken by [`Model::replace_window`].
-    pub(crate) fn restore_window(&mut self, old: (Window, Sidebar)) {
-        self.window = old.0;
-        self.sidebar = old.1;
+    /// Puts back what [`Model::replace_window`] took out.
+    pub(crate) fn restore_window(&mut self, old: Replaced) {
+        self.id = old.id;
+        self.frame = old.frame;
+        self.fullscreen = old.fullscreen;
+        self.store = old.store;
+        self.sidebar = old.sidebar;
         self.sidebar_moved();
     }
 
@@ -793,14 +791,10 @@ impl Model {
     /// pane count and the same pane set in each tab; otherwise the derived sidebar stays.
     /// Returns whether it was installed.
     pub(crate) fn install_restored_sidebar(&mut self, sidebar: Sidebar) -> bool {
-        let tabs: Vec<TabRef> = self.window.tabs().iter().map(|t| tab_ref(t.id)).collect();
-        let shown = self
-            .window
-            .tabs()
-            .get(self.window.active_index())
-            .map(|t| tab_ref(t.id));
-        let panes: usize = self.window.tabs().iter().map(|t| t.panes().len()).sum();
-        let tab_panes_match = self.window.tabs().iter().all(|t| {
+        let tabs: Vec<TabRef> = self.order().map(tab_ref).collect();
+        let shown = self.shown_id().map(tab_ref);
+        let panes: usize = self.store.values().map(|t| t.panes().len()).sum();
+        let tab_panes_match = self.store.values().all(|t| {
             let app: Vec<PaneRef> = t.panes().iter().map(|p| pane_ref(*p)).collect();
             sidebar.workspaces().tab(tab_ref(t.id)).is_some_and(|st| {
                 st.panes().len() == app.len() && app.iter().all(|p| st.panes().contains(p))
@@ -817,27 +811,42 @@ impl Model {
         same
     }
 
-    /// Checks the sidebar against the window: the same tabs in the same order, the same shown
-    /// tab, and equal pane counts (T-SB-MODEL). Used by tests after every operation.
+    /// Checks the store against the sidebar: one entry per tab of the sidebar, each with the
+    /// sidebar's panes, inside the limits (T-SB-MODEL). Used by tests after every operation.
     #[cfg(test)]
-    pub(crate) fn assert_mirror(&self) {
+    pub(crate) fn assert_model(&self) {
         let flat = self.sidebar.workspaces().flat_tabs();
-        let tabs: Vec<TabRef> = self.window.tabs().iter().map(|t| tab_ref(t.id)).collect();
-        assert_eq!(tabs, flat, "window order equals flat_tabs");
+        assert_eq!(
+            self.store.len(),
+            flat.len(),
+            "one stored tab per sidebar tab"
+        );
+        let tabs: Vec<TabRef> = self.tabs().iter().map(|t| tab_ref(t.id)).collect();
+        assert_eq!(tabs, flat, "every sidebar tab is stored");
         assert_eq!(
             self.sidebar.workspaces().shown_tab(),
-            self.window.active_tab().map(|t| tab_ref(t.id)),
-            "active equals shown_tab"
+            self.active_tab().map(|t| tab_ref(t.id)),
+            "the shown tab is stored"
         );
-        let app_panes: usize = self.window.tabs().iter().map(|t| t.panes().len()).sum();
+        let app_panes: usize = self.store.values().map(|t| t.panes().len()).sum();
         assert_eq!(
             app_panes,
             self.sidebar.workspaces().pane_count(),
             "pane counts"
         );
         assert!(app_panes <= MAX_PANES_PER_WINDOW);
-        for tab in self.window.tabs() {
+        for tab in self.store.values() {
             assert!(tab.panes().len() <= MAX_PANES_PER_TAB);
+            let mut tree: Vec<PaneRef> = tab.panes().iter().map(|p| pane_ref(*p)).collect();
+            let mut side: Vec<PaneRef> = self
+                .sidebar
+                .workspaces()
+                .tab(tab_ref(tab.id))
+                .map(|t| t.panes().to_vec())
+                .unwrap_or_default();
+            tree.sort_unstable();
+            side.sort_unstable();
+            assert_eq!(tree, side, "a tab's tree holds the sidebar's panes");
         }
         // The shown space is a contiguous flat range holding exactly its tabs, the shown tab
         // among them; every space is non-empty and the spaces partition the list.
@@ -859,7 +868,7 @@ impl Model {
             "range is the space"
         );
         assert!(
-            range.contains(&self.window.active_index()),
+            range.contains(&self.active_index()),
             "shown tab is in the space"
         );
         for space in self.sidebar.workspaces().spaces() {
@@ -970,7 +979,7 @@ mod model_tests {
             ops in proptest::collection::vec(op(), 1..120),
         ) {
             let (mut m, _) = Model::new(metrics(), TabBarMode::Auto);
-            m.assert_mirror();
+            m.assert_model();
             for op in ops {
                 match op {
                     Op::NewTab => {
@@ -1100,10 +1109,10 @@ mod model_tests {
                         }
                     }
                 }
-                m.assert_mirror();
+                m.assert_model();
             }
             // A rebuilt sidebar agrees with the window too (restore path, FR-SB-3).
-            let rebuilt = sidebar_from_window(&m.window).expect("window within limits");
+            let rebuilt = sidebar_from_tabs(m.tabs(), m.shown_id()).expect("window within limits");
             prop_assert_eq!(rebuilt.workspaces().flat_tabs(), m.sidebar.workspaces().flat_tabs());
             prop_assert_eq!(rebuilt.workspaces().pane_count(), m.sidebar.workspaces().pane_count());
         }
@@ -1120,7 +1129,7 @@ mod model_tests {
             before,
             "no pane is added, so no PTY is spawned"
         );
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -1136,7 +1145,7 @@ mod model_tests {
         assert_eq!(m.new_tab(), Err(SplitRefused::WindowFull));
         assert_eq!(m.all_panes(), before, "a refused tab adds no pane");
         assert_eq!(m.split(Direction::Right), Err(SplitRefused::TabFull));
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -1151,7 +1160,7 @@ mod model_tests {
         }
         assert_eq!(m.all_panes().len(), MAX_PANES_PER_WINDOW);
         m.navigate(TabNav::Index(0));
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -1169,7 +1178,7 @@ mod model_tests {
         assert!(m.navigate(TabNav::Cycle(true)));
         assert_eq!(m.active_index(), 0, "wraps to the first");
         assert!(!m.navigate(TabNav::Index(5)));
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -1202,7 +1211,7 @@ mod model_tests {
             "the sidebar pane list is unchanged"
         );
         assert_eq!(m.sidebar.workspaces().pane_count(), count_before);
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -1224,14 +1233,14 @@ mod model_tests {
             "a differing pane set is refused"
         );
         assert_eq!(m.sidebar.workspaces().panes().collect::<Vec<_>>(), before);
-        m.assert_mirror();
+        m.assert_model();
         let right = [(tabs[0], vec![panes[0]]), (tabs[1], vec![panes[1]])];
         let right = Sidebar::from_restored(&Sidebar::restore(&right, &defaults, 1));
         assert!(
             m.install_restored_sidebar(right),
             "the matching sidebar is installed"
         );
-        m.assert_mirror();
+        m.assert_model();
     }
 
     /// A window whose second space holds one tab and is shown (the active space).
@@ -1247,9 +1256,8 @@ mod model_tests {
             pane: pane_ref(p),
         })
         .expect("second space");
-        m.window.push_tab(Tab::new(t, p));
-        m.sync_active();
-        m.assert_mirror();
+        m.store.insert(t, Tab::new(t, p));
+        m.assert_model();
         (m, t)
     }
 
@@ -1261,7 +1269,7 @@ mod model_tests {
             m.new_tab().expect("tab below the window limit");
             fill_active_tab(&mut m, per_tab);
         }
-        m.assert_mirror();
+        m.assert_model();
         m
     }
 
@@ -1283,7 +1291,7 @@ mod model_tests {
         assert_eq!(statuses.len(), 2);
 
         let moved = from.detach_tab(moved_tab).expect("leaves the source");
-        from.assert_mirror();
+        from.assert_model();
         assert_eq!(
             from.sidebar
                 .status()
@@ -1295,7 +1303,7 @@ mod model_tests {
         let first = to.tabs()[0].id;
         to.receive_tab(moved, 99, &statuses)
             .expect("the target has room");
-        to.assert_mirror();
+        to.assert_model();
 
         assert_eq!(
             to.sidebar.status().pane(pane_ref(panes[0])).running_since(),
@@ -1341,11 +1349,11 @@ mod model_tests {
         assert_eq!(e, SplitRefused::WindowFull);
         assert_eq!(*back, tab_before, "the tab comes back unchanged");
         assert_eq!(to.sidebar, to_full, "the refused target keeps its sidebar");
-        to.assert_mirror();
+        to.assert_model();
         // The source takes the tab back at its place: nothing else changed.
         from.receive_tab(*back, 0, &statuses)
             .expect("the source has room");
-        from.assert_mirror();
+        from.assert_model();
         assert_eq!(from.tab(moved_tab), Some(&tab_before));
     }
 
@@ -1378,13 +1386,13 @@ mod model_tests {
         .expect("status");
         let statuses = from.tab_statuses(moved);
         let tab = from.detach_tab(moved).expect("leaves the source");
-        from.assert_mirror();
+        from.assert_model();
 
         let (mut new_window, _) = Model::new(metrics(), TabBarMode::Auto);
         new_window
             .adopt_window(tab, &statuses)
             .expect("the statuses are of its panes");
-        new_window.assert_mirror();
+        new_window.assert_model();
         assert_eq!(new_window.tab_count(), 1);
         assert_eq!(new_window.tabs()[0].id, moved);
         assert_eq!(
@@ -1424,7 +1432,7 @@ mod model_tests {
         m.receive_tab(tab, 1, &statuses).expect("back");
         m.navigate(TabNav::Index(1));
         m.navigate(TabNav::Index(0));
-        m.assert_mirror();
+        m.assert_model();
         let after: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
         assert_eq!(after, before, "the order is restored");
         assert_eq!(m.active_tab().map(|t| t.id), Some(shown));
@@ -1440,7 +1448,7 @@ mod multi_space_tests {
     use crate::layout::geom::Direction;
     use crate::layout::model::{Metrics, TabHit};
     use crate::layout::session::{PaneState, Session};
-    use crate::layout::window::{TabBarMode, Workspace};
+    use crate::layout::window::TabBarMode;
     use inkterm_render::model::geometry::LayoutOpts;
     use inkterm_workspace::config::{Mode, SidebarConfig};
 
@@ -1494,7 +1502,7 @@ mod multi_space_tests {
             }
         }
         m.relayout(opts());
-        m.assert_mirror();
+        m.assert_model();
         m
     }
 
@@ -1543,7 +1551,7 @@ mod multi_space_tests {
             Some(ids[0]),
             "removing the shown space shows the other"
         );
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -1568,7 +1576,7 @@ mod multi_space_tests {
             "api"
         );
         assert_eq!(m.active_tab().unwrap().focused(), pane);
-        m.assert_mirror();
+        m.assert_model();
         // Full window: the model refuses first, so no pane exists to spawn a PTY for.
         let mut full = spaces(&[1, 1, 1, 1]);
         for id in space_ids(&full) {
@@ -1588,7 +1596,7 @@ mod multi_space_tests {
         assert_eq!(full.new_space(None), Err(SplitRefused::WindowFull));
         assert_eq!(full.all_panes(), panes);
         assert_eq!(full.sidebar.workspaces().len(), 4);
-        full.assert_mirror();
+        full.assert_model();
     }
 
     #[test]
@@ -1599,7 +1607,7 @@ mod multi_space_tests {
         let shown = m.active_tab().unwrap().id;
         let order: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
         assert!(m.move_space(ids[2], 0));
-        m.assert_mirror();
+        m.assert_model();
         let after: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
         assert_eq!(&after[..3], &order[3..], "the last space's three tabs lead");
         assert_eq!(&after[3..], &order[..3]);
@@ -1612,7 +1620,7 @@ mod multi_space_tests {
         assert!(!m.move_space(SpaceId::new(9_999), 0));
         assert!(m.move_space(ids[2], 99), "clamped to the end");
         assert_eq!(m.tabs().iter().map(|t| t.id).collect::<Vec<_>>(), order);
-        m.assert_mirror();
+        m.assert_model();
     }
 
     /// The tab ids of every space, in order.
@@ -1657,7 +1665,7 @@ mod multi_space_tests {
                         let ids = space_ids(&m);
                         let before = layout_of(&m);
                         let moved = m.move_tab_to_space(tab, ids[target], index);
-                        m.assert_mirror();
+                        m.assert_model();
                         let want = expected_move(before.clone(), tab.0, target, index);
                         let case = format!("{counts:?} tab {ti} -> {target} @ {index}");
                         assert_eq!(layout_of(&m), want, "{case}");
@@ -1679,14 +1687,14 @@ mod multi_space_tests {
             layout_of(&m).iter().map(Vec::len).collect::<Vec<_>>(),
             vec![1, 2]
         );
-        m.assert_mirror();
+        m.assert_model();
         // And back: the first tab of B to the end of A.
         assert!(m.move_tab_to_space(t1, ids[0], usize::MAX));
         assert_eq!(
             layout_of(&m).iter().map(Vec::len).collect::<Vec<_>>(),
             vec![2, 1]
         );
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -1750,7 +1758,7 @@ mod multi_space_tests {
             )
             .unwrap();
         assert!(moved.moved && !moved.tab_closed);
-        m.assert_mirror();
+        m.assert_model();
         assert_eq!(m.space_tabs()[0].panes(), vec![extra], "in its slot, first");
         assert_eq!(
             m.active_tab().unwrap().id,
@@ -1770,7 +1778,7 @@ mod multi_space_tests {
             )
             .unwrap();
         assert!(result.moved);
-        m.assert_mirror();
+        m.assert_model();
         assert!(m.select_space(ids[0]));
         assert_eq!(
             m.active_tab().unwrap().id,
@@ -1796,7 +1804,7 @@ mod multi_space_tests {
             .move_pane(pane, PaneDrop::NewTab { space, index: 2 })
             .unwrap();
         assert!(moved.tab_closed);
-        m.assert_mirror();
+        m.assert_model();
         let order: Vec<Vec<PaneId>> = m.tabs().iter().map(|t| t.panes()).collect();
         assert_eq!(order[1], vec![pane], "new tab before the old tab 3");
         // Anchor is the source: drop before itself (a lone pane): it keeps its place.
@@ -1807,7 +1815,7 @@ mod multi_space_tests {
             .move_pane(pane, PaneDrop::NewTab { space, index: 1 })
             .unwrap();
         assert!(moved.tab_closed);
-        m.assert_mirror();
+        m.assert_model();
         assert_eq!(m.tabs()[1].panes(), vec![pane], "same slot");
     }
 
@@ -1819,7 +1827,7 @@ mod multi_space_tests {
         let panes = m.all_panes();
         let tab = m.tabs()[0].id;
         assert!(m.move_tab_to_new_space(tab, None));
-        m.assert_mirror();
+        m.assert_model();
         assert_eq!(m.all_panes().len(), panes.len(), "no pane started or ended");
         assert_eq!(m.sidebar.workspaces().len(), 3);
         assert_eq!(
@@ -1835,7 +1843,7 @@ mod multi_space_tests {
         // Its only tab cannot move to a new workspace; an unknown tab neither.
         assert!(!m.move_tab_to_new_space(tab, None));
         assert!(!m.move_tab_to_new_space(TabId(9_999), None));
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -1889,7 +1897,7 @@ mod multi_space_tests {
         let lone = m.tabs()[2].id;
         // The lone tab of space 2 goes to the front of space 1; space 2 closes.
         assert!(m.move_tab_to_space(lone, ids[0], 0));
-        m.assert_mirror();
+        m.assert_model();
         assert_eq!(m.sidebar.workspaces().len(), 1);
         assert_eq!(m.tabs()[0].id, lone);
         assert_eq!(
@@ -1902,14 +1910,14 @@ mod multi_space_tests {
         assert!(!m.move_tab_to_space(lone, ids[0], 0));
         assert!(!m.move_tab_to_space(lone, SpaceId::new(9_999), 0));
         assert_eq!(m.sidebar_rev, rev);
-        m.assert_mirror();
+        m.assert_model();
         // Between two spaces, at a position, with the shown tab of the target unchanged.
         let mut m = spaces(&[2, 2]);
         let ids = space_ids(&m);
         let target_shown = m.active_tab().unwrap().id;
         let mover = m.tabs()[0].id;
         assert!(m.move_tab_to_space(mover, ids[1], 1));
-        m.assert_mirror();
+        m.assert_model();
         let order: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
         assert_eq!(order.iter().position(|t| *t == mover), Some(2));
         assert_eq!(m.active_tab().unwrap().id, target_shown);
@@ -1935,7 +1943,7 @@ mod multi_space_tests {
                 space_closed: true
             }
         );
-        m.assert_mirror();
+        m.assert_model();
         assert_eq!(m.tab_count(), 1);
         assert_eq!(m.sidebar.workspaces().len(), 1);
         assert_eq!(m.tab_of(lone).unwrap().id, other_tab);
@@ -1959,7 +1967,7 @@ mod multi_space_tests {
                 ..PaneMoved::default()
             }
         );
-        m.assert_mirror();
+        m.assert_model();
         assert_eq!(m.tab_count(), 2);
         assert_eq!(m.tabs()[0].panes(), vec![lone], "the new tab is first");
         assert_eq!(m.tabs()[1].panes(), vec![other_pane]);
@@ -1974,7 +1982,7 @@ mod multi_space_tests {
             ),
             Err(SplitRefused::TooSmall)
         );
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -1992,7 +2000,7 @@ mod multi_space_tests {
             Err(SplitRefused::TabFull)
         );
         assert_eq!((m.all_panes(), m.sidebar.clone()), before);
-        m.assert_mirror();
+        m.assert_model();
     }
 
     fn fill_tab(m: &mut Model, n: usize) {
@@ -2015,7 +2023,7 @@ mod multi_space_tests {
         // Back to the first space, then a third: it sits between the two (D274).
         assert!(m.select_space(ids[0]));
         m.attach_space(new_tab_value(), None).unwrap();
-        m.assert_mirror();
+        m.assert_model();
         assert_eq!(m.sidebar.workspaces().len(), 3);
         assert_eq!(m.sidebar.workspaces().active_index(), 1);
         assert_eq!(
@@ -2028,7 +2036,7 @@ mod multi_space_tests {
         m.new_tab().unwrap();
         assert_eq!(m.space_range(), 2..4);
         assert_eq!(m.tab_count(), 5);
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -2053,7 +2061,7 @@ mod multi_space_tests {
             m.tab_hit(f64::from(c.rect.x + 2), f64::from(c.rect.y + 2)),
             Some(TabHit::Select(3))
         );
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -2104,7 +2112,7 @@ mod multi_space_tests {
         // A flat index may name a tab of another space: showing it switches the space.
         assert!(m.navigate(TabNav::Index(0)));
         assert_eq!(m.space_id(), Some(ids[0]));
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -2123,7 +2131,7 @@ mod multi_space_tests {
             !m.select_space(SpaceId::new(9_999)),
             "an unknown space shows nothing"
         );
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -2141,7 +2149,7 @@ mod multi_space_tests {
             &first[2..],
             "the other space moved one place later"
         );
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -2156,7 +2164,7 @@ mod multi_space_tests {
         let after: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
         assert_eq!(&after[..2], &before[..2], "the first space is untouched");
         assert_eq!(after[2], before[4], "the moved tab leads its own space");
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -2177,7 +2185,7 @@ mod multi_space_tests {
             "its space closed with its only tab"
         );
         assert_eq!(m.active_tab().unwrap().id, shown);
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -2195,13 +2203,13 @@ mod multi_space_tests {
         );
         assert!(m.close_tab(second[1]).is_some());
         assert_eq!(m.sidebar.workspaces().len(), 2, "the emptied space is gone");
-        m.assert_mirror();
+        m.assert_model();
         // The space below (here the last one) is shown now, with its own tab.
         assert_eq!(m.space_id(), Some(ids[2]));
         assert_eq!(m.tab_count(), 2);
         // Closing the first space's tab leaves one; the window's last tab closes the window.
         assert!(m.close_tab(first).is_some());
-        m.assert_mirror();
+        m.assert_model();
         let last = m.tabs()[0].id;
         assert!(matches!(
             m.close_tab(last),
@@ -2221,7 +2229,7 @@ mod multi_space_tests {
         // sidebar decides which tab is shown (the space below, on ITS shown tab).
         let shown_tab = m.tabs()[0].id;
         assert!(m.close_tab(shown_tab).is_some());
-        m.assert_mirror();
+        m.assert_model();
         let flagged: Vec<(TabId, bool)> = m.tabs().iter().map(|t| (t.id, t.activity)).collect();
         let shown = m.active_tab().unwrap().id;
         for (id, activity) in flagged {
@@ -2259,7 +2267,7 @@ mod multi_space_tests {
         );
         assert_eq!(m.all_panes(), before, "a refused tab or space adds no pane");
         assert_eq!(m.sidebar.workspaces().len(), 4);
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -2273,14 +2281,11 @@ mod multi_space_tests {
         })
         .unwrap();
         m.split(Direction::Right).unwrap();
-        let mut ws = Workspace::new();
-        ws.push_window(m.window.clone());
-        let captured = m.sidebar.capture();
-        let session = Session::capture(&ws, |_| PaneState::default(), |_| Some(captured.clone()));
+        let session = Session::new(vec![m.session_window(|_| PaneState::default())]);
         let loaded = Session::from_json(&session.to_json().unwrap()).unwrap();
         let restored = loaded.restore().expect("a clean session restores");
         assert!(restored.warnings.is_empty());
-        let window = restored.workspace.windows()[0].clone();
+        let window = restored.windows[0].clone();
         assert_eq!(window.tabs().len(), 6);
         assert_eq!(
             window.active_index(),
@@ -2292,7 +2297,7 @@ mod multi_space_tests {
         no_sidebar(&mut model);
         model.replace_window(window).unwrap();
         assert!(model.install_restored_sidebar(sidebar));
-        model.assert_mirror();
+        model.assert_model();
         assert_eq!(model.sidebar.workspaces().len(), 3);
         assert_eq!(
             model.sidebar.workspaces().spaces()[0].custom_name(),
@@ -2309,188 +2314,6 @@ mod multi_space_tests {
         assert!(
             !model.navigate(TabNav::Number(2)),
             "numbering stays in the restored space"
-        );
-    }
-}
-
-#[cfg(test)]
-mod hook_guard {
-    //! Source guard: no file outside the adapter and the window storage changes the window's
-    //! tab list or its active tab directly (FR-SB-1, D-SB-j).
-    //!
-    //! What the scan does:
-    //! - Files in `ALLOWED_FILES` are skipped whole: the adapter (`layout/space.rs`) and the
-    //!   window storage (`layout/window.rs`), the only places that may call the mutators.
-    //! - Files in `TEST_FILES` are skipped whole: they are `#[cfg(test)]` modules gated in
-    //!   their parent (`layout/mod.rs`, `lib.rs`).
-    //! - Inside every other file, `#[cfg(test)] mod ... { }` blocks are skipped by counting
-    //!   braces (strings and char literals are not parsed, so a brace inside one can move the
-    //!   end of the skip; that errs toward flagging more, not less).
-    //! - Remaining hits are accepted only when they match an `ALLOWED_SITES` entry: a file
-    //!   suffix plus text the line must contain, each with its reason.
-
-    /// Adapter and storage: the mutators are defined or called here by design.
-    const ALLOWED_FILES: &[&str] = &["layout/space.rs", "layout/window.rs"];
-    /// Test-only modules, gated `#[cfg(test)]` in their parent module.
-    const TEST_FILES: &[&str] = &["layout/tests.rs", "audit_b_tests.rs"];
-    /// Intentional call sites outside the adapter: (file suffix, text on the line, reason).
-    const ALLOWED_SITES: &[(&str, &str, &str)] = &[
-        (
-            "layout/session.rs",
-            "win.push_tab(t);",
-            "restore builds the window before it joins the model",
-        ),
-        (
-            "layout/session.rs",
-            "win.select(active);",
-            "restore sets the saved active tab before the window joins the model",
-        ),
-        (
-            "app.rs",
-            "src.move_tab(",
-            "cross-window tab move (B-009): Win::move_tab moves the slots and the model through the sidebar adapter",
-        ),
-        (
-            "settings/selftest.rs",
-            "sw.select(",
-            "debug settings self-test: `sw` is the settings section switcher, not a Window",
-        ),
-    ];
-    /// Method calls that change the window's tab list, its order or its active tab. The
-    /// `.select(` entry covers every receiver: `Window::select` is the only `select` on a
-    /// window, and the settings switcher's call is listed in `ALLOWED_SITES`.
-    const FORBIDDEN: &[&str] = &[
-        ".select(",
-        ".select_cycle(",
-        ".select_number(",
-        ".select_cycle_in(",
-        ".select_number_in(",
-        ".reorder(",
-        ".arrange(",
-        ".push_tab(",
-        ".insert_tab(",
-        ".remove_tab(",
-        // Workspace-level moves and closes: no caller outside the adapter (the tests in
-        // layout/tests.rs are skipped as TEST_FILES), so none is allowed.
-        ".move_tab(",
-        ".move_tab_to_new_window(",
-        ".close_window(",
-        "window_mut(",
-        "tabs_mut(",
-        "window.active =",
-        "win.active =",
-        "w.active =",
-    ];
-
-    /// Whether `line` calls `pattern` on a receiver whose name starts at a word boundary, so
-    /// `w.active =` matches `self.w.active =` but not `sw.active =`.
-    fn contains_call(line: &str, pattern: &str) -> bool {
-        line.match_indices(pattern).any(|(at, _)| {
-            let receiver = line[..at].chars().next_back();
-            let method_start = pattern.starts_with('.');
-            let boundary = receiver.is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
-            method_start || boundary
-        })
-    }
-
-    /// Net `{` minus `}` count of one line (no string or char literal parsing).
-    fn brace_delta(line: &str) -> i64 {
-        line.chars().fold(0, |d, c| match c {
-            '{' => d + 1,
-            '}' => d - 1,
-            _ => d,
-        })
-    }
-
-    /// The lines of `text` outside `#[cfg(test)] mod` blocks, with their 1-based numbers.
-    fn non_test_lines(text: &str) -> Vec<(usize, &str)> {
-        let mut out = Vec::new();
-        let mut cfg_test = false;
-        // Brace depth inside a skipped test module; `None` outside one.
-        let mut depth: Option<i64> = None;
-        for (n, line) in text.lines().enumerate() {
-            let t = line.trim();
-            if let Some(d) = depth {
-                let d = d + brace_delta(line);
-                depth = (d > 0).then_some(d);
-                continue;
-            }
-            if t == "#[cfg(test)]" {
-                cfg_test = true;
-                continue;
-            }
-            if cfg_test {
-                cfg_test = false;
-                let is_mod = ["mod ", "pub mod ", "pub(crate) mod "]
-                    .iter()
-                    .any(|p| t.starts_with(p));
-                if is_mod {
-                    // `#[cfg(test)] mod name;` is a file module: only this line goes.
-                    if !t.ends_with(';') {
-                        let d = brace_delta(line);
-                        depth = (d > 0).then_some(d);
-                    }
-                    continue;
-                }
-            }
-            out.push((n + 1, line));
-        }
-        out
-    }
-
-    /// Whether `rel` and `line` match an `ALLOWED_SITES` entry.
-    fn allowed_site(rel: &str, line: &str) -> bool {
-        ALLOWED_SITES
-            .iter()
-            .any(|(file, text, _)| rel.ends_with(file) && line.contains(text))
-    }
-
-    fn visit(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                visit(&p, out);
-            } else if p.extension().is_some_and(|x| x == "rs") {
-                out.push(p);
-            }
-        }
-    }
-
-    #[test]
-    fn no_call_site_mutates_the_window_tabs_outside_the_adapter() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        visit(&root, &mut files);
-        let mut hits = Vec::new();
-        for file in files {
-            let rel = file
-                .strip_prefix(&root)
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_default();
-            if ALLOWED_FILES
-                .iter()
-                .chain(TEST_FILES)
-                .any(|a| rel.ends_with(a))
-            {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&file) else {
-                continue;
-            };
-            for (n, line) in non_test_lines(&text) {
-                let call = FORBIDDEN.iter().any(|f| contains_call(line, f));
-                if call && !allowed_site(&rel, line) {
-                    hits.push(format!("{rel}:{n}: {}", line.trim()));
-                }
-            }
-        }
-        assert!(
-            hits.is_empty(),
-            "direct window tab mutation:\n{}",
-            hits.join("\n")
         );
     }
 }

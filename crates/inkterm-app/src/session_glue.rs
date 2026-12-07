@@ -8,14 +8,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use inkterm_term::Terminal;
-use inkterm_workspace::session::Captured;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Fullscreen, Window as WinitWindow};
 
-use crate::layout::session::{Debounce, PaneState, Restored, Session};
-use crate::layout::tree::PaneId;
-use crate::layout::window::{Frame, Window, Workspace};
+use crate::layout::session::{Debounce, Restored, Session, WindowState};
+use crate::layout::window::{Frame, WindowId};
 
 /// The change check runs at most this often (a snapshot clones the layout and reads each
 /// pane's folder).
@@ -151,30 +149,12 @@ pub(crate) fn should_write(snapshot: &Session, existing_has_windows: bool) -> bo
     !snapshot.windows.is_empty() || !existing_has_windows
 }
 
-/// The session of the open windows, oldest window first. `windows` pair each window's layout
-/// with its panes' profile, folder and name, and its sidebar capture (spaces, names, shown
-/// tab, overrides; FR-SB-3).
-pub(crate) fn capture(
-    mut windows: Vec<(
-        Window,
-        std::collections::HashMap<PaneId, PaneState>,
-        Captured,
-    )>,
-) -> Session {
-    windows.sort_by_key(|(w, _, _)| w.id);
-    let mut ws = Workspace::new();
-    let mut info = std::collections::HashMap::new();
-    let mut spaces = std::collections::HashMap::new();
-    for (w, panes, captured) in windows {
-        info.extend(panes);
-        spaces.insert(w.id, captured);
-        ws.push_window(w);
-    }
-    Session::capture(
-        &ws,
-        |p| info.get(&p).cloned().unwrap_or_default(),
-        |id| spaces.get(&id).cloned(),
-    )
+/// The session of the open windows, oldest window first (the lowest id). Each window comes as
+/// `Model::session_window` captured it: its tabs, its panes' profile, folder and name, and its
+/// spaces (FR-SB-3).
+pub(crate) fn capture(mut windows: Vec<(WindowId, WindowState)>) -> Session {
+    windows.sort_by_key(|(id, _)| *id);
+    Session::new(windows.into_iter().map(|(_, w)| w).collect())
 }
 
 /// Reads the saved session and builds its windows with ids from the app's counter. `None`
@@ -339,8 +319,12 @@ pub(crate) fn clamp_frame(f: Frame, screens: &[Frame]) -> Frame {
 mod tests {
     use super::*;
     use crate::layout::geom::Direction::{Down, Right};
+    use crate::layout::session::PaneState;
+    use crate::layout::session::testing::{Ids, capture_stored};
     use crate::layout::tab::Viewport;
-    use crate::layout::window::WindowId;
+    use crate::layout::tree::PaneId;
+    use crate::layout::window::StoredWindow;
+    use inkterm_workspace::session::Captured;
     use std::collections::HashMap;
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -352,35 +336,31 @@ mod tests {
     }
 
     /// Two windows, five tabs, nested splits, a rename, a zoom, frames and full screen.
-    fn two_windows() -> Workspace {
+    fn two_windows() -> Vec<StoredWindow> {
         let v = Viewport::new(1200.0, 800.0, 2.0);
-        let mut ws = Workspace::new();
-        let (w1, t1, _) = ws.new_window();
-        ws.split(w1, Right, &v).unwrap();
-        ws.split(w1, Down, &v).unwrap();
-        ws.split(w1, Right, &v).unwrap();
-        assert!(ws.window_mut(w1).unwrap().tab_mut(t1).unwrap().resize(
-            crate::layout::geom::Direction::Left,
-            40.0,
-            &v
-        ));
-        let (t2, _) = ws.new_tab(w1).unwrap();
-        ws.split(w1, Down, &v).unwrap();
-        ws.window_mut(w1).unwrap().rename(t2, Some("logs"));
-        ws.new_tab(w1).unwrap();
-        ws.window_mut(w1).unwrap().select(1);
-        let (w2, _, _) = ws.new_window();
-        ws.split(w2, Down, &v).unwrap();
-        ws.new_tab(w2).unwrap();
-        let win = ws.window_mut(w2).unwrap();
-        win.frame = Some(Frame {
+        let mut ids = Ids::default();
+        let mut t1 = ids.tab();
+        ids.split(&mut t1, Right, &v);
+        ids.split(&mut t1, Down, &v);
+        ids.split(&mut t1, Right, &v);
+        assert!(t1.resize(crate::layout::geom::Direction::Left, 40.0, &v));
+        let mut t2 = ids.tab();
+        ids.split(&mut t2, Down, &v);
+        t2.set_title(Some("logs"));
+        let t3 = ids.tab();
+        let w1 = ids.window(vec![t1, t2, t3], 1);
+        let mut t4 = ids.tab();
+        ids.split(&mut t4, Down, &v);
+        let t5 = ids.tab();
+        let mut w2 = ids.window(vec![t4, t5], 1);
+        w2.frame = Some(Frame {
             x: 1440.0,
             y: 25.0,
             width: 900.0,
             height: 600.0,
         });
-        win.fullscreen = true;
-        ws
+        w2.fullscreen = true;
+        vec![w1, w2]
     }
 
     fn info(p: PaneId) -> PaneState {
@@ -396,14 +376,14 @@ mod tests {
         let ws = two_windows();
         // The sidebar of each window as the app builds it: one space per window here.
         let sidebars: HashMap<WindowId, Captured> = ws
-            .windows()
             .iter()
             .map(|w| {
-                let sidebar = crate::layout::space::sidebar_from_window(w).unwrap();
+                let shown = w.active_tab().map(|t| t.id);
+                let sidebar = crate::layout::space::sidebar_from_tabs(w.tabs(), shown).unwrap();
                 (w.id, sidebar.capture())
             })
             .collect();
-        let s1 = Session::capture(&ws, info, |id| sidebars.get(&id).cloned());
+        let s1 = capture_stored(&ws, info, |id| sidebars.get(&id).cloned());
         assert_eq!(s1.windows.len(), 2);
         assert_eq!(s1.windows.iter().map(|w| w.tabs.len()).sum::<usize>(), 5);
         let tmp = scratch("roundtrip");
@@ -424,14 +404,22 @@ mod tests {
                 next
             })
             .unwrap();
-        assert_eq!(restored.workspace.windows().len(), 2);
+        assert_eq!(restored.windows.len(), 2);
         assert!(restored.panes.iter().all(|(id, _)| id.0 > 1_000));
         let by_id: HashMap<PaneId, PaneState> = restored.panes.iter().cloned().collect();
         let windows = restored
-            .workspace
-            .windows()
+            .windows
             .iter()
-            .map(|w| (w.clone(), by_id.clone(), restored.sidebars[&w.id].capture()))
+            .map(|w| {
+                let state = WindowState::capture(
+                    w.frame,
+                    w.fullscreen,
+                    w.tabs(),
+                    restored.sidebars[&w.id].capture(),
+                    |p| by_id[&p].clone(),
+                );
+                (w.id, state)
+            })
             .collect();
         let s2 = capture(windows);
         assert_eq!(s2, s1, "layout, sizes, folders, frames survive");
@@ -460,7 +448,7 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         let path = dir.join("session.json");
         let ws = two_windows();
-        let s1 = Session::capture(&ws, info, |_| None);
+        let s1 = capture_stored(&ws, info, |_| None);
         let mut s2 = s1.clone();
         s2.windows.pop();
         let t0 = Instant::now();
@@ -504,8 +492,8 @@ mod tests {
 
     #[test]
     fn t_session_should_write_decision() {
-        let full = Session::capture(&two_windows(), info, |_| None);
-        let empty = Session::capture(&Workspace::new(), info, |_| None);
+        let full = capture_stored(&two_windows(), info, |_| None);
+        let empty = Session::new(Vec::new());
         assert!(empty.windows.is_empty());
         assert!(should_write(&full, true));
         assert!(should_write(&full, false));
@@ -517,8 +505,8 @@ mod tests {
     fn t_session_zero_windows_never_overwrites_a_layout() {
         let tmp = scratch("keep");
         let path = tmp.path().join("session.json");
-        let full = Session::capture(&two_windows(), info, |_| None);
-        let empty = Session::capture(&Workspace::new(), info, |_| None);
+        let full = capture_stored(&two_windows(), info, |_| None);
+        let empty = Session::new(Vec::new());
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
 

@@ -10,12 +10,12 @@ use super::{Win, terminal_config};
 use crate::close::{self, ProcTable, Scope};
 use crate::layout::geom::Direction;
 use crate::layout::model::{Relayout, SplitRefused, inherit_cwd};
-use crate::layout::session::PaneState;
+use crate::layout::session::{PaneState, WindowState};
 use crate::layout::sidebar_drop::{Dragged, DropTarget};
 use crate::layout::space::{PaneDrop, TabNav};
 use crate::layout::tab::{Tab, TabId};
 use crate::layout::tree::PaneId;
-use crate::layout::window::{Closed, Window as LayoutWindow};
+use crate::layout::window::{Closed, StoredWindow, WindowId as LayoutWindowId};
 use crate::macos;
 use crate::pane::Pane;
 use inkterm_render::model::blink::{BlinkConfig, CursorBlink};
@@ -1254,10 +1254,10 @@ impl ProcTable for Win {
 }
 
 impl Win {
-    /// This window as the session file keeps it (FR-WIN-2): its layout with the current frame
-    /// and full screen state, and each pane's profile and folder. While the window is full
-    /// screen the last windowed frame stays.
-    pub(crate) fn session_state(&mut self) -> (LayoutWindow, HashMap<PaneId, PaneState>) {
+    /// This window as the session file keeps it (FR-WIN-2): its id in the session order, and
+    /// its layout with the current frame and full screen state, its spaces and each pane's
+    /// profile, folder and name. While the window is full screen the last windowed frame stays.
+    pub(crate) fn session_state(&mut self) -> (LayoutWindowId, WindowState) {
         let full = self.window.fullscreen().is_some();
         if !full && let Some(f) = crate::session_glue::window_frame(&self.window) {
             self.model.set_frame(f);
@@ -1277,7 +1277,10 @@ impl Win {
                 );
             }
         }
-        (self.model.window.clone(), info)
+        let state = self
+            .model
+            .session_window(|p| info.get(&p).cloned().unwrap_or_default());
+        (self.model.window_id(), state)
     }
 
     /// Replaces the window's single start-up pane by a restored layout (FR-WIN-2): every pane
@@ -1285,7 +1288,7 @@ impl Win {
     /// means the home folder). On an error the window keeps what it had.
     pub(crate) fn restore_layout(
         &mut self,
-        window: LayoutWindow,
+        window: StoredWindow,
         panes: &[(PaneId, PaneState)],
     ) -> Result<(), String> {
         let old_ids = self.model.all_panes();

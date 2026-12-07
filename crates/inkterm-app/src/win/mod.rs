@@ -34,6 +34,8 @@ mod sidebar_input;
 mod sidebar_menu;
 mod sidebar_rename;
 pub(crate) mod tabbar;
+#[cfg(feature = "e2e-hooks")]
+pub(crate) mod wake_e2e;
 mod wanderer;
 
 pub(crate) use events::Outcome;

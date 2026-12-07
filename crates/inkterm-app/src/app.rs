@@ -263,6 +263,9 @@ pub struct App {
     /// The P-5 perf gate burst (`INKTERM_PERF_SETTINGS_BURST`, `e2e-hooks` only).
     #[cfg(feature = "e2e-hooks")]
     perf_burst: Option<crate::settings::burst::Burst>,
+    /// The wake probe (`INKTERM_WAKE_E2E`, `e2e-hooks` only; `win/wake_e2e.rs`).
+    #[cfg(feature = "e2e-hooks")]
+    wake_probe: Option<crate::win::wake_e2e::Probe>,
     /// Slide timings collected for the self-test summary.
     slide_log: Vec<hotkey_panel::SlideStats>,
     /// A bulk output burst is running or just ended: when the PTYs have been quiet for
@@ -326,6 +329,8 @@ impl App {
             #[cfg(feature = "e2e-hooks")]
             #[cfg(feature = "e2e-hooks")]
             perf_burst: crate::settings::burst::Burst::from_env(Instant::now()),
+            #[cfg(feature = "e2e-hooks")]
+            wake_probe: crate::win::wake_e2e::Probe::from_env(Instant::now()),
             slide_log: Vec::new(),
             #[cfg(feature = "soak")]
             soak: crate::soak::Soak::from_env(),
@@ -1730,6 +1735,13 @@ impl App {
         let burst = self.perf_burst.as_ref().and_then(|b| b.next_due(now));
         #[cfg(not(feature = "e2e-hooks"))]
         let burst = None;
+        #[cfg(feature = "e2e-hooks")]
+        let wake = self
+            .wake_probe
+            .as_ref()
+            .and_then(crate::win::wake_e2e::Probe::next_due);
+        #[cfg(not(feature = "e2e-hooks"))]
+        let wake = None;
         let scroll = self
             .wins
             .values()
@@ -1737,7 +1749,7 @@ impl App {
             .min();
         [
             shot, exit, paced, skin, session, relief, prewarm, selftest, soak, wanderer, mark,
-            title, scroll, preview, burst, sidebar,
+            title, scroll, preview, burst, sidebar, wake,
         ]
         .into_iter()
         .flatten()
@@ -1889,6 +1901,10 @@ impl App {
                 }
             }
             r.on_pane_wakeup();
+            #[cfg(feature = "e2e-hooks")]
+            if let Some(p) = self.wake_probe.as_mut() {
+                p.note_wake(id);
+            }
         }
         self.reap_closed(el);
     }
@@ -1981,6 +1997,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Wakeup => {
                 self.burst.wakeup(Instant::now());
+                #[cfg(feature = "e2e-hooks")]
+                if let Some(p) = self.wake_probe.as_mut() {
+                    p.note_event();
+                }
                 self.pane_events(el);
                 self.session_tick();
             }
@@ -2069,6 +2089,10 @@ impl ApplicationHandler<UserEvent> for App {
                 r.paste_text(&paste::dropped_text(&path));
             }
             WindowEvent::RedrawRequested => {
+                #[cfg(feature = "e2e-hooks")]
+                if let Some(p) = self.wake_probe.as_mut() {
+                    p.note_redraw(id);
+                }
                 r.redraw();
                 // The snapshot's selection decides Copy's enabled state (cached, cheap).
                 self.sync_menu(false);
@@ -2153,6 +2177,8 @@ impl ApplicationHandler<UserEvent> for App {
         self.apply_preview(now);
         #[cfg(feature = "e2e-hooks")]
         self.burst_poll(el);
+        #[cfg(feature = "e2e-hooks")]
+        self.wake_poll(el);
         for w in self.wins.values_mut() {
             w.poll_title(now);
             w.scrollbar_tick(now);
@@ -2248,6 +2274,39 @@ impl App {
             eprintln!("{line}");
             el.exit();
         }
+    }
+
+    /// The wake probe's step due now (`INKTERM_WAKE_E2E`): opens the second window, starts the
+    /// counters and types the input, or prints the report and leaves. Only with `e2e-hooks`.
+    #[cfg(feature = "e2e-hooks")]
+    fn wake_poll(&mut self, el: &ActiveEventLoop) {
+        use crate::win::wake_e2e::{Act, INPUT};
+        let Some(mut probe) = self.wake_probe.take() else {
+            return;
+        };
+        match probe.poll(Instant::now(), self.wins.len()) {
+            Some(Act::OpenWindow) => {
+                probe.set_busy(self.wins.keys().next().copied());
+                let _ = self
+                    .proxy
+                    .send_event(UserEvent::Open(OpenRequest::NewWindow));
+            }
+            Some(Act::Start) => {
+                probe.start(self.wins.iter().map(|(id, w)| (*id, w.frames)));
+                if let Some(w) = probe.busy().and_then(|id| self.wins.get(&id)) {
+                    let _ = w.pane.term.write_input(INPUT);
+                }
+            }
+            Some(Act::Report) => {
+                for (id, w) in &self.wins {
+                    eprintln!("{}", probe.line(*id, w.frames));
+                }
+                eprintln!("{}", probe.summary(self.wins.len()));
+                el.exit();
+            }
+            None => {}
+        }
+        self.wake_probe = Some(probe);
     }
 
     /// Shows `text` as the config banner of every open window.

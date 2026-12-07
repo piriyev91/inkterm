@@ -71,7 +71,7 @@ impl Win {
             daylight,
         };
         self.wan.set_switches(now, sw);
-        self.mark_sync();
+        self.mark_sync(self.panes.active_id());
         self.window.request_redraw();
     }
 
@@ -153,7 +153,7 @@ impl Win {
         let eff = self.eff();
         let geo = self
             .slot_geo(self.model.focused())
-            .map_or(self.geo, |g| g.0);
+            .map_or(self.panes.active().geo, |g| g.0);
         let field = LampField::new(&geo, &eff);
         let state = self.window_light();
         let scale = f64::from(geo.scale.max(f32::EPSILON));

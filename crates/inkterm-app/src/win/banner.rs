@@ -20,7 +20,8 @@ impl Win {
             .iter()
             .map(|p| p.grid_top_inset)
             .fold(0.0_f64, f64::max);
-        let top = c.area.y as f32 + (strip * f64::from(self.geo.scale)).round() as f32;
+        let top =
+            c.area.y as f32 + (strip * f64::from(self.panes.active().geo.scale)).round() as f32;
         Some((px_rect(c.area), top))
     }
 
@@ -30,11 +31,11 @@ impl Win {
             return;
         };
         let scheme = self.eff().scheme();
-        if let Some((msg, _, kind)) = &self.pane.notice {
+        if let Some((msg, _, kind)) = &self.panes.active().pane.notice {
             let y = top + m.pt(8.0);
             chrome::banner_scheme(ch, m, &area, y, msg, *kind, scheme);
         }
-        if let Some(tip) = &self.pane.link_tip {
+        if let Some(tip) = &self.panes.active().pane.link_tip {
             chrome::tip_scheme(ch, m, &area, tip, scheme);
         }
     }
@@ -48,10 +49,11 @@ impl Win {
 
     /// The pill's layout while the focused pane's search is open.
     fn pill_layout(&self) -> Option<PillLayout> {
-        self.pane.search.as_ref()?;
+        self.panes.active().pane.search.as_ref()?;
         let c = self.model.computed()?;
         let p = c.pane(self.model.focused())?;
-        let top = p.px.y as f32 + (p.grid_top_inset * f64::from(self.geo.scale)).round() as f32;
+        let top = p.px.y as f32
+            + (p.grid_top_inset * f64::from(self.panes.active().geo.scale)).round() as f32;
         Some(chrome::pill_layout(
             &px_rect(p.px),
             top,
@@ -61,10 +63,10 @@ impl Win {
 
     /// Adds the search pill of the focused pane.
     pub(super) fn pill_chrome(&self, ch: &mut Chrome, m: &Metrics) {
-        let (Some(ui), Some(l)) = (&self.pane.search, self.pill_layout()) else {
+        let (Some(ui), Some(l)) = (&self.panes.active().pane.search, self.pill_layout()) else {
             return;
         };
-        let pill = ui.pill(self.pane.term.search_status());
+        let pill = ui.pill(self.panes.active().pane.term.search_status());
         let scheme = self.eff().scheme();
         chrome::search_pill_scheme(ch, m, &l, &pill, self.overlays.pill_hover, scheme);
     }

@@ -1,10 +1,10 @@
-//! The panes of a window: parked slots, loading one into the working fields, focus, and the
-//! workspace operations (tabs, splits, closes) behind the actions of [`crate::act`].
+//! The panes of a window: the per-pane store [`Panes`] (one [`Slot`] per `PaneId`), focus, and
+//! the workspace operations (tabs, splits, closes) behind the actions of [`crate::act`].
 //!
-//! The per-pane code of the single-pane days (`self.pane`, `self.geo`, `self.skin`) keeps
-//! working on the **loaded** pane. Outside [`Win::with_pane`] the loaded pane is the focused
-//! one, so keyboard, IME and menu actions reach it unchanged; drawing and pointer routing
-//! load the pane they need for the length of the call.
+//! Per-pane code names its pane (refactor step 5): a method that works on one pane takes the
+//! pane's id as `pn` and reads it with `self.panes.at(pn)`. Keyboard, IME and menu actions
+//! pass the **active** pane (`self.panes.active_id()`, the pane with the keys); drawing, the
+//! event path and pointer routing pass the pane they work on. No pane is moved to be used.
 
 use super::{Win, terminal_config};
 use crate::close::{self, ProcTable, Scope};
@@ -39,7 +39,7 @@ pub(crate) fn rid(id: PaneId) -> RPaneId {
     RPaneId(u32::try_from(id.0).unwrap_or(u32::MAX))
 }
 
-/// Per-pane state of a pane that is not loaded.
+/// The state of one pane of a window: the pane, its geometry and its skin.
 pub(crate) struct Slot {
     pub(crate) pane: Pane,
     pub(crate) geo: Geometry,
@@ -85,113 +85,181 @@ pub(crate) fn take_slot(slots: &mut Vec<(PaneId, Slot)>, id: PaneId) -> Option<S
     Some(slots.remove(at).1)
 }
 
-/// Loads the previous pane again when it drops, also while a panic unwinds.
-struct Restore<'a> {
-    win: &'a mut Win,
-    prev: PaneId,
+/// The panes of one window, each with its geometry and skin, keyed by [`PaneId`] (refactor
+/// step 5). One of them is the **active** pane: the pane with the keys, the one keyboard, IME
+/// and menu actions work on; it follows the model's focused pane (`Win::settle_focus`). No
+/// pane is moved to be used: code names the pane it works on and reads its slot here.
+pub(crate) struct Panes {
+    /// Id of the active pane; always one of `slots`.
+    active: PaneId,
+    /// Every pane of the window, in the order they joined it.
+    slots: Vec<(PaneId, Slot)>,
+    /// An inert slot (a tombstone pane) that [`Panes::at`] and [`Panes::at_mut`] hand out for
+    /// an id this window does not hold, so that they never fail. Reaching it is a bug.
+    void: Slot,
 }
-impl Drop for Restore<'_> {
-    fn drop(&mut self) {
-        self.win.load(self.prev);
+
+impl Panes {
+    /// A store whose only pane, `active`, is the active one.
+    pub(crate) fn new(active: PaneId, slot: Slot) -> Self {
+        let void = Slot {
+            pane: tombstone_pane(),
+            geo: slot.geo,
+            skin: Skin::new(),
+        };
+        Self {
+            active,
+            slots: vec![(active, slot)],
+            void,
+        }
+    }
+
+    pub(crate) fn active_id(&self) -> PaneId {
+        self.active
+    }
+
+    pub(crate) fn has(&self, id: PaneId) -> bool {
+        self.slots.iter().any(|(p, _)| *p == id)
+    }
+
+    pub(crate) fn get(&self, id: PaneId) -> Option<&Slot> {
+        self.slots.iter().find(|(p, _)| *p == id).map(|(_, s)| s)
+    }
+
+    pub(crate) fn get_mut(&mut self, id: PaneId) -> Option<&mut Slot> {
+        self.slots
+            .iter_mut()
+            .find(|(p, _)| *p == id)
+            .map(|(_, s)| s)
+    }
+
+    /// The slot of pane `id`, which the caller knows this window holds.
+    pub(crate) fn at(&self, id: PaneId) -> &Slot {
+        debug_assert!(self.has(id), "pane {} is not in this window", id.0);
+        self.get(id).unwrap_or(&self.void)
+    }
+
+    /// The slot of pane `id`, which the caller knows this window holds.
+    pub(crate) fn at_mut(&mut self, id: PaneId) -> &mut Slot {
+        debug_assert!(self.has(id), "pane {} is not in this window", id.0);
+        if let Some(at) = self.slots.iter().position(|(p, _)| *p == id) {
+            &mut self.slots[at].1
+        } else {
+            &mut self.void
+        }
+    }
+
+    pub(crate) fn active(&self) -> &Slot {
+        self.at(self.active)
+    }
+
+    pub(crate) fn active_mut(&mut self) -> &mut Slot {
+        self.at_mut(self.active)
+    }
+
+    /// Makes pane `id` the active one; nothing changes when this window does not hold it.
+    pub(crate) fn activate(&mut self, id: PaneId) {
+        if self.has(id) {
+            self.active = id;
+        }
+    }
+
+    /// Adds pane `id`. An id already held gets the new slot (ids never repeat, so that does
+    /// not happen).
+    pub(crate) fn insert(&mut self, id: PaneId, slot: Slot) {
+        if let Some(old) = self.get_mut(id) {
+            *old = slot;
+        } else {
+            self.slots.push((id, slot));
+        }
+    }
+
+    /// Takes pane `id` out. The active pane stays (`None`), and so does an id not held.
+    pub(crate) fn remove(&mut self, id: PaneId) -> Option<Slot> {
+        if id == self.active {
+            return None;
+        }
+        let at = self.slots.iter().position(|(p, _)| *p == id)?;
+        Some(self.slots.remove(at).1)
+    }
+
+    /// Puts `slot` in the active pane's place under the same id and returns what was there
+    /// (a window that gives away or takes back its only tab, B-009).
+    pub(crate) fn swap_active(&mut self, slot: Slot) -> Slot {
+        std::mem::replace(self.active_mut(), slot)
+    }
+
+    /// Every slot with its id, the active pane first.
+    pub(crate) fn each(&self) -> impl Iterator<Item = (PaneId, &Slot)> {
+        let active = self.active;
+        self.slots
+            .iter()
+            .filter(move |(p, _)| *p == active)
+            .chain(self.slots.iter().filter(move |(p, _)| *p != active))
+            .map(|(p, s)| (*p, s))
+    }
+
+    /// Every slot with its id, in no particular order.
+    pub(crate) fn each_mut(&mut self) -> impl Iterator<Item = (PaneId, &mut Slot)> {
+        self.slots.iter_mut().map(|(p, s)| (*p, s))
     }
 }
 
 impl Win {
-    /// Every pane of the window, loaded one first.
+    /// Every pane of the window, the active one first.
     pub(crate) fn all_panes(&self) -> impl Iterator<Item = &Pane> {
-        std::iter::once(&self.pane).chain(self.parked.values().map(|s| &s.pane))
+        self.panes.each().map(|(_, s)| &s.pane)
     }
 
+    /// Every pane of the window, in no particular order.
     pub(crate) fn all_panes_mut(&mut self) -> impl Iterator<Item = &mut Pane> {
-        std::iter::once(&mut self.pane).chain(self.parked.values_mut().map(|s| &mut s.pane))
+        self.panes.each_mut().map(|(_, s)| &mut s.pane)
     }
 
     pub(crate) fn has_pane(&self, id: PaneId) -> bool {
-        id == self.loaded || self.parked.contains_key(&id)
+        self.panes.has(id)
     }
 
     pub(crate) fn pane_ref(&self, id: PaneId) -> Option<&Pane> {
-        if id == self.loaded {
-            Some(&self.pane)
-        } else {
-            self.parked.get(&id).map(|s| &s.pane)
-        }
+        self.panes.get(id).map(|s| &s.pane)
     }
 
     pub(crate) fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
-        if id == self.loaded {
-            Some(&mut self.pane)
-        } else {
-            self.parked.get_mut(&id).map(|s| &mut s.pane)
-        }
+        self.panes.get_mut(id).map(|s| &mut s.pane)
     }
 
     /// Pane and skin of pane `id`, read only.
     pub(crate) fn slot_view(&self, id: PaneId) -> Option<(&Pane, &Skin)> {
-        if id == self.loaded {
-            Some((&self.pane, &self.skin))
-        } else {
-            self.parked.get(&id).map(|s| (&s.pane, &s.skin))
-        }
+        self.panes.get(id).map(|s| (&s.pane, &s.skin))
     }
 
     /// Geometry and skin of pane `id`.
     pub(crate) fn slot_geo(&self, id: PaneId) -> Option<(Geometry, &Skin)> {
-        if id == self.loaded {
-            Some((self.geo, &self.skin))
-        } else {
-            self.parked.get(&id).map(|s| (s.geo, &s.skin))
-        }
+        self.panes.get(id).map(|s| (s.geo, &s.skin))
     }
 
     /// Runs `f` on the skin and geometry of every pane (look changes reach all of them).
     pub(crate) fn each_skin(&mut self, mut f: impl FnMut(&mut Skin, &Geometry)) {
-        f(&mut self.skin, &self.geo);
-        for s in self.parked.values_mut() {
+        for (_, s) in self.panes.each_mut() {
             f(&mut s.skin, &s.geo);
         }
     }
 
-    /// The loaded pane is the one with the keys (the window has key status too, and the
-    /// sidebar does not hold the keyboard focus, FR-SB-11).
-    pub(crate) fn pane_focused(&self) -> bool {
-        self.focused && self.loaded == self.model.focused() && !self.sidebar_focus_active()
-    }
-
-    /// Swaps the parked pane `id` into the working fields.
-    fn load(&mut self, id: PaneId) {
-        if id == self.loaded {
-            return;
-        }
-        let Some(slot) = self.parked.remove(&id) else {
-            return;
-        };
-        let old = Slot {
-            pane: std::mem::replace(&mut self.pane, slot.pane),
-            geo: std::mem::replace(&mut self.geo, slot.geo),
-            skin: std::mem::replace(&mut self.skin, slot.skin),
-        };
-        self.parked.insert(self.loaded, old);
-        self.loaded = id;
-    }
-
-    /// Runs `f` with pane `id` loaded; the previous pane is loaded again afterwards. `None`
-    /// when the pane does not exist.
-    pub(crate) fn with_pane<R>(&mut self, id: PaneId, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
-        if !self.has_pane(id) {
-            return None;
-        }
-        let prev = self.loaded;
-        self.load(id);
-        let guard = Restore { win: self, prev };
-        Some(f(&mut *guard.win))
+    /// Pane `pn` is the one with the keys (the window has key status too, and the sidebar
+    /// does not hold the keyboard focus, FR-SB-11).
+    pub(crate) fn pane_focused(&self, pn: PaneId) -> bool {
+        self.focused && pn == self.model.focused() && !self.sidebar_focus_active()
     }
 
     /// The light the window shows now (the focused pane's, or the focus crossfade).
     pub(crate) fn window_light(&self) -> LightState {
         let eff = self.eff();
-        self.pane_focus
-            .light(self.skin.light_state(&self.geo, &eff))
+        self.pane_focus.light(
+            self.panes
+                .active()
+                .skin
+                .light_state(&self.panes.active().geo, &eff),
+        )
     }
 
     /// A pane of this window around a new terminal in `cwd`.
@@ -237,7 +305,7 @@ impl Win {
         skin.set_focused(self.focused);
         Ok(Slot {
             pane,
-            geo: self.geo,
+            geo: self.panes.active().geo,
             skin,
         })
     }
@@ -255,9 +323,9 @@ impl Win {
             return home();
         }
         let hosts: Vec<String> = macos::host_name().into_iter().collect();
-        let reported = self.pane.term.cwd();
+        let reported = self.panes.active().pane.term.cwd();
         if reported.is_none()
-            && let Some(dir) = crate::session_glue::process_cwd(&self.pane.term)
+            && let Some(dir) = crate::session_glue::process_cwd(&self.panes.active().pane.term)
             && dir.is_dir()
         {
             return Some(dir);
@@ -269,26 +337,25 @@ impl Win {
     /// pane that had them, `shown` the light shown before the change.
     fn settle_focus(&mut self, prev: PaneId, shown: LightState) {
         let new = self.model.focused();
-        self.load(new);
+        self.panes.activate(new);
         if prev == new {
             return;
         }
-        if self.has_pane(prev) {
-            self.with_pane(prev, |w| {
-                w.end_carry();
-                w.pane.term.focus_changed(false);
-                w.pane.snapshot_due = true;
-                w.set_drawn_cursor();
-            });
+        if self.panes.has(prev) {
+            self.end_carry(prev);
+            let pane = &mut self.panes.at_mut(prev).pane;
+            pane.term.focus_changed(false);
+            pane.snapshot_due = true;
+            self.set_drawn_cursor(prev);
         }
         let eff = self.eff();
-        self.pane.term.focus_changed(self.focused);
-        self.pane.snapshot_due = true;
-        self.pane.lamp_reset = true;
-        self.pane.reconvert = true;
-        self.set_drawn_cursor();
+        self.panes.active().pane.term.focus_changed(self.focused);
+        self.panes.active_mut().pane.snapshot_due = true;
+        self.panes.active_mut().pane.lamp_reset = true;
+        self.panes.active_mut().pane.reconvert = true;
+        self.set_drawn_cursor(self.panes.active_id());
         self.pane_focus.set_focused(rid(new), Some(shown), &eff);
-        self.refresh_title();
+        self.refresh_title(self.panes.active_id());
         self.force_frame = true;
         self.window.request_redraw();
     }
@@ -301,9 +368,9 @@ impl Win {
             return;
         }
         self.title_poll_at = now + TITLE_POLL;
-        let before = self.pane.auto_title.clone();
-        self.refresh_title();
-        if self.pane.auto_title != before {
+        let before = self.panes.active().pane.auto_title.clone();
+        self.refresh_title(self.panes.active_id());
+        if self.panes.active().pane.auto_title != before {
             self.sidebar_paint.mark_dirty();
             self.force_frame = true;
             self.window.request_redraw();
@@ -389,15 +456,17 @@ impl Win {
 
     /// When the next title poll is due, if this window needs one (for the event loop wait).
     pub(crate) fn title_poll_due(&self) -> Option<Instant> {
-        (self.focused && self.pane.title.is_none() && !self.pane.shell_marks_seen)
+        (self.focused
+            && self.panes.active().pane.title.is_none()
+            && !self.panes.active().pane.shell_marks_seen)
             .then_some(self.title_poll_at)
     }
 
     /// The window title follows the focused pane (OSC 0/2, else the fallback of D-FIX-13:
     /// `<foreground process> — <cwd basename>`, the process alone when the folder is unknown,
     /// `DEFAULT_TITLE` when the process is). Called on OSC 7, focus change and tab rename.
-    pub(crate) fn refresh_title(&mut self) {
-        let term = &self.pane.term;
+    pub(crate) fn refresh_title(&mut self, pn: PaneId) {
+        let term = &self.panes.at(pn).pane.term;
         let process = term
             .foreground_job()
             .or_else(|| term.child_pid())
@@ -408,7 +477,7 @@ impl Win {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
         });
-        self.pane.auto_title = match (process, folder) {
+        self.panes.at_mut(pn).pane.auto_title = match (process, folder) {
             (Some(p), Some(f)) => crate::convert::sanitize_title(&format!("{p} \u{2014} {f}")),
             (Some(p), None) => crate::convert::sanitize_title(&p),
             (None, _) => super::DEFAULT_TITLE.to_owned(),
@@ -422,24 +491,25 @@ impl Win {
         for pg in &r.geos {
             let geo = pg.geo;
             let id = rid(pg.id);
-            self.with_pane(pg.id, |w| {
-                let changed = w.geo != geo || w.pane.fresh_layout;
-                w.pane.fresh_layout = false;
-                if std::mem::take(&mut w.pane.hidden) {
-                    w.pane.reconvert = true;
-                    w.pane.snapshot_due = true;
-                    w.pane.lamp_reset = true;
-                }
-                w.geo = geo;
-                w.renderer.add_pane(id).set_layout(&geo);
-                if changed {
-                    w.skin.set_layout(&geo, &eff);
-                    w.pane.snapshot_due = true;
-                    // The grid was reflowed: place the lamp from the fresh snapshot.
-                    w.pane.lamp_reset = true;
-                    w.set_drawn_cursor();
-                }
-            });
+            let Some(slot) = self.panes.get_mut(pg.id) else {
+                continue;
+            };
+            let changed = slot.geo != geo || slot.pane.fresh_layout;
+            slot.pane.fresh_layout = false;
+            if std::mem::take(&mut slot.pane.hidden) {
+                slot.pane.reconvert = true;
+                slot.pane.snapshot_due = true;
+                slot.pane.lamp_reset = true;
+            }
+            slot.geo = geo;
+            self.renderer.add_pane(id).set_layout(&geo);
+            if changed {
+                slot.skin.set_layout(&geo, &eff);
+                slot.pane.snapshot_due = true;
+                // The grid was reflowed: place the lamp from the fresh snapshot.
+                slot.pane.lamp_reset = true;
+                self.set_drawn_cursor(pg.id);
+            }
         }
         for (id, (cols, rows, cw, ch)) in &r.resize {
             if let Some(p) = self.pane_ref(*id) {
@@ -479,7 +549,7 @@ impl Win {
         super::perf_counts::bump(&super::perf_counts::RELAYOUT);
         let r = self.layout_now();
         self.apply_relayout(&r);
-        self.mark_sync();
+        self.mark_sync(self.panes.active_id());
         self.force_frame = true;
         self.window.request_redraw();
     }
@@ -511,11 +581,11 @@ impl Win {
 
     pub(crate) fn insert_slot(&mut self, id: PaneId, slot: Slot) {
         self.renderer.add_pane(rid(id));
-        self.parked.insert(id, slot);
+        self.panes.insert(id, slot);
     }
 
     fn drop_pane(&mut self, id: PaneId) {
-        self.parked.remove(&id);
+        self.panes.remove(id);
         self.release_pane(id);
     }
 
@@ -562,28 +632,26 @@ impl Win {
         let emptied = self.model.window.tabs().is_empty();
         let mut slots = Vec::with_capacity(panes.len());
         if emptied {
-            // The window's only tab left. Its loaded pane cannot be loaded away, so a tombstone
+            // The window's only tab left. The store always has an active pane, so a tombstone
             // (a headless pane: no child, no thread) takes its place; the window closes after
             // the move and the tombstone is dropped with it, so no PTY is ended here.
-            let loaded = std::mem::replace(&mut self.pane, tombstone_pane());
-            let skin = std::mem::replace(&mut self.skin, Skin::new());
-            slots.push((
-                self.loaded,
-                Slot {
-                    pane: loaded,
-                    geo: self.geo,
-                    skin,
-                },
-            ));
+            let geo = self.panes.active().geo;
+            let taken = self.panes.swap_active(Slot {
+                pane: tombstone_pane(),
+                geo,
+                skin: Skin::new(),
+            });
+            slots.push((self.panes.active_id(), taken));
         } else {
-            // The loaded pane must stay here: load a survivor before the moved slots are taken.
+            // The active pane must stay here: a survivor becomes the active pane before the
+            // moved slots are taken.
             let new = self.model.focused();
-            if panes.contains(&self.loaded) {
-                self.load(new);
+            if panes.contains(&self.panes.active_id()) {
+                self.panes.activate(new);
             }
         }
         for id in &panes {
-            if let Some(slot) = self.parked.remove(id) {
+            if let Some(slot) = self.panes.remove(*id) {
                 slots.push((*id, slot));
             }
             self.release_pane(*id);
@@ -626,7 +694,7 @@ impl Win {
                 }),
             ));
         }
-        self.end_carry();
+        self.end_carry(self.panes.active_id());
         for (id, mut slot) in slots {
             slot.pane.snapshot_due = true;
             slot.pane.reconvert = true;
@@ -658,7 +726,7 @@ impl Win {
 
     /// Puts back the window's only tab after [`Self::take_tab`] emptied it (a tear-off that
     /// could not open its window): the window is rebuilt from the tab, and the tombstone
-    /// pane gives way to the loaded pane that was taken with it.
+    /// pane gives way to the active pane that was taken with it.
     fn restore_only_tab(&mut self, taken: Taken) {
         let Taken {
             tab,
@@ -670,15 +738,13 @@ impl Win {
             tracing::error!("tab move: cannot restore the only tab: {e}");
             return;
         }
-        if let Some(slot) = take_slot(&mut slots, self.loaded) {
-            self.pane = slot.pane;
-            self.skin = slot.skin;
-            self.geo = slot.geo;
+        if let Some(slot) = take_slot(&mut slots, self.panes.active_id()) {
+            self.panes.swap_active(slot);
         }
         for (id, slot) in slots {
             self.insert_slot(id, slot);
         }
-        self.end_carry();
+        self.end_carry(self.panes.active_id());
         self.relayout_panes();
         self.sidebar_model_moved(Instant::now());
         self.force_frame = true;
@@ -697,7 +763,7 @@ impl Win {
     ) -> Result<(), SplitRefused> {
         let panes = self.model.window.tab(tab).map_or(0, |t| t.panes().len());
         if let Err(e) = to.model.can_receive_tab(panes) {
-            self.show_notice(&Self::too_many_notice(e));
+            self.show_notice(self.panes.active_id(), &Self::too_many_notice(e));
             return Err(e);
         }
         let taken = self.take_tab(tab)?;
@@ -769,7 +835,7 @@ impl Win {
         let id = match self.model.new_tab() {
             Ok(id) => id,
             Err(e) => {
-                self.show_notice(&Self::too_many_notice(e));
+                self.show_notice(self.panes.active_id(), &Self::too_many_notice(e));
                 return;
             }
         };
@@ -786,7 +852,7 @@ impl Win {
                 tracing::error!("new tab: {e}");
                 self.model.close_pane(id);
                 self.relayout_panes();
-                self.show_notice(&format!(" {e} "));
+                self.show_notice(self.panes.active_id(), &format!(" {e} "));
             }
         }
     }
@@ -804,7 +870,7 @@ impl Win {
         let id = match self.model.new_space(name) {
             Ok(id) => id,
             Err(e) => {
-                self.show_notice(&Self::too_many_notice(e));
+                self.show_notice(self.panes.active_id(), &Self::too_many_notice(e));
                 return;
             }
         };
@@ -827,7 +893,7 @@ impl Win {
                 }
                 self.settle_focus(prev, shown);
                 self.relayout_panes();
-                self.show_notice(&format!(" {e} "));
+                self.show_notice(self.panes.active_id(), &format!(" {e} "));
             }
         }
     }
@@ -912,11 +978,11 @@ impl Win {
             }
             Ok(_) => false,
             Err(SplitRefused::TooSmall) => {
-                self.show_notice(" the pane is too small to split ");
+                self.show_notice(self.panes.active_id(), " the pane is too small to split ");
                 false
             }
             Err(e) => {
-                self.show_notice(&Self::too_many_notice(e));
+                self.show_notice(self.panes.active_id(), &Self::too_many_notice(e));
                 false
             }
         }
@@ -980,11 +1046,11 @@ impl Win {
         let id = match self.model.split(dir) {
             Ok(id) => id,
             Err(SplitRefused::TooSmall) => {
-                self.show_notice(" the pane is too small to split ");
+                self.show_notice(self.panes.active_id(), " the pane is too small to split ");
                 return;
             }
             Err(e) => {
-                self.show_notice(&Self::too_many_notice(e));
+                self.show_notice(self.panes.active_id(), &Self::too_many_notice(e));
                 return;
             }
         };
@@ -1002,7 +1068,7 @@ impl Win {
                 self.model.close_pane(id);
                 self.model.window.active_tab_mut().map(|t| t.focus(prev));
                 self.relayout_panes();
-                self.show_notice(&format!(" {e} "));
+                self.show_notice(self.panes.active_id(), &format!(" {e} "));
             }
         }
     }
@@ -1046,10 +1112,10 @@ impl Win {
             }
             _ => vec![id],
         };
-        // Load the survivor before the closed pane's slot is dropped.
+        // The survivor becomes the active pane before the closed pane's slot is dropped.
         let new = self.model.focused();
-        if gone.contains(&self.loaded) {
-            self.load(new);
+        if gone.contains(&self.panes.active_id()) {
+            self.panes.activate(new);
         }
         for g in gone {
             self.drop_pane(g);
@@ -1108,8 +1174,8 @@ impl Win {
             self.cancel_tab_rename();
         }
         let new = self.model.focused();
-        if panes.contains(&self.loaded) {
-            self.load(new);
+        if panes.contains(&self.panes.active_id()) {
+            self.panes.activate(new);
         }
         for p in panes {
             self.drop_pane(p);
@@ -1301,10 +1367,10 @@ impl Win {
         for (id, slot) in slots {
             self.insert_slot(id, slot);
         }
-        // The focused pane of the active tab takes the working fields; the start-up pane
-        // (parked by the swap) and any other old pane go.
+        // The focused pane of the active tab becomes the active pane; the start-up pane and
+        // any other old pane go.
         let focus = self.model.focused();
-        self.load(focus);
+        self.panes.activate(focus);
         for id in old_ids {
             self.drop_pane(id);
         }
@@ -1315,11 +1381,11 @@ impl Win {
         let mut r = r;
         r.resize.clear();
         self.apply_relayout(&r);
-        self.pane.term.focus_changed(self.focused);
-        self.pane.snapshot_due = true;
-        self.pane.reconvert = true;
-        self.set_drawn_cursor();
-        self.refresh_title();
+        self.panes.active().pane.term.focus_changed(self.focused);
+        self.panes.active_mut().pane.snapshot_due = true;
+        self.panes.active_mut().pane.reconvert = true;
+        self.set_drawn_cursor(self.panes.active_id());
+        self.refresh_title(self.panes.active_id());
         self.force_frame = true;
         self.window.request_redraw();
         Ok(())
@@ -1328,12 +1394,148 @@ impl Win {
 
 #[cfg(test)]
 mod tombstone_tests {
-    /// B-009 only-tab move: the pane that takes the loaded pane's place has no child process
+    /// B-009 only-tab move: the pane that takes the active pane's place has no child process
     /// and no PTY, so the window that holds it can close without ending a shell.
     #[test]
     fn the_tombstone_has_no_child_process_or_pty() {
         let pane = super::tombstone_pane();
         assert_eq!(pane.term.child_pid(), None);
         assert_eq!(pane.term.pty_fd(), None);
+    }
+}
+
+#[cfg(test)]
+mod store_tests {
+    use super::{Panes, Slot, tombstone_pane};
+    use crate::layout::tree::PaneId;
+    use inkterm_render::model::geometry::Geometry;
+    use inkterm_render::skin::Skin;
+
+    /// A slot told apart by its pane name and its window width.
+    fn slot(name: &str, width: u32) -> Slot {
+        let mut pane = tombstone_pane();
+        pane.name = Some(name.to_owned());
+        Slot {
+            pane,
+            geo: Geometry::fit(width, 600, 1.0, 8, 16),
+            skin: Skin::new(),
+        }
+    }
+
+    fn name(slot: &Slot) -> &str {
+        slot.pane.name.as_deref().unwrap_or("")
+    }
+
+    /// Panes 1 (active), 2 and 3.
+    fn three() -> Panes {
+        let mut panes = Panes::new(PaneId(1), slot("one", 801));
+        panes.insert(PaneId(2), slot("two", 802));
+        panes.insert(PaneId(3), slot("three", 803));
+        panes
+    }
+
+    fn ids(panes: &Panes) -> Vec<u64> {
+        panes.each().map(|(id, _)| id.0).collect()
+    }
+
+    #[test]
+    fn a_new_store_holds_its_first_pane_as_the_active_one() {
+        let panes = Panes::new(PaneId(7), slot("seven", 807));
+        assert_eq!(panes.active_id(), PaneId(7));
+        assert!(panes.has(PaneId(7)));
+        assert!(!panes.has(PaneId(8)));
+        assert!(panes.get(PaneId(8)).is_none());
+        assert_eq!(name(panes.active()), "seven");
+        assert_eq!(ids(&panes), [7]);
+    }
+
+    #[test]
+    fn every_id_reads_its_own_slot() {
+        let panes = three();
+        for (id, want, width) in [(1, "one", 801), (2, "two", 802), (3, "three", 803)] {
+            let slot = panes.at(PaneId(id));
+            assert_eq!(name(slot), want);
+            assert_eq!(slot.geo.window_w, width);
+            assert_eq!(panes.get(PaneId(id)).map(name), Some(want));
+        }
+    }
+
+    #[test]
+    fn activating_a_pane_moves_no_slot() {
+        let mut panes = three();
+        panes.activate(PaneId(3));
+        assert_eq!(panes.active_id(), PaneId(3));
+        assert_eq!(name(panes.active()), "three");
+        assert_eq!(name(panes.at(PaneId(1))), "one");
+        assert_eq!(panes.at(PaneId(1)).geo.window_w, 801);
+        // A pane this window does not hold cannot become the active one.
+        panes.activate(PaneId(9));
+        assert_eq!(panes.active_id(), PaneId(3));
+    }
+
+    #[test]
+    fn a_write_through_one_id_reaches_only_that_pane() {
+        let mut panes = three();
+        panes.at_mut(PaneId(2)).geo = Geometry::fit(1202, 600, 1.0, 8, 16);
+        panes.active_mut().pane.name = Some("uno".to_owned());
+        assert_eq!(name(panes.at(PaneId(1))), "uno");
+        assert_eq!(name(panes.at(PaneId(2))), "two");
+        assert_eq!(panes.at(PaneId(1)).geo.window_w, 801);
+        assert_eq!(panes.at(PaneId(2)).geo.window_w, 1202);
+        assert_eq!(panes.at(PaneId(3)).geo.window_w, 803);
+        if let Some(slot) = panes.get_mut(PaneId(3)) {
+            slot.pane.name = None;
+        }
+        assert_eq!(name(panes.at(PaneId(3))), "");
+    }
+
+    #[test]
+    fn the_active_pane_is_never_removed() {
+        let mut panes = three();
+        assert!(panes.remove(PaneId(1)).is_none());
+        assert!(panes.has(PaneId(1)));
+        assert!(panes.remove(PaneId(9)).is_none());
+        let gone = panes.remove(PaneId(2));
+        assert_eq!(gone.as_ref().map(name), Some("two"));
+        assert!(!panes.has(PaneId(2)));
+        assert_eq!(ids(&panes), [1, 3]);
+        // After the keys moved, the pane that had them can go.
+        panes.activate(PaneId(3));
+        let gone = panes.remove(PaneId(1));
+        assert_eq!(gone.as_ref().map(name), Some("one"));
+        assert_eq!(ids(&panes), [3]);
+    }
+
+    #[test]
+    fn swapping_the_active_slot_keeps_its_id() {
+        let mut panes = three();
+        let old = panes.swap_active(slot("stand-in", 899));
+        assert_eq!(name(&old), "one");
+        assert_eq!(panes.active_id(), PaneId(1));
+        assert_eq!(name(panes.active()), "stand-in");
+        assert_eq!(ids(&panes), [1, 2, 3]);
+        let stand_in = panes.swap_active(old);
+        assert_eq!(name(&stand_in), "stand-in");
+        assert_eq!(name(panes.active()), "one");
+    }
+
+    #[test]
+    fn the_active_pane_comes_first() {
+        let mut panes = three();
+        assert_eq!(ids(&panes), [1, 2, 3]);
+        panes.activate(PaneId(2));
+        assert_eq!(ids(&panes), [2, 1, 3]);
+        let mut seen: Vec<u64> = panes.each_mut().map(|(id, _)| id.0).collect();
+        seen.sort_unstable();
+        assert_eq!(seen, [1, 2, 3]);
+    }
+
+    #[test]
+    fn inserting_a_held_id_replaces_its_slot() {
+        let mut panes = three();
+        panes.insert(PaneId(2), slot("deux", 902));
+        assert_eq!(ids(&panes), [1, 2, 3]);
+        assert_eq!(name(panes.at(PaneId(2))), "deux");
+        assert_eq!(panes.at(PaneId(2)).geo.window_w, 902);
     }
 }

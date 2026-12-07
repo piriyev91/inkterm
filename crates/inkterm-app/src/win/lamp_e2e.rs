@@ -114,19 +114,19 @@ mod imp {
         }
     }
 
-    /// One lamp move of the loaded pane: `first`, `place`, `slide` (on a new line) or
+    /// One lamp move of pane `pn`: `first`, `place`, `slide` (on a new line) or
     /// `crossfade`, whether a crossfade is running now and whether the lamp still moves.
-    pub(crate) fn moved(win: &Win, kind: &str, stamp: &CursorStamp) {
+    pub(crate) fn moved(win: &Win, pn: PaneId, kind: &str, stamp: &CursorStamp) {
         if scenario().is_none() {
             return;
         }
         eprintln!(
             "lamp e2e: move pane={} kind={kind} line={} alt={} fading={} moving={}",
-            win.loaded.0,
+            pn.0,
             stamp.line,
             u8::from(stamp.alt),
-            win.skin.crossfading(),
-            win.skin.animating()
+            win.panes.at(pn).skin.crossfading(),
+            win.panes.at(pn).skin.animating()
         );
     }
 }
@@ -138,7 +138,7 @@ mod imp {
         None
     }
     pub(crate) fn tick(_: &mut Win) {}
-    pub(crate) fn moved(_: &Win, _: &str, _: &CursorStamp) {}
+    pub(crate) fn moved(_: &Win, _: crate::layout::tree::PaneId, _: &str, _: &CursorStamp) {}
 }
 
 pub(super) use imp::{deadline, moved, tick};

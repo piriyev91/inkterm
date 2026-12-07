@@ -199,32 +199,33 @@ pub(crate) fn ghost_line(area: PtRect, width_pt: f64, scale: f64, ink: u32) -> C
 impl Win {
     /// The pointer in points, the sidebar's coordinate space.
     pub(super) fn sidebar_point(&self, pos: PhysicalPosition<f64>) -> (f64, f64) {
-        let s = f64::from(self.geo.scale.max(0.5));
+        let s = f64::from(self.panes.active().geo.scale.max(0.5));
         (pos.x / s, pos.y / s)
     }
 
     /// The height of one row in points, for a wheel line.
     fn sidebar_row_step(&self) -> f64 {
-        let scale = f64::from(self.geo.scale.max(0.5));
-        row_height(f64::from(self.geo.cell_h) / scale)
+        let scale = f64::from(self.panes.active().geo.scale.max(0.5));
+        row_height(f64::from(self.panes.active().geo.cell_h) / scale)
     }
 
     /// Runs `f` on the sidebar's view as it is now; `None` while the sidebar is hidden.
     pub(super) fn sidebar_with_view<R>(
         &self,
+        pn: PaneId,
         f: impl FnOnce(&inkterm_workspace::SidebarView) -> R,
     ) -> Option<R> {
         let presentation = self.model.sidebar_presentation();
         let narrow = self.model.sidebar_narrow();
         let now = Instant::now();
         self.sidebar_paint
-            .with_view(presentation, narrow, || self.build_sidebar_view(now), f)
+            .with_view(presentation, narrow, || self.build_sidebar_view(pn, now), f)
     }
 
     /// What the sidebar hits at `pos`; `Hit::Outside` when the pointer is not over it.
     pub(super) fn sidebar_hit(&self, pos: PhysicalPosition<f64>) -> Hit {
         let (x, y) = self.sidebar_point(pos);
-        self.sidebar_with_view(|view| view.hit_test(x, y))
+        self.sidebar_with_view(self.panes.active_id(), |view| view.hit_test(x, y))
             .unwrap_or(Hit::Outside)
     }
 
@@ -241,8 +242,8 @@ impl Win {
         if self.model.sync_sidebar() {
             self.relayout_panes();
         }
-        self.validate_sidebar_rename();
-        self.sidebar_focus_validate();
+        self.validate_sidebar_rename(self.panes.active_id());
+        self.sidebar_focus_validate(self.panes.active_id());
     }
 
     /// The handle released at `ghost` points: the width is written once and the panes relayout
@@ -432,7 +433,7 @@ impl Win {
             return None;
         }
         let (x, y) = self.sidebar_point(pos);
-        let (rows, header) = self.sidebar_with_view(|view| {
+        let (rows, header) = self.sidebar_with_view(self.panes.active_id(), |view| {
             (
                 view.rows.clone(),
                 view.header.as_ref().map(|header| header.rect),
@@ -514,17 +515,17 @@ impl Win {
         if self.sidebar_hit(pos) == Hit::Outside {
             return false;
         }
-        let scale = f64::from(self.geo.scale.max(0.5));
+        let scale = f64::from(self.panes.active().geo.scale.max(0.5));
         let delta_pt = wheel_pt(delta, scale, self.sidebar_row_step());
         let max = self
-            .sidebar_with_view(|view| view.max_scroll)
+            .sidebar_with_view(self.panes.active_id(), |view| view.max_scroll)
             .unwrap_or(0.0);
         let current = self.sidebar_paint.scroll();
         let next = scrolled(current, delta_pt, max);
         if (next - current).abs() > f64::EPSILON {
             self.sidebar_paint.set_scroll(next);
             // A row scrolled out of view ends its rename (FR-SB-9).
-            self.validate_sidebar_rename();
+            self.validate_sidebar_rename(self.panes.active_id());
             // The rows moved under a still pointer: the preview follows them.
             if let Some(drag) = self.sidebar_paint.row_drag() {
                 if self.sidebar_row_drag_stale() {
@@ -632,7 +633,7 @@ impl Win {
     /// The disclosure triangle: expands or collapses the row without switching (FR-SB-8).
     fn toggle_sidebar_row(&mut self, target: RowTarget) {
         let expanded = self
-            .sidebar_with_view(|view| {
+            .sidebar_with_view(self.panes.active_id(), |view| {
                 view.rows
                     .iter()
                     .find(|row| row.target == target)
@@ -645,7 +646,7 @@ impl Win {
                 expanded: !expanded,
             })
         {
-            self.sidebar_changed();
+            self.sidebar_changed(self.panes.active_id());
         }
     }
 }

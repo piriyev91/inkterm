@@ -30,7 +30,7 @@ impl Win {
             Ok(path) => tracing::info!(path = %path.display(), "config file opened"),
             Err(e) => {
                 tracing::warn!(error = %e, "open config file");
-                self.show_notice(&format!(" {e} "));
+                self.show_notice(self.panes.active_id(), &format!(" {e} "));
             }
         }
     }
@@ -40,8 +40,15 @@ impl Win {
     /// rule of a shortcut (3.3.1 e): Cmd+C copies with the lamp held, Paste or Find ends it.
     pub(crate) fn menu_action(&mut self, action: Action) {
         let ends = Route::Action(action).ends_carry();
-        if self.pane.carry.key(KeyKind::Shortcut { ends }).release {
-            self.return_lamp();
+        if self
+            .panes
+            .active_mut()
+            .pane
+            .carry
+            .key(KeyKind::Shortcut { ends })
+            .release
+        {
+            self.return_lamp(self.panes.active_id());
         }
         self.run_shortcut(action);
     }
@@ -57,42 +64,51 @@ impl Win {
     /// Whether a right-click (or Ctrl-click) opens the context menu instead of going to the
     /// application: not while an application has a mouse mode and the lamp is not carried,
     /// unless Shift is held (FR-MENU-3, SPEC 3.3.1 d: a carried lamp never forwards the mouse).
-    pub(crate) fn context_menu_wanted(&self) -> bool {
+    pub(crate) fn context_menu_wanted(&self, pn: crate::layout::tree::PaneId) -> bool {
         let mods = keys::modifiers(self.modifiers);
-        let app_mouse = keys::mouse_mode(&self.pane.term.input_modes()).is_some();
-        !self
-            .pane
-            .carry
-            .forwards_mouse(app_mouse, mods.shift(), self.pane.search.is_some())
+        let app_mouse = keys::mouse_mode(&self.panes.at(pn).pane.term.input_modes()).is_some();
+        !self.panes.at(pn).pane.carry.forwards_mouse(
+            app_mouse,
+            mods.shift(),
+            self.panes.at(pn).pane.search.is_some(),
+        )
     }
 
     /// Pops the context menu at the pointer (FR-MENU-3). Returns when it is dismissed; a chosen
     /// item arrives later as a menu event for this window ([`Win::run_context`] or an action).
     /// The lamp stays where it is while the menu is open, held or not.
-    pub(crate) fn show_context_menu(&mut self) {
-        let (p, _) = self.pointer_point();
+    pub(crate) fn show_context_menu(&mut self, pn: crate::layout::tree::PaneId) {
+        let (p, _) = self.pointer_point(pn);
         let hit = self
+            .panes
+            .at(pn)
             .pane
             .term
-            .detect_links(&self.pane.link_policy)
+            .detect_links(&self.panes.at(pn).pane.link_policy)
             .into_iter()
             .find(|l| search::contains(l.start, l.end, p.row, p.col));
         // The command under the pointer, from the prompt marks (FR-SH-2): its output items
         // are in the menu only when the pane knows where that output is.
         let line = usize::try_from(p.row)
             .ok()
-            .and_then(|r| self.pane.snap.lines.get(r))
+            .and_then(|r| self.panes.at(pn).pane.snap.lines.get(r))
             .map(|l| l.id);
         let info = ContextInfo {
-            selection: self.pane.snap.selection.is_some(),
+            selection: self.panes.at(pn).pane.snap.selection.is_some(),
             link: hit
                 .as_ref()
                 .is_some_and(|l| matches!(l.target, LinkTarget::Url(_))),
             path: hit
                 .as_ref()
                 .is_some_and(|l| matches!(l.target, LinkTarget::File(_))),
-            command_output: line
-                .is_some_and(|id| self.pane.term.command_output(Some(id)).is_some()),
+            command_output: line.is_some_and(|id| {
+                self.panes
+                    .at(pn)
+                    .pane
+                    .term
+                    .command_output(Some(id))
+                    .is_some()
+            }),
         };
         let data = ContextData {
             window: self.window.id(),
@@ -101,12 +117,15 @@ impl Win {
             line,
         };
         let shortcuts = Shortcuts::new(&self.opts_layout.keybindings);
-        let scale = f64::from(self.geo.scale.max(1.0));
-        let at = (self.pane.mouse.pos.x / scale, self.pane.mouse.pos.y / scale);
+        let scale = f64::from(self.panes.at(pn).geo.scale.max(1.0));
+        let at = (
+            self.panes.at(pn).pane.mouse.pos.x / scale,
+            self.panes.at(pn).pane.mouse.pos.y / scale,
+        );
         // The menu's tracking loop takes the button release.
-        self.pane.mouse.held = None;
+        self.panes.at_mut(pn).pane.mouse.held = None;
         menu_glue::show_context(&self.window, &shortcuts, info, data, at);
-        self.update_pointer_icon();
+        self.update_pointer_icon(pn);
         self.window.request_redraw();
     }
 

@@ -2,10 +2,10 @@
 //! today). Frame scheduling lives in [`frame`], keyboard / mouse / wheel in [`input`], input
 //! method handling in [`ime`]; the shortcut actions are in [`crate::act`].
 
-/// The renderer content of the loaded pane.
+/// The renderer content of pane `$id` of window `$s`.
 macro_rules! content {
-    ($s:expr) => {
-        $s.renderer.add_pane($crate::win::rid($s.loaded))
+    ($s:expr, $id:expr) => {
+        $s.renderer.add_pane($crate::win::rid($id))
     };
 }
 
@@ -41,7 +41,7 @@ pub(crate) mod wake_e2e;
 mod wanderer;
 
 pub(crate) use events::Outcome;
-pub(crate) use panes::{Adopted, Slot, Taken, rid};
+pub(crate) use panes::{Adopted, Panes, Slot, Taken, rid};
 
 use crate::a11y;
 use crate::app::UserEvent;
@@ -64,7 +64,7 @@ use inkterm_render::model::palette::ColorMode;
 use inkterm_render::skin::{MapJob, MapResult, PaneFocus, Skin};
 use inkterm_render::text::{TextSystem, bundled_family};
 use inkterm_term::{PtyOptions, TermSize, Terminal, TerminalConfig};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use winit::dpi::LogicalSize;
@@ -329,11 +329,9 @@ impl Bench {
     reason = "independent window states (focus, occlusion, forced frame, fallback switch)"
 )]
 pub(crate) struct Win {
-    /// The pane currently loaded into `pane` / `geo` / `skin` (the focused pane except inside
-    /// [`Win::with_pane`]); every other pane of the window is parked in `parked`.
-    pub(crate) pane: Pane,
-    pub(crate) loaded: PaneId,
-    pub(crate) parked: HashMap<PaneId, Slot>,
+    /// Every pane of the window with its geometry and skin, keyed by `PaneId`; one of them is
+    /// the active pane (the pane with the keys).
+    pub(crate) panes: Panes,
     /// Tabs, split trees and the geometry derived from the window size.
     pub(crate) model: Model,
     /// The window's lamp across panes (FR-SPL-2).
@@ -381,7 +379,6 @@ pub(crate) struct Win {
     pub(crate) config: wgpu::SurfaceConfiguration,
     pub(crate) gpu: Gpu,
     pub(crate) renderer: Renderer,
-    pub(crate) geo: Geometry,
     /// Look settings (theme, plain mode, style, lamp, accessibility overrides).
     pub(crate) look: Look,
     /// Lamp parameters of the preset (and `--lamp-follow-ms`) before the candidate and the
@@ -398,7 +395,6 @@ pub(crate) struct Win {
     pub(crate) follow_system: bool,
     /// `--focus on|off`: key status pinned.
     pub(crate) pinned_focus: Option<bool>,
-    pub(crate) skin: Skin,
     map_worker: MapWorker,
     /// Flicker clock origin.
     pub(crate) clock0: Instant,
@@ -481,7 +477,7 @@ pub(crate) struct Win {
     pub(crate) wan: crate::wanderer::WandererDriver,
     /// The pane the appearance in progress is in.
     pub(crate) wan_pane: Option<PaneId>,
-    /// Last write to the loaded pane and last content-changing snapshot of it while it was the
+    /// Last write to a pane and last content-changing snapshot of it while it was the
     /// focused pane (the scheduler's soft conditions, FR-WAN-4); drained by `wan_tick`.
     pub(crate) wan_input: std::cell::Cell<Option<Instant>>,
     pub(crate) wan_output: std::cell::Cell<Option<Instant>>,
@@ -947,7 +943,7 @@ impl Win {
             },
             o.tab_bar,
         );
-        // A window opened by a tab move starts with that tab; its focused pane is the loaded one
+        // A window opened by a tab move starts with that tab; its focused pane is the active one
         // and no shell is spawned for it (B-009).
         // The taken tab stays in `adopt` until the last step that can fail has passed, so a
         // failed start hands it back to the caller with its PTYs.
@@ -1064,8 +1060,7 @@ impl Win {
         let fall_rebuilds = renderer.glyph_rebuilds();
         let clock0 = Instant::now();
         let mut win = Self {
-            loaded: first,
-            parked: HashMap::new(),
+            panes: Panes::new(first, Slot { pane, geo, skin }),
             model,
             pane_focus,
             map_queue: VecDeque::new(),
@@ -1096,7 +1091,6 @@ impl Win {
             config,
             gpu,
             renderer,
-            geo,
             look,
             base_lamp,
             lamp_candidate: opts.lamp_candidate,
@@ -1107,7 +1101,6 @@ impl Win {
             force_increase_contrast: opts.increase_contrast,
             follow_system: opts.follow_system,
             pinned_focus: opts.focus,
-            skin,
             map_worker: MapWorker::spawn(proxy.clone())?,
             clock0,
             last_step: Instant::now(),
@@ -1116,7 +1109,6 @@ impl Win {
             no_drawable: false,
             next_flicker: None,
             font_size,
-            pane,
             modifiers: WinitModifiers::default(),
             focused: opts.focus.unwrap_or(true),
             occluded: false,
@@ -1193,7 +1185,7 @@ impl Win {
         self.wan_sync();
         // Lamp off or plain mode ends a carry (SPEC 3.3 Carry "Ends immediately").
         if !self.carry_enabled() {
-            self.end_carry();
+            self.end_carry(self.panes.active_id());
         }
         let eff = self.eff();
         self.renderer.set_look(&eff, self.mode);
@@ -1245,22 +1237,28 @@ impl Win {
     }
 
     /// Shows `msg` in the banner for a few seconds.
-    pub(crate) fn show_notice(&mut self, msg: &str) {
-        self.show_notice_for(msg, NOTICE_FOR);
+    pub(crate) fn show_notice(&mut self, pn: PaneId, msg: &str) {
+        self.show_notice_for(pn, msg, NOTICE_FOR);
     }
 
     /// Shows `msg` in the banner for `duration` (config banners stay longer).
-    pub(crate) fn show_notice_for(&mut self, msg: &str, duration: Duration) {
-        self.show_banner(msg, duration, BannerKind::Info);
+    pub(crate) fn show_notice_for(&mut self, pn: PaneId, msg: &str, duration: Duration) {
+        self.show_banner(pn, msg, duration, BannerKind::Info);
     }
 
     /// Shows `msg` in the banner for `duration` with an explicit severity.
-    pub(crate) fn show_banner(&mut self, msg: &str, duration: Duration, kind: BannerKind) {
+    pub(crate) fn show_banner(
+        &mut self,
+        pn: PaneId,
+        msg: &str,
+        duration: Duration,
+        kind: BannerKind,
+    ) {
         let now = Instant::now();
-        if !replaces_notice(self.pane.notice.as_ref(), kind, now) {
+        if !replaces_notice(self.panes.at(pn).pane.notice.as_ref(), kind, now) {
             return;
         }
-        self.pane.notice = Some((msg.to_owned(), now + duration, kind));
+        self.panes.at_mut(pn).pane.notice = Some((msg.to_owned(), now + duration, kind));
         self.force_frame = true;
         self.window.request_redraw();
     }
@@ -1330,24 +1328,25 @@ impl Win {
         self.sidebar_key(focused);
         // Focus events (mode 1004) through the core, ordered with its replies; only the
         // focused pane of the window has the keys.
-        self.pane.term.focus_changed(focused);
+        self.panes.active().pane.term.focus_changed(focused);
         // Losing key status dims the scene to 70% over 200 ms and stops the flicker; it ends
         // a carry (SPEC 3.3 Carry "Ends immediately").
         if !focused {
             self.sidebar_cancel_drags();
             self.cancel_sidebar_rename();
             self.wan_hide();
-            self.end_carry();
+            self.end_carry(self.panes.active_id());
             // A key released while another window has the keys is silent (FR-SND-7).
             self.sounds.clear_pressed();
         }
-        self.skin.set_focused(focused);
-        for slot in self.parked.values_mut() {
+        for (_, slot) in self.panes.each_mut() {
             slot.skin.set_focused(focused);
         }
         // The cursor of every pane follows the window's key state (hollow when unfocused).
         for id in self.model.all_panes() {
-            self.with_pane(id, Self::set_drawn_cursor);
+            if self.panes.has(id) {
+                self.set_drawn_cursor(id);
+            }
         }
         self.window.request_redraw();
     }

@@ -15,7 +15,7 @@ impl Win {
     pub(crate) fn toggle_lamp(&mut self) {
         let notice = shortcuts::toggle_lamp(&mut self.look);
         self.apply_look();
-        self.show_notice(notice);
+        self.show_notice(self.panes.active_id(), notice);
     }
 
     /// Cmd+Shift+L: lamp / daylight theme (the lamp switch returns to the theme default).
@@ -26,10 +26,13 @@ impl Win {
         };
         self.look.lamp_enabled = None;
         self.apply_look();
-        self.show_notice(match self.look.theme {
-            ThemeKind::Daylight => " daylight theme (Cmd+Shift+L: lamp theme) ",
-            ThemeKind::Lamp => " lamp theme ",
-        });
+        self.show_notice(
+            self.panes.active_id(),
+            match self.look.theme {
+                ThemeKind::Daylight => " daylight theme (Cmd+Shift+L: lamp theme) ",
+                ThemeKind::Lamp => " lamp theme ",
+            },
+        );
     }
 
     /// Cmd+Option+Shift+1 / 2 / 9 / 0: lamp cone candidate a / b / spec / default (D52,
@@ -62,7 +65,7 @@ impl Win {
         // The pose and the cursor shape depend on the model.
         let eff = self.eff();
         self.each_skin(|s, g| s.set_layout(g, &eff));
-        self.set_drawn_cursor();
+        self.set_drawn_cursor(self.panes.active_id());
         tracing::info!(model = self.look.lamp.model.name(), "lamp model");
     }
 
@@ -80,10 +83,14 @@ impl Win {
 
     /// Cmd+Option+Shift+B: cursor blink on / off (temporary).
     pub(crate) fn toggle_blink(&mut self) {
-        let mut cfg = self.pane.blink.config();
+        let mut cfg = self.panes.active().pane.blink.config();
         cfg.enabled = !cfg.enabled;
-        self.pane.blink.set_config(cfg, Instant::now());
-        self.set_drawn_cursor();
+        self.panes
+            .active_mut()
+            .pane
+            .blink
+            .set_config(cfg, Instant::now());
+        self.set_drawn_cursor(self.panes.active_id());
         self.window.request_redraw();
         tracing::info!(blink = cfg.enabled, "cursor blink");
     }
@@ -105,11 +112,14 @@ impl Win {
     pub(crate) fn toggle_plain(&mut self) {
         self.look.plain = !self.look.plain;
         self.apply_look();
-        self.show_notice(if self.look.plain {
-            " plain mode on (Cmd+Shift+P or Cmd+L: back to the lamp) "
-        } else {
-            " plain mode off "
-        });
+        self.show_notice(
+            self.panes.active_id(),
+            if self.look.plain {
+                " plain mode on (Cmd+Shift+P or Cmd+L: back to the lamp) "
+            } else {
+                " plain mode off "
+            },
+        );
     }
 
     /// Cmd+= / Cmd+- (WIN-7): one step of the font size.
@@ -151,7 +161,7 @@ impl Win {
         self.base_lamp.bottom.tilt = self.look.lamp.bottom.tilt;
         self.lamp_set.retain(|(n, _)| n != name);
         self.apply_look();
-        self.show_notice(&notice);
+        self.show_notice(self.panes.active_id(), &notice);
         tracing::info!(name, value, "lamp angle");
     }
 }

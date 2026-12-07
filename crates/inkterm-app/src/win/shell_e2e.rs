@@ -70,7 +70,7 @@ mod imp {
             });
             let Some(keys) = due else { return };
             with(|s| s.done += 1);
-            let _ = win.pane.term.write_input(keys);
+            let _ = win.panes.active().pane.term.write_input(keys);
             eprintln!("shell e2e: typed {} bytes", keys.len());
         }
     }

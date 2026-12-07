@@ -27,7 +27,7 @@ impl Win {
             Action::OpenSettings => self.open_settings(),
             Action::OpenConfigFile => self.open_config_file(),
 
-            Action::Copy => self.copy_selection(),
+            Action::Copy => self.copy_selection(self.panes.active_id()),
             Action::Paste => self.paste_clipboard(),
             Action::SelectAll => self.select_all(),
             Action::Find => self.open_search(),
@@ -153,6 +153,9 @@ impl Win {
             package,
             "action not implemented yet"
         );
-        self.show_notice(&format!(" {} is not available yet ", action.name()));
+        self.show_notice(
+            self.panes.active_id(),
+            &format!(" {} is not available yet ", action.name()),
+        );
     }
 }

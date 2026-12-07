@@ -40,7 +40,11 @@ pub mod tree;
 pub mod window;
 
 #[cfg(test)]
+mod session_file_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod trace_tests;
 
 /// Width of the desk gap between sheets (3.2).
 pub const DIVIDER_PT: f64 = 6.0;

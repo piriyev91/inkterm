@@ -8,7 +8,7 @@ use super::min_pane_size;
 use super::space::sidebar_from_window;
 use super::tab::{Computed, Tab, TabId, Viewport};
 use super::tree::PaneId;
-use super::window::{Closed, TabBarMode, Window, WindowId};
+use super::window::{Closed, Frame, TabBarMode, Window, WindowId};
 use inkterm_render::model::geometry::{Geometry, LayoutOpts, Rect};
 use inkterm_workspace::Sidebar;
 use inkterm_workspace::config::{
@@ -286,7 +286,7 @@ impl Model {
     )]
     pub(crate) fn active(&self) -> &Tab {
         // A window always holds at least one tab while the model lives.
-        self.window.active_tab().expect("window has a tab")
+        self.active_tab().expect("window has a tab")
     }
 
     pub(crate) fn focused(&self) -> PaneId {
@@ -296,6 +296,86 @@ impl Model {
     /// Every pane of every tab.
     pub(crate) fn all_panes(&self) -> Vec<PaneId> {
         self.window.tabs().iter().flat_map(Tab::panes).collect()
+    }
+
+    /// Every tab of the window in flat order: space by space, tab by tab (FR-SB-1). A flat
+    /// index (`TabNav::Index`, `TabCell::index`) addresses this list.
+    pub(crate) fn tabs(&self) -> Vec<&Tab> {
+        self.window.tabs().iter().collect()
+    }
+
+    /// Number of tabs in the window, over every space.
+    pub(crate) fn tab_count(&self) -> usize {
+        self.window.tabs().len()
+    }
+
+    /// The tab at a flat index.
+    pub(crate) fn tab_at(&self, index: usize) -> Option<&Tab> {
+        self.window.tabs().get(index)
+    }
+
+    /// The shown tab; `None` only while the window holds no tab (its only tab was taken out).
+    pub(crate) fn active_tab(&self) -> Option<&Tab> {
+        self.window.active_tab()
+    }
+
+    pub(crate) fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        self.window.active_tab_mut()
+    }
+
+    /// The flat index of the shown tab (0 while the window holds no tab).
+    pub(crate) fn active_index(&self) -> usize {
+        self.window.active_index()
+    }
+
+    pub(crate) fn tab(&self, id: TabId) -> Option<&Tab> {
+        self.window.tab(id)
+    }
+
+    pub(crate) fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        self.window.tab_mut(id)
+    }
+
+    /// The flat index of a tab.
+    pub(crate) fn index_of(&self, id: TabId) -> Option<usize> {
+        self.window.index_of(id)
+    }
+
+    /// The tab holding `pane`.
+    pub(crate) fn tab_of(&self, pane: PaneId) -> Option<&Tab> {
+        self.window.tab_of(pane)
+    }
+
+    /// Renames a tab (`None` or blank clears the override). `false` for an unknown tab.
+    pub(crate) fn rename_tab(&mut self, id: TabId, title: Option<&str>) -> bool {
+        self.window.rename(id, title)
+    }
+
+    /// Output from `pane`: sets the activity dot when its tab is in the background. Returns
+    /// whether the dot was set by this call.
+    pub(crate) fn note_activity(&mut self, pane: PaneId) -> bool {
+        self.window.note_activity(pane)
+    }
+
+    /// A bell from `pane`: sets the bell mark when its tab is in the background. Returns
+    /// whether the mark was set by this call.
+    pub(crate) fn note_bell(&mut self, pane: PaneId) -> bool {
+        self.window.note_bell(pane)
+    }
+
+    /// The window's id in the session order (the oldest window has the lowest id).
+    pub(crate) fn window_id(&self) -> WindowId {
+        self.window.id
+    }
+
+    /// Records the window's frame for the session file (FR-WIN-2).
+    pub(crate) fn set_frame(&mut self, frame: Frame) {
+        self.window.frame = Some(frame);
+    }
+
+    /// Records whether the window is full screen, for the session file (FR-WIN-2).
+    pub(crate) fn set_fullscreen(&mut self, fullscreen: bool) {
+        self.window.fullscreen = fullscreen;
     }
 
     /// Lays the active tab out. Reports the geometry of the visible panes and the PTY
@@ -422,7 +502,7 @@ impl Model {
     /// Closes a pane (the last one closes its tab, the last tab the window).
     pub(crate) fn close_pane(&mut self, pane: PaneId) -> Option<Closed> {
         let tab = self.window.tab_of(pane)?.id;
-        match self.window.tab_mut(tab)?.close_pane(pane) {
+        match self.tab_mut(tab)?.close_pane(pane) {
             super::tab::PaneClose::Closed => {
                 self.forget(pane);
                 self.detach_pane(pane);
@@ -440,7 +520,7 @@ impl Model {
             for p in panes {
                 self.forget(p);
             }
-            return Some(Closed::Window(self.window.id));
+            return Some(Closed::Window(self.window_id()));
         }
         self.detach_tab(tab)?;
         for p in panes {
@@ -608,10 +688,10 @@ mod tests {
     fn t_layout_close_last_pane_closes_tab_then_window() {
         let (mut m, a) = Model::new(metrics(), TabBarMode::Auto);
         let b = m.new_tab().unwrap();
-        assert_eq!(m.window.tabs().len(), 2);
-        let tab_b = m.window.tab_of(b).unwrap().id;
+        assert_eq!(m.tab_count(), 2);
+        let tab_b = m.tab_of(b).unwrap().id;
         assert_eq!(m.close_pane(b), Some(Closed::Tab(tab_b)));
-        assert_eq!(m.window.tabs().len(), 1);
+        assert_eq!(m.tab_count(), 1);
         assert!(matches!(m.close_pane(a), Some(Closed::Window(_))));
     }
 
@@ -625,7 +705,7 @@ mod tests {
         let size_b = m.pty_size(b).unwrap();
         assert!(size_a.0 < 110 && size_b.0 < 110, "split halves the columns");
         // Zoom the focused pane (b): only it is laid out and resized.
-        assert!(m.window.active_tab_mut().unwrap().toggle_zoom());
+        assert!(m.active_tab_mut().unwrap().toggle_zoom());
         let zoomed = m.relayout(opts());
         assert_eq!(zoomed.geos.len(), 1);
         assert_eq!(zoomed.resize.len(), 1);
@@ -637,7 +717,7 @@ mod tests {
             "hidden sibling keeps its PTY size"
         );
         // Restore: b shrinks back, a is unchanged and not resized again.
-        assert!(m.window.active_tab_mut().unwrap().toggle_zoom());
+        assert!(m.active_tab_mut().unwrap().toggle_zoom());
         let back = m.relayout(opts());
         assert_eq!(back.resize.iter().map(|r| r.0).collect::<Vec<_>>(), vec![b]);
         assert_eq!(m.pty_size(b), Some(size_b));
@@ -802,7 +882,7 @@ mod tests {
         }
         // The window is full at 64 panes; a refused tab changes neither side (no PTY is made).
         assert_eq!(m.new_tab(), Err(SplitRefused::WindowFull));
-        assert_eq!(m.window.tabs().len(), MAX_PANES_PER_WINDOW);
+        assert_eq!(m.tab_count(), MAX_PANES_PER_WINDOW);
         m.assert_mirror();
     }
 

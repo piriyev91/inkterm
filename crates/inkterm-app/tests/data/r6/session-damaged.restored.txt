@@ -1,0 +1,32 @@
+warnings=["session: space 1 lists tab 42 out of range; dropped (and 1 more) (and 1 more)"]
+spawn p1 PaneState { profile: None, cwd: Some("/work/project-0"), name: None }
+spawn p2 PaneState { profile: None, cwd: Some("/work/project-1"), name: Some("pane 1") }
+spawn p3 PaneState { profile: None, cwd: None, name: None }
+spawn p4 PaneState { profile: None, cwd: Some("/work/project-4"), name: None }
+spawn p5 PaneState { profile: None, cwd: None, name: Some("pane 5") }
+spawn p6 PaneState { profile: None, cwd: Some("/work/project-6"), name: None }
+spawn p7 PaneState { profile: None, cwd: Some("/work/project-7"), name: None }
+spawn p8 PaneState { profile: Some("dark"), cwd: None, name: None }
+spawn p9 PaneState { profile: Some("dark"), cwd: Some("/work/project-9"), name: Some("pane 9") }
+window 0 frame=None fullscreen=false spaces_installed=true
+w0 rev=2 tabs=4 active=3 range=3..4 bar=0 focused=p7 side_focus=- shown=Some(false) width=Some(312.0) pres=Strip panes=[p1,p2,p3,p4,p5,p6,p7] cells=[] geos=[p7:738x244] resize=[p7:738x244,p3:738x244,p4:738x119,p5:738x122,p6:738x244]
+ space 0 id=1 name="api" custom=Some("api") cwd=None exp=1 at=0
+  tab t1 idx=Some(0) title=Some("build") focus=p3 zoom=1 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p1,p2,p3] side=[p1,p2,p3] [p1=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p2=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p3=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=2 name="Workspace 1" custom=None cwd=None exp=0 at=0
+  tab t2 idx=Some(1) title=None focus=p5 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p4,p5] side=[p4,p5] [p4=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p5=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t3 idx=Some(2) title=None focus=p6 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p6] side=[p6] [p6=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 2 id=3 name="Workspace 2" custom=None cwd=None exp=1 at=0 *
+  tab t4 idx=Some(3) title=None focus=p7 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p7] side=[p7] * [p7=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p1 in t1 scope=Pane
+ pane p2 in t1 scope=Pane
+ pane p3 in t1 scope=Pane
+ pane p4 in t2 scope=Pane
+ pane p5 in t2 scope=Pane
+ pane p6 in t3 scope=Tab
+ pane p7 in t4 scope=Workspace
+window 1 frame=Some(Frame { x: 1440.0, y: 25.0, width: 900.0, height: 600.0 }) fullscreen=true spaces_installed=true
+w1 rev=2 tabs=1 active=0 range=0..1 bar=0 focused=p8 side_focus=- shown=None width=None pres=Hidden panes=[p8,p9] cells=[] geos=[p8:748x244] resize=[p8:748x244]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=0 *
+  tab t5 idx=Some(0) title=Some("logs[31mxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx") focus=p8 zoom=1 act=0 bell=0 exp=0 in_space=1 scope=Window tree=[p8,p9] side=[p8,p9] * [p8=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p9=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p8 in t5 scope=Pane
+ pane p9 in t5 scope=Pane

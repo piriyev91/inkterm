@@ -38,7 +38,7 @@ impl Win {
                     self.sidebar_begin_rename(RowTarget::Tab(tab));
                 }
                 RenameTabAt::Bar | RenameTabAt::Nothing => {
-                    let index = self.model.window.active_index();
+                    let index = self.model.active_index();
                     self.begin_tab_rename(index);
                 }
             },

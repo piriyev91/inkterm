@@ -605,7 +605,7 @@ impl Win {
                 if output {
                     outputs.push(id);
                 }
-                if output && self.model.window.note_activity(id) {
+                if output && self.model.note_activity(id) {
                     dirty = true;
                 }
             }

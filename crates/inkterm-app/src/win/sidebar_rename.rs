@@ -114,7 +114,7 @@ impl Win {
             RowTarget::Space(space) => self
                 .model
                 .rename_space(space, name.as_deref().unwrap_or_default()),
-            RowTarget::Tab(tab) => self.model.window.rename(TabId(tab.get()), name.as_deref()),
+            RowTarget::Tab(tab) => self.model.rename_tab(TabId(tab.get()), name.as_deref()),
             RowTarget::Pane(pane) => match self.pane_mut(PaneId(pane.get())) {
                 Some(p) => {
                     p.name = name;

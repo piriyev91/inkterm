@@ -610,15 +610,10 @@ impl Win {
     pub(crate) fn take_tab(&mut self, tab: TabId) -> Result<Taken, SplitRefused> {
         let panes = self
             .model
-            .window
             .tab(tab)
             .map(Tab::panes)
             .ok_or(SplitRefused::TooSmall)?;
-        let index = self
-            .model
-            .window
-            .index_of(tab)
-            .ok_or(SplitRefused::TooSmall)?;
+        let index = self.model.index_of(tab).ok_or(SplitRefused::TooSmall)?;
         // An open rename of the moved tab would name a tab that is no longer here.
         if self.tab_rename.as_ref().is_some_and(|r| r.tab == tab) {
             self.cancel_tab_rename();
@@ -629,7 +624,7 @@ impl Win {
         let Some(moved) = self.model.detach_tab(tab) else {
             return Err(SplitRefused::TooSmall);
         };
-        let emptied = self.model.window.tabs().is_empty();
+        let emptied = self.model.tab_count() == 0;
         let mut slots = Vec::with_capacity(panes.len());
         if emptied {
             // The window's only tab left. The store always has an active pane, so a tombstone
@@ -712,7 +707,7 @@ impl Win {
     /// Puts a tab taken out of this window back at its index and shows it again (after a
     /// refused move, B-009).
     pub(crate) fn restore_tab(&mut self, taken: Taken) {
-        if self.model.window.tabs().is_empty() {
+        if self.model.tab_count() == 0 {
             self.restore_only_tab(taken);
             return;
         }
@@ -761,7 +756,7 @@ impl Win {
         to: &mut Win,
         index: usize,
     ) -> Result<(), SplitRefused> {
-        let panes = self.model.window.tab(tab).map_or(0, |t| t.panes().len());
+        let panes = self.model.tab(tab).map_or(0, |t| t.panes().len());
         if let Err(e) = to.model.can_receive_tab(panes) {
             self.show_notice(self.panes.active_id(), &Self::too_many_notice(e));
             return Err(e);
@@ -1066,7 +1061,7 @@ impl Win {
             Err(e) => {
                 tracing::error!("split: {e}");
                 self.model.close_pane(id);
-                self.model.window.active_tab_mut().map(|t| t.focus(prev));
+                self.model.active_tab_mut().map(|t| t.focus(prev));
                 self.relayout_panes();
                 self.show_notice(self.panes.active_id(), &format!(" {e} "));
             }
@@ -1081,11 +1076,7 @@ impl Win {
         }
         let shown = self.window_light();
         let prev = self.model.focused();
-        let tab_panes = self
-            .model
-            .window
-            .tab_of(id)
-            .map(crate::layout::tab::Tab::panes);
+        let tab_panes = self.model.tab_of(id).map(crate::layout::tab::Tab::panes);
         let space = self.model.space_id();
         let closed = self.model.close_pane(id)?;
         self.space_may_have_changed(space);
@@ -1127,12 +1118,11 @@ impl Win {
 
     /// Closes tab `index` (tab bar close button).
     pub(crate) fn close_tab_at(&mut self, index: usize) {
-        let Some(tab) = self.model.window.tabs().get(index).map(|t| t.id) else {
+        let Some(tab) = self.model.tab_at(index).map(|t| t.id) else {
             return;
         };
         let panes = self
             .model
-            .window
             .tab(tab)
             .map(crate::layout::tab::Tab::panes)
             .unwrap_or_default();
@@ -1140,7 +1130,7 @@ impl Win {
         if !self.confirm_close(self.model.tab_close_scope(tab), &panes) {
             return;
         }
-        if self.model.window.tabs().len() == 1 {
+        if self.model.tab_count() == 1 {
             self.close_requested = true;
             return;
         }
@@ -1150,17 +1140,12 @@ impl Win {
     /// Closes tab `tab` without asking (the callers confirmed, or the tab is a fresh shell).
     /// The window's only tab is left to the caller (it closes the window).
     pub(crate) fn close_tab_now(&mut self, tab: TabId) {
-        if self.model.window.tabs().len() <= 1 {
+        if self.model.tab_count() <= 1 {
             return;
         }
         let shown = self.window_light();
         let prev = self.model.focused();
-        let Some(panes) = self
-            .model
-            .window
-            .tab(tab)
-            .map(crate::layout::tab::Tab::panes)
-        else {
+        let Some(panes) = self.model.tab(tab).map(crate::layout::tab::Tab::panes) else {
             return;
         };
         let space = self.model.space_id();
@@ -1223,12 +1208,7 @@ impl Win {
     pub(crate) fn focus_pane(&mut self, id: PaneId) {
         let shown = self.window_light();
         let prev = self.model.focused();
-        if self
-            .model
-            .window
-            .active_tab_mut()
-            .is_some_and(|t| t.focus(id))
-        {
+        if self.model.active_tab_mut().is_some_and(|t| t.focus(id)) {
             self.settle_focus(prev, shown);
         }
     }
@@ -1241,12 +1221,7 @@ impl Win {
         let vp = self.model.viewport();
         let shown = self.window_light();
         let prev = self.model.focused();
-        if self
-            .model
-            .window
-            .active_tab_mut()
-            .is_some_and(|t| f(t, &vp))
-        {
+        if self.model.active_tab_mut().is_some_and(|t| f(t, &vp)) {
             self.settle_focus(prev, shown);
         }
     }
@@ -1257,12 +1232,7 @@ impl Win {
         f: impl FnOnce(&mut crate::layout::tab::Tab, &crate::layout::tab::Viewport) -> bool,
     ) {
         let vp = self.model.viewport();
-        if self
-            .model
-            .window
-            .active_tab_mut()
-            .is_some_and(|t| f(t, &vp))
-        {
+        if self.model.active_tab_mut().is_some_and(|t| f(t, &vp)) {
             self.relayout_panes();
         }
     }
@@ -1290,9 +1260,9 @@ impl Win {
     pub(crate) fn session_state(&mut self) -> (LayoutWindow, HashMap<PaneId, PaneState>) {
         let full = self.window.fullscreen().is_some();
         if !full && let Some(f) = crate::session_glue::window_frame(&self.window) {
-            self.model.window.frame = Some(f);
+            self.model.set_frame(f);
         }
-        self.model.window.fullscreen = full;
+        self.model.set_fullscreen(full);
         let hosts: Vec<String> = macos::host_name().into_iter().collect();
         let mut info = HashMap::new();
         for id in self.model.all_panes() {

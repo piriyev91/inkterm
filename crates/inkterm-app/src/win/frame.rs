@@ -101,15 +101,17 @@ impl Win {
     }
 
     pub(crate) fn flicker_running(&self) -> bool {
-        self.skin.flickering(&self.eff())
+        self.panes.active().skin.flickering(&self.eff())
             && (self.render_occluded || !(self.occluded || self.no_drawable))
     }
 
     /// Bookkeeping of the measurement hooks for a snapshot just taken: the cold-start log
     /// waits for visible text, the key latency probe for damage (SPEC 9).
-    fn note_snapshot(&mut self, damaged: bool) {
+    fn note_snapshot(&mut self, pn: crate::layout::tree::PaneId, damaged: bool) {
         if !self.output_seen
             && self
+                .panes
+                .at(pn)
                 .pane
                 .snap
                 .cells
@@ -127,42 +129,58 @@ impl Win {
 
     /// Copies the snapshot and converts damaged rows; starts strike animations for cells
     /// printed next to the cursor and moves ink states with their lines.
-    fn update_content(&mut self, now: Instant) {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one snapshot: rows, strikes, selection, marks, falls, cursor, blink, hold"
+    )]
+    fn update_content(&mut self, pn: crate::layout::tree::PaneId, now: Instant) {
         let eff = self.eff();
         let mut cursor_changed = false;
         // The snapshot is copied only after a pane wakeup or input: flicker and animation
         // frames reuse it (idle CPU, SPEC 9).
-        if self.pane.snapshot_due && self.pane.term.snapshot_into(&mut self.pane.snap) {
-            self.pane.snapshot_due = false;
-            let cols = self.geo.cols as usize;
-            let mut damage = convert::damaged_rows(&self.pane.snap.damage, self.geo.rows as usize);
-            self.note_snapshot(!damage.is_empty());
+        let pslot = self.panes.at_mut(pn);
+        if pslot.pane.snapshot_due && pslot.pane.term.snapshot_into(&mut pslot.pane.snap) {
+            self.panes.at_mut(pn).pane.snapshot_due = false;
+            let cols = self.panes.at(pn).geo.cols as usize;
+            let mut damage = convert::damaged_rows(
+                &self.panes.at(pn).pane.snap.damage,
+                self.panes.at(pn).geo.rows as usize,
+            );
+            self.note_snapshot(pn, !damage.is_empty());
             // Visible panes of a window that is not key are not seen (D-SB-q).
-            self.sidebar_output(self.loaded, !damage.is_empty());
-            if !damage.is_empty() && self.loaded == self.model.focused() {
+            self.sidebar_output(pn, pn, !damage.is_empty());
+            if !damage.is_empty() && pn == self.model.focused() {
                 self.wan_output.set(Some(now));
             }
-            if std::mem::take(&mut self.pane.reconvert)
-                || self.pane.snap.modes.reverse_video != self.pane.reverse_video
+            if std::mem::take(&mut self.panes.at_mut(pn).pane.reconvert)
+                || self.panes.at(pn).pane.snap.modes.reverse_video
+                    != self.panes.at(pn).pane.reverse_video
             {
                 // DECSCNM (or a new colour policy) changes every row, whatever the core
                 // reports as damaged.
-                self.pane.reverse_video = self.pane.snap.modes.reverse_video;
-                damage = (0..self.geo.rows as usize).collect();
+                self.panes.at_mut(pn).pane.reverse_video =
+                    self.panes.at(pn).pane.snap.modes.reverse_video;
+                damage = (0..self.panes.at(pn).geo.rows as usize).collect();
             }
-            let cur = self.pane.snap.cursor;
+            let cur = self.panes.at(pn).pane.snap.cursor;
             let watch_row = cur
                 .row
-                .filter(|_| eff.strike && self.pane.snap.display_offset == 0);
+                .filter(|_| eff.strike && self.panes.at(pn).pane.snap.display_offset == 0);
             for row in damage {
                 let before = (watch_row == Some(row))
-                    .then(|| content!(self).row(row))
+                    .then(|| content!(self, pn).row(row))
                     .flatten()
                     .map(|r| (r.line_id, strike_window(&r.cells, cur.col)));
-                if let Some(out) = content!(self).row_mut(row) {
-                    convert::row_into(&self.pane.snap, row, cols, out, &self.color_policy);
+                if let Some(out) = content!(self, pn).row_mut(row) {
+                    convert::row_into(
+                        &self.panes.at(pn).pane.snap,
+                        row,
+                        cols,
+                        out,
+                        &self.color_policy,
+                    );
                 }
-                if let (Some((id, old)), Some(new)) = (before, content!(self).row(row))
+                if let (Some((id, old)), Some(new)) = (before, content!(self, pn).row(row))
                     && id == new.line_id
                 {
                     let new_cells = strike_window(&new.cells, cur.col);
@@ -173,152 +191,174 @@ impl Win {
                             && let Some(col) = (cur.col + k).checked_sub(STRIKE_REACH)
                         {
                             let col = u32::try_from(col).unwrap_or(u32::MAX);
-                            self.skin.strike(&eff, col, u32::try_from(row).unwrap_or(0));
+                            self.panes.at_mut(pn).skin.strike(
+                                &eff,
+                                col,
+                                u32::try_from(row).unwrap_or(0),
+                            );
                         }
                     }
                 }
             }
-            let ids: Vec<u64> = (0..self.geo.rows as usize)
-                .map(|r| content!(self).row(r).map_or(r as u64, |row| row.line_id))
+            let ids: Vec<u64> = (0..self.panes.at(pn).geo.rows as usize)
+                .map(|r| {
+                    content!(self, pn)
+                        .row(r)
+                        .map_or(r as u64, |row| row.line_id)
+                })
                 .collect();
-            self.skin.sync_lines(&ids);
-            // The loaded pane's content, not the renderer's primary-pane shortcut: panes carry
+            self.panes.at_mut(pn).skin.sync_lines(&ids);
+            // The content of pane `pn`, not the renderer's primary-pane shortcut: panes carry
             // their layout ids since M4, so the shortcut would address an unused pane.
-            let spans = convert::selection_spans(&self.pane.snap);
-            content!(self).set_selection(&spans);
-            self.refresh_gutter_marks();
-            self.refresh_images();
-            self.pane.links = None;
-            self.refresh_marks();
+            let spans = convert::selection_spans(&self.panes.at(pn).pane.snap);
+            content!(self, pn).set_selection(&spans);
+            self.refresh_gutter_marks(pn);
+            self.refresh_images(pn);
+            self.panes.at_mut(pn).pane.links = None;
+            self.refresh_marks(pn);
             cursor_changed = true;
             // Full clears of this pane: the glyphs fall from this frame on (FR-FX-2, D146).
-            let clears = std::mem::take(&mut self.pane.snap.full_clears);
+            let clears = std::mem::take(&mut self.panes.at_mut(pn).pane.snap.full_clears);
             if !clears.is_empty() {
-                self.fall_apply(&clears, now);
+                self.fall_apply(pn, &clears, now);
             }
             let pos = (cur.row, cur.col);
-            if pos != self.pane.blink_pos {
+            if pos != self.panes.at(pn).pane.blink_pos {
                 // Output moved the cursor (echo, a program redrawing): steady for a moment.
-                self.pane.blink_pos = pos;
-                self.pane.blink.activity(now);
+                self.panes.at_mut(pn).pane.blink_pos = pos;
+                self.panes.at_mut(pn).pane.blink.activity(now);
             }
         }
-        self.update_lamp();
+        self.update_lamp(pn);
         // Blink: the application's choice (DECSCUSR, mode 12), else `cursor.blink`.
         let inputs = convert::blink_inputs(
-            &self.pane.snap,
-            self.pane.hold.is_some(),
+            &self.panes.at(pn).pane.snap,
+            self.panes.at(pn).pane.hold.is_some(),
             BlinkInputs {
                 requested: None,
-                focused: self.pane_focused(),
+                focused: self.pane_focused(pn),
                 shown: true,
                 drawable: self.render_occluded || !(self.occluded || self.no_drawable),
                 reduce_motion: self.look.reduce_motion,
             },
         );
-        if self.pane.blink.update(now, inputs) {
+        if self.panes.at_mut(pn).pane.blink.update(now, inputs) {
             cursor_changed = true;
         }
         if cursor_changed {
-            self.set_drawn_cursor();
+            self.set_drawn_cursor(pn);
         }
-        self.update_notice(now);
-        if let Some(msg) = &self.pane.hold {
+        self.update_notice(pn, now);
+        if let Some(msg) = &self.panes.at(pn).pane.hold {
             let len = msg.chars().count();
             let (row, col) = convert::hold_position(
-                self.pane.snap.cursor.row,
-                self.pane.snap.cursor.col,
-                self.geo.rows as usize,
-                self.geo.cols as usize,
+                self.panes.at(pn).pane.snap.cursor.row,
+                self.panes.at(pn).pane.snap.cursor.col,
+                self.panes.at(pn).geo.rows as usize,
+                self.panes.at(pn).geo.cols as usize,
                 len,
             );
-            if let Some(out) = content!(self).row_mut(row) {
+            if let Some(out) = content!(self, pn).row_mut(row) {
                 out.write_str(col, msg, TermColor::Default, flags::REVERSE);
             }
-            self.pane.drawn_cursor = None;
-            content!(self).set_cursor(None);
+            self.panes.at_mut(pn).pane.drawn_cursor = None;
+            content!(self, pn).set_cursor(None);
         }
     }
 
-    pub(crate) fn set_drawn_cursor(&mut self) {
+    pub(crate) fn set_drawn_cursor(&mut self, pn: crate::layout::tree::PaneId) {
         let bottom = self.look.lamp.model == LampModel::Bottom;
-        let c = convert::cursor(&self.pane.snap, self.pane_focused(), self.cursor_skin)
-            .filter(|_| self.pane.hold.is_none())
-            .map(|mut c| {
-                // The bottom model's cursor is a plain I-beam; its dots are on the fixture.
-                if bottom && c.style == CursorStyle::Guide {
-                    c.style = CursorStyle::IBeam;
-                }
-                c
-            });
-        self.pane.drawn_cursor = c;
+        let c = convert::cursor(
+            &self.panes.at(pn).pane.snap,
+            self.pane_focused(pn),
+            self.cursor_skin,
+        )
+        .filter(|_| self.panes.at(pn).pane.hold.is_none())
+        .map(|mut c| {
+            // The bottom model's cursor is a plain I-beam; its dots are on the fixture.
+            if bottom && c.style == CursorStyle::Guide {
+                c.style = CursorStyle::IBeam;
+            }
+            c
+        });
+        self.panes.at_mut(pn).pane.drawn_cursor = c;
         // Only the overlay changes: the renderer rebuilds the cursor instances, no row.
-        let shown = c.filter(|_| self.pane.blink.visible());
-        content!(self).set_cursor(shown);
+        let shown = c.filter(|_| self.panes.at(pn).pane.blink.visible());
+        content!(self, pn).set_cursor(shown);
         // Composition and IME candidate window follow the cursor (WIN-14).
-        self.sync_ime();
+        self.sync_ime(pn);
     }
 
     /// Ends an expired notice; the banner is a chrome element, so only a frame is due.
-    pub(crate) fn update_notice(&mut self, now: Instant) {
+    pub(crate) fn update_notice(&mut self, pn: crate::layout::tree::PaneId, now: Instant) {
         if self
+            .panes
+            .at(pn)
             .pane
             .notice
             .as_ref()
             .is_some_and(|(_, until, _)| now >= *until)
         {
-            self.pane.notice = None;
+            self.panes.at_mut(pn).pane.notice = None;
             self.force_frame = true;
         }
     }
 
     /// The prompt rows of the snapshot as gutter marks (FR-SH-2): the renderer keeps the list
     /// it already has when nothing changed.
-    fn refresh_gutter_marks(&mut self) {
-        let marks = gutter_marks(&self.pane.snap.prompt_rows);
-        content!(self).set_prompt_marks(&marks);
+    fn refresh_gutter_marks(&mut self, pn: crate::layout::tree::PaneId) {
+        let marks = gutter_marks(&self.panes.at(pn).pane.snap.prompt_rows);
+        content!(self, pn).set_prompt_marks(&marks);
     }
 
     /// The image placements of the snapshot, on the viewport grid (FR-IMG-4). Runs with every
     /// snapshot, so a resize or scale change (new cell size) repositions them at once.
-    fn refresh_images(&mut self) {
-        let cell = (self.geo.cell_w as u32, self.geo.cell_h as u32);
-        convert::images_into(&self.pane.snap, cell, &mut self.pane.images);
-        content!(self).set_images(&self.pane.images);
+    fn refresh_images(&mut self, pn: crate::layout::tree::PaneId) {
+        let cell = (
+            self.panes.at(pn).geo.cell_w as u32,
+            self.panes.at(pn).geo.cell_h as u32,
+        );
+        let pslot = self.panes.at_mut(pn);
+        convert::images_into(&pslot.pane.snap, cell, &mut pslot.pane.images);
+        content!(self, pn).set_images(&self.panes.at(pn).pane.images);
     }
 
     /// Search highlights and the hovered link as renderer marks (SPEC 3.9, FR-LNK-1).
-    pub(crate) fn refresh_marks(&mut self) {
+    pub(crate) fn refresh_marks(&mut self, pn: crate::layout::tree::PaneId) {
         use inkterm_render::content::MarkKind;
         let mut marks = Vec::new();
-        let cols = self.pane.snap.cols;
-        if self.pane.search.is_some() {
-            let focused = self.pane.term.search_focused();
-            for m in self.pane.term.search_viewport_matches() {
+        let cols = self.panes.at(pn).pane.snap.cols;
+        if self.panes.at(pn).pane.search.is_some() {
+            let focused = self.panes.at(pn).pane.term.search_focused();
+            for m in self.panes.at(pn).pane.term.search_viewport_matches() {
                 if Some(m) == focused {
                     continue;
                 }
-                if let Some(r) = search::range_rows(&self.pane.snap, &m) {
+                if let Some(r) = search::range_rows(&self.panes.at(pn).pane.snap, &m) {
                     search::push_marks(&mut marks, r, cols, MarkKind::Match);
                 }
             }
-            if let Some(r) = focused.and_then(|f| search::range_rows(&self.pane.snap, &f)) {
+            if let Some(r) =
+                focused.and_then(|f| search::range_rows(&self.panes.at(pn).pane.snap, &f))
+            {
                 search::push_marks(&mut marks, r, cols, MarkKind::FocusedMatch);
             }
         }
-        if let (Some(i), Some(links)) = (self.pane.hover_link, &self.pane.links)
-            && let Some(l) = links.get(i)
+        if let (Some(i), Some(links)) = (
+            self.panes.at(pn).pane.hover_link,
+            &self.panes.at(pn).pane.links,
+        ) && let Some(l) = links.get(i)
         {
             search::push_viewport(
                 &mut marks,
                 l.start,
                 l.end,
-                self.pane.snap.rows,
+                self.panes.at(pn).pane.snap.rows,
                 cols,
                 MarkKind::Link,
             );
         }
-        content!(self).set_marks(&marks);
+        content!(self, pn).set_marks(&marks);
     }
 
     /// Lamp target and reading mode (SPEC 3.3): the lamp follows the visible cursor; it reads
@@ -326,50 +366,59 @@ impl Win {
     /// hidden cursor) never triggers it (D139). A cursor move slides unless it is a far jump
     /// (D245: `cursor_transition`); a pane that just became visible or focused places the
     /// lamp at the cursor at once.
-    fn update_lamp(&mut self) {
-        let c = self.pane.snap.cursor;
+    fn update_lamp(&mut self, pn: crate::layout::tree::PaneId) {
+        let c = self.panes.at(pn).pane.snap.cursor;
         // While carried the reading-mode triggers are suspended and the lamp stays with the
         // pointer (SPEC 3.3 Carry).
-        let held = self.pane.carry.held();
+        let held = self.panes.at(pn).pane.carry.held();
         let reading = reading_decision(
-            &self.pane.snap,
+            &self.panes.at(pn).pane.snap,
             held,
             self.look.lamp.reading_mode,
-            self.pane.search.is_some(),
+            self.panes.at(pn).pane.search.is_some(),
         );
-        self.skin.set_reading(reading);
+        self.panes.at_mut(pn).skin.set_reading(reading);
         if held {
             return;
         }
         let eff = self.eff();
         let row = c.row.map(|r| u32::try_from(r).unwrap_or(0));
-        let stamp = row.map(|r| crate::pane::lamp_stamp(&self.pane.snap, r));
-        let prev = self.pane.lamp_track;
+        let stamp = row.map(|r| crate::pane::lamp_stamp(&self.panes.at(pn).pane.snap, r));
+        let prev = self.panes.at(pn).pane.lamp_track;
         let plan = crate::pane::lamp_plan(
             prev,
-            self.pane.lamp_reset,
-            self.pane.snapshot_due,
+            self.panes.at(pn).pane.lamp_reset,
+            self.panes.at(pn).pane.snapshot_due,
             c.visible,
             stamp,
         );
         let col = u32::try_from(c.col)
             .unwrap_or(0)
-            .min(self.geo.cols.saturating_sub(1));
+            .min(self.panes.at(pn).geo.cols.saturating_sub(1));
         let kind = match (plan, row) {
             (LampPlan::Remember(s), _) => {
                 // Hidden cursor (D139) or out of view: the lamp stays, the stamp follows.
-                self.pane.lamp_reset = false;
-                self.pane.lamp_track = s;
+                self.panes.at_mut(pn).pane.lamp_reset = false;
+                self.panes.at_mut(pn).pane.lamp_track = s;
                 return;
             }
             (LampPlan::Place, Some(row)) => {
-                self.pane.lamp_reset = false;
-                self.skin.place_cursor(&self.geo, &eff, col, row);
+                self.panes.at_mut(pn).pane.lamp_reset = false;
+                let pgeo = self.panes.at(pn).geo;
+                self.panes
+                    .at_mut(pn)
+                    .skin
+                    .place_cursor(&pgeo, &eff, col, row);
                 if prev.is_none() { "first" } else { "place" }
             }
             (LampPlan::Move(transition), Some(row)) => {
-                self.skin
-                    .move_target(&self.geo, &eff, LampTarget::Cell { col, row }, transition);
+                let pgeo = self.panes.at(pn).geo;
+                self.panes.at_mut(pn).skin.move_target(
+                    &pgeo,
+                    &eff,
+                    LampTarget::Cell { col, row },
+                    transition,
+                );
                 match (transition, prev) {
                     (Transition::Crossfade, _) => "crossfade",
                     (_, None) => "first",
@@ -380,11 +429,11 @@ impl Win {
                 return;
             }
         };
-        self.pane.lamp_track = stamp;
+        self.panes.at_mut(pn).pane.lamp_track = stamp;
         if let Some(stamp) = stamp
             && (kind != "slide" || prev != Some(stamp))
         {
-            super::lamp_e2e::moved(self, kind, &stamp);
+            super::lamp_e2e::moved(self, pn, kind, &stamp);
         }
     }
 
@@ -397,13 +446,15 @@ impl Win {
     ) -> (SceneParams, Vec<PaneFrame>) {
         let focus = self.model.focused();
         let dots = self
+            .panes
+            .active()
             .pane
             .drawn_cursor
             .filter(|c| c.style == CursorStyle::Guide && c.focused)
             .map(|c| (super::rid(focus), c.col, c.row));
-        // The loaded pane is the focused one here: flicker, dim and time come from its skin.
-        let fp = self.skin.frame(
-            &self.geo,
+        // The active pane is the focused one here: flicker, dim and time come from its skin.
+        let fp = self.panes.active().skin.frame(
+            &self.panes.active().geo,
             eff,
             self.flicker_running(),
             dots.map(|d| (d.1, d.2)),
@@ -479,8 +530,9 @@ impl Win {
         let light = self.window_light();
         for &id in visible {
             let job = self
-                .with_pane(id, |w| w.skin.take_map_job_with(&w.geo, eff, &light))
-                .flatten();
+                .panes
+                .get_mut(id)
+                .and_then(|s| s.skin.take_map_job_with(&s.geo, eff, &light));
             if let Some(job) = job {
                 self.map_queue.push_back(id);
                 self.map_worker.submit(job);
@@ -494,33 +546,37 @@ impl Win {
     pub(crate) fn occluded_output(&mut self) {
         for id in self.visible_panes() {
             if self.pane_mut(id).is_some_and(|p| p.snapshot_due) {
-                self.with_pane(id, Self::occluded_pane_output);
+                self.occluded_pane_output(id);
             }
         }
     }
 
-    /// The loaded pane's share of [`Self::occluded_output`]. The damage taken here is not drawn,
+    /// Pane `pn`'s share of [`Self::occluded_output`]. The damage taken here is not drawn,
     /// so the rows are converted again when the window is drawn (`reconvert`).
-    fn occluded_pane_output(&mut self) {
-        if !self.pane.snapshot_due {
+    fn occluded_pane_output(&mut self, pn: crate::layout::tree::PaneId) {
+        if !self.panes.at(pn).pane.snapshot_due {
             return;
         }
         // The gate is closed: this pane already counts as unseen. No snapshot is taken (no
         // per-chunk work); the rows are converted again when the window is drawn.
-        if !self.sidebar_output_wanted() {
-            self.pane.snapshot_due = false;
+        if !self.sidebar_output_wanted(pn) {
+            self.panes.at_mut(pn).pane.snapshot_due = false;
             return;
         }
-        if !self.pane.term.snapshot_into(&mut self.pane.snap) {
+        let pslot = self.panes.at_mut(pn);
+        if !pslot.pane.term.snapshot_into(&mut pslot.pane.snap) {
             return;
         }
-        self.pane.snapshot_due = false;
+        self.panes.at_mut(pn).pane.snapshot_due = false;
         // A clear while the window is not drawn stays instant (FR-FX-9).
-        self.pane.snap.full_clears.clear();
-        let output =
-            !convert::damaged_rows(&self.pane.snap.damage, self.geo.rows as usize).is_empty();
-        self.pane.reconvert = true;
-        self.sidebar_output(self.loaded, output);
+        self.panes.at_mut(pn).pane.snap.full_clears.clear();
+        let output = !convert::damaged_rows(
+            &self.panes.at(pn).pane.snap.damage,
+            self.panes.at(pn).geo.rows as usize,
+        )
+        .is_empty();
+        self.panes.at_mut(pn).pane.reconvert = true;
+        self.sidebar_output(pn, pn, output);
     }
 
     /// Background panes (other tabs, hidden by zoom): take their snapshot so the engine's
@@ -555,7 +611,7 @@ impl Win {
             }
         }
         for id in outputs {
-            self.sidebar_output(id, true);
+            self.sidebar_output(self.panes.active_id(), id, true);
         }
         if dirty {
             self.force_frame = true;
@@ -583,7 +639,9 @@ impl Win {
         let now = Instant::now();
         let visible = self.visible_panes();
         for &id in &visible {
-            self.with_pane(id, |w| w.update_content(now));
+            if self.panes.has(id) {
+                self.update_content(id, now);
+            }
         }
         self.note_background_output();
         let eff = self.eff();
@@ -599,11 +657,11 @@ impl Win {
         self.pane_focus.step(dt);
         for &id in &visible {
             let dim = self.pane_dim(id);
-            self.with_pane(id, |w| {
-                w.skin.set_clock(clock);
-                w.skin.step(&eff, dt);
-                w.skin.set_lamp_dim(dim);
-            });
+            if let Some(slot) = self.panes.get_mut(id) {
+                slot.skin.set_clock(clock);
+                slot.skin.step(&eff, dt);
+                slot.skin.set_lamp_dim(dim);
+            }
         }
         // Ink-state map: computed on the map thread from the light of an earlier frame and
         // uploaded here when it arrives (one frame of latency, D56).
@@ -613,11 +671,7 @@ impl Win {
             let Some(id) = self.map_queue.pop_front() else {
                 break;
             };
-            let skin = if id == self.loaded {
-                Some(&mut self.skin)
-            } else {
-                self.parked.get_mut(&id).map(|s| &mut s.skin)
-            };
+            let skin = self.panes.get_mut(id).map(|s| &mut s.skin);
             if let Some(skin) = skin
                 && skin.finish_map_job(result)
             {
@@ -647,8 +701,9 @@ impl Win {
             .is_none_or(|t| now + Duration::from_millis(2) >= t)
         {
             self.next_flicker = Some(now + flicker_interval());
-            flicker_due =
-                (self.skin.flicker_value(&eff, true) - self.last_flicker).abs() >= FLICKER_MIN_STEP;
+            flicker_due = (self.panes.active().skin.flicker_value(&eff, true) - self.last_flicker)
+                .abs()
+                >= FLICKER_MIN_STEP;
         }
         let drawn: Vec<_> = visible.iter().map(|&id| super::rid(id)).collect();
         if !self.renderer.needs_frame_in(Some(&drawn))
@@ -717,7 +772,10 @@ impl Win {
                 self.paced_redraw = Some(last + FALLBACK_FRAME);
                 return;
             }
-            let (w, h) = (self.geo.window_w, self.geo.window_h);
+            let (w, h) = (
+                self.panes.active().geo.window_w,
+                self.panes.active().geo.window_h,
+            );
             if self
                 .fallback
                 .as_ref()
@@ -833,39 +891,44 @@ impl Win {
     ) -> Result<(), String> {
         if let Some(((r1, c1), (r2, c2))) = select {
             use inkterm_term::{SelectionKind, Side};
-            self.pane.term.start_selection(
+            self.panes.active().pane.term.start_selection(
                 SelectionKind::Simple,
                 ViewportPoint { row: r1, col: c1 },
                 Side::Left,
             );
-            self.pane
+            self.panes
+                .active()
+                .pane
                 .term
                 .update_selection(ViewportPoint { row: r2, col: c2 }, Side::Right);
-            self.pane.snapshot_due = true;
+            self.panes.active_mut().pane.snapshot_due = true;
         }
         let now = Instant::now();
         let visible = self.visible_panes();
         for &id in &visible {
-            self.with_pane(id, |w| w.update_content(now));
+            if self.panes.has(id) {
+                self.update_content(id, now);
+            }
         }
         let eff = self.eff();
         self.pane_focus.snap();
         let light = self.window_light();
         for &id in &visible {
             let dim = self.pane_dim(id);
-            self.with_pane(id, |w| {
-                w.skin.set_lamp_dim(dim);
-                if w.skin.update_map_with(&w.geo, &eff, &light) {
-                    w.renderer.upload_pane_ink_map(super::rid(id), w.skin.map());
+            if let Some(slot) = self.panes.get_mut(id) {
+                slot.skin.set_lamp_dim(dim);
+                if slot.skin.update_map_with(&slot.geo, &eff, &light) {
+                    self.renderer
+                        .upload_pane_ink_map(super::rid(id), slot.skin.map());
                 }
                 // Screenshots show the cursor whatever the blink phase (deterministic shots).
-                content!(w).set_cursor(w.pane.drawn_cursor);
-            });
+                content!(self, id).set_cursor(slot.pane.drawn_cursor);
+            }
         }
         let off = Offscreen::new(
             &self.gpu.device,
-            self.geo.window_w,
-            self.geo.window_h,
+            self.panes.active().geo.window_w,
+            self.panes.active().geo.window_h,
             self.config.format,
         );
         let (scene, panes) = self.scene_params(&visible, &eff);
@@ -884,8 +947,12 @@ impl Win {
                 px.swap(0, 2);
             }
         }
-        let img = image::RgbaImage::from_raw(self.geo.window_w, self.geo.window_h, bytes)
-            .ok_or("bad image size")?;
+        let img = image::RgbaImage::from_raw(
+            self.panes.active().geo.window_w,
+            self.panes.active().geo.window_h,
+            bytes,
+        )
+        .ok_or("bad image size")?;
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }

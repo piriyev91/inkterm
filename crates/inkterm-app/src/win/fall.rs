@@ -29,7 +29,7 @@ impl Win {
         } else {
             self.wan_resume();
         }
-        self.mark_sync();
+        self.mark_sync(self.panes.active_id());
         self.fall_sync();
     }
 
@@ -37,10 +37,10 @@ impl Win {
     /// as the damage taken while occluded (D-SB-al) was not drawn.
     fn occlusion_ended(&mut self) {
         for id in self.visible_panes() {
-            self.with_pane(id, |w| {
-                w.pane.snapshot_due = true;
-                w.pane.reconvert = true;
-            });
+            if let Some(pane) = self.pane_mut(id) {
+                pane.snapshot_due = true;
+                pane.reconvert = true;
+            }
         }
         self.force_frame = true;
     }
@@ -98,12 +98,17 @@ impl Win {
         self.window.request_redraw();
     }
 
-    /// Applies the clear snapshots the loaded pane just published: its glyphs start to fall
+    /// Applies the clear snapshots pane `pn` just published: its glyphs start to fall
     /// from this frame (`t0 = now`). The renderer draws them from its atlas through the same
     /// glyph cache as the rows.
-    pub(crate) fn fall_apply(&mut self, clears: &[ClearSnapshot], now: Instant) {
-        let id = rid(self.loaded).0;
-        self.fall.set_pane(id, PaneGeo::of(&self.geo));
+    pub(crate) fn fall_apply(
+        &mut self,
+        pn: crate::layout::tree::PaneId,
+        clears: &[ClearSnapshot],
+        now: Instant,
+    ) {
+        let id = rid(pn).0;
+        self.fall.set_pane(id, PaneGeo::of(&self.panes.at(pn).geo));
         let t = self.fall_time(now);
         let renderer = &mut self.renderer;
         let mut register = |pane: u32, glyph| renderer.fall_register(RenderPane(pane), glyph);

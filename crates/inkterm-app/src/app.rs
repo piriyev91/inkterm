@@ -182,12 +182,12 @@ fn snapshot_marks(event: &WindowEvent) -> Marks {
 fn mark_snapshots(w: &mut Win, marks: Marks) {
     match marks {
         Marks::Nothing => {}
-        // Outside `Win::with_pane` the loaded pane is the focused one (`win/panes.rs`
-        // header); an action that shows another pane marks it itself (refactor step 3).
+        // The active pane is the focused one (`win/panes.rs` header); an action that shows
+        // another pane marks it itself (refactor step 3).
         Marks::Focused => {
-            w.pane.snapshot_due = true;
+            w.panes.active_mut().pane.snapshot_due = true;
             #[cfg(feature = "e2e-hooks")]
-            crate::win::key_e2e::note_mark(w.loaded);
+            crate::win::key_e2e::note_mark(w.panes.active_id());
         }
         Marks::Every => {
             for p in w.all_panes_mut() {
@@ -624,7 +624,10 @@ impl App {
                     let end = dst.model.window.tabs().len();
                     if src.move_tab(*tab, dst, end).is_err() {
                         tracing::warn!("workspace move: a tab stayed in its window");
-                        src.show_notice(" some tabs could not move and stayed ");
+                        src.show_notice(
+                            src.panes.active_id(),
+                            " some tabs could not move and stayed ",
+                        );
                     }
                 }
             }
@@ -754,12 +757,21 @@ impl App {
             } else {
                 BannerKind::Info
             };
-            r.show_banner(&banner, config_bridge::BANNER_FOR, kind);
+            r.show_banner(
+                r.panes.active_id(),
+                &banner,
+                config_bridge::BANNER_FOR,
+                kind,
+            );
         }
         // B-018: a working directory that is missing is said on screen for 4 s; the pane starts
         // in the home folder.
         if let Some(notice) = crate::instance::cwd_notice(raw) {
-            r.show_notice_for(&notice, std::time::Duration::from_secs(4));
+            r.show_notice_for(
+                r.panes.active_id(),
+                &notice,
+                std::time::Duration::from_secs(4),
+            );
         }
         r.sync_palette();
         // Automation hook (debug builds, `--shot-after` runs only): layout actions run once on
@@ -1027,7 +1039,12 @@ impl App {
             } else {
                 BannerKind::Info
             };
-            win.show_banner(&banner, config_bridge::BANNER_FOR, kind);
+            win.show_banner(
+                win.panes.active_id(),
+                &banner,
+                config_bridge::BANNER_FOR,
+                kind,
+            );
         }
         // Menu titles, key equivalents, profile submenus and the Edit selectors follow the new
         // effective bindings (FR-MENU-2).
@@ -1158,7 +1175,7 @@ impl App {
         };
         let focused = self.target_win().and_then(|id| self.wins.get(&id));
         menu.sync_key_window(
-            focused.is_some_and(|w| w.pane.snap.selection.is_some()),
+            focused.is_some_and(|w| w.panes.active().pane.snap.selection.is_some()),
             focused.map_or_else(Default::default, crate::win::Win::workspace_menu),
         );
         let checks = self
@@ -1320,7 +1337,7 @@ impl App {
             Err(e) => {
                 tracing::warn!(error = %e, "open config file");
                 if let Some(w) = self.focused_win().and_then(|i| self.wins.get_mut(&i)) {
-                    w.show_notice(&format!(" {e} "));
+                    w.show_notice(w.panes.active_id(), &format!(" {e} "));
                 }
             }
         }
@@ -1373,7 +1390,10 @@ impl App {
             let Some(path) = state.path().map(std::path::Path::to_path_buf) else {
                 tracing::warn!("settings: no config location (HOME is not set)");
                 if let Some(w) = self.focused_win().and_then(|i| self.wins.get_mut(&i)) {
-                    w.show_notice(" no config location (HOME is not set) ");
+                    w.show_notice(
+                        w.panes.active_id(),
+                        " no config location (HOME is not set) ",
+                    );
                 }
                 return;
             };
@@ -1504,7 +1524,12 @@ impl App {
         }
         if let Some(msg) = self.hotkey_error.take() {
             for w in self.wins.values_mut() {
-                w.show_banner(&msg, config_bridge::BANNER_FOR, BannerKind::Error);
+                w.show_banner(
+                    w.panes.active_id(),
+                    &msg,
+                    config_bridge::BANNER_FOR,
+                    BannerKind::Error,
+                );
             }
         } else if settings.enabled
             && !self.secure_noted
@@ -1516,7 +1541,12 @@ impl App {
             let note = " Secure Input is on: the hotkey may not fire until it is off ";
             tracing::info!("hotkey registered while Secure Input is on");
             for w in self.wins.values_mut() {
-                w.show_banner(note, config_bridge::BANNER_FOR, BannerKind::Info);
+                w.show_banner(
+                    w.panes.active_id(),
+                    note,
+                    config_bridge::BANNER_FOR,
+                    BannerKind::Info,
+                );
             }
         }
         if !settings.enabled {
@@ -1630,7 +1660,10 @@ impl App {
         if !settings.enabled {
             // The menu item with the switch off: say why nothing happens.
             if let Some(w) = self.focused_win().and_then(|i| self.wins.get_mut(&i)) {
-                w.show_notice(" hotkey window is off (hotkey_window.enabled) ");
+                w.show_notice(
+                    w.panes.active_id(),
+                    " hotkey window is off (hotkey_window.enabled) ",
+                );
             }
             return;
         }
@@ -1721,7 +1754,7 @@ impl App {
                 }
                 Cmd::Type(bytes) => {
                     if let Some(w) = self.wins.get_mut(&id) {
-                        let _ = w.pane.term.write_input(&bytes);
+                        let _ = w.panes.active().pane.term.write_input(&bytes);
                     }
                 }
                 Cmd::Shot(path) => {
@@ -1847,7 +1880,13 @@ impl App {
                 r.paced_redraw = None;
                 r.redraw();
             }
-            if r.pane.mouse.autoscroll_at.is_some_and(|t| now >= t) {
+            if r.panes
+                .active()
+                .pane
+                .mouse
+                .autoscroll_at
+                .is_some_and(|t| now >= t)
+            {
                 r.autoscroll_step();
             }
             if r.skin_deadline().is_some_and(|t| now >= t) {
@@ -2198,7 +2237,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Occluded(o) => {
                 if o {
                     r.sidebar_cancel_drags();
-                    r.end_carry();
+                    r.end_carry(r.panes.active_id());
                 }
                 r.set_occluded(o);
                 r.no_drawable = false;
@@ -2209,8 +2248,8 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::ModifiersChanged(m) => {
                 r.modifiers = m;
-                r.update_pointer_icon();
-                r.update_link_hover();
+                r.update_pointer_icon(r.panes.active_id());
+                r.update_link_hover(r.panes.active_id());
             }
             WindowEvent::ThemeChanged(t) => r.system_theme(t),
             WindowEvent::KeyboardInput { event, .. } => {
@@ -2413,7 +2452,7 @@ impl App {
             Some(Act::Start) => {
                 probe.start(self.wins.iter().map(|(id, w)| (*id, w.frames)));
                 if let Some(w) = probe.busy().and_then(|id| self.wins.get(&id)) {
-                    let _ = w.pane.term.write_input(INPUT);
+                    let _ = w.panes.active().pane.term.write_input(INPUT);
                 }
             }
             Some(Act::Report) => {
@@ -2436,7 +2475,12 @@ impl App {
             BannerKind::Info
         };
         for w in self.wins.values_mut() {
-            w.show_banner(&format!(" {text} "), config_bridge::BANNER_FOR, kind);
+            w.show_banner(
+                w.panes.active_id(),
+                &format!(" {text} "),
+                config_bridge::BANNER_FOR,
+                kind,
+            );
         }
     }
 
@@ -2789,9 +2833,12 @@ fn restore_after_failed_open(src: &mut Win, back: Option<Box<Taken>>) {
     match back {
         Some(taken) => {
             src.restore_tab(*taken);
-            src.show_notice(" cannot open a window: the tab stays here ");
+            src.show_notice(
+                src.panes.active_id(),
+                " cannot open a window: the tab stays here ",
+            );
         }
-        None => src.show_notice(" cannot open a window "),
+        None => src.show_notice(src.panes.active_id(), " cannot open a window "),
     }
 }
 

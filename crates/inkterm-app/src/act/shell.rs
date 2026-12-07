@@ -23,13 +23,13 @@ impl Win {
     /// Clear buffer (Cmd+K, SCR-10, Alacritty): history, then ^L so the shell clears the screen
     /// and redraws its prompt. Nothing while the search overlay has the input.
     pub(crate) fn clear_buffer(&mut self) {
-        if self.pane.search.is_some() {
+        if self.panes.active().pane.search.is_some() {
             return;
         }
-        self.pane.term.clear_selection();
-        self.pane.term.clear_history();
-        self.write(b"\x0c");
-        self.selection_changed();
+        self.panes.active().pane.term.clear_selection();
+        self.panes.active().pane.term.clear_history();
+        self.write(self.panes.active_id(), b"\x0c");
+        self.selection_changed(self.panes.active_id());
     }
 
     /// The text Export Text and Print work on: the selection if there is one, else the whole
@@ -37,21 +37,24 @@ impl Win {
     fn output_text(&mut self) -> String {
         // A selection decides on its own: an all-blank one gives empty text (a notice), not
         // the whole buffer.
-        if let Some(selected) = self.pane.term.selection_text() {
+        if let Some(selected) = self.panes.active().pane.term.selection_text() {
             return export::clean_selection(&selected);
         }
-        export::render_text(&export::buffer_rows(&self.pane.term))
+        export::render_text(&export::buffer_rows(&self.panes.active().pane.term))
     }
 
     /// Shell > Export Text As... (Cmd+S): save panel, then an atomic UTF-8 write.
     pub(crate) fn export_text(&mut self) {
         let Some(mtm) = MainThreadMarker::new() else {
-            self.show_notice("Export failed: not on the main thread");
+            self.show_notice(
+                self.panes.active_id(),
+                "Export failed: not on the main thread",
+            );
             return;
         };
         let text = self.output_text();
         if text.is_empty() {
-            self.show_notice("Nothing to export");
+            self.show_notice(self.panes.active_id(), "Nothing to export");
             return;
         }
         let Some(path) = export::ask_path(mtm, export::DEFAULT_NAME) else {
@@ -60,11 +63,11 @@ impl Win {
         match export::write_atomic(&path, &text) {
             Ok(()) => {
                 tracing::info!(path = %path.display(), bytes = text.len(), "text exported");
-                self.show_notice("Text exported");
+                self.show_notice(self.panes.active_id(), "Text exported");
             }
             Err(e) => {
                 tracing::warn!(path = %path.display(), error = %e, "export failed");
-                self.show_notice(&format!("Export failed: {e}"));
+                self.show_notice(self.panes.active_id(), &format!("Export failed: {e}"));
             }
         }
     }
@@ -72,12 +75,15 @@ impl Win {
     /// Shell > Print... (Cmd+P): the standard print panel with dark text on white.
     pub(crate) fn print_buffer(&mut self) {
         let Some(mtm) = MainThreadMarker::new() else {
-            self.show_notice("Print failed: not on the main thread");
+            self.show_notice(
+                self.panes.active_id(),
+                "Print failed: not on the main thread",
+            );
             return;
         };
         let text = self.output_text();
         if text.is_empty() {
-            self.show_notice("Nothing to print");
+            self.show_notice(self.panes.active_id(), "Nothing to print");
             return;
         }
         // The configured family and size (FR-MENU-5); the bundled family is the default.
@@ -92,18 +98,20 @@ impl Win {
     /// last finished one), scrolling the view as far as its ends need. A notice says so when
     /// the pane has no such output (no shell integration, alternate screen, evicted lines).
     pub(crate) fn select_output_at(&mut self, at: Option<LineId>) {
-        if self.pane.search.is_some() {
+        if self.panes.active().pane.search.is_some() {
             return;
         }
         if !self.select_output(at) {
-            self.show_notice(" No command output to select ");
+            self.show_notice(self.panes.active_id(), " No command output to select ");
         }
     }
 
     /// Context menu: copies the output of the command at `at`, leaving it selected.
     pub(crate) fn copy_output_at(&mut self, at: Option<LineId>) {
         let text = if self.select_output(at) {
-            self.pane
+            self.panes
+                .active()
+                .pane
                 .term
                 .selection_text()
                 .map(|t| export::clean_selection(&t))
@@ -112,7 +120,7 @@ impl Win {
             None
         };
         let Some(text) = text else {
-            self.show_notice(" No command output to copy ");
+            self.show_notice(self.panes.active_id(), " No command output to copy ");
             return;
         };
         let copied = match self.clipboard() {
@@ -122,19 +130,22 @@ impl Win {
                 .is_ok(),
             None => false,
         };
-        self.show_notice(if copied {
-            " Command output copied "
-        } else {
-            " Copy failed "
-        });
+        self.show_notice(
+            self.panes.active_id(),
+            if copied {
+                " Command output copied "
+            } else {
+                " Copy failed "
+            },
+        );
     }
 
     /// Selects the range of [`inkterm_term::Terminal::command_output`] for `at`; `false`: no
     /// output, or an end is gone from the scrollback.
     fn select_output(&mut self, at: Option<LineId>) -> bool {
-        let selected = select_command_output(&self.pane.term, at);
+        let selected = select_command_output(&self.panes.active().pane.term, at);
         if selected {
-            self.selection_changed();
+            self.selection_changed(self.panes.active_id());
         }
         selected
     }

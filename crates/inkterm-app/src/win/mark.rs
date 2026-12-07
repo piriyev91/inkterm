@@ -169,18 +169,23 @@ impl Win {
 
     /// The gate of pane `id`: `shown` is true when the pane is drawn (shown tab, not hidden by
     /// zoom) and `search` when its search overlay is open.
-    fn mark_gate(&self, id: PaneId, shown: bool, search: bool) -> Gate {
+    fn mark_gate(&self, pn: PaneId, id: PaneId, shown: bool, search: bool) -> Gate {
         Gate {
             cfg: self.opts_layout.effects.result_mark,
             plain: self.look.plain,
             visible: shown && (self.render_occluded || !(self.occluded || self.no_drawable)),
             search,
-            band_ok: !shown || self.mark_layout(id, MarkKind::Ok).is_some(),
+            band_ok: !shown || self.mark_layout(pn, id, MarkKind::Ok).is_some(),
         }
     }
 
     /// Where the mark of pane `id` goes (FR-MARK-3, D237); `None` when there is no room.
-    pub(crate) fn mark_layout(&self, id: PaneId, kind: MarkKind) -> Option<geom::MarkLayout> {
+    pub(crate) fn mark_layout(
+        &self,
+        pn: PaneId,
+        id: PaneId,
+        kind: MarkKind,
+    ) -> Option<geom::MarkLayout> {
         let (geo, _) = self.slot_geo(id)?;
         let (_, bounds) = clip_of(kind)?;
         let s = geo.scale;
@@ -192,9 +197,15 @@ impl Win {
         let strip = (strip_pt * s).round();
         let mut obstacles: Vec<Rect4> = Vec::new();
         if strip > 0.0 {
-            // The window title is the loaded (focused) pane's title or its cached fallback
+            // The title read here is the title of pane `pn` or its cached fallback
             // (`refresh_title`); no AppKit call and no allocation per mark frame.
-            let title = self.pane.title.as_deref().unwrap_or(&self.pane.auto_title);
+            let title = self
+                .panes
+                .at(pn)
+                .pane
+                .title
+                .as_deref()
+                .unwrap_or(&self.panes.at(pn).pane.auto_title);
             obstacles.push(self.gfx.title.borrow_mut().get(title, geo.window_w, s));
             let [y0, y1] = STRIP_OBSTACLE_PT.map(|v| v * s);
             obstacles.push([0.0, y0, LIGHTS_PT * s, y1]);
@@ -210,7 +221,7 @@ impl Win {
         geom::layout(&band, &bounds)
     }
 
-    /// A `CommandFinished` of pane `id` (loaded): a qualifying `D` starts or queues the mark of
+    /// A `CommandFinished` of pane `id`: a qualifying `D` starts or queues the mark of
     /// that pane (FR-MARK-1, -6). The handler of the event is the hook point of FR-MARK-8.
     pub(crate) fn mark_finished(
         &mut self,
@@ -221,12 +232,18 @@ impl Win {
     ) {
         let gate = self.mark_gate(
             id,
-            in_active_tab && !self.pane.hidden && self.visible_panes().contains(&id),
-            self.pane.search.is_some(),
+            id,
+            in_active_tab && !self.panes.at(id).pane.hidden && self.visible_panes().contains(&id),
+            self.panes.at(id).pane.search.is_some(),
         );
         let now = self.mark_time(Instant::now());
         let reduced = self.motion.reduce_motion();
-        let what = self.pane.mark.finished(now, status, ran, gate, reduced);
+        let what = self
+            .panes
+            .at_mut(id)
+            .pane
+            .mark
+            .finished(now, status, ran, gate, reduced);
         if what != Started::No {
             tracing::debug!(?what, pane = id.0, ?status, "result mark");
         }
@@ -240,7 +257,7 @@ impl Win {
     /// Re-evaluates the gate of every pane: a closed one ends its mark at once (switch off by
     /// live reload, plain mode, tab no longer shown, window hidden or occluded, search opened,
     /// band too small). Cheap when no mark runs.
-    pub(crate) fn mark_sync(&mut self) {
+    pub(crate) fn mark_sync(&mut self, pn: PaneId) {
         if !self.all_panes().any(|p| p.mark.active()) {
             return;
         }
@@ -249,7 +266,7 @@ impl Win {
         for id in self.model.all_panes() {
             let in_shown = shown.contains(&id);
             let Some(p) = self.pane_ref(id) else { continue };
-            let gate = self.mark_gate(id, in_shown && !p.hidden, p.search.is_some());
+            let gate = self.mark_gate(pn, id, in_shown && !p.hidden, p.search.is_some());
             if let Some(p) = self.pane_mut(id) {
                 ended |= p.mark.set_gate(gate);
             }
@@ -306,7 +323,7 @@ impl Win {
             let Some(st) = st.filter(|_| visible.contains(&id)) else {
                 continue;
             };
-            let Some(l) = self.mark_layout(id, st.kind) else {
+            let Some(l) = self.mark_layout(self.panes.active_id(), id, st.kind) else {
                 if let Some(p) = self.pane_mut(id) {
                     p.mark.end_now();
                 }

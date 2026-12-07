@@ -16,8 +16,8 @@ impl Win {
     /// The label and the field rectangle of `target` as the sidebar shows it now: the row's text
     /// and where its label sits (`None` rect when the row is not fully in view). `None` when the
     /// sidebar has no such row (hidden, a strip, or scrolled out of the rows in view).
-    fn sidebar_label_of(&self, target: RowTarget) -> Option<(String, Option<Rect>)> {
-        self.sidebar_with_view(|view| {
+    fn sidebar_label_of(&self, pn: PaneId, target: RowTarget) -> Option<(String, Option<Rect>)> {
+        self.sidebar_with_view(pn, |view| {
             let row = view.rows.iter().find(|r| r.target == target)?;
             let top = view
                 .header
@@ -48,7 +48,8 @@ impl Win {
             self.sidebar_paint.set_scroll(scroll);
             self.window.request_redraw();
         }
-        let Some((text, Some(field))) = self.sidebar_label_of(target) else {
+        let Some((text, Some(field))) = self.sidebar_label_of(self.panes.active_id(), target)
+        else {
             return false;
         };
         // One editor at a time: a tab bar rename or an earlier row rename ends first.
@@ -71,14 +72,14 @@ impl Win {
 
     /// Drops the open row rename if the world it was opened in changed (FR-SB-9): the row is gone,
     /// the structure moved, the sidebar hides, the window lost the keys, or the row scrolled out.
-    pub(crate) fn validate_sidebar_rename(&mut self) {
+    pub(crate) fn validate_sidebar_rename(&mut self, pn: PaneId) {
         let Some(open) = self.sidebar_rename else {
             return;
         };
         let now = Now {
             exists: self.sidebar_row_exists(open.target),
             structure: self.model.sidebar_structure(),
-            rect: self.sidebar_label_of(open.target).and_then(|(_, r)| r),
+            rect: self.sidebar_label_of(pn, open.target).and_then(|(_, r)| r),
             expanded: self.model.sidebar_presentation() == Presentation::Expanded,
             key: self.focused,
         };
@@ -123,7 +124,7 @@ impl Win {
             },
         };
         // A label changed: the sidebar's view, its window title and its deadline follow.
-        self.sidebar_changed();
+        self.sidebar_changed(self.panes.active_id());
         self.force_frame = true;
         self.window.request_redraw();
         done

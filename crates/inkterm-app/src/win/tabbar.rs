@@ -322,9 +322,9 @@ impl Win {
     /// Scale and cell size for the chrome layouts.
     pub(super) fn chrome_metrics(&self) -> Metrics {
         Metrics {
-            scale: self.geo.scale,
-            cell_w: self.geo.cell_w,
-            cell_h: self.geo.cell_h,
+            scale: self.panes.active().geo.scale,
+            cell_w: self.panes.active().geo.cell_w,
+            cell_h: self.panes.active().geo.cell_h,
         }
     }
 

@@ -208,6 +208,7 @@ impl Win {
     /// says so. `in_active_tab`: the pane is in the shown tab.
     pub(crate) fn command_finished(
         &mut self,
+        pn: crate::layout::tree::PaneId,
         status: Option<i32>,
         duration: Duration,
         in_active_tab: bool,
@@ -215,7 +216,7 @@ impl Win {
         let situation = Situation {
             duration,
             notify_after_s: self.opts_layout.notify_after_s,
-            pane_focused: self.pane_focused(),
+            pane_focused: self.pane_focused(pn),
             window_key: self.focused,
             app_active: app_active(),
             pane_visible: in_active_tab && !self.occluded,
@@ -245,7 +246,7 @@ impl Win {
                     self.bounce();
                 }
                 if banner {
-                    self.show_notice(&format!(" {TITLE}: {body} "));
+                    self.show_notice(pn, &format!(" {TITLE}: {body} "));
                 }
             }
         }

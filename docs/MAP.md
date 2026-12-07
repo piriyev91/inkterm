@@ -59,7 +59,7 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-app/src/layout/session.rs (552) - session restore (FR-WIN-2); `Session`, `WindowState`, `TabState`, `NodeState`, `PaneState`, `Restored`
 - crates/inkterm-app/src/layout/tests.rs (956) - layout unit tests
 - crates/inkterm-app/src/win/mod.rs (923) - one window: surface, renderer, geometry, chrome state, panes; `Win` (incl. `gfx: MarkGfx`, `mark_frames`), `MapWorker`, `Bench`, `show_banner`, `replaces_notice`
-- crates/inkterm-app/src/win/panes.rs (742) - parked pane slots, `with_pane` (loads a pane into the working fields), focus, new tab / split / close / select tab, relayout; `Slot`, `rid`
+- crates/inkterm-app/src/win/panes.rs (742) - the per-pane store `Panes` (one `Slot` per `PaneId`, one of them active), focus, new tab / split / close / select tab, relayout; `Panes`, `Slot`, `rid`
 - crates/inkterm-app/src/win/events.rs (131) - terminal events of one pane of a window (title, bell, child exit, command finished); `Outcome`
 - crates/inkterm-app/src/win/tabbar.rs - collects the chrome layer: tab bar spec, then quick bar, search pill, banner; `chrome`, `chrome_metrics`, `px_rect` (P9)
 - crates/inkterm-app/src/win/quickbar.rs - quick bar (SPEC 3.9) window state, icon state, click actions; `Overlays`, `quick_press`, `quick_hover`, `next_style` (P9)

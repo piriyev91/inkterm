@@ -111,7 +111,10 @@ impl Win {
     /// at its end. A full window refuses before anything is shown or any PTY starts.
     fn sidebar_new_tab(&mut self, row: RowTarget) {
         if self.model.sidebar.can_add_tab().is_err() {
-            self.show_notice(&Self::too_many_notice(SplitRefused::WindowFull));
+            self.show_notice(
+                self.panes.active_id(),
+                &Self::too_many_notice(SplitRefused::WindowFull),
+            );
             return;
         }
         self.select_sidebar_row(row);
@@ -131,7 +134,7 @@ impl Win {
         };
         if self.model.sidebar.can_add_pane(tab).is_err() {
             let refused = self.refused_for(Some(tab));
-            self.show_notice(&Self::too_many_notice(refused));
+            self.show_notice(self.panes.active_id(), &Self::too_many_notice(refused));
             return;
         }
         self.select_sidebar_row(row);
@@ -239,7 +242,7 @@ impl Win {
     /// Hide Sidebar (the empty-space menu): this window's override, as Cmd+B does.
     fn hide_sidebar(&mut self) {
         if self.sidebar_send(inkterm_workspace::Command::SetShown(Some(false))) {
-            self.sidebar_changed();
+            self.sidebar_changed(self.panes.active_id());
         }
         self.sidebar_relayout();
         self.force_frame = true;

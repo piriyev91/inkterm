@@ -459,7 +459,7 @@ impl Win {
     pub(crate) fn sidebar_reveal_scroll(&self, target: RowTarget) -> Option<f64> {
         let now = Instant::now();
         let config = self.sidebar_config_here();
-        let mut input = self.sidebar_view_input(&config, now);
+        let mut input = self.sidebar_view_input(self.panes.active_id(), &config, now);
         let (bottom, current) = (input.content_h, input.scroll);
         input.scroll = 0.0;
         input.content_h = 1.0e9;
@@ -478,9 +478,9 @@ impl Win {
     }
 
     /// Builds the view of this window's sidebar now (FR-SB-5).
-    pub(crate) fn build_sidebar_view(&self, now: Instant) -> SidebarView {
+    pub(crate) fn build_sidebar_view(&self, pn: PaneId, now: Instant) -> SidebarView {
         let config = self.sidebar_config_here();
-        let input = self.sidebar_view_input(&config, now);
+        let input = self.sidebar_view_input(pn, &config, now);
         let labels = WinLabels { win: self, now };
         self.model.sidebar.view(&input, &labels)
     }
@@ -490,7 +490,7 @@ impl Win {
     /// a key press asks for it.
     pub(crate) fn build_full_sidebar_view(&self, now: Instant) -> (SidebarView, f64) {
         let config = self.sidebar_config_here();
-        let mut input = self.sidebar_view_input(&config, now);
+        let mut input = self.sidebar_view_input(self.panes.active_id(), &config, now);
         let content_h = input.content_h;
         input.content_h = f64::from(f32::MAX);
         input.scroll = 0.0;
@@ -522,7 +522,7 @@ impl Win {
         self.sidebar_paint.with_view(
             presentation,
             narrow,
-            || self.build_sidebar_view(now),
+            || self.build_sidebar_view(self.panes.active_id(), now),
             |view| {
                 if let Some(spec) = sidebar_spec(view, colours, hover) {
                     chrome::sidebar(ch, m, &spec);
@@ -530,17 +530,17 @@ impl Win {
                 if let Some(row) =
                     focus.and_then(|target| view.rows.iter().find(|r| r.target == target))
                 {
-                    let scale = f64::from(self.geo.scale.max(0.5));
+                    let scale = f64::from(self.panes.active().geo.scale.max(0.5));
                     for edge in focus_ring(row.rect, scale, colours.ink) {
                         ch.rect(edge);
                     }
                 }
                 if let Some(width) = ghost {
-                    let scale = f64::from(self.geo.scale.max(0.5));
+                    let scale = f64::from(self.panes.active().geo.scale.max(0.5));
                     ch.rect(ghost_line(view.rect, width, scale, colours.ink));
                 }
                 if let Some(preview) = preview {
-                    let scale = f64::from(self.geo.scale.max(0.5));
+                    let scale = f64::from(self.panes.active().geo.scale.max(0.5));
                     ch.rect(drop_preview_rect(preview, view.rect, scale, colours.ink));
                 }
             },

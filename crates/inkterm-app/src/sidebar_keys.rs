@@ -533,11 +533,10 @@ mod tests {
         // carried lamp alone.
         let glue = include_str!("win/sidebar_glue.rs");
         let at = glue.find("pub(crate) fn sidebar_changed").unwrap();
-        assert!(glue[at..at + 600].contains("sidebar_focus_validate()"));
+        assert!(glue[at..at + 600].contains("sidebar_focus_validate("));
         let input = include_str!("win/input.rs");
-        let at = input
-            .find("if self.pane.carry.held() && !mods.super_key()")
-            .unwrap();
+        let at = input.find("// shortcuts are classified below.").unwrap();
+        assert!(input[at..at + 250].contains("carry.held()"));
         assert!(input[at..at + 250].contains("!self.sidebar_focus_active()"));
     }
 

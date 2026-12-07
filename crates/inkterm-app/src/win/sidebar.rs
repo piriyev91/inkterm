@@ -306,7 +306,6 @@ impl Labels for WinLabels<'_> {
     fn tab_label(&self, tab: TabRef) -> String {
         self.win
             .model
-            .window
             .tabs()
             .iter()
             .find(|t| t.id.0 == tab.get())

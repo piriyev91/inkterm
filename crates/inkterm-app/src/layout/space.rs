@@ -990,7 +990,7 @@ mod model_tests {
                         }
                     }
                     Op::CloseTab(i) => {
-                        let tabs: Vec<TabId> = m.window.tabs().iter().map(|t| t.id).collect();
+                        let tabs: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
                         if tabs.len() > 1 {
                             let _ = m.close_tab(tabs[i % tabs.len()]);
                         }
@@ -1034,19 +1034,19 @@ mod model_tests {
                         let _ = m.move_space(ids[a % ids.len()], b);
                     }
                     Op::MoveTabToSpace(t, sp, i) => {
-                        let tabs: Vec<TabId> = m.window.tabs().iter().map(|t| t.id).collect();
+                        let tabs: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
                         let ids = space_ids_of(&m);
-                        let shown = m.window.active_tab().map(|t| t.id);
+                        let shown = m.active_tab().map(|t| t.id);
                         let moved = m.move_tab_to_space(tabs[t % tabs.len()], ids[sp % ids.len()], i);
-                        if moved && m.window.tab(tabs[t % tabs.len()]).is_some() {
+                        if moved && m.tab(tabs[t % tabs.len()]).is_some() {
                             // D-SB-g: a moved tab does not become shown unless it was.
                             if shown != Some(tabs[t % tabs.len()]) {
-                                prop_assert_eq!(m.window.active_tab().map(|t| t.id), shown);
+                                prop_assert_eq!(m.active_tab().map(|t| t.id), shown);
                             }
                         }
                     }
                     Op::MoveTabToNewSpace(t) => {
-                        let tabs: Vec<TabId> = m.window.tabs().iter().map(|t| t.id).collect();
+                        let tabs: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
                         let (panes, spaces) = (m.all_panes().len(), m.sidebar.workspaces().len());
                         let tab = tabs[t % tabs.len()];
                         let lone = m.tabs_in_space_of(tab) == 1;
@@ -1060,7 +1060,7 @@ mod model_tests {
                     }
                     Op::MovePaneIntoTab(p, t) => {
                         let panes = m.all_panes();
-                        let tabs: Vec<TabId> = m.window.tabs().iter().map(|t| t.id).collect();
+                        let tabs: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
                         let count = panes.len();
                         let _ = m.move_pane(panes[p % count], PaneDrop::IntoTab(tabs[t % tabs.len()]));
                         prop_assert_eq!(m.all_panes().len(), count, "a move adds and drops no pane");
@@ -1086,7 +1086,7 @@ mod model_tests {
                                 s.tabs()
                                     .iter()
                                     .filter_map(|t| {
-                                        m.window.tabs().iter().map(|w| w.id).find(|w| tab_ref(*w) == t.id())
+                                        m.tabs().iter().map(|w| w.id).find(|w| tab_ref(*w) == t.id())
                                     })
                                     .collect()
                             })
@@ -1127,7 +1127,7 @@ mod model_tests {
     fn the_window_refuses_the_sixty_fifth_pane_across_tabs() {
         let (mut m, _) = Model::new(metrics(), TabBarMode::Auto);
         fill_active_tab(&mut m, MAX_PANES_PER_TAB);
-        while m.window.tabs().len() * MAX_PANES_PER_TAB < MAX_PANES_PER_WINDOW {
+        while m.tab_count() * MAX_PANES_PER_TAB < MAX_PANES_PER_WINDOW {
             m.new_tab().expect("room in the window");
             fill_active_tab(&mut m, MAX_PANES_PER_TAB);
         }
@@ -1145,7 +1145,7 @@ mod model_tests {
         // Four full tabs make 64 panes; a fifth tab would pass the window limit.
         for _ in 0..(MAX_PANES_PER_WINDOW / MAX_PANES_PER_TAB) {
             fill_active_tab(&mut m, MAX_PANES_PER_TAB);
-            if m.window.tabs().len() < MAX_PANES_PER_WINDOW / MAX_PANES_PER_TAB {
+            if m.tab_count() < MAX_PANES_PER_WINDOW / MAX_PANES_PER_TAB {
                 m.new_tab().expect("room");
             }
         }
@@ -1164,10 +1164,10 @@ mod model_tests {
         m.new_tab().unwrap();
         m.new_tab().unwrap();
         assert!(m.navigate(TabNav::Number(9)), "Cmd+9 is the last tab");
-        assert_eq!(m.window.active_index(), 2);
+        assert_eq!(m.active_index(), 2);
         assert!(!m.navigate(TabNav::Number(7)), "no tab 7 among 3");
         assert!(m.navigate(TabNav::Cycle(true)));
-        assert_eq!(m.window.active_index(), 0, "wraps to the first");
+        assert_eq!(m.active_index(), 0, "wraps to the first");
         assert!(!m.navigate(TabNav::Index(5)));
         m.assert_mirror();
     }
@@ -1209,13 +1209,8 @@ mod model_tests {
     fn a_restored_sidebar_is_installed_only_with_the_same_pane_set_per_tab() {
         let (mut m, _) = Model::new(metrics(), TabBarMode::Auto);
         m.new_tab().expect("room");
-        let tabs: Vec<TabRef> = m.window.tabs().iter().map(|t| tab_ref(t.id)).collect();
-        let panes: Vec<PaneRef> = m
-            .window
-            .tabs()
-            .iter()
-            .map(|t| pane_ref(t.focused()))
-            .collect();
+        let tabs: Vec<TabRef> = m.tabs().iter().map(|t| tab_ref(t.id)).collect();
+        let panes: Vec<PaneRef> = m.tabs().iter().map(|t| pane_ref(t.focused())).collect();
         let defaults = inkterm_workspace::SpacesSession::default();
         // Same tabs, order, shown tab and pane count, but tab 0 holds a pane the window lacks.
         let wrong = [
@@ -1276,8 +1271,8 @@ mod model_tests {
         let (mut from, _) = Model::new(metrics(), TabBarMode::Auto);
         from.new_tab().expect("second tab");
         from.split(Direction::Right).expect("two panes");
-        let moved_tab = from.window.active_tab().expect("shown tab").id;
-        let panes = from.window.active_tab().expect("shown tab").panes();
+        let moved_tab = from.active_tab().expect("shown tab").id;
+        let panes = from.active_tab().expect("shown tab").panes();
         from.sidebar_apply(Command::Status {
             pane: pane_ref(panes[0]),
             event: Event::CommandRunning { running: true },
@@ -1297,7 +1292,7 @@ mod model_tests {
             None,
             "the source drops the status with the tab"
         );
-        let first = to.window.tabs()[0].id;
+        let first = to.tabs()[0].id;
         to.receive_tab(moved, 99, &statuses)
             .expect("the target has room");
         to.assert_mirror();
@@ -1310,12 +1305,12 @@ mod model_tests {
         let space = to.sidebar.workspaces().active_space().expect("space");
         assert!(space.tabs().iter().any(|t| t.id() == tab_ref(moved_tab)));
         assert_eq!(
-            to.window.tabs().iter().map(|t| t.id).collect::<Vec<_>>(),
+            to.tabs().iter().map(|t| t.id).collect::<Vec<_>>(),
             vec![first, shown, moved_tab],
             "past the end, the tab joins the end of the active space, not the first space"
         );
         assert_eq!(
-            to.window.active_tab().map(|t| t.id),
+            to.active_tab().map(|t| t.id),
             Some(shown),
             "the target's shown tab stays shown"
         );
@@ -1326,8 +1321,8 @@ mod model_tests {
         let mut from = full_window(2, 2);
         let mut to = full_window(3, 16);
         assert_eq!(to.sidebar.workspaces().pane_count(), 48);
-        let moved_tab = from.window.active_tab().expect("shown tab").id;
-        let tab_before = from.window.tab(moved_tab).expect("tab").clone();
+        let moved_tab = from.active_tab().expect("shown tab").id;
+        let tab_before = from.tab(moved_tab).expect("tab").clone();
         let statuses = from.tab_statuses(moved_tab);
         assert_eq!(to.can_receive_tab(2), Ok(()));
         assert_eq!(to.can_receive_tab(17), Err(SplitRefused::TabFull));
@@ -1351,7 +1346,7 @@ mod model_tests {
         from.receive_tab(*back, 0, &statuses)
             .expect("the source has room");
         from.assert_mirror();
-        assert_eq!(from.window.tab(moved_tab), Some(&tab_before));
+        assert_eq!(from.tab(moved_tab), Some(&tab_before));
     }
 
     #[test]
@@ -1373,8 +1368,8 @@ mod model_tests {
         let (mut from, _) = Model::new(metrics(), TabBarMode::Auto);
         from.new_tab().expect("second tab");
         from.split(Direction::Right).expect("two panes");
-        let moved = from.window.active_tab().expect("shown tab").id;
-        let panes = from.window.active_tab().expect("shown tab").panes();
+        let moved = from.active_tab().expect("shown tab").id;
+        let panes = from.active_tab().expect("shown tab").panes();
         from.sidebar_apply(Command::Status {
             pane: pane_ref(panes[0]),
             event: Event::CommandRunning { running: true },
@@ -1390,8 +1385,8 @@ mod model_tests {
             .adopt_window(tab, &statuses)
             .expect("the statuses are of its panes");
         new_window.assert_mirror();
-        assert_eq!(new_window.window.tabs().len(), 1);
-        assert_eq!(new_window.window.tabs()[0].id, moved);
+        assert_eq!(new_window.tab_count(), 1);
+        assert_eq!(new_window.tabs()[0].id, moved);
         assert_eq!(
             new_window
                 .sidebar
@@ -1407,10 +1402,10 @@ mod model_tests {
     fn the_only_tab_leaves_its_window_empty() {
         // The window closes when its only tab leaves (the app's close of an emptied window).
         let (mut m, _) = Model::new(metrics(), TabBarMode::Auto);
-        let only = m.window.active_tab().expect("shown tab").id;
+        let only = m.active_tab().expect("shown tab").id;
         let detached = m.detach_tab(only).expect("detached");
         assert_eq!(detached.id, only);
-        assert!(m.window.tabs().is_empty(), "no tab is left to show");
+        assert!(m.tab_count() == 0, "no tab is left to show");
         assert_eq!(m.sidebar.workspaces().pane_count(), 0);
     }
 
@@ -1420,8 +1415,8 @@ mod model_tests {
         m.new_tab().expect("tab 2");
         m.new_tab().expect("tab 3");
         m.navigate(TabNav::Index(0));
-        let before: Vec<TabId> = m.window.tabs().iter().map(|t| t.id).collect();
-        let shown = m.window.active_tab().expect("shown").id;
+        let before: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
+        let shown = m.active_tab().expect("shown").id;
         let middle = before[1];
         let statuses = m.tab_statuses(middle);
         let tab = m.detach_tab(middle).expect("out");
@@ -1430,9 +1425,9 @@ mod model_tests {
         m.navigate(TabNav::Index(1));
         m.navigate(TabNav::Index(0));
         m.assert_mirror();
-        let after: Vec<TabId> = m.window.tabs().iter().map(|t| t.id).collect();
+        let after: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
         assert_eq!(after, before, "the order is restored");
-        assert_eq!(m.window.active_tab().map(|t| t.id), Some(shown));
+        assert_eq!(m.active_tab().map(|t| t.id), Some(shown));
     }
 }
 
@@ -1572,7 +1567,7 @@ mod multi_space_tests {
                 .display_name(),
             "api"
         );
-        assert_eq!(m.window.active_tab().unwrap().focused(), pane);
+        assert_eq!(m.active_tab().unwrap().focused(), pane);
         m.assert_mirror();
         // Full window: the model refuses first, so no pane exists to spawn a PTY for.
         let mut full = spaces(&[1, 1, 1, 1]);
@@ -1601,25 +1596,22 @@ mod multi_space_tests {
         let mut m = spaces(&[2, 1, 3]);
         let ids = space_ids(&m);
         assert!(m.select_space(ids[1]));
-        let shown = m.window.active_tab().unwrap().id;
-        let order: Vec<TabId> = m.window.tabs().iter().map(|t| t.id).collect();
+        let shown = m.active_tab().unwrap().id;
+        let order: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
         assert!(m.move_space(ids[2], 0));
         m.assert_mirror();
-        let after: Vec<TabId> = m.window.tabs().iter().map(|t| t.id).collect();
+        let after: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
         assert_eq!(&after[..3], &order[3..], "the last space's three tabs lead");
         assert_eq!(&after[3..], &order[..3]);
         assert_eq!(
-            m.window.active_tab().unwrap().id,
+            m.active_tab().unwrap().id,
             shown,
             "the shown tab stays shown"
         );
         assert!(!m.move_space(ids[2], 0), "already there");
         assert!(!m.move_space(SpaceId::new(9_999), 0));
         assert!(m.move_space(ids[2], 99), "clamped to the end");
-        assert_eq!(
-            m.window.tabs().iter().map(|t| t.id).collect::<Vec<_>>(),
-            order
-        );
+        assert_eq!(m.tabs().iter().map(|t| t.id).collect::<Vec<_>>(), order);
         m.assert_mirror();
     }
 
@@ -1661,7 +1653,7 @@ mod multi_space_tests {
                 for target in 0..counts.len() {
                     for index in 0..=4 {
                         let mut m = spaces(counts);
-                        let tab = m.window.tabs()[ti].id;
+                        let tab = m.tabs()[ti].id;
                         let ids = space_ids(&m);
                         let before = layout_of(&m);
                         let moved = m.move_tab_to_space(tab, ids[target], index);
@@ -1681,7 +1673,7 @@ mod multi_space_tests {
         // [2, 1]: the flat order does not change, the membership does.
         let mut m = spaces(&[2, 1]);
         let ids = space_ids(&m);
-        let t1 = m.window.tabs()[1].id;
+        let t1 = m.tabs()[1].id;
         assert!(m.move_tab_to_space(t1, ids[1], 0));
         assert_eq!(
             layout_of(&m).iter().map(Vec::len).collect::<Vec<_>>(),
@@ -1703,7 +1695,7 @@ mod multi_space_tests {
         let mut m = spaces(&[1, 2, 1]);
         let ids = space_ids(&m);
         assert!(m.select_space(ids[1]));
-        let tabs: Vec<TabId> = m.window.tabs().iter().map(|t| t.id).collect();
+        let tabs: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
         // The shown space has two tabs; the lone tabs of the hidden spaces are workspaces.
         assert_eq!(m.tab_close_scope(tabs[1]), Scope::Tab);
         assert_eq!(
@@ -1712,22 +1704,19 @@ mod multi_space_tests {
             "hidden lone tab"
         );
         assert_eq!(m.tab_close_scope(tabs[3]), Scope::Workspace);
-        let lone_pane = m.window.tabs()[0].focused();
+        let lone_pane = m.tabs()[0].focused();
         assert_eq!(m.pane_close_scope(lone_pane), Scope::Workspace);
-        let shown_pane = m.window.tabs()[1].focused();
+        let shown_pane = m.tabs()[1].focused();
         assert_eq!(m.pane_close_scope(shown_pane), Scope::Tab);
         // A pane that is not its tab's last one only closes itself.
         m.split(Direction::Right).unwrap();
-        let split = m.window.active_tab().unwrap().focused();
+        let split = m.active_tab().unwrap().focused();
         assert_eq!(m.pane_close_scope(split), Scope::Pane);
         // One space, one tab: the window.
         let one = spaces(&[1]);
-        let t = one.window.tabs()[0].id;
+        let t = one.tabs()[0].id;
         assert_eq!(one.tab_close_scope(t), Scope::Window);
-        assert_eq!(
-            one.pane_close_scope(one.window.tabs()[0].focused()),
-            Scope::Window
-        );
+        assert_eq!(one.pane_close_scope(one.tabs()[0].focused()), Scope::Window);
     }
 
     #[test]
@@ -1738,16 +1727,16 @@ mod multi_space_tests {
         let hidden_shown = {
             assert!(m.select_space(ids[0]));
             assert!(m.navigate(TabNav::Number(1)));
-            m.window.active_tab().unwrap().id
+            m.active_tab().unwrap().id
         };
         assert!(m.select_space(ids[1]));
         // Split a pane in the hidden first space's tab 0, then show the second space again.
-        let tab0 = m.window.tabs()[0].id;
+        let tab0 = m.tabs()[0].id;
         let extra = {
             assert!(m.select_space(ids[0]));
             assert!(m.navigate(TabNav::Index(0)));
             m.split(Direction::Right).unwrap();
-            m.window.tab(tab0).unwrap().focused()
+            m.tab(tab0).unwrap().focused()
         };
         assert!(m.select_space(ids[1]));
         // Move `extra` (from the hidden space) to the front of the shown second space.
@@ -1764,7 +1753,7 @@ mod multi_space_tests {
         m.assert_mirror();
         assert_eq!(m.space_tabs()[0].panes(), vec![extra], "in its slot, first");
         assert_eq!(
-            m.window.active_tab().unwrap().id,
+            m.active_tab().unwrap().id,
             m.space_tabs()[0].id,
             "shown space shows it"
         );
@@ -1784,7 +1773,7 @@ mod multi_space_tests {
         m.assert_mirror();
         assert!(m.select_space(ids[0]));
         assert_eq!(
-            m.window.active_tab().unwrap().id,
+            m.active_tab().unwrap().id,
             hidden_shown,
             "the hidden space kept its tab"
         );
@@ -1800,26 +1789,26 @@ mod multi_space_tests {
         // A lone pane of tab 1 (of 3) is dropped before tab 3 of the same space: the source
         // tab closes, and the new tab still sits where it was dropped (second place).
         let mut m = spaces(&[3]);
-        let tabs: Vec<TabId> = m.window.tabs().iter().map(|t| t.id).collect();
-        let pane = m.window.tab(tabs[0]).unwrap().focused();
+        let tabs: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
+        let pane = m.tab(tabs[0]).unwrap().focused();
         let space = space_ids(&m)[0];
         let moved = m
             .move_pane(pane, PaneDrop::NewTab { space, index: 2 })
             .unwrap();
         assert!(moved.tab_closed);
         m.assert_mirror();
-        let order: Vec<Vec<PaneId>> = m.window.tabs().iter().map(Tab::panes).collect();
+        let order: Vec<Vec<PaneId>> = m.tabs().iter().map(|t| t.panes()).collect();
         assert_eq!(order[1], vec![pane], "new tab before the old tab 3");
         // Anchor is the source: drop before itself (a lone pane): it keeps its place.
         let mut m = spaces(&[3]);
-        let pane = m.window.tabs()[1].focused();
+        let pane = m.tabs()[1].focused();
         let space = space_ids(&m)[0];
         let moved = m
             .move_pane(pane, PaneDrop::NewTab { space, index: 1 })
             .unwrap();
         assert!(moved.tab_closed);
         m.assert_mirror();
-        assert_eq!(m.window.tabs()[1].panes(), vec![pane], "same slot");
+        assert_eq!(m.tabs()[1].panes(), vec![pane], "same slot");
     }
 
     #[test]
@@ -1828,7 +1817,7 @@ mod multi_space_tests {
         let ids = space_ids(&m);
         assert!(m.select_space(ids[0]));
         let panes = m.all_panes();
-        let tab = m.window.tabs()[0].id;
+        let tab = m.tabs()[0].id;
         assert!(m.move_tab_to_new_space(tab, None));
         m.assert_mirror();
         assert_eq!(m.all_panes().len(), panes.len(), "no pane started or ended");
@@ -1839,7 +1828,7 @@ mod multi_space_tests {
             "after the shown space"
         );
         assert_eq!(
-            m.window.active_tab().unwrap().id,
+            m.active_tab().unwrap().id,
             tab,
             "the new space shows its tab"
         );
@@ -1886,7 +1875,7 @@ mod multi_space_tests {
             key,
             "a rename is not a structure change"
         );
-        let tab = m.window.tabs()[1].id;
+        let tab = m.tabs()[1].id;
         assert!(m.move_tab_to_space(tab, ids[1], 0));
         assert_ne!(m.sidebar_structure(), key, "membership changed");
     }
@@ -1896,15 +1885,15 @@ mod multi_space_tests {
         let mut m = spaces(&[2, 1]);
         let ids = space_ids(&m);
         assert!(m.select_space(ids[0]));
-        let shown = m.window.active_tab().unwrap().id;
-        let lone = m.window.tabs()[2].id;
+        let shown = m.active_tab().unwrap().id;
+        let lone = m.tabs()[2].id;
         // The lone tab of space 2 goes to the front of space 1; space 2 closes.
         assert!(m.move_tab_to_space(lone, ids[0], 0));
         m.assert_mirror();
         assert_eq!(m.sidebar.workspaces().len(), 1);
-        assert_eq!(m.window.tabs()[0].id, lone);
+        assert_eq!(m.tabs()[0].id, lone);
         assert_eq!(
-            m.window.active_tab().unwrap().id,
+            m.active_tab().unwrap().id,
             shown,
             "D-SB-g: the shown tab stays"
         );
@@ -1917,13 +1906,13 @@ mod multi_space_tests {
         // Between two spaces, at a position, with the shown tab of the target unchanged.
         let mut m = spaces(&[2, 2]);
         let ids = space_ids(&m);
-        let target_shown = m.window.active_tab().unwrap().id;
-        let mover = m.window.tabs()[0].id;
+        let target_shown = m.active_tab().unwrap().id;
+        let mover = m.tabs()[0].id;
         assert!(m.move_tab_to_space(mover, ids[1], 1));
         m.assert_mirror();
-        let order: Vec<TabId> = m.window.tabs().iter().map(|t| t.id).collect();
+        let order: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
         assert_eq!(order.iter().position(|t| *t == mover), Some(2));
-        assert_eq!(m.window.active_tab().unwrap().id, target_shown);
+        assert_eq!(m.active_tab().unwrap().id, target_shown);
         assert_eq!(m.sidebar.workspaces().len(), 2);
     }
 
@@ -1932,9 +1921,9 @@ mod multi_space_tests {
         let mut m = spaces(&[1, 1]);
         let ids = space_ids(&m);
         assert!(m.select_space(ids[0]));
-        let lone = m.window.tabs()[0].focused();
-        let other_tab = m.window.tabs()[1].id;
-        let other_pane = m.window.tabs()[1].focused();
+        let lone = m.tabs()[0].focused();
+        let other_tab = m.tabs()[1].id;
+        let other_pane = m.tabs()[1].focused();
         let statuses_before = m.sidebar.status().pane(pane_ref(lone));
         // Into another tab: split right of its focused pane; the source tab and its space close.
         let moved = m.move_pane(lone, PaneDrop::IntoTab(other_tab)).unwrap();
@@ -1947,15 +1936,11 @@ mod multi_space_tests {
             }
         );
         m.assert_mirror();
-        assert_eq!(m.window.tabs().len(), 1);
+        assert_eq!(m.tab_count(), 1);
         assert_eq!(m.sidebar.workspaces().len(), 1);
-        assert_eq!(m.window.tab_of(lone).unwrap().id, other_tab);
-        assert_eq!(m.window.tabs()[0].panes().len(), 2);
-        assert_eq!(
-            m.window.tabs()[0].panes()[1],
-            lone,
-            "right of the focused pane"
-        );
+        assert_eq!(m.tab_of(lone).unwrap().id, other_tab);
+        assert_eq!(m.tabs()[0].panes().len(), 2);
+        assert_eq!(m.tabs()[0].panes()[1], lone, "right of the focused pane");
         assert_eq!(m.sidebar.status().pane(pane_ref(lone)), statuses_before);
         // Onto its own tab: nothing.
         assert_eq!(
@@ -1975,13 +1960,9 @@ mod multi_space_tests {
             }
         );
         m.assert_mirror();
-        assert_eq!(m.window.tabs().len(), 2);
-        assert_eq!(
-            m.window.tabs()[0].panes(),
-            vec![lone],
-            "the new tab is first"
-        );
-        assert_eq!(m.window.tabs()[1].panes(), vec![other_pane]);
+        assert_eq!(m.tab_count(), 2);
+        assert_eq!(m.tabs()[0].panes(), vec![lone], "the new tab is first");
+        assert_eq!(m.tabs()[1].panes(), vec![other_pane]);
         // To the end of another space (an unknown space is refused).
         assert_eq!(
             m.move_pane(
@@ -2003,8 +1984,8 @@ mod multi_space_tests {
         assert!(m.select_space(ids[0]));
         fill_tab(&mut m, MAX_PANES_PER_TAB);
         assert!(m.select_space(ids[1]));
-        let pane = m.window.active_tab().unwrap().focused();
-        let full = m.window.tabs()[0].id;
+        let pane = m.active_tab().unwrap().focused();
+        let full = m.tabs()[0].id;
         let before = (m.all_panes(), m.sidebar.clone());
         assert_eq!(
             m.move_pane(pane, PaneDrop::IntoTab(full)),
@@ -2042,11 +2023,11 @@ mod multi_space_tests {
             2..3,
             "the new space's one tab is third in the window"
         );
-        assert_eq!(m.window.active_index(), 2);
+        assert_eq!(m.active_index(), 2);
         // A tab added now joins the shown (middle) space, ahead of the last space's tab.
         m.new_tab().unwrap();
         assert_eq!(m.space_range(), 2..4);
-        assert_eq!(m.window.tabs().len(), 5);
+        assert_eq!(m.tab_count(), 5);
         m.assert_mirror();
     }
 
@@ -2085,7 +2066,7 @@ mod multi_space_tests {
         assert!(m.tab_bar_visible(), "the shown space has two tabs");
         let first = space_ids(&m)[0];
         assert!(m.select_space(first));
-        assert_eq!(m.window.tabs().len(), 3);
+        assert_eq!(m.tab_count(), 3);
         assert!(!m.tab_bar_visible(), "the first space has one tab: no bar");
         m.relayout(opts());
         assert!(m.tab_cells().is_empty());
@@ -2096,29 +2077,25 @@ mod multi_space_tests {
         let mut m = spaces(&[2, 3, 1]);
         let ids = space_ids(&m);
         assert!(m.select_space(ids[1]));
-        assert_eq!(m.window.active_index(), 4, "the space showed its last tab");
+        assert_eq!(m.active_index(), 4, "the space showed its last tab");
         assert!(m.navigate(TabNav::Number(1)));
         assert_eq!(
-            m.window.active_index(),
+            m.active_index(),
             2,
             "Cmd+1 is the first tab of the shown space"
         );
         assert!(m.navigate(TabNav::Number(3)));
-        assert_eq!(m.window.active_index(), 4);
+        assert_eq!(m.active_index(), 4);
         assert!(
             !m.navigate(TabNav::Number(4)),
             "the space has no fourth tab"
         );
         assert!(m.navigate(TabNav::Number(9)));
-        assert_eq!(m.window.active_index(), 4, "Cmd+9 is the space's last tab");
+        assert_eq!(m.active_index(), 4, "Cmd+9 is the space's last tab");
         assert!(m.navigate(TabNav::Cycle(true)));
-        assert_eq!(m.window.active_index(), 2, "next wraps inside the space");
+        assert_eq!(m.active_index(), 2, "next wraps inside the space");
         assert!(m.navigate(TabNav::Cycle(false)));
-        assert_eq!(
-            m.window.active_index(),
-            4,
-            "previous wraps inside the space"
-        );
+        assert_eq!(m.active_index(), 4, "previous wraps inside the space");
         // A one-tab space has nothing to cycle and no second tab.
         assert!(m.select_space(ids[2]));
         assert!(!m.navigate(TabNav::Cycle(true)));
@@ -2136,12 +2113,12 @@ mod multi_space_tests {
         let ids = space_ids(&m);
         assert!(m.select_space(ids[0]));
         assert!(m.navigate(TabNav::Number(2)));
-        let remembered = m.window.active_tab().unwrap().id;
+        let remembered = m.active_tab().unwrap().id;
         assert!(m.select_space(ids[1]));
-        assert_eq!(m.window.active_index(), 4);
+        assert_eq!(m.active_index(), 4);
         assert!(m.navigate(TabNav::Number(1)));
         assert!(m.select_space(ids[0]));
-        assert_eq!(m.window.active_tab().unwrap().id, remembered);
+        assert_eq!(m.active_tab().unwrap().id, remembered);
         assert!(
             !m.select_space(SpaceId::new(9_999)),
             "an unknown space shows nothing"
@@ -2154,14 +2131,10 @@ mod multi_space_tests {
         let mut m = spaces(&[2, 2]);
         let ids = space_ids(&m);
         assert!(m.select_space(ids[0]));
-        let first: Vec<TabId> = m.window.tabs().iter().map(|t| t.id).collect();
+        let first: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
         m.new_tab().unwrap();
-        assert_eq!(
-            m.window.active_index(),
-            2,
-            "the new tab ends the first space"
-        );
-        let after: Vec<TabId> = m.window.tabs().iter().map(|t| t.id).collect();
+        assert_eq!(m.active_index(), 2, "the new tab ends the first space");
+        let after: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
         assert_eq!(&after[..2], &first[..2]);
         assert_eq!(
             &after[3..],
@@ -2174,13 +2147,13 @@ mod multi_space_tests {
     #[test]
     fn reordering_stays_inside_the_shown_space() {
         let mut m = spaces(&[2, 3]);
-        let before: Vec<TabId> = m.window.tabs().iter().map(|t| t.id).collect();
+        let before: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
         assert!(!m.reorder_tabs(0, 4), "a tab of another space cannot move");
         assert!(
             m.reorder_tabs(4, 0),
             "the target is clamped into the shown space"
         );
-        let after: Vec<TabId> = m.window.tabs().iter().map(|t| t.id).collect();
+        let after: Vec<TabId> = m.tabs().iter().map(|t| t.id).collect();
         assert_eq!(&after[..2], &before[..2], "the first space is untouched");
         assert_eq!(after[2], before[4], "the moved tab leads its own space");
         m.assert_mirror();
@@ -2195,15 +2168,15 @@ mod multi_space_tests {
         // A pane of a hidden space is found, and closing it leaves the shown space alone.
         assert!(m.select_space(ids[0]));
         let hidden = *all.last().unwrap();
-        assert!(m.window.tab_of(hidden).is_some());
-        let shown = m.window.active_tab().unwrap().id;
+        assert!(m.tab_of(hidden).is_some());
+        let shown = m.active_tab().unwrap().id;
         assert!(m.close_pane(hidden).is_some());
         assert_eq!(
             m.sidebar.workspaces().len(),
             2,
             "its space closed with its only tab"
         );
-        assert_eq!(m.window.active_tab().unwrap().id, shown);
+        assert_eq!(m.active_tab().unwrap().id, shown);
         m.assert_mirror();
     }
 
@@ -2213,7 +2186,7 @@ mod multi_space_tests {
         let ids = space_ids(&m);
         assert!(m.select_space(ids[1]));
         let second: Vec<TabId> = m.space_tabs().iter().map(|t| t.id).collect();
-        let first = m.window.tabs()[0].id;
+        let first = m.tabs()[0].id;
         assert!(m.close_tab(second[0]).is_some());
         assert_eq!(
             m.sidebar.workspaces().len(),
@@ -2225,11 +2198,11 @@ mod multi_space_tests {
         m.assert_mirror();
         // The space below (here the last one) is shown now, with its own tab.
         assert_eq!(m.space_id(), Some(ids[2]));
-        assert_eq!(m.window.tabs().len(), 2);
+        assert_eq!(m.tab_count(), 2);
         // Closing the first space's tab leaves one; the window's last tab closes the window.
         assert!(m.close_tab(first).is_some());
         m.assert_mirror();
-        let last = m.window.tabs()[0].id;
+        let last = m.tabs()[0].id;
         assert!(matches!(
             m.close_tab(last),
             Some(super::super::window::Closed::Window(_))
@@ -2241,17 +2214,16 @@ mod multi_space_tests {
         let mut m = spaces(&[1, 2]);
         let ids = space_ids(&m);
         assert!(m.select_space(ids[0]));
-        let hidden = m.window.tabs()[1].id;
-        m.window.tab_mut(hidden).unwrap().activity = true;
+        let hidden = m.tabs()[1].id;
+        m.tab_mut(hidden).unwrap().activity = true;
         // Close the first space's tab while it is shown: the right neighbour is a hidden
         // space's tab, which the window briefly shows; its mark must not be lost, because the
         // sidebar decides which tab is shown (the space below, on ITS shown tab).
-        let shown_tab = m.window.tabs()[0].id;
+        let shown_tab = m.tabs()[0].id;
         assert!(m.close_tab(shown_tab).is_some());
         m.assert_mirror();
-        let flagged: Vec<(TabId, bool)> =
-            m.window.tabs().iter().map(|t| (t.id, t.activity)).collect();
-        let shown = m.window.active_tab().unwrap().id;
+        let flagged: Vec<(TabId, bool)> = m.tabs().iter().map(|t| (t.id, t.activity)).collect();
+        let shown = m.active_tab().unwrap().id;
         for (id, activity) in flagged {
             if id == hidden && id != shown {
                 assert!(activity, "the mark of a hidden tab stays");
@@ -2331,7 +2303,7 @@ mod multi_space_tests {
             2..3,
             "the shown space is the one-tab middle one"
         );
-        assert_eq!(model.window.active_index(), 2);
+        assert_eq!(model.active_index(), 2);
         assert_eq!(model.all_panes().len(), 7);
         assert!(model.navigate(TabNav::Number(1)));
         assert!(

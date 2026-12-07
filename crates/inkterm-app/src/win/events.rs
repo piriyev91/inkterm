@@ -112,7 +112,7 @@ impl Win {
                 }
                 TermEvent::Bell => {
                     self.sidebar_status(id, id, Event::Bell);
-                    if !in_active_tab && self.model.window.note_bell(id) {
+                    if !in_active_tab && self.model.note_bell(id) {
                         self.force_frame = true;
                     }
                     self.bell();

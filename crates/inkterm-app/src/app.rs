@@ -439,7 +439,7 @@ impl App {
         };
         // A tab drag ends here; a release outside the window's frame moves the tab.
         let dragged = match (state, r.tab_drag) {
-            (ElementState::Released, Some(i)) => r.model.window.tabs().get(i).map(|t| t.id),
+            (ElementState::Released, Some(i)) => r.model.tab_at(i).map(|t| t.id),
             _ => None,
         };
         let (x, y) = (r.ptr.x, r.ptr.y);
@@ -526,7 +526,7 @@ impl App {
                     let (lx, ly) = local_point(point, (frame.rect.0, frame.rect.1), frame.scale);
                     let index = match dst.model.tab_hit(lx, ly) {
                         Some(TabHit::Select(i) | TabHit::Close(i)) => i,
-                        None => dst.model.window.tabs().len(),
+                        None => dst.model.tab_count(),
                     };
                     moved = src.move_tab(tab, dst, index).is_ok();
                 }
@@ -545,7 +545,7 @@ impl App {
                 }
             }
         }
-        let emptied = src.model.window.tabs().is_empty();
+        let emptied = src.model.tab_count() == 0;
         self.wins.insert(from, src);
         if emptied {
             self.remove_win(from);
@@ -621,7 +621,7 @@ impl App {
             }
             if let Some(dst) = opened.and_then(|id| self.wins.get_mut(&id)) {
                 for tab in rest {
-                    let end = dst.model.window.tabs().len();
+                    let end = dst.model.tab_count();
                     if src.move_tab(*tab, dst, end).is_err() {
                         tracing::warn!("workspace move: a tab stayed in its window");
                         src.show_notice(

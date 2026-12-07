@@ -880,7 +880,7 @@ mod tests {
             model.sidebar.workspaces().spaces()[0].custom_name(),
             Some("api")
         );
-        assert_eq!(model.window.active_index(), 3);
+        assert_eq!(model.active_index(), 3);
         model.assert_mirror();
     }
 

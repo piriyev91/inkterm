@@ -570,13 +570,7 @@ impl Win {
 
     /// Shows tab `tab` of the window (FR-SB-8: a tab row click).
     pub(super) fn show_sidebar_tab(&mut self, tab: TabRef) {
-        if let Some(index) = self
-            .model
-            .window
-            .tabs()
-            .iter()
-            .position(|t| tab_ref(t.id) == tab)
-        {
+        if let Some(index) = self.model.tabs().iter().position(|t| tab_ref(t.id) == tab) {
             self.select_tab(TabNav::Index(index));
         }
     }
@@ -597,7 +591,7 @@ impl Win {
             RowTarget::Tab(tab) => self.show_sidebar_tab(tab),
             RowTarget::Pane(pane) => {
                 let id = PaneId(pane.get());
-                if let Some(tab) = self.model.window.tab_of(id).map(|t| tab_ref(t.id)) {
+                if let Some(tab) = self.model.tab_of(id).map(|t| tab_ref(t.id)) {
                     self.show_sidebar_tab(tab);
                     self.focus_pane(id);
                 }
@@ -611,13 +605,7 @@ impl Win {
         match target {
             RowTarget::Space(space) => self.close_workspace(space),
             RowTarget::Tab(tab) => {
-                if let Some(index) = self
-                    .model
-                    .window
-                    .tabs()
-                    .iter()
-                    .position(|t| tab_ref(t.id) == tab)
-                {
+                if let Some(index) = self.model.tabs().iter().position(|t| tab_ref(t.id) == tab) {
                     self.close_tab_at(index);
                 }
             }
@@ -686,15 +674,15 @@ mod tests {
             PaneId(crate::layout::model::alloc_id()),
         );
         m.attach_space(tab, None).unwrap();
-        let shown = m.window.active_tab().unwrap().id;
+        let shown = m.active_tab().unwrap().id;
         // The second workspace is shown; the first one's remembered tab is its own. Reading it
         // leaves the shown space and tab alone, so the switch that follows still sees them as
         // the previous ones (the focus change is then noticed).
-        let before = (m.space_id(), m.window.active_index());
+        let before = (m.space_id(), m.active_index());
         let tab = remembered_tab(&m, first).expect("a remembered tab");
-        assert_eq!(tab_ref(m.window.tabs()[0].id), tab);
-        assert_eq!((m.space_id(), m.window.active_index()), before);
-        assert_eq!(m.window.active_tab().unwrap().id, shown);
+        assert_eq!(tab_ref(m.tabs()[0].id), tab);
+        assert_eq!((m.space_id(), m.active_index()), before);
+        assert_eq!(m.active_tab().unwrap().id, shown);
         assert!(m.navigate(TabNav::Index(0)));
         assert_eq!(m.space_id(), Some(first));
     }

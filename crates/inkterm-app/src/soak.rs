@@ -438,7 +438,7 @@ impl Soak {
             self.csv,
             "{:.1},{foot},{rss},{threads},{fds},{},{},{}x{},{frames},{fps:.1},{},{phase},{event}",
             s.t,
-            win.model.window.tabs().len(),
+            win.model.tab_count(),
             win.model.all_panes().len(),
             size.width,
             size.height,

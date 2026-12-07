@@ -1,0 +1,33 @@
+warnings=[]
+spawn p1 PaneState { profile: None, cwd: Some("/work/project-0"), name: None }
+spawn p2 PaneState { profile: None, cwd: Some("/work/project-1"), name: None }
+spawn p3 PaneState { profile: None, cwd: None, name: None }
+spawn p4 PaneState { profile: None, cwd: Some("/work/project-3"), name: None }
+spawn p5 PaneState { profile: None, cwd: Some("/work/project-4"), name: None }
+spawn p6 PaneState { profile: None, cwd: None, name: None }
+spawn p7 PaneState { profile: None, cwd: Some("/work/project-6"), name: None }
+spawn p8 PaneState { profile: None, cwd: Some("/work/project-7"), name: None }
+spawn p9 PaneState { profile: Some("dark"), cwd: None, name: None }
+spawn p10 PaneState { profile: Some("dark"), cwd: Some("/work/project-9"), name: None }
+window 0 frame=Some(Frame { x: 80.0, y: 45.5, width: 1280.0, height: 800.0 }) fullscreen=false spaces_installed=true
+w0 rev=2 tabs=5 active=2 range=0..5 bar=1 focused=p6 side_focus=- shown=None width=None pres=Hidden panes=[p1,p2,p3,p4,p5,p6,p7,p8] cells=[0,1,2,3,4] geos=[p5:748x120,p6:748x120] resize=[p5:748x120,p6:748x120,p3:748x244,p4:748x244,p7:748x244,p8:748x244]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=2 *
+  tab t1 idx=Some(0) title=Some("build") focus=p3 zoom=1 act=0 bell=0 exp=0 in_space=5 scope=Tab tree=[p1,p2,p3] side=[p1,p2,p3] [p1=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p2=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p3=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t2 idx=Some(1) title=None focus=p4 zoom=0 act=0 bell=0 exp=0 in_space=5 scope=Tab tree=[p4] side=[p4] [p4=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t3 idx=Some(2) title=None focus=p6 zoom=0 act=0 bell=0 exp=0 in_space=5 scope=Tab tree=[p5,p6] side=[p5,p6] * [p5=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p6=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t4 idx=Some(3) title=None focus=p7 zoom=0 act=0 bell=0 exp=0 in_space=5 scope=Tab tree=[p7] side=[p7] [p7=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t5 idx=Some(4) title=None focus=p8 zoom=0 act=0 bell=0 exp=0 in_space=5 scope=Tab tree=[p8] side=[p8] [p8=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p1 in t1 scope=Pane
+ pane p2 in t1 scope=Pane
+ pane p3 in t1 scope=Pane
+ pane p4 in t2 scope=Tab
+ pane p5 in t3 scope=Pane
+ pane p6 in t3 scope=Pane
+ pane p7 in t4 scope=Tab
+ pane p8 in t5 scope=Tab
+window 1 frame=Some(Frame { x: 1440.0, y: 25.0, width: 900.0, height: 600.0 }) fullscreen=true spaces_installed=true
+w1 rev=2 tabs=1 active=0 range=0..1 bar=0 focused=p10 side_focus=- shown=None width=None pres=Hidden panes=[p9,p10] cells=[] geos=[p9:372x244,p10:372x244] resize=[p9:372x244,p10:372x244]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=0 *
+  tab t6 idx=Some(0) title=None focus=p10 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Window tree=[p9,p10] side=[p9,p10] * [p9=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p10=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p9 in t6 scope=Pane
+ pane p10 in t6 scope=Pane

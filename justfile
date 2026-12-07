@@ -209,6 +209,11 @@ e2e-sidebar:
 e2e-reopen:
     cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 reopen_e2e::
 
+# Pane wakeups (refactor step 3): the real binary, hidden, two windows; an echo loop in one window's real
+# /bin/sh; each window reports the pane wakeups it was served (needs a GUI session).
+e2e-wake:
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --nocapture --test-threads=1 wake_e2e::
+
 # Shell integration without an rc edit (`shell_integration.inject`): the real binary, hidden, runs the default login
 # zsh with a temporary ZDOTDIR whose .zshrc has no Inkterm line; `true` and `false` at its real prompt
 # give result marks with status 0 and 1 in the log (needs a GUI session). The injection folder is read-only

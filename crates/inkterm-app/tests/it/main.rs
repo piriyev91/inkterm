@@ -19,5 +19,6 @@ mod sidebar_gallery_e2e;
 mod ui_selftest_e2e;
 mod vim_defaults;
 mod vim_render_e2e;
+mod wake_e2e;
 mod wanderer_cpu;
 mod wanderer_e2e;

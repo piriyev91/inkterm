@@ -2587,13 +2587,13 @@ other text is typed. The two headings below are unique in this file.
 
 ### R4-REC-1 Commits and counts
 
-BASE `79c1776`; commit A `<short sha of target/r4-commit-a.txt>`; commit B `<short sha of the Part B commit>`; commit C `<short sha, or the word none>`.
+BASE `79c1776`; commit A `6921cdd`; commit B `fba45f2`; commit C `none`.
 
 | Listing | BASE | Commit A | Commit B |
 |---|---|---|---|
-| default | <tests>/<ignored> | <tests>/<ignored> | <tests>/<ignored> |
-| e2e | <tests>/<ignored> | <tests>/<ignored> | <tests>/<ignored> |
-| soak | <tests>/<ignored> | <tests>/<ignored> | <tests>/<ignored> |
+| default | 1818/50 | 1821/50 | 1833/50 |
+| e2e | 777/57 | 780/57 | 784/57 |
+| soak | 677/3 | 680/3 | 684/3 |
 
 (each cell is tests/ignored: tests = `wc -l target/r4-SIDE-artifacts/list-NAME.txt | awk '{print $1}'`,
 ignored = `wc -l target/r4-SIDE-artifacts/ign-NAME.txt | awk '{print $1}'`, with SIDE `base`,
@@ -2605,7 +2605,7 @@ paragraph stays as written.)
 
 ### R4-REC-2 Coordinator rulings
 
-<one line per coordinator ruling of steps 1 to 10, "date: text"; or the word None>
+2026-12-07: bench-wanderer FAIL in AC-10 (median 1.50% of one core > 1.5%, wanderer_cpu.rs:121; load1 3.10 at the start of ci full, { 1.56 1.58 1.87 } after it per loadavg-ci-full.txt): absolute bench gate, NOT VERIFIED under D-R0-26a, not an H-STOP (coordinator); the same stage also failed at step 3 BASE.
 
 ## 18. Rollback
 

@@ -902,6 +902,8 @@ fn effects_of(e: &schema::Effects) -> crate::cli::Effects {
 
 #[cfg(test)]
 mod audit_a_tests;
+#[cfg(test)]
+mod precedence_tests;
 
 #[cfg(test)]
 mod tests {

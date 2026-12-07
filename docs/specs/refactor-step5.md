@@ -2435,13 +2435,13 @@ other text is typed. The two headings below are unique in this file.
 
 ### R5-REC-1 Commits and counts
 
-BASE `1cf5f03`; commit A `<short sha of commit A>`; commit B `<short sha of commit B>`; commit C `<short sha of commit C, or the word none>`.
+BASE `1cf5f03`; commit A `98677e7`; commit B `80df644`; commit C `none`.
 
 | Listing | BASE | Commit A | Commit B |
 |---|---|---|---|
-| default | <t>/<i> | <t>/<i> | <t>/<i> |
-| e2e | <t>/<i> | <t>/<i> | <t>/<i> |
-| soak | <t>/<i> | <t>/<i> | <t>/<i> |
+| default | 1833/50 | 1833/50 | 1841/50 |
+| e2e | 784/57 | 784/57 | 792/57 |
+| soak | 684/3 | 684/3 | 692/3 |
 
 (each cell is tests/ignored: tests = `wc -l target/r5-SIDE-artifacts/list-NAME.txt | awk '{print $1}'`,
 ignored = `wc -l target/r5-SIDE-artifacts/ign-NAME.txt | awk '{print $1}'`, with SIDE `base`,
@@ -2453,7 +2453,7 @@ This paragraph stays as written.)
 
 ### R5-REC-2 Coordinator rulings
 
-<one line per ruling of the run, copied from the coordinator's message: date, what was ruled, its D-R5 id; or the word None>
+None
 
 ## 18. Rollback
 

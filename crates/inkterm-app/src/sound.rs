@@ -1113,7 +1113,8 @@ mod tests {
     fn win_key_source() -> &'static str {
         let src = include_str!("win/input.rs");
         let start = src.find("pub(crate) fn key(&mut self").unwrap();
-        &src[start..start + 4000]
+        let end = start + src[start..].find("\n    }\n").unwrap();
+        &src[start..end]
     }
 
     fn walk(dir: &std::path::Path, hits: &mut usize) {
@@ -1148,7 +1149,7 @@ mod tests {
             "return false",
             "return true",
             "super::ime::track_key(",
-            "consumed.release(",
+            ".release(",
             "self.search_key(",
             "self.bindings",
         ] {

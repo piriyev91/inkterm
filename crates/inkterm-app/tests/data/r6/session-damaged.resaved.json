@@ -1,0 +1,164 @@
+{
+  "version": 1,
+  "windows": [
+    {
+      "frame": null,
+      "fullscreen": false,
+      "active_tab": 3,
+      "spaces": [
+        {
+          "name": "api",
+          "tabs": [
+            0
+          ],
+          "active_tab": 0,
+          "expanded": true
+        },
+        {
+          "tabs": [
+            1,
+            2
+          ],
+          "active_tab": 1,
+          "expanded": false
+        },
+        {
+          "tabs": [
+            3
+          ],
+          "active_tab": 3,
+          "expanded": true
+        }
+      ],
+      "active_space": 2,
+      "sidebar": {
+        "shown": false,
+        "width_pt": 312.0
+      },
+      "tabs": [
+        {
+          "title": "build",
+          "focused": 2,
+          "zoomed": true,
+          "layout": {
+            "type": "split",
+            "axis": "x",
+            "ratios": [
+              0.5,
+              0.5
+            ],
+            "children": [
+              {
+                "type": "pane",
+                "cwd": "/work/project-0"
+              },
+              {
+                "type": "split",
+                "axis": "y",
+                "ratios": [
+                  0.5,
+                  0.5
+                ],
+                "children": [
+                  {
+                    "type": "pane",
+                    "cwd": "/work/project-1",
+                    "name": "pane 1"
+                  },
+                  {
+                    "type": "pane"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "focused": 1,
+          "zoomed": false,
+          "layout": {
+            "type": "split",
+            "axis": "y",
+            "ratios": [
+              0.5,
+              0.5
+            ],
+            "children": [
+              {
+                "type": "pane",
+                "cwd": "/work/project-4"
+              },
+              {
+                "type": "pane",
+                "name": "pane 5"
+              }
+            ]
+          }
+        },
+        {
+          "focused": 0,
+          "zoomed": false,
+          "layout": {
+            "type": "pane",
+            "cwd": "/work/project-6"
+          }
+        },
+        {
+          "focused": 0,
+          "zoomed": false,
+          "layout": {
+            "type": "pane",
+            "cwd": "/work/project-7"
+          }
+        }
+      ]
+    },
+    {
+      "frame": {
+        "x": 1440.0,
+        "y": 25.0,
+        "width": 900.0,
+        "height": 600.0
+      },
+      "fullscreen": true,
+      "active_tab": 0,
+      "spaces": [
+        {
+          "tabs": [
+            0
+          ],
+          "active_tab": 0,
+          "expanded": true
+        }
+      ],
+      "active_space": 0,
+      "tabs": [
+        {
+          "title": "logs[31mxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "focused": 0,
+          "zoomed": true,
+          "layout": {
+            "type": "split",
+            "axis": "x",
+            "ratios": [
+              0.5,
+              0.5
+            ],
+            "children": [
+              {
+                "type": "pane",
+                "profile": "dark"
+              },
+              {
+                "type": "pane",
+                "profile": "dark",
+                "cwd": "/work/project-9",
+                "name": "pane 9"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

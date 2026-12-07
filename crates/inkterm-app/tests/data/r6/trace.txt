@@ -1,0 +1,1634 @@
+seed 1
+000 w0 reorder 0 1 -> false | e741429482306b1f
+001 w1 move_tab_to_new_space t2 None -> false | 37e5821ab32b0872
+002 w0 move_space 1 1 -> false | 37e5821ab32b0872
+003 w0 move_pane p1 new tab in 1 at 2 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 6c23cc35615d614d
+004 w1 move_space 1 0 -> false | 6c23cc35615d614d
+005 w0 split Right -> p3 | 37817b29b7f5c76f
+006 w1 move_pane p2 new tab in 1 at 0 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 85775ed0ca712d6c
+007 w1 move_tab_to_space t4 1 3 -> false | 85775ed0ca712d6c
+008 w1 reorder 0 1 -> false | 85775ed0ca712d6c
+009 w1 index 0 -> true | 85775ed0ca712d6c
+010 w0 move_pane p3 into t3 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | 85775ed0ca712d6c
+011 w1 move_tab t4 to w0 at 0 -> ok emptied=true | cd466e086dac41fc
+012 w1 move_pane p4 new tab in 1 at 2 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 0a0763381844dec7
+013 w0 sidebar SetWindowVisible p2 -> Ok(true) | 0a0763381844dec7
+014 w0 move_tab_to_new_space t4 Some("/moved/dir14") -> true | 890eea3b492ad39f
+015 w1 move_pane p4 into t6 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | 1efc623b5d2aaf49
+016 w0 select_space 1 -> true | 40ad94bb7011d4a6
+017 w1 close_tab t6 -> window | e8e9618de9890a4b
+018 w1 move_tab_to_new_space t7 None -> false | df3625a3748c49b1
+019 w0 move_pane p1 into t3 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | df3625a3748c49b1
+020 w0 move_tab_to_space t4 1 3 -> true | 93cefa7aa0eae838
+021 w0 move_space 1 1 -> false | 410be64f647e1d1b
+022 w1 move_pane p5 into t7 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | 410be64f647e1d1b
+023 w1 new_tab -> p6 | bbaf0bac1f9dfb0a
+024 w1 move_tab_to_new_space t7 Some("/moved/dir24") -> true | aed774009dd34dca
+025 w1 split Right -> p7 | bcd8d34c2bd258b3
+026 w0 index 2 -> false | 56968c5244bd11cf
+027 w1 tear_off t8 to w0 -> adopted=true | 2177e5d66ed63c9e
+028 w0 move_pane p6 into t8 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | 766ff3ddeb0b6705
+029 w0 sidebar SetWindowKey p6 -> Ok(false) | 766ff3ddeb0b6705
+030 w0 move_tab_to_space t8 1 0 -> false | 766ff3ddeb0b6705
+031 w1 note activity p7 -> false | 766ff3ddeb0b6705
+032 w0 new_tab -> p8 | cbf5af106b61d9d4
+033 w0 move_pane p6 new tab in 1 at 2 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 8253734883753ea2
+034 w1 reorder 0 0 -> false | 8253734883753ea2
+035 w1 move_pane p5 into t7 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | 8253734883753ea2
+036 w1 rename_space 2 "  " -> false | 8253734883753ea2
+037 w1 move_pane p7 into t7 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | 8253734883753ea2
+038 w0 cycle true -> true | 2beadc44630ce34d
+039 w0 close_tab t9 -> tab t9 | 4520d3afd078bac9
+040 w0 move_pane p6 new tab in 1 at 3 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 53bb1c0d9deca4cc
+041 w0 new_tab -> p9 | 11279b2035fad68a
+042 w1 close_tab t7 -> window | b585ccf64bd86e60
+043 w1 close_tab t13 -> window | 4d8e7905b3af1699
+044 w1 split Right -> p12 | 3c946e31e230c7f9
+045 w1 close_pane p11 -> pane of t14 | cf7943395ba14602
+046 w1 rename_space 1 "long name" -> true | 1d8a8f78a9c83d28
+047 w0 tab_op 1 p9 false -> false | 1d8a8f78a9c83d28
+048 w0 split Left -> p13 | cd97762e3d4bb0ea
+049 w1 move_tab t14 to w0 at 3 -> ok emptied=true | 5e19d7c3c0cdacd6
+w0 rev=9 tabs=3 active=1 range=0..3 bar=1 focused=p13 side_focus=- shown=None width=None pres=Hidden panes=[p6,p13,p9,p12] cells=[0,1,2] geos=[p13:372x244,p9:372x244] resize=[p12:748x244]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=1 *
+  tab t11 idx=Some(0) title=None focus=p6 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p6] side=[p6] [p6=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t12 idx=Some(1) title=None focus=p13 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p13,p9] side=[p9,p13] * [p13=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p9=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t14 idx=Some(2) title=None focus=p12 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p12] side=[p12] [p12=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p6 in t11 scope=Tab
+ pane p13 in t12 scope=Pane
+ pane p9 in t12 scope=Pane
+ pane p12 in t14 scope=Tab
+w1 rev=0 tabs=1 active=0 range=0..1 bar=0 focused=p14 side_focus=- shown=None width=None pres=Hidden panes=[p14] cells=[] geos=[p14:748x244] resize=[p14:748x244]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=0 *
+  tab t15 idx=Some(0) title=None focus=p14 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Window tree=[p14] side=[p14] * [p14=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p14 in t15 scope=Window
+050 w0 rename_space 1 "" -> false | 6f91b55cafdde8fe
+051 w1 cycle true -> false | 6f91b55cafdde8fe
+052 w1 move_pane p14 into t15 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | 6f91b55cafdde8fe
+053 w1 cycle true -> false | 6f91b55cafdde8fe
+054 w1 move_pane p14 new tab in 1 at 0 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 30e376778cda6c1b
+055 w0 move_tab_to_space t11 1 0 -> false | 30e376778cda6c1b
+056 w1 select_space 1 -> true | 30e376778cda6c1b
+057 w0 index 0 -> true | ca1dd817cfe69b55
+058 w1 cycle true -> false | ca1dd817cfe69b55
+059 w1 select_space 1 -> true | ca1dd817cfe69b55
+060 w1 index 0 -> true | ca1dd817cfe69b55
+061 w1 number 3 -> false | ca1dd817cfe69b55
+062 w1 move_tab_to_new_space t16 None -> false | ca1dd817cfe69b55
+063 w1 index 0 -> true | ca1dd817cfe69b55
+064 w0 move_tab_to_space t12 1 3 -> true | 93adb2b0473e299c
+065 w0 cycle true -> true | 7f15f1331fd3d86d
+066 w0 cycle false -> true | 26e1c62103c9812a
+067 w1 sidebar SetExpanded p14 -> Ok(true) | 222090cd1b9b4ec1
+068 w1 rename_space 1 "  " -> false | 222090cd1b9b4ec1
+069 w1 rename_space 1 "  " -> false | 222090cd1b9b4ec1
+070 w1 note bell p14 -> false | 222090cd1b9b4ec1
+071 w0 select_space 1 -> true | 222090cd1b9b4ec1
+072 w1 close_pane p14 -> window | 468e5655df17eb1c
+073 w1 move_tab_to_space t17 1 2 -> false | a49246378520cfe7
+074 w0 index 0 -> true | a49246378520cfe7
+075 w0 move_tab_to_space t12 1 2 -> false | a49246378520cfe7
+076 w1 number 7 -> false | a49246378520cfe7
+077 w0 new_space None -> p16 | 8ac1fdfdbe8180d2
+078 w1 split Right -> p17 | 6134c00e671eadc8
+079 w1 split Right -> p18 | f63339f84259f26b
+080 w0 move_pane p13 new tab in 1 at 2 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 1ff40e2ac8461698
+081 w1 move_pane p18 new tab in 1 at 0 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 93f83584df3f9586
+082 w1 move_tab_to_new_space t20 Some("/moved/dir82") -> true | ef0f7d47ae46a6f1
+083 w1 select_space 1 -> true | 3605eca7041be798
+084 w0 move_tab_to_space t19 1 0 -> true | cc7d6fa196948a6e
+085 w1 note activity p18 -> true | 36482fd7a5801ec3
+086 w0 split Left -> p19 | 730cd100794ede5a
+087 w0 close_pane p19 -> pane of t18 | ce14a3d1d0dee068
+088 w0 close_pane p12 -> tab t14 | c105457b92730cab
+089 w0 number 2 -> false | c105457b92730cab
+090 w1 index 2 -> false | c105457b92730cab
+091 w1 move_pane p17 new tab in 1 at 3 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | cdfc691dd6c29b1c
+092 w0 rename_tab t12 Some("  ") -> true | 08ccb33991785b64
+093 w0 split Up -> p20 | dc91eb4f2b4f44d7
+094 w0 new_space Some("/work/dir94") -> p21 | ee429459103c2f8c
+095 w0 split Right -> p22 | 31cdbef90d5dedb3
+096 w0 move_tab_to_space t11 2 0 -> true | bb2b75c36f4c9cb2
+097 w1 move_tab t17 to w0 at 4 -> ok emptied=false | 06c56e1ddd627ee7
+098 w0 cycle false -> true | 01c6b7973616aaa5
+099 w0 new_tab -> p23 | 73c334379b76349b
+w0 rev=27 tabs=7 active=6 range=4..7 bar=0 focused=p23 side_focus=- shown=None width=None pres=Expanded panes=[p13,p9,p6,p20,p16,p15,p21,p22,p23] cells=[] geos=[p23:693x244] resize=[p23:693x244]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=1
+  tab t19 idx=Some(0) title=None focus=p13 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p13] side=[p13] [p13=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t12 idx=Some(1) title=None focus=p9 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p9] side=[p9] [p9=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=2 name="Workspace 2" custom=None cwd=None exp=1 at=1
+  tab t11 idx=Some(2) title=None focus=p6 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p6] side=[p6] [p6=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t18 idx=Some(3) title=None focus=p20 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p20,p16] side=[p16,p20] [p20=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p16=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 2 id=3 name="dir94" custom=None cwd=Some("/work/dir94") exp=1 at=2 *
+  tab t17 idx=Some(4) title=None focus=p15 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p15] side=[p15] [p15=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t22 idx=Some(5) title=None focus=p22 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p21,p22] side=[p21,p22] [p21=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p22=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t23 idx=Some(6) title=None focus=p23 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p23] side=[p23] * [p23=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p13 in t19 scope=Tab
+ pane p9 in t12 scope=Tab
+ pane p6 in t11 scope=Tab
+ pane p20 in t18 scope=Pane
+ pane p16 in t18 scope=Pane
+ pane p15 in t17 scope=Tab
+ pane p21 in t22 scope=Pane
+ pane p22 in t22 scope=Pane
+ pane p23 in t23 scope=Tab
+w1 rev=8 tabs=2 active=0 range=0..1 bar=0 focused=p17 side_focus=- shown=None width=None pres=Expanded panes=[p17,p18] cells=[] geos=[p17:693x244] resize=[]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=0 *
+  tab t21 idx=Some(0) title=None focus=p17 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p17] side=[p17] * [p17=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=2 name="dir82" custom=None cwd=Some("/moved/dir82") exp=1 at=0
+  tab t20 idx=Some(1) title=None focus=p18 zoom=0 act=1 bell=0 exp=0 in_space=1 scope=Workspace tree=[p18] side=[p18] [p18=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p17 in t21 scope=Workspace
+ pane p18 in t20 scope=Workspace
+100 w1 new_space Some("/work/dir100") -> p24 | 39c61db81ed662fc
+101 w1 move_tab_to_new_space t20 None -> false | 4f7f9a2a61cbc89a
+102 w1 note bell p24 -> false | 4f7f9a2a61cbc89a
+103 w0 new_tab -> p25 | 4ebe86ba0a778437
+104 w1 sidebar FocusPane p24 -> Ok(true) | c111c12aa78afb99
+105 w0 move_tab_to_space t19 3 18446744073709551615 -> true | c409f475a5ea21b7
+106 w1 index 0 -> true | 2cf95ba4da71ee0c
+107 w0 tear_off t12 to w1 -> adopted=true | 7042c08bee8deee3
+108 w0 new_tab -> p26 | 97cfd343a951dec9
+109 w0 sidebar SetShown p15 -> Ok(true) | ef34590fc0ac22a2
+110 w1 close_tab t12 -> window | e62d0f9666106d6b
+111 w0 close_tab t18 -> tab t18 | da55ec1f81a26a76
+112 w0 cycle false -> true | a75059fbc026f7f9
+113 w0 note activity p21 -> true | fe0bfe8cf4d0a7ee
+114 w1 index 1 -> false | fe0bfe8cf4d0a7ee
+115 w1 tab_op 0 p27 false -> false | fe0bfe8cf4d0a7ee
+116 w0 move_pane p26 new tab in 2 at 0 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 593b9d15aec01d5f
+117 w0 note activity p15 -> true | 0e9a13df40776a58
+118 w0 new_tab -> p28 | b1b3039af8527822
+119 w0 move_space 2 1 -> true | 15fab64c9d661a89
+120 w0 tear_off t29 to w1 -> adopted=true | 6eb2ebd0c5ace857
+121 w1 cycle true -> false | 8f60173401a37746
+122 w1 split Right -> p29 | e993c1fd35b6178f
+123 w1 rename_space 1 "ops\u{7}" -> true | b048d9b80a72d998
+124 w0 new_space Some("/work/dir124") -> p30 | 7fb376ed0c6f4351
+125 w1 move_pane p28 new tab in 1 at 2 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 93381c59d6aaf09a
+126 w0 split Down -> p31 | 7c69d0cb6f0aba95
+127 w0 move_space 3 3 -> true | 2b94b877540992b2
+128 w0 split Left -> p32 | 02604bd385a3c55b
+129 w1 move_tab t31 to w0 at 4 -> ok emptied=false | 120ff072c2a64003
+130 w1 new_space None -> p33 | faed715dd0146c4d
+131 w0 cycle true -> true | bb76bfa2ee7c42e3
+132 w0 select_space 3 -> true | 8ed14cd8f26ee49a
+133 w0 rename_tab t28 Some("logs\u{1b}") -> true | ae1c61135c009250
+134 w0 new_space Some("/work/dir134") -> p34 | da522877201f5589
+135 w0 rename_space 3 "" -> false | 199f1124e2060ab4
+136 w0 reorder 1 3 -> false | 199f1124e2060ab4
+137 w0 number 9 -> true | 199f1124e2060ab4
+138 w1 split Down -> p35 | 8f4cbda6be4622a0
+139 w1 close_pane p33 -> pane of t32 | 1543cdffa8201064
+140 w1 move_pane p29 into t29 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | 42405dd7c305aefa
+141 w1 reorder 2 1 -> false | 42405dd7c305aefa
+142 w0 move_tab t25 to w1 at 0 -> ok emptied=false | 779967fe75dbc20d
+143 w0 split Left -> p36 | f6c7c1d48598211b
+144 w0 new_tab -> p37 | b67fa10b625264f4
+145 w0 move_pane p23 new tab in 4 at 3 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 7478886519ea16af
+146 w0 note activity p13 -> true | 1bf617d6f306f986
+147 w1 new_space None -> p38 | f80d129c65be3287
+148 w0 move_pane p13 into t22 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | edda36c3f29003e9
+149 w1 move_tab t36 to w0 at 0 -> ok emptied=false | 57e7b4c7b9e4729f
+w0 rev=52 tabs=10 active=9 range=7..10 bar=0 focused=p37 side_focus=- shown=Some(true) width=None pres=Expanded panes=[p30,p32,p31,p28,p23,p26,p6,p15,p21,p22,p13,p38,p36,p34,p37] cells=[] geos=[p37:693x244] resize=[p38:693x244]
+ space 0 id=4 name="dir124" custom=None cwd=Some("/work/dir124") exp=1 at=1
+  tab t30 idx=Some(0) title=None focus=p32 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p30,p32,p31] side=[p30,p31,p32] [p30=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p32=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p31=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t31 idx=Some(1) title=None focus=p28 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p28] side=[p28] [p28=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t35 idx=Some(2) title=None focus=p23 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p23] side=[p23] [p23=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=2 name="Workspace 2" custom=None cwd=None exp=1 at=1
+  tab t28 idx=Some(3) title=Some("logs") focus=p26 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p26] side=[p26] [p26=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t11 idx=Some(4) title=None focus=p6 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p6] side=[p6] [p6=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 2 id=3 name="dir94" custom=None cwd=Some("/work/dir94") exp=1 at=1
+  tab t17 idx=Some(5) title=None focus=p15 zoom=0 act=1 bell=0 exp=0 in_space=2 scope=Tab tree=[p15] side=[p15] [p15=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t22 idx=Some(6) title=None focus=p13 zoom=0 act=1 bell=0 exp=0 in_space=2 scope=Tab tree=[p21,p22,p13] side=[p21,p22,p13] [p21=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p22=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p13=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 3 id=5 name="dir134" custom=None cwd=Some("/work/dir134") exp=1 at=2 *
+  tab t36 idx=Some(7) title=None focus=p38 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p38] side=[p38] [p38=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t33 idx=Some(8) title=None focus=p36 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p36,p34] side=[p34,p36] [p36=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p34=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t34 idx=Some(9) title=None focus=p37 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p37] side=[p37] * [p37=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p30 in t30 scope=Pane
+ pane p32 in t30 scope=Pane
+ pane p31 in t30 scope=Pane
+ pane p28 in t31 scope=Tab
+ pane p23 in t35 scope=Tab
+ pane p26 in t28 scope=Tab
+ pane p6 in t11 scope=Tab
+ pane p15 in t17 scope=Tab
+ pane p21 in t22 scope=Pane
+ pane p22 in t22 scope=Pane
+ pane p13 in t22 scope=Pane
+ pane p38 in t36 scope=Tab
+ pane p36 in t33 scope=Pane
+ pane p34 in t33 scope=Pane
+ pane p37 in t34 scope=Tab
+w1 rev=11 tabs=3 active=2 range=1..3 bar=0 focused=p35 side_focus=- shown=None width=None pres=Expanded panes=[p29,p25,p35] cells=[] geos=[p35:693x244] resize=[]
+ space 0 id=1 name="ops" custom=Some("ops") cwd=None exp=1 at=0
+  tab t29 idx=Some(0) title=None focus=p29 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p29] side=[p29] [p29=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=2 name="Workspace 1" custom=None cwd=None exp=1 at=1 *
+  tab t25 idx=Some(1) title=None focus=p25 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p25] side=[p25] [p25=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t32 idx=Some(2) title=None focus=p35 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p35] side=[p35] * [p35=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p29 in t29 scope=Workspace
+ pane p25 in t25 scope=Tab
+ pane p35 in t32 scope=Tab
+150 w1 tab_op 0 p25 false -> false | 770cbb474082a956
+151 w0 split Up -> p39 | 5e2e83c37d1e134c
+152 w1 new_space Some("/work/dir152") -> p40 | 042c3b1abf3882e1
+153 w1 rename_space 4 "" -> false | 51c5bef96ec2d1b7
+154 w0 sidebar Status p31 -> Ok(true) | b958deda2734104d
+155 w0 note activity p6 -> true | 1942e9a287de624a
+156 w0 note bell p37 -> false | 1942e9a287de624a
+157 w0 new_tab -> p41 | 0847ef8e270c3dd8
+158 w1 split Left -> p42 | e5bea41af32c88c4
+159 w0 rename_tab t33 Some("build") -> true | 655f3628739c24a5
+160 w0 note bell p15 -> true | 0f61247879fd64d4
+161 w1 split Right -> p43 | 3fbf779c34b33f44
+162 w1 move_pane p29 new tab in 4 at 1 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: true }) | c5fcad02de9c6ead
+163 w0 tab_op 1 p22 true -> false | c5fcad02de9c6ead
+164 w0 rename_tab t33 Some("  ") -> true | 63f674ea8202fe10
+165 w1 move_tab_to_space t25 4 3 -> true | 5a6917caa13801ce
+166 w1 move_pane p43 new tab in 4 at 2 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 71209ffb71590d75
+167 w1 cycle false -> true | 9838277e5f180468
+168 w1 cycle false -> true | 332719fbdd3f5504
+169 w1 move_space 4 1 -> false | 332719fbdd3f5504
+170 w1 tab_op 2 p43 false -> false | 332719fbdd3f5504
+171 w0 move_tab t11 to w1 at 4 -> ok emptied=false | 20340a104174597d
+172 w0 move_tab_to_space t31 2 0 -> true | b55db414a944fab3
+173 w0 move_pane p39 new tab in 2 at 1 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 10677a596c4ae105
+174 w1 move_tab_to_space t32 4 18446744073709551615 -> true | 1c2a9fe21616c952
+175 w1 move_tab t32 to w0 at 11 -> ok emptied=false | a7c1c5558d594bde
+176 w1 new_space None -> p44 | 843f49efbbf1e305
+177 w1 close_pane p44 -> tab t42 | 9dbae980bdf8e8ef
+178 w0 move_pane p36 new tab in 3 at 2 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 9135066ed475accc
+179 w0 rename_space 3 "  " -> false | 2954bc70eeacbb0c
+180 w1 select_space 4 -> true | 2954bc70eeacbb0c
+181 w0 move_space 4 3 -> true | 4a62f20ca961cc60
+182 w0 move_pane p23 into t17 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | a306f72fc568f483
+183 w0 move_pane p41 into t36 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 952d18843bc0dff7
+184 w0 note activity p13 -> false | ab36ab2f75a5934f
+185 w1 index 4 -> true | 720c3416c8c8cda1
+186 w1 cycle false -> true | cc928dfeede056d8
+187 w1 note bell p29 -> true | e724938a36e86ac5
+188 w0 move_pane p26 new tab in 3 at 0 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 6c41873cac2f5b55
+189 w1 split Left -> p45 | b92bd983315c6fb0
+190 w1 new_space None -> p46 | 38b7816e6165310f
+191 w0 tear_off t31 to w1 -> adopted=true | e808594973ef6295
+192 w0 split Up -> p47 | 69b9f1de377b01cb
+193 w1 move_pane p28 into t31 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | dc7340a842d03874
+194 w1 move_space 1 1 -> false | dc7340a842d03874
+195 w0 split Right -> p48 | af0329de2652fb13
+196 w1 move_pane p28 new tab in 1 at 2 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 0d0c467600e24cdf
+197 w0 move_tab_to_space t32 3 1 -> true | 25300f124b6b9881
+198 w1 move_pane p28 into t46 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | 25300f124b6b9881
+199 w1 new_tab -> p49 | 74596e4eb5ed73af
+w0 rev=69 tabs=10 active=8 range=6..9 bar=0 focused=p37 side_focus=- shown=Some(true) width=None pres=Expanded panes=[p39,p26,p47,p48,p35,p15,p23,p21,p22,p13,p36,p38,p41,p34,p37,p30,p32,p31] cells=[] geos=[p37:693x244] resize=[]
+ space 0 id=2 name="Workspace 2" custom=None cwd=None exp=1 at=0
+  tab t41 idx=Some(0) title=None focus=p39 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p39] side=[p39] [p39=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=3 name="dir94" custom=None cwd=Some("/work/dir94") exp=1 at=3
+  tab t44 idx=Some(1) title=None focus=p26 zoom=0 act=0 bell=0 exp=0 in_space=5 scope=Tab tree=[p26] side=[p26] [p26=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t32 idx=Some(2) title=None focus=p48 zoom=0 act=0 bell=0 exp=0 in_space=5 scope=Tab tree=[p47,p48,p35] side=[p35,p47,p48] [p47=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p48=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p35=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t17 idx=Some(3) title=None focus=p23 zoom=0 act=1 bell=1 exp=0 in_space=5 scope=Tab tree=[p15,p23] side=[p15,p23] [p15=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p23=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t22 idx=Some(4) title=None focus=p13 zoom=0 act=1 bell=0 exp=0 in_space=5 scope=Tab tree=[p21,p22,p13] side=[p21,p22,p13] [p21=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p22=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p13=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t43 idx=Some(5) title=None focus=p36 zoom=0 act=0 bell=0 exp=0 in_space=5 scope=Tab tree=[p36] side=[p36] [p36=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 2 id=5 name="dir134" custom=None cwd=Some("/work/dir134") exp=1 at=2 *
+  tab t36 idx=Some(6) title=None focus=p41 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p38,p41] side=[p38,p41] [p38=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p41=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t33 idx=Some(7) title=None focus=p34 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p34] side=[p34] [p34=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t34 idx=Some(8) title=None focus=p37 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p37] side=[p37] * [p37=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 3 id=4 name="dir124" custom=None cwd=Some("/work/dir124") exp=1 at=0
+  tab t30 idx=Some(9) title=None focus=p32 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p30,p32,p31] side=[p30,p31,p32] [p30=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p32=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p31=PaneStatus { running_since: None, result: Some(Ok), result_unseen: true, bell_unseen: false, output_unseen: false }]
+ pane p39 in t41 scope=Workspace
+ pane p26 in t44 scope=Tab
+ pane p47 in t32 scope=Pane
+ pane p48 in t32 scope=Pane
+ pane p35 in t32 scope=Pane
+ pane p15 in t17 scope=Pane
+ pane p23 in t17 scope=Pane
+ pane p21 in t22 scope=Pane
+ pane p22 in t22 scope=Pane
+ pane p13 in t22 scope=Pane
+ pane p36 in t43 scope=Tab
+ pane p38 in t36 scope=Pane
+ pane p41 in t36 scope=Pane
+ pane p34 in t33 scope=Tab
+ pane p37 in t34 scope=Tab
+ pane p30 in t30 scope=Pane
+ pane p32 in t30 scope=Pane
+ pane p31 in t30 scope=Pane
+w1 rev=3 tabs=2 active=1 range=0..2 bar=1 focused=p49 side_focus=- shown=None width=None pres=Hidden panes=[p28,p49] cells=[0,1] geos=[p49:748x244] resize=[p49:748x244]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=1 *
+  tab t46 idx=Some(0) title=None focus=p28 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p28] side=[p28] [p28=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t47 idx=Some(1) title=None focus=p49 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p49] side=[p49] * [p49=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p28 in t46 scope=Tab
+ pane p49 in t47 scope=Tab
+seed 2
+000 w0 new_tab -> p1 | 4ee8a7b976be3199
+001 w0 split Left -> p4 | b1b9792180c8f609
+002 w0 move_pane p4 into t1 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 2b60ada42390311b
+003 w1 close_pane p3 -> window | bd9ff17feea2dd2d
+004 w0 move_tab_to_space t2 1 18446744073709551615 -> false | 4352dda7a5b7526b
+005 w0 move_pane p4 new tab in 1 at 3 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | cceefcd21dbc6b55
+006 w1 reorder 1 0 -> false | 1a4e581507b5c65b
+007 w0 tear_off t1 to w1 -> adopted=true | 1fed4e9a75ced95c
+008 w1 rename_space 1 "long name" -> true | fa4b07b7a41c0a3d
+009 w0 cycle false -> true | c3e6d5b08669f200
+010 w1 move_space 1 1 -> false | c3e6d5b08669f200
+011 w1 close_pane p2 -> window | d14ce30389bb9e2a
+012 w1 move_pane p6 new tab in 1 at 2 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 5f3bea297147d294
+013 w1 new_space Some("/work/dir13") -> p7 | 6e7b8c4b4c4a940a
+014 w1 reorder 2 1 -> false | 0b0cda3c29c885e9
+015 w0 move_pane p4 new tab in 1 at 0 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | b45011c80b27f525
+016 w1 move_pane p7 into t8 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | b45011c80b27f525
+017 w1 close_tab t8 -> tab t8 | 1d6a70a6846c4ca1
+018 w0 tear_off t9 to w1 -> adopted=true | c25fbfe506771c1f
+019 w0 move_pane p1 into t2 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | 00687a24ad933a16
+020 w0 close_tab t2 -> window | f7bde6c209a951d6
+021 w0 select_space 1 -> true | d22099b8b664e703
+022 w0 select_space 1 -> true | d22099b8b664e703
+023 w1 move_space 1 1 -> false | d22099b8b664e703
+024 w1 move_tab_to_space t9 1 0 -> false | d22099b8b664e703
+025 w1 select_space 1 -> true | d22099b8b664e703
+026 w1 select_space 1 -> true | d22099b8b664e703
+027 w0 new_space None -> p9 | 7975da9ce810c1b2
+028 w1 split Down -> p10 | f2e16f479dd921d2
+029 w0 close_tab t11 -> tab t11 | a2a1c8baf4a92f44
+030 w1 move_space 1 1 -> false | f38d09c963143e01
+031 w0 move_tab t10 to w1 at 1 -> ok emptied=true | 0c7798f3fbb50d33
+032 w0 rename_tab t12 Some("logs\u{1b}") -> true | f46a079a65df5c72
+033 w1 reorder 1 2 -> false | f46a079a65df5c72
+034 w0 split Down -> p12 | 9b906325c1d5d26d
+035 w0 tab_op 0 p11 false -> true | b1d920b1ab2696a4
+036 w0 move_tab_to_new_space t12 Some("/moved/dir36") -> false | 854b2a3ead5bea8e
+037 w1 new_tab -> p13 | a761bd87e0ceb6a1
+038 w1 split Right -> p14 | 7f3e6c24ca412ea1
+039 w0 move_space 1 0 -> false | b00cd4ae1a4d73e2
+040 w1 number 7 -> false | b00cd4ae1a4d73e2
+041 w1 move_tab t13 to w0 at 2 -> ok emptied=false | 0368bb1d54a5210a
+042 w1 move_tab_to_space t9 1 2 -> true | 5bd07161f616c7ec
+043 w1 move_tab_to_space t10 1 1 -> true | 6f87e002a25bde7d
+044 w1 new_space Some("/work/dir44") -> p15 | 47946003c2bf1037
+045 w1 split Left -> p16 | f1f2beb316a60d0e
+046 w0 index 2 -> false | 37b31a35fe87abb1
+047 w0 rename_tab t13 Some("  ") -> true | 37b31a35fe87abb1
+048 w0 split Down -> p17 | 8acf66cf26d50e8b
+049 w0 cycle false -> true | f436df609a1f18f4
+w0 rev=4 tabs=2 active=1 range=0..2 bar=1 focused=p14 side_focus=- shown=None width=None pres=Hidden panes=[p11,p12,p17,p13,p14] cells=[0,1] geos=[p13:372x244,p14:372x244] resize=[]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=1 *
+  tab t12 idx=Some(0) title=Some("logs") focus=p17 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p11,p12,p17] side=[p11,p12,p17] [p11=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p12=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p17=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t13 idx=Some(1) title=None focus=p14 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p13,p14] side=[p13,p14] * [p13=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p14=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p11 in t12 scope=Pane
+ pane p12 in t12 scope=Pane
+ pane p17 in t12 scope=Pane
+ pane p13 in t13 scope=Pane
+ pane p14 in t13 scope=Pane
+w1 rev=10 tabs=3 active=2 range=2..3 bar=0 focused=p16 side_focus=- shown=None width=None pres=Expanded panes=[p4,p10,p8,p16,p15] cells=[] geos=[p16:344x244,p15:344x244] resize=[]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=1
+  tab t9 idx=Some(0) title=None focus=p10 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p4,p10] side=[p4,p10] [p4=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p10=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t10 idx=Some(1) title=None focus=p8 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p8] side=[p8] [p8=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=2 name="dir44" custom=None cwd=Some("/work/dir44") exp=1 at=0 *
+  tab t14 idx=Some(2) title=None focus=p16 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p16,p15] side=[p15,p16] * [p16=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p15=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p4 in t9 scope=Pane
+ pane p10 in t9 scope=Pane
+ pane p8 in t10 scope=Tab
+ pane p16 in t14 scope=Pane
+ pane p15 in t14 scope=Pane
+050 w0 select_space 1 -> true | f436df609a1f18f4
+051 w1 move_space 1 2 -> true | bddf03a039f6af41
+052 w1 move_pane p10 new tab in 1 at 2 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 8d6823fff663f59a
+053 w1 rename_space 1 "  " -> false | 615ab9f1f94fd799
+054 w1 split Left -> p18 | f971565225fff611
+055 w1 new_tab -> p19 | 32c2be3b4510507a
+056 w1 new_tab -> p20 | e85de023041245fe
+057 w1 sidebar FocusPane p8 -> Ok(true) | 658df740f2e7fe33
+058 w1 rename_tab t17 Some("  ") -> true | 658df740f2e7fe33
+059 w0 move_tab t13 to w1 at 3 -> ok emptied=false | 181f48b1af399d4c
+060 w1 index 7 -> false | 689eff00f0e945b5
+061 w1 rename_tab t9 Some("  ") -> true | 689eff00f0e945b5
+062 w1 split Down -> p21 | 798334615723042b
+063 w0 new_space None -> p22 | 3977b954d5c14093
+064 w1 split Up -> p23 | 19e8595db1efdbf2
+065 w1 tab_op 1 p23 true -> true | 860236153b90f2cc
+066 w0 split Left -> p24 | d0562e7f4be9b6aa
+067 w0 new_tab -> p25 | 2177ee0f008f0640
+068 w0 split Down -> p26 | f6f90c525e8784d9
+069 w1 move_space 2 0 -> false | 9b0fd6b213124182
+070 w0 close_tab t12 -> tab t12 | 3c42950482beef26
+071 w0 number 6 -> false | 9725ba2b39c27ce5
+072 w0 move_tab_to_new_space t18 None -> true | f0f78af20b553cc3
+073 w0 sidebar Status p22 -> Ok(true) | b4fbdef2df6543b0
+074 w0 split Left -> p27 | 61f1f52cc6dfdedf
+075 w1 note bell p21 -> false | 8e432d0a958b8df2
+076 w1 new_space None -> p28 | ef125e6de9369fdf
+077 w1 note activity p21 -> true | d417dff1712971c8
+078 w1 move_space 2 2 -> true | cfeb343f1a032b3c
+079 w1 number 6 -> false | cfeb343f1a032b3c
+080 w0 new_tab -> p29 | d618c0f9bf5092b7
+081 w1 move_tab t15 to w0 at 0 -> ok emptied=false | ed83b1a3d40bc484
+082 w1 note activity p21 -> false | 565cd07a28d9f26f
+083 w1 new_space None -> p30 | f293b678fb5467d3
+084 w0 move_pane p27 into t15 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | b6ecb94a71065f93
+085 w0 tab_op 0 p27 true -> false | f22dd7df4d7a27bc
+086 w1 new_tab -> p31 | 66297b10619ed2a1
+087 w1 close_tab t9 -> tab t9 | 4b1979b4c4e135d4
+088 w1 new_space Some("/work/dir88") -> p32 | 31871e7e65e5812e
+089 w1 move_pane p8 new tab in 2 at 0 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: true }) | a123fdac7c78ab3b
+090 w1 reorder 3 2 -> false | a123fdac7c78ab3b
+091 w1 rename_tab t22 Some("  ") -> true | a123fdac7c78ab3b
+092 w0 split Down -> p33 | e86f0c354206feba
+093 w0 split Down -> p34 | 7b3672923228d8be
+094 w1 cycle false -> false | a1d67dedaa3ff4d2
+095 w1 tab_op 2 p8 true -> false | a1d67dedaa3ff4d2
+096 w0 rename_space 2 "long name" -> true | f95e4f62eee5dc3f
+097 w0 new_tab -> p35 | bd023a22a2155ced
+098 w1 tab_op 1 p19 false -> false | b184de4ef7420d07
+099 w1 sidebar Status p23 -> Ok(true) | 86fc18950e01f42e
+w0 rev=19 tabs=5 active=4 range=1..5 bar=0 focused=p35 side_focus=- shown=None width=None pres=Expanded panes=[p25,p26,p10,p27,p24,p22,p29,p33,p34,p35] cells=[] geos=[p35:693x244] resize=[]
+ space 0 id=2 name="long name" custom=Some("long name") cwd=None exp=1 at=0
+  tab t19 idx=Some(0) title=None focus=p26 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p25,p26] side=[p25,p26] [p25=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p26=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=3 name="Workspace 1" custom=None cwd=None exp=1 at=3 *
+  tab t15 idx=Some(1) title=None focus=p27 zoom=0 act=0 bell=0 exp=0 in_space=4 scope=Tab tree=[p10,p27] side=[p10,p27] [p10=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p27=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t18 idx=Some(2) title=None focus=p24 zoom=0 act=0 bell=0 exp=0 in_space=4 scope=Tab tree=[p24,p22] side=[p22,p24] [p24=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p22=PaneStatus { running_since: None, result: Some(Ok), result_unseen: true, bell_unseen: false, output_unseen: false }]
+  tab t21 idx=Some(3) title=None focus=p34 zoom=0 act=0 bell=0 exp=0 in_space=4 scope=Tab tree=[p29,p33,p34] side=[p29,p33,p34] [p29=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p33=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p34=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t26 idx=Some(4) title=None focus=p35 zoom=0 act=0 bell=0 exp=0 in_space=4 scope=Tab tree=[p35] side=[p35] * [p35=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p25 in t19 scope=Pane
+ pane p26 in t19 scope=Pane
+ pane p10 in t15 scope=Pane
+ pane p27 in t15 scope=Pane
+ pane p24 in t18 scope=Pane
+ pane p22 in t18 scope=Pane
+ pane p29 in t21 scope=Pane
+ pane p33 in t21 scope=Pane
+ pane p34 in t21 scope=Pane
+ pane p35 in t26 scope=Tab
+w1 rev=27 tabs=9 active=3 range=3..4 bar=0 focused=p32 side_focus=p8 shown=None width=None pres=Expanded panes=[p28,p30,p31,p32,p8,p18,p16,p15,p19,p20,p23,p21,p13,p14] cells=[] geos=[p32:693x244] resize=[]
+ space 0 id=3 name="Workspace 2" custom=None cwd=None exp=1 at=0
+  tab t20 idx=Some(0) title=None focus=p28 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p28] side=[p28] [p28=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=4 name="Workspace 3" custom=None cwd=None exp=1 at=1
+  tab t22 idx=Some(1) title=None focus=p30 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p30] side=[p30] [p30=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t23 idx=Some(2) title=None focus=p31 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p31] side=[p31] [p31=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 2 id=5 name="dir88" custom=None cwd=Some("/work/dir88") exp=1 at=0 *
+  tab t24 idx=Some(3) title=None focus=p32 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p32] side=[p32] * [p32=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 3 id=2 name="dir44" custom=None cwd=Some("/work/dir44") exp=1 at=3
+  tab t25 idx=Some(4) title=None focus=p8 zoom=0 act=0 bell=0 exp=0 in_space=5 scope=Tab tree=[p8] side=[p8] [p8=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t14 idx=Some(5) title=None focus=p18 zoom=0 act=0 bell=0 exp=0 in_space=5 scope=Tab tree=[p18,p16,p15] side=[p15,p16,p18] [p18=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p16=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p15=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t16 idx=Some(6) title=None focus=p19 zoom=0 act=0 bell=0 exp=0 in_space=5 scope=Tab tree=[p19] side=[p19] [p19=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t17 idx=Some(7) title=None focus=p21 zoom=0 act=1 bell=0 exp=0 in_space=5 scope=Tab tree=[p20,p23,p21] side=[p20,p21,p23] [p20=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p23=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: true } p21=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t13 idx=Some(8) title=None focus=p14 zoom=0 act=0 bell=0 exp=0 in_space=5 scope=Tab tree=[p13,p14] side=[p13,p14] [p13=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p14=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p28 in t20 scope=Workspace
+ pane p30 in t22 scope=Tab
+ pane p31 in t23 scope=Tab
+ pane p32 in t24 scope=Workspace
+ pane p8 in t25 scope=Tab
+ pane p18 in t14 scope=Pane
+ pane p16 in t14 scope=Pane
+ pane p15 in t14 scope=Pane
+ pane p19 in t16 scope=Tab
+ pane p20 in t17 scope=Pane
+ pane p23 in t17 scope=Pane
+ pane p21 in t17 scope=Pane
+ pane p13 in t13 scope=Pane
+ pane p14 in t13 scope=Pane
+100 w1 move_space 3 4 -> true | 87b523fef704a6e8
+101 w1 note bell p19 -> true | e5eaa2ced9de05f3
+102 w0 note bell p24 -> true | 4f3004dc5353fba4
+103 w1 cycle true -> false | 4f3004dc5353fba4
+104 w1 move_space 3 0 -> true | 7d5a667cfcf0c878
+105 w1 number 5 -> false | 7d5a667cfcf0c878
+106 w1 move_tab_to_new_space t20 Some("/moved/dir106") -> false | 7d5a667cfcf0c878
+107 w0 split Right -> p36 | b874cc8c8ef53253
+108 w0 note bell p35 -> false | 5df742c6507a74ee
+109 w0 number 3 -> true | 3fc3e689537f3eb4
+110 w0 move_pane p33 into t19 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 31d266110b8209a5
+111 w0 rename_tab t21 Some("  ") -> true | b51758e3e5d88e0e
+112 w1 move_tab_to_space t17 4 0 -> true | ffa8f0636a8b564a
+113 w0 move_space 3 2 -> false | ffa8f0636a8b564a
+114 w0 split Up -> p37 | 8a3761ab06cd2279
+115 w1 new_tab -> p38 | 187daca84d9f88ec
+116 w0 move_pane p34 into t15 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 9479dcc2f6a92dac
+117 w1 move_pane p8 new tab in 5 at 2 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 86a01eeeedaa7528
+118 w0 select_space 3 -> true | 86a01eeeedaa7528
+119 w0 close_pane p37 -> pane of t21 | 3f57e67fe08bb3fd
+120 w0 note bell p27 -> true | 451018b826761f9b
+121 w0 split Down -> p39 | cffcc6015967fdc0
+122 w1 move_tab_to_new_space t22 None -> true | e4e2751bb9bffff1
+123 w1 cycle false -> false | e4e2751bb9bffff1
+124 w0 new_space Some("/work/dir124") -> p40 | 82d00a03f9034912
+125 w0 select_space 2 -> true | 83cb6a110f3901f2
+126 w0 move_tab_to_new_space t29 None -> false | 83cb6a110f3901f2
+127 w0 split Up -> p41 | 68e6508dfdfad111
+128 w0 new_space None -> p42 | ed0dbf5f418f9b87
+129 w0 note bell p10 -> false | ea7e4b483503c9a5
+130 w1 index 7 -> true | c738af6d0089adc0
+131 w1 split Down -> p43 | 9b2eb7da7de16504
+132 w0 move_tab_to_space t15 4 1 -> true | 91007292648681ec
+133 w1 cycle true -> true | 31fb54909683aa0e
+134 w1 new_tab -> p44 | 7d166b29bdec9eaf
+135 w1 move_tab_to_new_space t28 Some("/moved/dir135") -> true | d52fafc0b686441b
+136 w0 new_tab -> p45 | df0388aa9fba6d7a
+137 w1 move_tab_to_space t23 6 1 -> true | d3420670acb9ea77
+138 w1 split Right -> p46 | a05627a86a99b5e7
+139 w1 close_tab t13 -> tab t13 | bdb7e9612582e124
+140 w1 move_pane p19 into t14 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 88df060663346bfb
+141 w1 move_tab_to_new_space t23 None -> true | ef13b9ac45bd37ba
+142 w1 new_tab -> p47 | 83ff0ce4d3606841
+143 w1 note activity p47 -> false | c3f66e14e02a2c36
+144 w1 rename_space 7 "api" -> true | dec0df7f82a97200
+145 w1 tab_op 2 p21 true -> false | dec0df7f82a97200
+146 w0 move_tab_to_space t19 5 0 -> true | d0bdb501faa562a5
+147 w0 move_tab t30 to w1 at 10 -> ok emptied=false | 97bdef411545b00f
+148 w0 rename_tab t26 Some("  ") -> true | bae39a211e749475
+149 w1 index 9 -> true | bae39a211e749475
+w0 rev=34 tabs=7 active=1 range=0..2 bar=0 focused=p45 side_focus=- shown=None width=None pres=Expanded panes=[p25,p26,p41,p33,p45,p24,p22,p29,p39,p35,p36,p40,p10,p27,p34] cells=[] geos=[p45:693x244] resize=[]
+ space 0 id=5 name="Workspace 2" custom=None cwd=None exp=1 at=1 *
+  tab t19 idx=Some(0) title=None focus=p41 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p25,p26,p41,p33] side=[p25,p26,p33,p41] [p25=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p26=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p41=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p33=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t32 idx=Some(1) title=None focus=p45 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p45] side=[p45] * [p45=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=3 name="Workspace 1" custom=None cwd=None exp=1 at=1
+  tab t18 idx=Some(2) title=None focus=p24 zoom=0 act=0 bell=1 exp=0 in_space=3 scope=Tab tree=[p24,p22] side=[p22,p24] [p24=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p22=PaneStatus { running_since: None, result: Some(Ok), result_unseen: true, bell_unseen: false, output_unseen: false }]
+  tab t21 idx=Some(3) title=None focus=p39 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p29,p39] side=[p29,p39] [p29=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p39=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t26 idx=Some(4) title=None focus=p36 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p35,p36] side=[p35,p36] [p35=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p36=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 2 id=4 name="dir124" custom=None cwd=Some("/work/dir124") exp=1 at=0
+  tab t29 idx=Some(5) title=None focus=p40 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p40] side=[p40] [p40=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t15 idx=Some(6) title=None focus=p34 zoom=0 act=0 bell=1 exp=0 in_space=2 scope=Tab tree=[p10,p27,p34] side=[p10,p27,p34] [p10=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p27=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p34=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p25 in t19 scope=Pane
+ pane p26 in t19 scope=Pane
+ pane p41 in t19 scope=Pane
+ pane p33 in t19 scope=Pane
+ pane p45 in t32 scope=Tab
+ pane p24 in t18 scope=Pane
+ pane p22 in t18 scope=Pane
+ pane p29 in t21 scope=Pane
+ pane p39 in t21 scope=Pane
+ pane p35 in t26 scope=Pane
+ pane p36 in t26 scope=Pane
+ pane p40 in t29 scope=Tab
+ pane p10 in t15 scope=Pane
+ pane p27 in t15 scope=Pane
+ pane p34 in t15 scope=Pane
+w1 rev=46 tabs=11 active=9 range=8..11 bar=0 focused=p47 side_focus=p8 shown=None width=None pres=Expanded panes=[p28,p20,p23,p21,p32,p38,p30,p18,p43,p19,p16,p15,p44,p8,p46,p31,p47,p42] cells=[] geos=[p47:693x244] resize=[]
+ space 0 id=3 name="Workspace 2" custom=None cwd=None exp=1 at=0
+  tab t20 idx=Some(0) title=None focus=p28 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p28] side=[p28] [p28=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=4 name="Workspace 3" custom=None cwd=None exp=1 at=0
+  tab t17 idx=Some(1) title=None focus=p21 zoom=0 act=1 bell=0 exp=0 in_space=1 scope=Workspace tree=[p20,p23,p21] side=[p20,p21,p23] [p20=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p23=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: true } p21=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 2 id=5 name="dir88" custom=None cwd=Some("/work/dir88") exp=1 at=1
+  tab t24 idx=Some(2) title=None focus=p32 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p32] side=[p32] [p32=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t27 idx=Some(3) title=None focus=p38 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p38] side=[p38] [p38=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 3 id=6 name="Workspace 1" custom=None cwd=None exp=1 at=0
+  tab t22 idx=Some(4) title=None focus=p30 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p30] side=[p30] [p30=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 4 id=2 name="dir44" custom=None cwd=Some("/work/dir44") exp=1 at=1
+  tab t14 idx=Some(5) title=None focus=p19 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p18,p43,p19,p16,p15] side=[p15,p16,p18,p43,p19] [p18=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p43=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p19=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p16=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p15=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t31 idx=Some(6) title=None focus=p44 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p44] side=[p44] [p44=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 5 id=7 name="api" custom=Some("api") cwd=Some("/moved/dir135") exp=1 at=0
+  tab t28 idx=Some(7) title=None focus=p46 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p8,p46] side=[p8,p46] [p8=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p46=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 6 id=8 name="Workspace 4" custom=None cwd=None exp=1 at=1 *
+  tab t23 idx=Some(8) title=None focus=p31 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p31] side=[p31] [p31=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t33 idx=Some(9) title=None focus=p47 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p47] side=[p47] * [p47=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t30 idx=Some(10) title=None focus=p42 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p42] side=[p42] [p42=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p28 in t20 scope=Workspace
+ pane p20 in t17 scope=Pane
+ pane p23 in t17 scope=Pane
+ pane p21 in t17 scope=Pane
+ pane p32 in t24 scope=Tab
+ pane p38 in t27 scope=Tab
+ pane p30 in t22 scope=Workspace
+ pane p18 in t14 scope=Pane
+ pane p43 in t14 scope=Pane
+ pane p19 in t14 scope=Pane
+ pane p16 in t14 scope=Pane
+ pane p15 in t14 scope=Pane
+ pane p44 in t31 scope=Tab
+ pane p8 in t28 scope=Pane
+ pane p46 in t28 scope=Pane
+ pane p31 in t23 scope=Tab
+ pane p47 in t33 scope=Tab
+ pane p42 in t30 scope=Tab
+150 w0 cycle false -> true | d52138ba1ce7d6ea
+151 w0 move_pane p24 new tab in 4 at 0 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 98cf9b0e06d5994a
+152 w1 new_tab -> p48 | f4c72486e2f28fee
+153 w1 note bell p31 -> true | 23ff888e4133a2db
+154 w0 tear_off t21 to w1 -> adopted=true | 369362f10975a55f
+155 w1 rename_space 1 "ops\u{7}" -> true | 4851b0797a84de0e
+156 w1 tab_op 1 p29 false -> true | 8f9d5d26728f6e1a
+157 w1 split Right -> p49 | f2417ad9899dbc91
+158 w1 move_space 1 0 -> false | f7126af8284476c9
+159 w1 tear_off t21 to w0 -> only tab | f7126af8284476c9
+160 w1 note activity p29 -> false | f7126af8284476c9
+161 w1 split Right -> p50 | 097e9897a2ff30e3
+162 w1 split Up -> p51 | efeecbc4d0ceb82e
+163 w1 close_pane p51 -> pane of t21 | 67fcb6fb74c99a2d
+164 w1 note activity p50 -> false | 6541f62817750d76
+165 w1 note activity p50 -> false | 6541f62817750d76
+166 w1 sidebar Status p50 -> Ok(true) | 24b210982914e4ee
+167 w0 note bell p27 -> false | 24b210982914e4ee
+168 w0 note activity p10 -> true | cf57d1577f779fcb
+169 w0 rename_space 4 "ops\u{7}" -> true | 183cd96eef3dccdb
+170 w1 cycle true -> false | 183cd96eef3dccdb
+171 w0 select_space 5 -> true | 183cd96eef3dccdb
+172 w0 move_pane p36 into t29 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 4b632058426a813b
+173 w0 rename_tab t32 None -> true | 55798b117ba510a2
+174 w0 split Right -> p52 | d933d3e48eed8f67
+175 w0 cycle true -> true | fca63723f55e6606
+176 w0 index 2 -> true | e6ca2e5172273b42
+177 w1 select_space 1 -> true | e6ca2e5172273b42
+178 w1 split Up -> p53 | c076aaec226e069c
+179 w0 tear_off t32 to w1 -> adopted=true | 5d236b60034d96f7
+180 w0 cycle true -> true | 0f13f815833c4366
+181 w0 select_space 4 -> true | a9209f8b4bc9a99c
+182 w0 new_tab -> p54 | 659b4be838c66f48
+183 w1 rename_tab t32 Some("logs\u{1b}") -> true | 69ad300ecb265f7f
+184 w0 move_pane p52 into t18 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 1ccff75369461dc8
+185 w0 cycle false -> true | 22a5ae1dad27cb81
+186 w0 move_space 3 3 -> true | d981cd53ae0a59a3
+187 w0 tab_op 0 p41 false -> true | aa53f7c679768bf0
+188 w0 move_space 5 2 -> true | fd9db686cf9ef8f1
+189 w1 split Down -> p55 | a0958834f2ed10e4
+190 w0 move_tab t36 to w1 at 0 -> ok emptied=false | ceb46a7537e269f8
+191 w0 move_tab_to_space t26 3 2 -> false | 1eab067356169cc9
+192 w0 move_tab_to_space t26 3 18446744073709551615 -> false | 1eab067356169cc9
+193 w1 move_tab t32 to w0 at 5 -> ok emptied=false | 38ed008318545515
+194 w1 new_tab -> p56 | 4cbc433c5048e182
+195 w1 close_tab t36 -> tab t36 | ff81a57a0f37218c
+196 w0 new_space None -> p57 | 0546700b453408e5
+197 w0 close_tab t19 -> tab t19 | a5158ce0ae491af0
+198 w0 new_tab -> p58 | c38e4348e50cb237
+199 w1 sidebar Status p56 -> Ok(true) | b487d0f80c064b4c
+w0 rev=56 tabs=8 active=5 range=4..6 bar=0 focused=p58 side_focus=- shown=None width=None pres=Expanded panes=[p24,p40,p36,p10,p27,p34,p45,p55,p57,p58,p22,p52,p35] cells=[] geos=[p58:693x244] resize=[]
+ space 0 id=4 name="ops" custom=Some("ops") cwd=Some("/work/dir124") exp=1 at=2
+  tab t34 idx=Some(0) title=None focus=p24 zoom=0 act=0 bell=0 exp=0 in_space=4 scope=Tab tree=[p24] side=[p24] [p24=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t29 idx=Some(1) title=None focus=p36 zoom=0 act=0 bell=0 exp=0 in_space=4 scope=Tab tree=[p40,p36] side=[p40,p36] [p40=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p36=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t15 idx=Some(2) title=None focus=p34 zoom=1 act=0 bell=0 exp=0 in_space=4 scope=Tab tree=[p10,p27,p34] side=[p10,p27,p34] [p10=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p27=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p34=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t32 idx=Some(3) title=Some("logs") focus=p55 zoom=0 act=0 bell=0 exp=0 in_space=4 scope=Tab tree=[p45,p55] side=[p45,p55] [p45=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p55=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=6 name="Workspace 3" custom=None cwd=None exp=1 at=1 *
+  tab t38 idx=Some(4) title=None focus=p57 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p57] side=[p57] [p57=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t39 idx=Some(5) title=None focus=p58 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p58] side=[p58] * [p58=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 2 id=3 name="Workspace 1" custom=None cwd=None exp=1 at=1
+  tab t18 idx=Some(6) title=None focus=p52 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p22,p52] side=[p22,p52] [p22=PaneStatus { running_since: None, result: Some(Ok), result_unseen: true, bell_unseen: false, output_unseen: false } p52=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t26 idx=Some(7) title=None focus=p35 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p35] side=[p35] [p35=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p24 in t34 scope=Tab
+ pane p40 in t29 scope=Pane
+ pane p36 in t29 scope=Pane
+ pane p10 in t15 scope=Pane
+ pane p27 in t15 scope=Pane
+ pane p34 in t15 scope=Pane
+ pane p45 in t32 scope=Pane
+ pane p55 in t32 scope=Pane
+ pane p57 in t38 scope=Tab
+ pane p58 in t39 scope=Tab
+ pane p22 in t18 scope=Pane
+ pane p52 in t18 scope=Pane
+ pane p35 in t26 scope=Tab
+w1 rev=6 tabs=1 active=0 range=0..1 bar=0 focused=p56 side_focus=- shown=None width=None pres=Hidden panes=[p56] cells=[] geos=[p56:748x244] resize=[]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=0 *
+  tab t37 idx=Some(0) title=None focus=p56 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Window tree=[p56] side=[p56] * [p56=PaneStatus { running_since: None, result: Some(Ok), result_unseen: true, bell_unseen: false, output_unseen: false }]
+ pane p56 in t37 scope=Window
+seed 3
+000 w1 split Right -> p1 | 2436b22249a53f22
+001 w1 reorder 0 0 -> false | 4820e5ed8245bed9
+002 w1 move_pane p1 into t2 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | 4820e5ed8245bed9
+003 w0 split Left -> p4 | f079be121a3a5281
+004 w0 cycle true -> false | 56b34d4a7352fe2b
+005 w1 move_pane p1 into t2 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | 56b34d4a7352fe2b
+006 w1 new_tab -> p5 | e2dee3fc5dfb26e2
+007 w1 move_tab t2 to w0 at 1 -> ok emptied=false | 8055bfb8fa8d5af5
+008 w1 split Up -> p6 | 646da283ff019806
+009 w1 move_space 1 1 -> false | aaaa709d742c5157
+010 w1 split Up -> p7 | 0d259f9c0f883dd9
+011 w1 split Right -> p8 | d44ddba8116b39a3
+012 w1 rename_tab t3 Some("build") -> true | 8e74edfdbac04ead
+013 w1 index 1 -> false | 8e74edfdbac04ead
+014 w0 move_pane p2 into t2 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 77f40c6dcae3e00e
+015 w0 index 0 -> true | 18e8036ae9b582da
+016 w0 split Left -> p9 | d42f41f166d91e72
+017 w1 number 3 -> false | f803339972aedded
+018 w0 move_pane p4 new tab in 1 at 1 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | bcd43fb21d43f51e
+019 w0 close_pane p2 -> pane of t2 | 4964c062a862ba9c
+020 w1 move_pane p6 new tab in 1 at 2 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 179f03c437103f9c
+021 w1 move_tab_to_space t5 1 0 -> true | 79fb5b08a78fdd82
+022 w0 note bell p9 -> true | 4a9fb02cacec9b37
+023 w0 new_space Some("/work/dir23") -> p10 | 71d8cc6f59d6abc1
+024 w1 rename_tab t3 Some("logs\u{1b}") -> true | c7044943e1c59fd2
+025 w0 move_tab_to_new_space t4 Some("/moved/dir25") -> true | 2a41bd065cd8a020
+026 w0 move_tab t2 to w1 at 3 -> ok emptied=false | ace3eda220204173
+027 w0 split Left -> p11 | b8bdd235eb59b73a
+028 w0 move_pane p11 into t6 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 1c953cd98a473c74
+029 w1 new_space Some("/work/dir29") -> p12 | c9f37f8439322560
+030 w0 sidebar SetWindowVisible p9 -> Ok(true) | 98953400390619ee
+031 w0 move_pane p9 new tab in 3 at 3 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: true }) | a1dc6619e4cb21e1
+032 w1 split Down -> p13 | 17b2e1f528bce56a
+033 w0 split Up -> p14 | 386ce69f5c3d732e
+034 w0 move_pane p10 new tab in 3 at 3 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | a6608228fe98ad57
+035 w0 move_tab_to_space t4 2 2 -> true | b8831bea4bf4fdbb
+036 w0 new_tab -> p15 | 24a03dfc367754da
+037 w0 note bell p14 -> true | 99c9d71d45d94e1f
+038 w1 note activity p5 -> true | d8bf1e3e27b38282
+039 w1 sidebar Status p3 -> Ok(true) | dd97302e6e12976f
+040 w0 tab_op 2 p11 true -> false | dd97302e6e12976f
+041 w1 reorder 0 2 -> false | dd97302e6e12976f
+042 w1 split Down -> p16 | 0b0aa6b2a42fdd12
+043 w0 move_tab_to_space t4 3 1 -> true | a29a7c03efca08c1
+044 w1 rename_space 1 "  " -> false | a29a7c03efca08c1
+045 w1 new_tab -> p17 | 84735aac45526af5
+046 w1 split Left -> p18 | db48ef28f511bb37
+047 w0 number 4 -> true | 1802e2d7443abc32
+048 w0 move_pane p11 into t4 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: true }) | 942d498fe48f5ee4
+049 w1 new_space None -> p19 | 429e548ab48b1486
+w0 rev=19 tabs=4 active=3 range=0..4 bar=1 focused=p15 side_focus=- shown=None width=None pres=Hidden panes=[p14,p9,p4,p11,p10,p15] cells=[0,1,2,3] geos=[p15:748x244] resize=[]
+ space 0 id=3 name="dir25" custom=None cwd=Some("/moved/dir25") exp=1 at=3 *
+  tab t8 idx=Some(0) title=None focus=p14 zoom=0 act=0 bell=1 exp=0 in_space=4 scope=Tab tree=[p14,p9] side=[p9,p14] [p14=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p9=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t4 idx=Some(1) title=None focus=p11 zoom=0 act=0 bell=0 exp=0 in_space=4 scope=Tab tree=[p4,p11] side=[p4,p11] [p4=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p11=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t9 idx=Some(2) title=None focus=p10 zoom=0 act=0 bell=0 exp=0 in_space=4 scope=Tab tree=[p10] side=[p10] [p10=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t10 idx=Some(3) title=None focus=p15 zoom=0 act=0 bell=0 exp=0 in_space=4 scope=Tab tree=[p15] side=[p15] * [p15=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p14 in t8 scope=Pane
+ pane p9 in t8 scope=Pane
+ pane p4 in t4 scope=Pane
+ pane p11 in t4 scope=Pane
+ pane p10 in t9 scope=Tab
+ pane p15 in t10 scope=Tab
+w1 rev=15 tabs=6 active=5 range=5..6 bar=0 focused=p19 side_focus=- shown=None width=None pres=Expanded panes=[p6,p7,p8,p5,p3,p1,p12,p13,p16,p18,p17,p19] cells=[] geos=[p19:693x244] resize=[p19:693x244]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=0
+  tab t5 idx=Some(0) title=None focus=p6 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p6] side=[p6] [p6=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t3 idx=Some(1) title=Some("logs") focus=p8 zoom=0 act=1 bell=0 exp=0 in_space=3 scope=Tab tree=[p7,p8,p5] side=[p5,p7,p8] [p7=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p8=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p5=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t2 idx=Some(2) title=None focus=p1 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p3,p1] side=[p3,p1] [p3=PaneStatus { running_since: None, result: Some(Failed(1)), result_unseen: true, bell_unseen: false, output_unseen: false } p1=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=2 name="dir29" custom=None cwd=Some("/work/dir29") exp=1 at=1
+  tab t7 idx=Some(3) title=None focus=p16 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p12,p13,p16] side=[p12,p13,p16] [p12=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p13=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p16=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t11 idx=Some(4) title=None focus=p18 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p18,p17] side=[p17,p18] [p18=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p17=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 2 id=3 name="Workspace 2" custom=None cwd=None exp=1 at=0 *
+  tab t12 idx=Some(5) title=None focus=p19 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p19] side=[p19] * [p19=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p6 in t5 scope=Tab
+ pane p7 in t3 scope=Pane
+ pane p8 in t3 scope=Pane
+ pane p5 in t3 scope=Pane
+ pane p3 in t2 scope=Pane
+ pane p1 in t2 scope=Pane
+ pane p12 in t7 scope=Pane
+ pane p13 in t7 scope=Pane
+ pane p16 in t7 scope=Pane
+ pane p18 in t11 scope=Pane
+ pane p17 in t11 scope=Pane
+ pane p19 in t12 scope=Workspace
+050 w0 split Down -> p20 | c1fe03850585f96c
+051 w1 index 3 -> true | fa4ac04a9eaeb5e0
+052 w1 note activity p17 -> true | acef99f8d551ddb3
+053 w1 move_pane p5 into t2 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | ad105f86bf83dd94
+054 w1 rename_tab t3 Some("build") -> true | ce5c8890d75ca8f8
+055 w0 tear_off t9 to w1 -> adopted=true | abed7c624eb2fdf5
+056 w1 cycle false -> false | 565989e9771e75ed
+057 w1 reorder 1 0 -> false | 565989e9771e75ed
+058 w1 tear_off t9 to w0 -> only tab | 565989e9771e75ed
+059 w1 split Left -> p21 | a5a2134b4baaa64f
+060 w1 note bell p21 -> false | 0d0e9d47a7716b47
+061 w0 split Right -> p22 | 7cf1e96633a4b2aa
+062 w0 move_tab t10 to w1 at 2 -> ok emptied=false | 08af3adf918e50da
+063 w1 new_tab -> p23 | 6a902da89713e153
+064 w0 move_tab_to_new_space t8 None -> true | b76cceb8f12ff0d4
+065 w1 index 1 -> true | e2229a0d40032ca2
+066 w1 select_space 1 -> true | e2229a0d40032ca2
+067 w1 close_pane p22 -> pane of t10 | 2f6bc4453a5174d9
+068 w0 close_tab t8 -> tab t8 | a3f77fe235fc7180
+069 w1 move_tab_to_space t9 1 2 -> true | 8c843608e18e964b
+070 w1 select_space 1 -> true | 8c843608e18e964b
+071 w1 move_pane p20 new tab in 1 at 0 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | a069b3801d6cee5f
+072 w0 move_pane p11 new tab in 3 at 3 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 990880c651f03d5d
+073 w0 split Right -> p24 | 930e5d7ea1438b59
+074 w0 close_pane p11 -> pane of t15 | 44096f2bab66f68e
+075 w1 split Left -> p25 | 1031e0e71a4a4710
+076 w1 move_pane p25 into t13 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 569e842c4cb4f179
+077 w0 rename_space 3 "long name" -> true | b6c458c980643d67
+078 w1 split Up -> p26 | cf14b8546042a3ec
+079 w0 close_tab t4 -> tab t4 | 48d51f3e25da19f3
+080 w1 note bell p26 -> false | 48d51f3e25da19f3
+081 w0 index 1 -> false | 48d51f3e25da19f3
+082 w1 split Up -> p27 | 4fc210f180d66a53
+083 w1 move_tab_to_space t10 1 1 -> false | d576d4156ef701e2
+084 w1 split Up -> p28 | 41887dee7de66af6
+085 w0 cycle false -> false | d7accda982e64565
+086 w1 number 8 -> false | d7accda982e64565
+087 w1 close_tab t10 -> tab t10 | dd25d79b3e5c4a3a
+088 w0 rename_tab t15 None -> true | dd25d79b3e5c4a3a
+089 w0 move_space 3 1 -> false | dd25d79b3e5c4a3a
+090 w0 tear_off t15 to w1 -> only tab | dd25d79b3e5c4a3a
+091 w1 new_space None -> p29 | 68f5ca790964a497
+092 w0 split Up -> p30 | 71a826841cea0576
+093 w1 note bell p20 -> true | 1d424c28b3577bbe
+094 w1 move_space 1 1 -> true | 3dc3dbb360f74f08
+095 w1 close_pane p26 -> pane of t14 | 6df04bc1dfd2e491
+096 w1 sidebar Status p25 -> Ok(true) | f4a3074d2fa6b2b5
+097 w1 rename_tab t14 Some("logs\u{1b}") -> true | de358b110410f3fb
+098 w1 number 9 -> true | de358b110410f3fb
+099 w0 new_tab -> p31 | 1c4db44b79a472c7
+w0 rev=32 tabs=2 active=1 range=0..2 bar=1 focused=p31 side_focus=- shown=None width=None pres=Hidden panes=[p30,p24,p31] cells=[0,1] geos=[p31:748x244] resize=[p31:748x244,p30:748x120,p24:748x120]
+ space 0 id=3 name="long name" custom=Some("long name") cwd=Some("/moved/dir25") exp=1 at=1 *
+  tab t15 idx=Some(0) title=None focus=p30 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p30,p24] side=[p24,p30] [p30=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p24=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t17 idx=Some(1) title=None focus=p31 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p31] side=[p31] * [p31=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p30 in t15 scope=Pane
+ pane p24 in t15 scope=Pane
+ pane p31 in t17 scope=Tab
+w1 rev=18 tabs=4 active=0 range=0..1 bar=0 focused=p29 side_focus=- shown=None width=None pres=Expanded panes=[p29,p28,p27,p20,p23,p25,p21,p10] cells=[] geos=[p29:693x244] resize=[]
+ space 0 id=2 name="Workspace 2" custom=None cwd=None exp=1 at=0 *
+  tab t16 idx=Some(0) title=None focus=p29 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p29] side=[p29] * [p29=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=0
+  tab t14 idx=Some(1) title=Some("logs") focus=p28 zoom=0 act=0 bell=1 exp=0 in_space=3 scope=Tab tree=[p28,p27,p20] side=[p20,p27,p28] [p28=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p27=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p20=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t13 idx=Some(2) title=None focus=p25 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p23,p25] side=[p23,p25] [p23=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p25=PaneStatus { running_since: None, result: Some(Ok), result_unseen: true, bell_unseen: false, output_unseen: false }]
+  tab t9 idx=Some(3) title=None focus=p21 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p21,p10] side=[p10,p21] [p21=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p10=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p29 in t16 scope=Workspace
+ pane p28 in t14 scope=Pane
+ pane p27 in t14 scope=Pane
+ pane p20 in t14 scope=Pane
+ pane p23 in t13 scope=Pane
+ pane p25 in t13 scope=Pane
+ pane p21 in t9 scope=Pane
+ pane p10 in t9 scope=Pane
+100 w1 new_tab -> p32 | 473280da750d0165
+101 w0 close_pane p31 -> tab t17 | 856a8aa0fdfed137
+102 w0 rename_space 3 "  " -> true | 213598f560f538dc
+103 w1 move_tab_to_new_space t14 Some("/moved/dir103") -> true | 4a3b66345c60abad
+104 w0 move_tab_to_new_space t15 Some("/moved/dir104") -> false | 4a3b66345c60abad
+105 w1 cycle false -> false | 4a3b66345c60abad
+106 w1 move_tab_to_space t14 3 1 -> false | 4a3b66345c60abad
+107 w1 index 1 -> true | 87b9b93394bd48f5
+108 w1 split Right -> p33 | 6a6152747925cd26
+109 w0 index 0 -> true | 569e3235f062662b
+110 w0 tab_op 1 p30 true -> true | 7aa93078b4eaf1ad
+111 w0 cycle true -> false | 7aa93078b4eaf1ad
+112 w1 split Up -> p34 | 66e2134981b0aa96
+113 w0 move_pane p30 into t15 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | 345d97619d5ba3cf
+114 w0 split Down -> p35 | 8c299c821aea2686
+115 w1 rename_tab t9 None -> true | ed5eb3819579c6e8
+116 w0 split Right -> p36 | 9f7bb484ccc9051a
+117 w0 move_tab t15 to w1 at 2 -> ok emptied=true | 45395738c225d18a
+118 w0 move_pane p37 new tab in 1 at 2 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | ff17824b9aeaa58a
+119 w1 tear_off t15 to w0 -> adopted=true | de4cbd2344cdf6f7
+120 w1 move_pane p32 new tab in 1 at 1 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | b6a492469bcfcf9c
+121 w0 note activity p30 -> false | 531dd6c5a516f6e6
+122 w0 split Down -> p38 | f1c3d6edef8993c4
+123 w1 split Left -> p39 | f5e1a968cf86a44d
+124 w0 move_pane p36 new tab in 1 at 3 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | a3bf8dca99a9b85d
+125 w0 move_pane p30 new tab in 1 at 1 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | f4143d905ecd4912
+126 w1 new_tab -> p40 | bb51fd9a8cb919a1
+127 w1 number 4 -> false | 01f5b589a3249e1f
+128 w0 split Down -> p41 | 9759103b0e76f3b6
+129 w1 new_space Some("/work/dir129") -> p42 | ebf037b8589f8c58
+130 w1 move_pane p32 new tab in 2 at 2 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | e218589b9f3967d6
+131 w1 cycle true -> false | e218589b9f3967d6
+132 w1 index 8 -> false | e218589b9f3967d6
+133 w0 move_tab t15 to w1 at 0 -> ok emptied=false | 6ad3f3143d4b29f4
+134 w1 split Left -> p43 | ca66d8a0cba4fa55
+135 w1 new_tab -> p44 | a440cb0cfb5d18cd
+136 w1 move_pane p38 into t15 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | a3c6cb0e859c02bf
+137 w0 new_space None -> p45 | eff11232af583a56
+138 w1 tear_off t16 to w0 -> adopted=true | d29fabacbf68d476
+139 w0 new_space None -> p46 | e06a6f19aeb17dc5
+140 w0 split Left -> p47 | cf311adc861f46db
+141 w0 split Right -> p48 | 3b9b587c9b402853
+142 w0 rename_space 2 "  " -> false | b5408571fe375bc4
+143 w1 split Up -> p49 | 878272267835552d
+144 w1 close_pane p24 -> pane of t15 | ec703b546760b099
+145 w1 close_pane p38 -> pane of t15 | 608b5e48e2a9e32d
+146 w0 split Right -> p50 | a5e146f24d3bc4d1
+147 w1 rename_space 2 "long name" -> true | 79ced2e01234ac9b
+148 w0 rename_tab t29 Some("  ") -> true | 79ced2e01234ac9b
+149 w0 select_space 1 -> true | f2409279504cf032
+w0 rev=6 tabs=2 active=0 range=0..1 bar=0 focused=p29 side_focus=- shown=None width=None pres=Expanded panes=[p29,p47,p48,p50,p46] cells=[] geos=[p29:693x244] resize=[]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=0 *
+  tab t16 idx=Some(0) title=None focus=p29 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p29] side=[p29] * [p29=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=2 name="Workspace 2" custom=None cwd=None exp=1 at=0
+  tab t29 idx=Some(1) title=None focus=p50 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p47,p48,p50,p46] side=[p46,p47,p48,p50] [p47=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p48=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p50=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p46=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p29 in t16 scope=Workspace
+ pane p47 in t29 scope=Pane
+ pane p48 in t29 scope=Pane
+ pane p50 in t29 scope=Pane
+ pane p46 in t29 scope=Pane
+w1 rev=40 tabs=9 active=5 range=3..6 bar=0 focused=p49 side_focus=- shown=None width=None pres=Expanded panes=[p39,p34,p33,p32,p40,p35,p43,p42,p49,p44,p28,p27,p20,p23,p25,p21,p10] cells=[] geos=[p49:693x119,p44:693x122] resize=[]
+ space 0 id=2 name="long name" custom=Some("long name") cwd=None exp=1 at=2
+  tab t18 idx=Some(0) title=None focus=p39 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p39,p34,p33] side=[p33,p34,p39] [p39=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p34=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p33=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t26 idx=Some(1) title=None focus=p32 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p32] side=[p32] [p32=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t24 idx=Some(2) title=None focus=p40 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p40] side=[p40] [p40=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=4 name="dir129" custom=None cwd=Some("/work/dir129") exp=1 at=2 *
+  tab t15 idx=Some(3) title=None focus=p35 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p35] side=[p35] [p35=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t25 idx=Some(4) title=None focus=p43 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p43,p42] side=[p42,p43] [p43=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p42=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t27 idx=Some(5) title=None focus=p49 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p49,p44] side=[p44,p49] * [p49=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p44=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 2 id=3 name="dir103" custom=None cwd=Some("/moved/dir103") exp=1 at=0
+  tab t14 idx=Some(6) title=Some("logs") focus=p28 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p28,p27,p20] side=[p20,p27,p28] [p28=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p27=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p20=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 3 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=0
+  tab t13 idx=Some(7) title=None focus=p25 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p23,p25] side=[p23,p25] [p23=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p25=PaneStatus { running_since: None, result: Some(Ok), result_unseen: true, bell_unseen: false, output_unseen: false }]
+  tab t9 idx=Some(8) title=None focus=p21 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p21,p10] side=[p10,p21] [p21=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p10=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p39 in t18 scope=Pane
+ pane p34 in t18 scope=Pane
+ pane p33 in t18 scope=Pane
+ pane p32 in t26 scope=Tab
+ pane p40 in t24 scope=Tab
+ pane p35 in t15 scope=Tab
+ pane p43 in t25 scope=Pane
+ pane p42 in t25 scope=Pane
+ pane p49 in t27 scope=Pane
+ pane p44 in t27 scope=Pane
+ pane p28 in t14 scope=Pane
+ pane p27 in t14 scope=Pane
+ pane p20 in t14 scope=Pane
+ pane p23 in t13 scope=Pane
+ pane p25 in t13 scope=Pane
+ pane p21 in t9 scope=Pane
+ pane p10 in t9 scope=Pane
+150 w1 note activity p35 -> true | 2304a2a861867e6d
+151 w0 new_tab -> p51 | b8d79f9e8cfb1848
+152 w0 split Right -> p52 | c92a02ca44adabed
+153 w0 move_tab_to_space t16 2 1 -> true | 7cb0b0cc1dec0cdc
+154 w0 split Right -> p53 | 56fa7a74f8f431f8
+155 w1 split Right -> p54 | eebcd71e5d016b0f
+156 w1 cycle true -> true | 8082076dfe22473b
+157 w1 cycle false -> true | 2ca6bd4a65c73046
+158 w0 select_space 2 -> true | 6079d486b5e13f24
+159 w0 split Down -> p55 | aab62265142a1a64
+160 w1 rename_tab t18 None -> true | 3712e2a95a56a72b
+161 w0 note bell p51 -> true | faffed5a4c0207e8
+162 w0 new_tab -> p56 | 22a2c1059f57826d
+163 w1 split Left -> p57 | d9cab94e0a89ddb6
+164 w0 select_space 2 -> true | a60a92cc6cbb1403
+165 w1 move_tab_to_space t14 3 2 -> false | a60a92cc6cbb1403
+166 w0 close_pane p53 -> pane of t30 | b1ef301eac367ad3
+167 w0 cycle false -> true | d6693bacbf09ff50
+168 w0 sidebar Status p48 -> Ok(true) | 1e2eb0dcaeb4a7a1
+169 w0 note bell p48 -> true | 56d1c402a3a905d6
+170 w1 split Up -> p58 | fcacdb6fe5e75126
+171 w0 index 4 -> false | 13927e2683fd79c2
+172 w0 move_tab t30 to w1 at 7 -> ok emptied=false | 9fd8a506aacc9e1a
+173 w0 select_space 2 -> true | be85e7f2c1459390
+174 w0 new_space None -> p59 | bfbbf6a11a3b6b93
+175 w1 new_tab -> p60 | 76b956a65ba85785
+176 w0 tab_op 0 p46 false -> false | 000258e8ccf4e29b
+177 w0 move_pane p50 into t31 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 241dfa26e3777e6e
+178 w1 move_space 4 2 -> true | b518ff00a55ee882
+179 w1 move_pane p49 into t26 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 0055236c0c00d5a7
+180 w1 note activity p57 -> true | 56f40102f7f4ce84
+181 w1 move_tab t24 to w0 at 2 -> ok emptied=false | 30aa91db8ffb9847
+182 w1 move_tab_to_space t14 1 1 -> true | fbb07a51ae45c42f
+183 w1 close_pane p54 -> pane of t27 | 6b1780ded8690f23
+184 w1 move_tab t14 to w0 at 5 -> ok emptied=false | c1eb606da28375f3
+185 w1 move_tab_to_space t15 2 2 -> true | 626ec4e922e014af
+186 w0 split Down -> p61 | eef17bfd07da975c
+187 w0 split Left -> p62 | 9ca4476ff4613bca
+188 w0 move_tab_to_space t31 3 0 -> true | b9c30f078e264588
+189 w0 number 7 -> false | b9c30f078e264588
+190 w1 cycle false -> true | 89a937b687e0f19d
+191 w1 number 6 -> false | 89a937b687e0f19d
+192 w0 move_tab_to_space t32 2 0 -> true | b514f005e09483de
+193 w0 move_tab_to_space t32 3 2 -> true | 3a8c58bea2f40180
+194 w1 split Up -> p63 | 0c749af1ea046e14
+195 w0 move_tab t24 to w1 at 3 -> ok emptied=false | f0506a445138fb2b
+196 w0 number 4 -> false | f0506a445138fb2b
+197 w1 cycle true -> true | 93fc77d34bc310cc
+198 w0 split Up -> p64 | ae85028b00030a44
+199 w1 index 7 -> true | ce47e6babe8fb4c1
+w0 rev=27 tabs=5 active=4 range=2..5 bar=0 focused=p64 side_focus=- shown=None width=None pres=Expanded panes=[p47,p48,p55,p46,p29,p56,p50,p59,p62,p61,p64,p28,p27,p20] cells=[] geos=[p64:693x9,p28:693x13,p27:693x90,p20:693x121] resize=[]
+ space 0 id=2 name="Workspace 2" custom=None cwd=None exp=1 at=1
+  tab t29 idx=Some(0) title=None focus=p55 zoom=0 act=0 bell=1 exp=0 in_space=2 scope=Tab tree=[p47,p48,p55,p46] side=[p46,p47,p48,p55] [p47=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p48=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: true, output_unseen: false } p55=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p46=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t16 idx=Some(1) title=None focus=p29 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p29] side=[p29] [p29=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=3 name="Workspace 1" custom=None cwd=None exp=1 at=2 *
+  tab t31 idx=Some(2) title=None focus=p50 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p56,p50] side=[p56,p50] [p56=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p50=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t32 idx=Some(3) title=None focus=p62 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p59,p62,p61] side=[p59,p61,p62] [p59=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p62=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p61=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t14 idx=Some(4) title=Some("logs") focus=p64 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p64,p28,p27,p20] side=[p28,p27,p20,p64] * [p64=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p28=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p27=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p20=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p47 in t29 scope=Pane
+ pane p48 in t29 scope=Pane
+ pane p55 in t29 scope=Pane
+ pane p46 in t29 scope=Pane
+ pane p29 in t16 scope=Tab
+ pane p56 in t31 scope=Pane
+ pane p50 in t31 scope=Pane
+ pane p59 in t32 scope=Pane
+ pane p62 in t32 scope=Pane
+ pane p61 in t32 scope=Pane
+ pane p64 in t14 scope=Pane
+ pane p28 in t14 scope=Pane
+ pane p27 in t14 scope=Pane
+ pane p20 in t14 scope=Pane
+w1 rev=58 tabs=10 active=7 range=3..8 bar=0 focused=p60 side_focus=- shown=None width=None pres=Expanded panes=[p39,p34,p33,p32,p49,p35,p40,p43,p42,p58,p57,p44,p51,p63,p52,p60,p23,p25,p21,p10] cells=[] geos=[p60:693x244] resize=[]
+ space 0 id=2 name="long name" custom=Some("long name") cwd=None exp=1 at=1
+  tab t18 idx=Some(0) title=None focus=p39 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p39,p34,p33] side=[p33,p34,p39] [p39=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p34=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p33=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t26 idx=Some(1) title=None focus=p49 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p32,p49] side=[p32,p49] [p32=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p49=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t15 idx=Some(2) title=None focus=p35 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p35] side=[p35] [p35=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=4 name="dir129" custom=None cwd=Some("/work/dir129") exp=1 at=4 *
+  tab t24 idx=Some(3) title=None focus=p40 zoom=0 act=0 bell=0 exp=0 in_space=5 scope=Tab tree=[p40] side=[p40] [p40=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t25 idx=Some(4) title=None focus=p43 zoom=0 act=0 bell=0 exp=0 in_space=5 scope=Tab tree=[p43,p42] side=[p42,p43] [p43=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p42=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t27 idx=Some(5) title=None focus=p58 zoom=0 act=1 bell=0 exp=0 in_space=5 scope=Tab tree=[p58,p57,p44] side=[p44,p57,p58] [p58=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p57=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p44=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t30 idx=Some(6) title=None focus=p63 zoom=0 act=0 bell=0 exp=0 in_space=5 scope=Tab tree=[p51,p63,p52] side=[p51,p52,p63] [p51=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p63=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p52=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t33 idx=Some(7) title=None focus=p60 zoom=0 act=0 bell=0 exp=0 in_space=5 scope=Tab tree=[p60] side=[p60] * [p60=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 2 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=0
+  tab t13 idx=Some(8) title=None focus=p25 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p23,p25] side=[p23,p25] [p23=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p25=PaneStatus { running_since: None, result: Some(Ok), result_unseen: true, bell_unseen: false, output_unseen: false }]
+  tab t9 idx=Some(9) title=None focus=p21 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p21,p10] side=[p10,p21] [p21=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p10=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p39 in t18 scope=Pane
+ pane p34 in t18 scope=Pane
+ pane p33 in t18 scope=Pane
+ pane p32 in t26 scope=Pane
+ pane p49 in t26 scope=Pane
+ pane p35 in t15 scope=Tab
+ pane p40 in t24 scope=Tab
+ pane p43 in t25 scope=Pane
+ pane p42 in t25 scope=Pane
+ pane p58 in t27 scope=Pane
+ pane p57 in t27 scope=Pane
+ pane p44 in t27 scope=Pane
+ pane p51 in t30 scope=Pane
+ pane p63 in t30 scope=Pane
+ pane p52 in t30 scope=Pane
+ pane p60 in t33 scope=Tab
+ pane p23 in t13 scope=Pane
+ pane p25 in t13 scope=Pane
+ pane p21 in t9 scope=Pane
+ pane p10 in t9 scope=Pane
+seed 5
+000 w0 close_pane p1 -> window | f58c13edb0d823d1
+001 w1 index 1 -> false | a2b46f2a36f033ea
+002 w1 rename_space 1 "  " -> false | a2b46f2a36f033ea
+003 w0 move_pane p2 into t1 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | a2b46f2a36f033ea
+004 w0 move_tab_to_space t1 1 1 -> false | a2b46f2a36f033ea
+005 w1 reorder 0 1 -> false | a2b46f2a36f033ea
+006 w0 new_tab -> p4 | 45f7007cdd2e5f55
+007 w0 move_pane p4 new tab in 1 at 3 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | f34528964a6dedb3
+008 w1 split Down -> p5 | 4f5812382a94a8d8
+009 w1 move_pane p5 into t2 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | bc51c9f8dc97a1c6
+010 w1 cycle false -> false | bc51c9f8dc97a1c6
+011 w1 close_pane p3 -> pane of t2 | 6e9aeae709387cbf
+012 w0 cycle true -> true | d058ca94db2a2f48
+013 w0 index 2 -> false | d058ca94db2a2f48
+014 w1 index 0 -> true | d058ca94db2a2f48
+015 w1 close_tab t2 -> window | fab9311363aa6ed5
+016 w1 move_tab_to_new_space t5 None -> false | a271b71e83e20ca2
+017 w1 new_tab -> p7 | f45ebe54188c72ba
+018 w1 close_pane p7 -> tab t6 | b5f2ac415acf0eb0
+019 w0 split Up -> p8 | f7cc902fd1f3cb29
+020 w0 move_pane p4 new tab in 1 at 0 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 2dfb35aeaf6486d8
+021 w1 tab_op 0 p6 false -> false | 2dfb35aeaf6486d8
+022 w0 close_tab t7 -> tab t7 | ebcc654f1065101e
+023 w1 split Left -> p9 | 2403c65797044575
+024 w1 move_tab_to_new_space t5 Some("/moved/dir24") -> false | 461f1290aff8db3c
+025 w0 note activity p2 -> false | 461f1290aff8db3c
+026 w1 note bell p6 -> false | 461f1290aff8db3c
+027 w0 move_space 1 0 -> false | 461f1290aff8db3c
+028 w0 reorder 1 0 -> false | 461f1290aff8db3c
+029 w0 move_pane p2 new tab in 1 at 1 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | f231907fe41b0d8f
+030 w1 new_tab -> p10 | 45c7bc3b5afa1cd5
+031 w1 cycle false -> true | 0472600e3212495d
+032 w1 index 0 -> true | 0472600e3212495d
+033 w1 split Right -> p11 | 7cbfdf060bb3fc87
+034 w1 rename_tab t9 None -> true | 42e676ed67515827
+035 w1 move_pane p10 into t5 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | ab528be48afb871b
+036 w0 split Right -> p12 | c659bc07fd308705
+037 w0 note bell p2 -> false | e7df2ac87043c0fa
+038 w1 note activity p11 -> false | e7df2ac87043c0fa
+039 w1 split Up -> p13 | 863e6e122413833c
+040 w0 note activity p8 -> true | 36555af3689bef1c
+041 w1 select_space 1 -> true | 36555af3689bef1c
+042 w1 move_tab_to_space t5 1 1 -> false | 36555af3689bef1c
+043 w1 index 0 -> true | 36555af3689bef1c
+044 w0 move_tab_to_space t1 1 2 -> true | 860ffb469caa2c40
+045 w1 move_space 1 1 -> false | 860ffb469caa2c40
+046 w0 new_space Some("/work/dir46") -> p14 | 50b0742910ae1677
+047 w0 cycle true -> false | 9e35a9accbe41e75
+048 w1 note activity p11 -> false | 9e35a9accbe41e75
+049 w0 move_pane p2 new tab in 2 at 2 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 8c219f9925e2b55e
+w0 rev=12 tabs=4 active=3 range=2..4 bar=0 focused=p2 side_focus=- shown=None width=None pres=Expanded panes=[p12,p8,p14,p2] cells=[] geos=[p2:693x244] resize=[p2:693x244,p12:693x244]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=0
+  tab t8 idx=Some(0) title=None focus=p12 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p12] side=[p12] [p12=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t1 idx=Some(1) title=None focus=p8 zoom=0 act=1 bell=0 exp=0 in_space=2 scope=Tab tree=[p8] side=[p8] [p8=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=2 name="dir46" custom=None cwd=Some("/work/dir46") exp=1 at=1 *
+  tab t10 idx=Some(2) title=None focus=p14 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p14] side=[p14] [p14=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t11 idx=Some(3) title=None focus=p2 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p2] side=[p2] * [p2=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p12 in t8 scope=Tab
+ pane p8 in t1 scope=Tab
+ pane p14 in t10 scope=Tab
+ pane p2 in t11 scope=Tab
+w1 rev=8 tabs=1 active=0 range=0..1 bar=0 focused=p13 side_focus=- shown=None width=None pres=Hidden panes=[p9,p11,p13,p10,p6] cells=[] geos=[p9:184x244,p11:91x244,p13:91x119,p10:91x122,p6:370x244] resize=[]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=0 *
+  tab t5 idx=Some(0) title=None focus=p13 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Window tree=[p9,p11,p13,p10,p6] side=[p6,p9,p11,p10,p13] * [p9=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p11=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p13=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p10=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p6=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p9 in t5 scope=Pane
+ pane p11 in t5 scope=Pane
+ pane p13 in t5 scope=Pane
+ pane p10 in t5 scope=Pane
+ pane p6 in t5 scope=Pane
+050 w1 move_pane p11 new tab in 1 at 3 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 36bf38d6f468f7d1
+051 w1 move_pane p13 into t5 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | abd198849829fbd2
+052 w0 cycle false -> true | 55c1a9ebcb204205
+053 w0 split Right -> p15 | 4e0aa482500f7a72
+054 w0 close_pane p14 -> pane of t10 | 2905f071f7910253
+055 w0 move_pane p12 new tab in 1 at 2 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | e879f8755ff38404
+056 w0 index 2 -> true | e879f8755ff38404
+057 w0 move_pane p15 into t1 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | f86fe820eb9f9bf5
+058 w0 tear_off t11 to w1 -> adopted=true | 61b1689760c0b3ae
+059 w0 select_space 1 -> true | 6ceaabee4b97b969
+060 w0 new_tab -> p16 | 9a85d21a3b230167
+061 w1 note bell p2 -> false | 4237cf85ce2ea38d
+062 w1 rename_space 1 "api" -> true | 4138d63de8ce77e3
+063 w1 number 9 -> true | 4138d63de8ce77e3
+064 w0 tear_off t14 to w1 -> adopted=true | 5160b3ad175fdf35
+065 w1 index 0 -> true | 256652c51d58ccf3
+066 w0 move_tab_to_space t13 1 1 -> false | 256652c51d58ccf3
+067 w0 index 0 -> true | 445ccc246bdb39a9
+068 w0 tear_off t13 to w1 -> adopted=true | a857fa3814170fa0
+069 w0 note bell p8 -> false | a516cec9638cbd7c
+070 w1 new_tab -> p17 | 0476d314400f4427
+071 w1 move_tab t15 to w0 at 1 -> ok emptied=false | a706572da42b19dc
+072 w0 rename_space 1 "" -> false | c25c46b2d7c46a05
+073 w0 move_tab_to_new_space t15 None -> true | 61dcc8f0bd820c70
+074 w0 number 3 -> false | 223519cf84cea2fc
+075 w0 index 0 -> true | 3f6e7ea926de69a8
+076 w0 sidebar SetWindowVisible p15 -> Ok(false) | 3f6e7ea926de69a8
+077 w1 new_space Some("/work/dir77") -> p18 | 800c8f3cb2826ed9
+078 w1 rename_space 1 "ops\u{7}" -> true | 950aad1be2713b77
+079 w0 sidebar SetWindowKey p8 -> Ok(false) | 950aad1be2713b77
+080 w0 new_space None -> p19 | b16801851d6739ee
+081 w0 move_pane p17 into t15 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | b7e76132b727d270
+082 w1 move_pane p18 into t13 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: true }) | eed33e993ba1b117
+083 w0 new_tab -> p20 | 640f4ab7fac04b0b
+084 w1 close_tab t13 -> window | 78f5bc45ebf36fb2
+085 w0 new_tab -> p22 | da303e99ca685f33
+086 w1 select_space 1 -> true | 6a960ef245e1324f
+087 w1 new_space None -> p23 | 50ab2368d6ae716d
+088 w0 close_pane p8 -> pane of t1 | 59abe06166495049
+089 w1 tab_op 0 p21 true -> false | 1067028bb9cee2e9
+090 w1 split Left -> p24 | 6ac799ecc06cb210
+091 w1 sidebar SetShown p24 -> Ok(true) | 0e94e90889f8c170
+092 w1 new_space Some("/work/dir92") -> p25 | 67e67587dca5658c
+093 w1 move_pane p25 into t19 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: true }) | e702508fbb378df1
+094 w1 new_tab -> p26 | 7da8da5047a5e8bd
+095 w1 new_tab -> p27 | c98e0532ef37fe7e
+096 w0 move_tab_to_new_space t20 Some("/moved/dir96") -> true | 93af1f3ebd1ce192
+097 w0 move_space 3 2 -> true | d107be303600bfe0
+098 w1 index 1 -> true | e1dba01c7e55ea08
+099 w1 move_tab_to_space t23 2 2 -> true | 2d515f9833452d9d
+w0 rev=31 tabs=5 active=4 range=4..5 bar=0 focused=p22 side_focus=- shown=None width=None pres=Expanded panes=[p15,p19,p20,p17,p22] cells=[] geos=[p22:693x244] resize=[]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=0
+  tab t1 idx=Some(0) title=None focus=p15 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p15] side=[p15] [p15=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=4 name="Workspace 3" custom=None cwd=None exp=1 at=1
+  tab t17 idx=Some(1) title=None focus=p19 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p19] side=[p19] [p19=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t18 idx=Some(2) title=None focus=p20 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p20] side=[p20] [p20=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 2 id=3 name="Workspace 2" custom=None cwd=None exp=1 at=0
+  tab t15 idx=Some(3) title=None focus=p17 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p17] side=[p17] [p17=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 3 id=5 name="dir96" custom=None cwd=Some("/moved/dir96") exp=1 at=0 *
+  tab t20 idx=Some(4) title=None focus=p22 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p22] side=[p22] * [p22=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p15 in t1 scope=Workspace
+ pane p19 in t17 scope=Tab
+ pane p20 in t18 scope=Tab
+ pane p17 in t15 scope=Workspace
+ pane p22 in t20 scope=Workspace
+w1 rev=8 tabs=4 active=1 range=1..4 bar=0 focused=p24 side_focus=- shown=Some(true) width=None pres=Expanded panes=[p21,p25,p24,p23,p27,p26] cells=[] geos=[p24:344x244,p23:344x244] resize=[]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=0
+  tab t19 idx=Some(0) title=None focus=p25 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p21,p25] side=[p21,p25] [p21=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p25=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=2 name="Workspace 2" custom=None cwd=None exp=1 at=0 *
+  tab t21 idx=Some(1) title=None focus=p24 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p24,p23] side=[p23,p24] * [p24=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p23=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t24 idx=Some(2) title=None focus=p27 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p27] side=[p27] [p27=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t23 idx=Some(3) title=None focus=p26 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p26] side=[p26] [p26=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p21 in t19 scope=Pane
+ pane p25 in t19 scope=Pane
+ pane p24 in t21 scope=Pane
+ pane p23 in t21 scope=Pane
+ pane p27 in t24 scope=Tab
+ pane p26 in t23 scope=Tab
+100 w0 rename_tab t18 Some("  ") -> true | 2d515f9833452d9d
+101 w1 move_pane p25 new tab in 2 at 2 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 0f332fc043017ace
+102 w1 cycle false -> true | 47cbff44f15b9e73
+103 w1 note bell p21 -> true | 352ebb314cb92876
+104 w1 move_tab_to_space t19 2 18446744073709551615 -> true | e75ebb91d5f69fd9
+105 w0 note bell p22 -> false | e75ebb91d5f69fd9
+106 w0 move_pane p15 into t1 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | e75ebb91d5f69fd9
+107 w1 split Up -> p28 | 05ecf3522b1223cf
+108 w0 reorder 1 4 -> false | 4fb32717aa3178e8
+109 w1 move_space 2 0 -> false | 4fb32717aa3178e8
+110 w1 rename_tab t21 Some("build") -> true | f04d534185fd3a55
+111 w0 move_tab_to_space t1 3 18446744073709551615 -> true | dacf9971327d0224
+112 w0 move_space 3 1 -> false | dacf9971327d0224
+113 w1 move_pane p26 new tab in 2 at 2 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | e9bdeb7ba3ac22c9
+114 w0 cycle false -> false | e9bdeb7ba3ac22c9
+115 w1 close_pane p23 -> pane of t21 | 8fe00c0adfbe820e
+116 w1 cycle true -> true | 5761327cb47cd1ad
+117 w0 note activity p22 -> false | 5761327cb47cd1ad
+118 w1 rename_space 2 "  " -> false | 5761327cb47cd1ad
+119 w0 move_space 3 0 -> true | b1f0836f543241ca
+120 w1 split Down -> p29 | 15ddea48040c8356
+121 w0 new_tab -> p30 | 06a5890e36bd266b
+122 w0 cycle false -> true | d90c761b8ea88321
+123 w0 new_tab -> p31 | 77e3905b8aa128ba
+124 w1 note bell p21 -> false | 56cbaaf89434eaf8
+125 w1 move_pane p27 into t19 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | a589ce1a2fe6ffc5
+126 w0 new_space None -> p32 | 5e821962e79f7925
+127 w0 split Up -> p33 | e8a5995936e81783
+128 w0 move_pane p33 new tab in 6 at 2 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | ba595e8a07931c65
+129 w1 note activity p24 -> true | cca7f265140424fd
+130 w1 move_pane p28 into t24 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | cca7f265140424fd
+131 w0 tab_op 2 p30 false -> false | cca7f265140424fd
+132 w0 reorder 9 1 -> false | cca7f265140424fd
+133 w1 rename_tab t24 None -> true | cca7f265140424fd
+134 w0 new_tab -> p34 | dc81337113045ee1
+135 w1 note activity p26 -> true | 6f2796d490d10a7f
+136 w0 index 8 -> true | e82ace2d119279f2
+137 w0 close_tab t31 -> tab t31 | dcf00687ed55b06a
+138 w0 move_pane p30 into t15 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | e07672f689ea2dff
+139 w0 tab_op 2 p15 false -> false | 9e4829249ed50634
+140 w1 new_tab -> p35 | 8f2305fa823a0cec
+141 w0 move_pane p31 new tab in 6 at 0 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 87ce0ef44e54dfe1
+142 w0 close_tab t29 -> tab t29 | 9a3351790d978495
+143 w1 new_tab -> p36 | 8aead986a8cf85f5
+144 w1 close_tab t34 -> tab t34 | 1595cb840aec7eab
+145 w0 index 5 -> true | 1595cb840aec7eab
+146 w1 move_tab_to_space t32 2 1 -> true | 03d5ba86194ec822
+147 w1 new_tab -> p37 | 536e91cdd3c7e295
+148 w0 move_tab_to_new_space t33 Some("/moved/dir148") -> true | cdeec48b27316557
+149 w0 move_space 3 0 -> false | cdeec48b27316557
+w0 rev=47 tabs=7 active=6 range=6..7 bar=0 focused=p31 side_focus=- shown=None width=None pres=Expanded panes=[p17,p30,p15,p19,p20,p22,p33,p31] cells=[] geos=[p31:693x244] resize=[]
+ space 0 id=3 name="Workspace 2" custom=None cwd=None exp=1 at=0
+  tab t15 idx=Some(0) title=None focus=p30 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p17,p30] side=[p17,p30] [p17=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p30=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t1 idx=Some(1) title=None focus=p15 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p15] side=[p15] [p15=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=4 name="Workspace 3" custom=None cwd=None exp=1 at=1
+  tab t17 idx=Some(2) title=None focus=p19 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p19] side=[p19] [p19=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t18 idx=Some(3) title=None focus=p20 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p20] side=[p20] [p20=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 2 id=5 name="dir96" custom=None cwd=Some("/moved/dir96") exp=1 at=0
+  tab t20 idx=Some(4) title=None focus=p22 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p22] side=[p22] [p22=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 3 id=6 name="Workspace 1" custom=None cwd=None exp=1 at=0
+  tab t30 idx=Some(5) title=None focus=p33 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p33] side=[p33] [p33=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 4 id=7 name="dir148" custom=None cwd=Some("/moved/dir148") exp=1 at=0 *
+  tab t33 idx=Some(6) title=None focus=p31 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p31] side=[p31] * [p31=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p17 in t15 scope=Pane
+ pane p30 in t15 scope=Pane
+ pane p15 in t1 scope=Tab
+ pane p19 in t17 scope=Tab
+ pane p20 in t18 scope=Tab
+ pane p22 in t20 scope=Workspace
+ pane p33 in t30 scope=Workspace
+ pane p31 in t33 scope=Workspace
+w1 rev=24 tabs=7 active=6 range=0..7 bar=0 focused=p37 side_focus=- shown=Some(true) width=None pres=Expanded panes=[p24,p35,p28,p26,p25,p29,p21,p27,p37] cells=[] geos=[p37:693x244] resize=[]
+ space 0 id=2 name="Workspace 2" custom=None cwd=None exp=1 at=6 *
+  tab t21 idx=Some(0) title=Some("build") focus=p24 zoom=0 act=1 bell=0 exp=0 in_space=7 scope=Tab tree=[p24] side=[p24] [p24=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t32 idx=Some(1) title=None focus=p35 zoom=0 act=0 bell=0 exp=0 in_space=7 scope=Tab tree=[p35] side=[p35] [p35=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t24 idx=Some(2) title=None focus=p28 zoom=0 act=0 bell=0 exp=0 in_space=7 scope=Tab tree=[p28] side=[p28] [p28=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t26 idx=Some(3) title=None focus=p26 zoom=0 act=1 bell=0 exp=0 in_space=7 scope=Tab tree=[p26] side=[p26] [p26=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t25 idx=Some(4) title=None focus=p29 zoom=0 act=0 bell=0 exp=0 in_space=7 scope=Tab tree=[p25,p29] side=[p25,p29] [p25=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p29=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t19 idx=Some(5) title=None focus=p27 zoom=0 act=0 bell=1 exp=0 in_space=7 scope=Tab tree=[p21,p27] side=[p21,p27] [p21=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p27=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t35 idx=Some(6) title=None focus=p37 zoom=0 act=0 bell=0 exp=0 in_space=7 scope=Tab tree=[p37] side=[p37] * [p37=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p24 in t21 scope=Tab
+ pane p35 in t32 scope=Tab
+ pane p28 in t24 scope=Tab
+ pane p26 in t26 scope=Tab
+ pane p25 in t25 scope=Pane
+ pane p29 in t25 scope=Pane
+ pane p21 in t19 scope=Pane
+ pane p27 in t19 scope=Pane
+ pane p37 in t35 scope=Tab
+150 w0 cycle false -> false | cdeec48b27316557
+151 w0 split Up -> p38 | e9c59910b45fdc15
+152 w0 index 3 -> true | 7453939e32767d05
+153 w1 move_tab t24 to w0 at 4 -> ok emptied=false | 7929e174e3b457e3
+154 w0 note bell p17 -> true | 05483e56f2bd623e
+155 w0 move_pane p28 into t17 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | a25d17cc6f0aebb6
+156 w0 number 8 -> false | 41410d0667cc10b6
+157 w1 new_tab -> p39 | e699c9c050ed2887
+158 w0 new_tab -> p40 | 0600fecb1016249d
+159 w0 move_pane p15 new tab in 5 at 2 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 3d4ebb083f96c22b
+160 w0 sidebar Status p15 -> Ok(true) | f067ff3ceb659628
+161 w0 split Down -> p41 | 02b610834bb32f18
+162 w0 number 3 -> true | 84ab6b3b4753c959
+163 w0 cycle true -> true | 146663fa8ec37ce8
+164 w1 close_pane p35 -> tab t32 | 83c92c9c96bc7ce7
+165 w1 move_pane p27 into t35 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 7581b4e96417c39f
+166 w0 move_pane p33 new tab in 6 at 3 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 95b52515f289c936
+167 w0 move_tab_to_space t20 4 18446744073709551615 -> true | 93789f280b020fc8
+168 w1 move_space 2 0 -> false | 93789f280b020fc8
+169 w1 cycle false -> true | d01726c2c5aaf3ff
+170 w0 move_pane p22 into t38 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | e684e3b8b160093a
+171 w0 split Left -> p42 | 4f1bb0ac89a0c98d
+172 w0 select_space 7 -> true | 407a1e9a168f4a15
+173 w1 move_pane p27 into t36 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 05d77da1c1cdeffb
+174 w1 rename_space 2 "long name" -> true | 05e8e870229dc00b
+175 w0 tear_off t33 to w1 -> adopted=true | 82a7706fb79063ae
+176 w1 split Up -> p43 | 12d9d73b956083cf
+177 w1 split Left -> p44 | a780da15a98576a9
+178 w0 select_space 5 -> true | 7f44e584618f1990
+179 w0 number 2 -> false | 7f44e584618f1990
+180 w1 reorder 1 1 -> false | 7f44e584618f1990
+181 w0 sidebar SetWindowKey p30 -> Ok(true) | 7f44e584618f1990
+182 w1 note bell p31 -> false | 7f44e584618f1990
+183 w0 move_tab_to_space t39 5 2 -> true | e9c89e8c7dd652cd
+184 w0 move_space 5 1 -> true | 0a6abc55130db047
+185 w0 number 7 -> false | 0a6abc55130db047
+186 w1 note bell p31 -> false | 0a6abc55130db047
+187 w0 index 1 -> true | 0a6abc55130db047
+188 w1 note bell p43 -> false | 0a6abc55130db047
+189 w0 cycle true -> true | 23d6f77b4958dba2
+190 w1 new_space Some("/work/dir190") -> p45 | 94e75f2824384f44
+191 w1 cycle false -> false | 54be8f5f17446cca
+192 w0 new_space None -> p46 | a62066e12a6174df
+193 w0 cycle false -> false | ed9aa30610a2a1e5
+194 w1 rename_tab t40 None -> true | ed9aa30610a2a1e5
+195 w0 close_pane p20 -> tab t18 | 5974c57ffd7793a5
+196 w1 close_tab t40 -> tab t40 | f6ecba59d437324e
+197 w0 close_tab t15 -> tab t15 | b99ae08929e6035b
+198 w0 move_tab_to_new_space t37 None -> true | e36890a5da054ca4
+199 w1 move_tab_to_space t33 1 0 -> false | e36890a5da054ca4
+w0 rev=69 tabs=5 active=3 range=3..4 bar=0 focused=p41 side_focus=- shown=None width=None pres=Expanded panes=[p15,p22,p33,p46,p40,p41,p19,p42,p28] cells=[] geos=[p40:693x119,p41:693x122] resize=[]
+ space 0 id=5 name="dir96" custom=None cwd=Some("/moved/dir96") exp=1 at=1
+  tab t38 idx=Some(0) title=None focus=p22 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p15,p22] side=[p15,p22] [p15=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: true } p22=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t39 idx=Some(1) title=None focus=p33 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p33] side=[p33] [p33=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=8 name="Workspace 1" custom=None cwd=None exp=1 at=0
+  tab t41 idx=Some(2) title=None focus=p46 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p46] side=[p46] [p46=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 2 id=9 name="Workspace 2" custom=None cwd=None exp=1 at=0 *
+  tab t37 idx=Some(3) title=None focus=p41 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p40,p41] side=[p40,p41] * [p40=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p41=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 3 id=4 name="Workspace 3" custom=None cwd=None exp=1 at=0
+  tab t17 idx=Some(4) title=None focus=p42 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p19,p42,p28] side=[p19,p28,p42] [p19=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p42=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p28=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p15 in t38 scope=Pane
+ pane p22 in t38 scope=Pane
+ pane p33 in t39 scope=Tab
+ pane p46 in t41 scope=Workspace
+ pane p40 in t37 scope=Pane
+ pane p41 in t37 scope=Pane
+ pane p19 in t17 scope=Pane
+ pane p42 in t17 scope=Pane
+ pane p28 in t17 scope=Pane
+w1 rev=5 tabs=1 active=0 range=0..1 bar=0 focused=p44 side_focus=- shown=None width=None pres=Hidden panes=[p44,p43,p38,p31] cells=[] geos=[p44:372x56,p43:372x56,p38:748x60,p31:748x122] resize=[]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=0 *
+  tab t33 idx=Some(0) title=None focus=p44 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Window tree=[p44,p43,p38,p31] side=[p38,p31,p43,p44] * [p44=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p43=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p38=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p31=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p44 in t33 scope=Pane
+ pane p43 in t33 scope=Pane
+ pane p38 in t33 scope=Pane
+ pane p31 in t33 scope=Pane
+seed 8
+000 w0 move_space 1 1 -> false | e741429482306b1f
+001 w1 split Right -> p3 | 7f341097c03400ce
+002 w0 reorder 0 0 -> false | 661cc7add96c7ee3
+003 w1 split Right -> p4 | 50c242f8837d0e9e
+004 w0 move_tab_to_space t1 1 3 -> false | 21444e56eb1e8ff8
+005 w1 new_tab -> p5 | 5e9b35084fddd7ce
+006 w0 rename_space 1 "  " -> false | 5bbf1acc637fbde8
+007 w1 move_pane p2 new tab in 1 at 2 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 9a2f788a60ced731
+008 w1 select_space 1 -> true | 7d7ed5f26e947364
+009 w1 move_pane p4 into t3 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 0043fa79af8b29db
+010 w0 move_tab_to_space t1 1 1 -> false | fd3a1725ae9ba198
+011 w1 note activity p3 -> true | c12ff9b9d88e0091
+012 w0 move_pane p1 into t1 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | c12ff9b9d88e0091
+013 w1 select_space 1 -> true | c12ff9b9d88e0091
+014 w0 close_pane p1 -> window | b8635d9f11c82432
+015 w1 tear_off t2 to w0 -> adopted=true | d9c5a63dc128e11b
+016 w0 new_space Some("/work/dir16") -> p7 | 8411a7d1b135b222
+017 w1 move_space 1 0 -> false | 2e70469bed7fa204
+018 w0 cycle false -> false | 2e70469bed7fa204
+019 w0 new_space Some("/work/dir19") -> p8 | 280345994a18444c
+020 w1 reorder 1 1 -> false | 7c66e3ee6dbb07d2
+021 w1 new_tab -> p9 | edf34ae3afcf080b
+022 w1 cycle false -> true | b5a5248d55a92542
+023 w0 move_space 1 2 -> true | 2a4cfd52af6eaa9c
+024 w1 note bell p4 -> true | f89333fef58cfa87
+025 w0 close_tab t2 -> tab t2 | a361e35352379841
+026 w1 new_tab -> p10 | 04f3aa4bc241e398
+027 w1 reorder 2 0 -> true | 70cab12a696bd6ca
+028 w1 note bell p5 -> false | 70cab12a696bd6ca
+029 w1 new_tab -> p11 | 19b84a8aa9f63856
+030 w1 move_tab_to_new_space t4 None -> true | e44d65d3ae82be51
+031 w0 move_pane p7 new tab in 3 at 2 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: true }) | d0f9287e72422ee5
+032 w1 note bell p10 -> true | 6ba53bee5aa355ff
+033 w1 move_pane p4 new tab in 1 at 3 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 8cba04565194a346
+034 w1 split Up -> p12 | bddf5a83199be595
+035 w0 move_tab t11 to w1 at 4 -> ok emptied=false | 332b115ff2c52dd4
+036 w0 note activity p8 -> false | 95cc85f1afb1a971
+037 w0 split Up -> p13 | ed74dcaf0eff364b
+038 w0 reorder 0 0 -> false | 838bc4bbab8513cd
+039 w1 tab_op 0 p5 true -> true | 5fe80632bf7e013b
+040 w1 move_pane p5 into t8 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 758166d506fe6036
+041 w1 sidebar SetExpanded p4 -> Ok(true) | 71247789249d2a55
+042 w0 select_space 3 -> true | 71247789249d2a55
+043 w1 move_tab_to_space t11 1 2 -> true | 198e1cdba8e16f13
+044 w1 tab_op 0 p10 true -> true | 1e9ff0400db96d88
+045 w0 index 1 -> false | e9ccb887614edac4
+046 w0 new_tab -> p14 | e542ab8e6a6b2778
+047 w0 note bell p13 -> true | 197ecebde13b768d
+048 w1 move_pane p2 new tab in 1 at 1 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | e00ed78af913fb74
+049 w1 new_tab -> p15 | b80b0ab46fe86597
+w0 rev=9 tabs=2 active=1 range=0..2 bar=1 focused=p14 side_focus=- shown=None width=None pres=Hidden panes=[p13,p8,p14] cells=[0,1] geos=[p14:748x244] resize=[]
+ space 0 id=3 name="dir19" custom=None cwd=Some("/work/dir19") exp=1 at=1 *
+  tab t7 idx=Some(0) title=None focus=p13 zoom=0 act=0 bell=1 exp=0 in_space=2 scope=Tab tree=[p13,p8] side=[p8,p13] [p13=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p8=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t13 idx=Some(1) title=None focus=p14 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p14] side=[p14] * [p14=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p13 in t7 scope=Pane
+ pane p8 in t7 scope=Pane
+ pane p14 in t13 scope=Tab
+w1 rev=21 tabs=8 active=7 range=6..8 bar=0 focused=p15 side_focus=- shown=None width=None pres=Expanded panes=[p9,p5,p2,p10,p7,p4,p11,p12,p15] cells=[] geos=[p15:693x244] resize=[p15:693x244]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=5
+  tab t8 idx=Some(0) title=None focus=p5 zoom=0 act=0 bell=0 exp=0 in_space=6 scope=Tab tree=[p9,p5] side=[p9,p5] [p9=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p5=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t14 idx=Some(1) title=None focus=p2 zoom=0 act=0 bell=0 exp=0 in_space=6 scope=Tab tree=[p2] side=[p2] [p2=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t9 idx=Some(2) title=None focus=p10 zoom=0 act=0 bell=1 exp=0 in_space=6 scope=Tab tree=[p10] side=[p10] [p10=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t11 idx=Some(3) title=None focus=p7 zoom=0 act=0 bell=0 exp=0 in_space=6 scope=Tab tree=[p7] side=[p7] [p7=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t12 idx=Some(4) title=None focus=p4 zoom=0 act=0 bell=0 exp=0 in_space=6 scope=Tab tree=[p4] side=[p4] [p4=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t10 idx=Some(5) title=None focus=p11 zoom=0 act=0 bell=0 exp=0 in_space=6 scope=Tab tree=[p11] side=[p11] [p11=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=2 name="Workspace 2" custom=None cwd=None exp=0 at=1 *
+  tab t4 idx=Some(6) title=None focus=p12 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p12] side=[p12] [p12=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t15 idx=Some(7) title=None focus=p15 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p15] side=[p15] * [p15=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p9 in t8 scope=Pane
+ pane p5 in t8 scope=Pane
+ pane p2 in t14 scope=Tab
+ pane p10 in t9 scope=Tab
+ pane p7 in t11 scope=Tab
+ pane p4 in t12 scope=Tab
+ pane p11 in t10 scope=Tab
+ pane p12 in t4 scope=Tab
+ pane p15 in t15 scope=Tab
+050 w0 split Up -> p16 | 095b2ca3e672ac9c
+051 w0 index 0 -> true | 1690c3005b463a41
+052 w1 move_pane p7 into t4 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 6d9ad075c738d111
+053 w1 split Down -> p17 | 877bd6af735101ce
+054 w0 cycle true -> true | d241133e4523be42
+055 w0 reorder 2 2 -> false | d241133e4523be42
+056 w1 tab_op 1 p11 false -> true | 5a84a44468dd8e5a
+057 w1 close_tab t14 -> tab t14 | 76eba9b580bf9352
+058 w1 close_tab t4 -> tab t4 | 7f5577d2f6bba8d1
+059 w0 tab_op 0 p16 true -> true | ae6e2f5f5abf0580
+060 w0 new_tab -> p18 | ff7bd23fbe714f11
+061 w1 move_space 2 1 -> false | 61897e99bb6ee37f
+062 w0 split Down -> p19 | 39c97b449bc635d1
+063 w1 move_pane p4 into t12 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | 004e8f5f825de86c
+064 w0 reorder 1 3 -> true | cf221175886b8bab
+065 w1 index 5 -> false | cf221175886b8bab
+066 w0 move_tab_to_space t13 3 18446744073709551615 -> false | cf221175886b8bab
+067 w1 index 4 -> true | cf221175886b8bab
+068 w0 rename_space 3 "" -> false | cf221175886b8bab
+069 w1 new_tab -> p20 | a4f802ee7069c841
+070 w1 split Up -> p21 | 4fd3784bd275fb27
+071 w1 split Down -> p22 | 6d50b791c8808dfa
+072 w0 new_tab -> p23 | 34f076f719f7b6dd
+073 w0 split Left -> p24 | 0cc8e188a4849795
+074 w0 close_tab t18 -> tab t18 | 04682f7670b17949
+075 w0 split Up -> p25 | 1ae24008621dd692
+076 w1 close_tab t9 -> tab t9 | 2c67a8491148dd4a
+077 w1 tab_op 2 p21 true -> true | 3f248e78a41433e8
+078 w0 move_tab_to_new_space t16 Some("/moved/dir78") -> true | b747facfd0ac220a
+079 w0 rename_space 4 "" -> false | 1132881515578544
+080 w1 split Down -> p26 | 1d998f1b5a33ccbe
+081 w1 index 5 -> false | 56a0f9204fb77e38
+082 w0 move_tab_to_new_space t16 Some("/moved/dir82") -> false | 56a0f9204fb77e38
+083 w0 new_tab -> p27 | 3562424b98443114
+084 w0 tear_off t16 to w1 -> adopted=true | 11f97f1c7603e040
+085 w0 move_tab_to_new_space t13 None -> true | 7fde479b0bb01700
+086 w0 new_space None -> p28 | 70d5d420745355ac
+087 w1 move_tab_to_new_space t16 Some("/moved/dir87") -> false | 9454b8ce2001963c
+088 w0 split Left -> p29 | 06c1e5aff54783e4
+089 w0 index 3 -> true | 7398f67d1c39fcef
+090 w0 close_pane p8 -> pane of t7 | e28a3bc6f0be09b3
+091 w0 split Right -> p30 | 16b1c8d0b12793fe
+092 w0 new_tab -> p31 | 3a0a989c506cd75f
+093 w1 new_tab -> p32 | 7d07f4bec7273e8f
+094 w0 new_space None -> p33 | ab42e2946cc2081a
+095 w0 new_tab -> p34 | 5f367d2c701e94db
+096 w1 new_tab -> p35 | 33873a629de2b6ca
+097 w0 move_pane p25 into t7 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 59ad98f12e0ae080
+098 w1 move_tab_to_space t22 1 18446744073709551615 -> true | 8fef4f57dd7b3df0
+099 w1 new_space Some("/work/dir99") -> p36 | 9d69bbe89f3075cb
+w0 rev=31 tabs=7 active=6 range=5..7 bar=0 focused=p34 side_focus=- shown=None width=None pres=Expanded panes=[p13,p25,p27,p16,p14,p29,p30,p28,p31,p33,p34] cells=[] geos=[p34:693x244] resize=[]
+ space 0 id=3 name="dir19" custom=None cwd=Some("/work/dir19") exp=1 at=0
+  tab t7 idx=Some(0) title=None focus=p25 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p13,p25] side=[p13,p25] [p13=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p25=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=4 name="dir78" custom=None cwd=Some("/moved/dir78") exp=1 at=0
+  tab t19 idx=Some(1) title=None focus=p27 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p27] side=[p27] [p27=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 2 id=5 name="Workspace 1" custom=None cwd=None exp=1 at=0
+  tab t13 idx=Some(2) title=None focus=p16 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p16,p14] side=[p14,p16] [p16=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p14=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 3 id=6 name="Workspace 2" custom=None cwd=None exp=1 at=1
+  tab t20 idx=Some(3) title=None focus=p30 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p29,p30,p28] side=[p28,p29,p30] [p29=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p30=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p28=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t21 idx=Some(4) title=None focus=p31 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p31] side=[p31] [p31=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 4 id=7 name="Workspace 3" custom=None cwd=None exp=1 at=1 *
+  tab t23 idx=Some(5) title=None focus=p33 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p33] side=[p33] [p33=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t24 idx=Some(6) title=None focus=p34 zoom=0 act=0 bell=0 exp=0 in_space=2 scope=Tab tree=[p34] side=[p34] * [p34=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p13 in t7 scope=Pane
+ pane p25 in t7 scope=Pane
+ pane p27 in t19 scope=Workspace
+ pane p16 in t13 scope=Pane
+ pane p14 in t13 scope=Pane
+ pane p29 in t20 scope=Pane
+ pane p30 in t20 scope=Pane
+ pane p28 in t20 scope=Pane
+ pane p31 in t21 scope=Tab
+ pane p33 in t23 scope=Tab
+ pane p34 in t24 scope=Tab
+w1 rev=5 tabs=4 active=3 range=3..4 bar=0 focused=p36 side_focus=- shown=None width=None pres=Expanded panes=[p18,p19,p35,p32,p36] cells=[] geos=[p36:693x244] resize=[p36:693x244,p18:693x119,p19:693x122,p35:693x244,p32:693x244]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=1
+  tab t16 idx=Some(0) title=None focus=p19 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p18,p19] side=[p18,p19] [p18=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p19=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t25 idx=Some(1) title=None focus=p35 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p35] side=[p35] [p35=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t22 idx=Some(2) title=None focus=p32 zoom=0 act=0 bell=0 exp=0 in_space=3 scope=Tab tree=[p32] side=[p32] [p32=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ space 1 id=2 name="dir99" custom=None cwd=Some("/work/dir99") exp=1 at=0 *
+  tab t26 idx=Some(3) title=None focus=p36 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Workspace tree=[p36] side=[p36] * [p36=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p18 in t16 scope=Pane
+ pane p19 in t16 scope=Pane
+ pane p35 in t25 scope=Tab
+ pane p32 in t22 scope=Tab
+ pane p36 in t26 scope=Workspace
+100 w0 move_tab_to_space t7 5 3 -> true | 2212992d539eb7f8
+101 w0 tab_op 0 p34 false -> false | 2212992d539eb7f8
+102 w0 index 4 -> true | d7d139d19bd812bb
+103 w0 move_space 6 3 -> true | bbb9998818943b50
+104 w0 rename_space 4 "api" -> true | 1ad0e0dbac04405a
+105 w1 note activity p32 -> true | 966a840d352c53bd
+106 w0 new_tab -> p37 | e1faa1b6f1a500cb
+107 w1 sidebar Status p35 -> Ok(true) | 922c0d40eb599af0
+108 w1 cycle false -> false | 922c0d40eb599af0
+109 w1 move_pane p32 new tab in 1 at 1 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | c3df1a9c6da0cc86
+110 w1 split Right -> p38 | 18591de791ebf80b
+111 w0 move_pane p37 into t13 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | cdf36a926853ad08
+112 w0 new_tab -> p39 | 752fa09dd8ed52cd
+113 w1 split Up -> p40 | 292d883b21af4451
+114 w0 new_space Some("/work/dir114") -> p41 | 5004a9b5053c8d54
+115 w0 new_tab -> p42 | ae99a274ea813402
+116 w1 tear_off t28 to w0 -> adopted=true | c6affc4ac9f1ce00
+117 w1 move_tab_to_space t26 1 18446744073709551615 -> true | 8326b464d8f0c178
+118 w1 cycle false -> true | 52d90fa282d8af9b
+119 w1 move_pane p18 into t26 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 4ba653a4550eb725
+120 w1 rename_tab t26 None -> true | cab79d7f10dcca4b
+121 w0 move_pane p32 new tab in 1 at 3 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 2ebf11af85bfc5f0
+122 w1 close_pane p19 -> tab t16 | 30e0cbfdd0a719fd
+123 w0 note activity p32 -> false | 30e0cbfdd0a719fd
+124 w0 select_space 1 -> true | 30e0cbfdd0a719fd
+125 w0 move_pane p32 new tab in 1 at 3 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 835f724b0c157fac
+126 w0 new_tab -> p43 | c1a43dbc60eb90b8
+127 w0 tear_off t34 to w1 -> adopted=true | d946592cc9706ed2
+128 w1 split Down -> p44 | eabfb077cb3a5d17
+129 w1 split Down -> p45 | 0d952cedbad90523
+130 w0 cycle true -> false | 3cb4bcde4f7a4b2c
+131 w1 rename_tab t34 Some("build") -> true | a92873b832dd866b
+132 w0 sidebar Status p32 -> Ok(true) | b73f482c164c2e13
+133 w1 split Left -> p46 | e0067572771a49fc
+134 w1 split Right -> p47 | f4957f256061b056
+135 w1 note activity p47 -> false | aaf8dabf9cdc2619
+136 w0 index 0 -> true | aaf8dabf9cdc2619
+137 w1 move_pane p46 into t34 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | aaf8dabf9cdc2619
+138 w1 sidebar SetExpanded p47 -> Ok(true) | c1f791a06766ed4e
+139 w1 note bell p44 -> false | c1f791a06766ed4e
+140 w1 move_pane p43 new tab in 1 at 3 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 6753008273d60cdb
+141 w1 new_tab -> p48 | ea550c29cae0379a
+142 w0 new_space Some("/work/dir142") -> p49 | e501a04434969d1e
+143 w1 move_pane p47 new tab in 1 at 2 -> Ok(PaneMoved { moved: true, tab_closed: false, space_closed: false }) | 45e697efed4906f3
+144 w0 close_pane p32 -> tab t33 | 6a1d62389346dbb8
+145 w0 index 0 -> true | b4a5200da480718e
+146 w0 rename_space 2 "ops\u{7}" -> true | 40d31ed0d7e203f6
+147 w0 note activity p49 -> false | 40d31ed0d7e203f6
+148 w0 sidebar FocusPane p49 -> Ok(true) | b243e734f96fc546
+149 w0 cycle true -> false | b243e734f96fc546
+w0 rev=8 tabs=1 active=0 range=0..1 bar=0 focused=p49 side_focus=p49 shown=None width=None pres=Hidden panes=[p49] cells=[] geos=[p49:748x244] resize=[]
+ space 0 id=2 name="ops" custom=Some("ops") cwd=Some("/work/dir142") exp=1 at=0 *
+  tab t37 idx=Some(0) title=None focus=p49 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Window tree=[p49] side=[p49] * [p49=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p49 in t37 scope=Window
+w1 rev=9 tabs=4 active=2 range=0..4 bar=1 focused=p47 side_focus=- shown=None width=None pres=Hidden panes=[p44,p46,p45,p43,p47,p48] cells=[0,1,2,3] geos=[p47:748x244] resize=[]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=2 *
+  tab t34 idx=Some(0) title=Some("build") focus=p46 zoom=0 act=0 bell=0 exp=1 in_space=4 scope=Tab tree=[p44,p46,p45] side=[p44,p45,p46] [p44=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p46=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p45=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t35 idx=Some(1) title=None focus=p43 zoom=0 act=0 bell=0 exp=0 in_space=4 scope=Tab tree=[p43] side=[p43] [p43=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t38 idx=Some(2) title=None focus=p47 zoom=0 act=0 bell=0 exp=0 in_space=4 scope=Tab tree=[p47] side=[p47] * [p47=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+  tab t36 idx=Some(3) title=None focus=p48 zoom=0 act=0 bell=0 exp=0 in_space=4 scope=Tab tree=[p48] side=[p48] [p48=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p44 in t34 scope=Pane
+ pane p46 in t34 scope=Pane
+ pane p45 in t34 scope=Pane
+ pane p43 in t35 scope=Tab
+ pane p47 in t38 scope=Tab
+ pane p48 in t36 scope=Tab
+150 w1 move_pane p47 into t38 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | b243e734f96fc546
+151 w1 new_tab -> p50 | 035f2f34fd306df2
+152 w0 new_tab -> p51 | 34285a141cd90097
+153 w1 note bell p44 -> true | eea68e78f87e31c3
+154 w0 move_tab_to_new_space t37 None -> true | 855e5bab17719f46
+155 w1 index 2 -> true | 937836339e257578
+156 w0 index 0 -> true | 9e3fee62a1b5cf38
+157 w1 move_tab_to_space t38 1 0 -> true | c0a0876b19d3b689
+158 w0 move_pane p51 new tab in 3 at 0 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: true }) | f3475f9990a2a531
+159 w0 move_tab_to_new_space t37 Some("/moved/dir159") -> true | 09e7d059b9b0cfd7
+160 w0 new_space Some("/work/dir160") -> p52 | eda5ed3ecacb0851
+161 w1 tab_op 1 p46 true -> false | 80a301504b2f0d7c
+162 w1 rename_space 1 "api" -> true | 3b3643171c4bcfe4
+163 w0 move_pane p51 new tab in 3 at 2 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 0280dc3006277999
+164 w0 new_space Some("/work/dir164") -> p53 | 74842d35c63e79c8
+165 w0 index 3 -> true | 06c111d71dc3c70e
+166 w0 tab_op 0 p51 false -> false | 06c111d71dc3c70e
+167 w0 split Down -> p54 | 9686e5ba43f2f7fc
+168 w0 close_pane p52 -> tab t42 | 0de99ce2748c8143
+169 w1 close_pane p43 -> tab t35 | 755ea6b194e75e5a
+170 w0 reorder 0 0 -> false | 755ea6b194e75e5a
+171 w0 new_space None -> p55 | 1b9a84cae6b4343a
+172 w0 split Up -> p56 | f85a34cfb5867eb9
+173 w0 move_tab_to_space t37 3 2 -> true | 7d54a36c69f319b6
+174 w1 select_space 1 -> true | 7d54a36c69f319b6
+175 w1 close_tab t36 -> tab t36 | 1b50a56bcf87ccf7
+176 w0 index 2 -> true | 5c4cde317a66d1c5
+177 w0 close_tab t37 -> tab t37 | 6905d0b0fff49b41
+178 w0 new_space None -> p57 | 8c529e2889ea8b38
+179 w1 split Right -> p58 | ca735259df8a835b
+180 w1 split Down -> p59 | 4b77e91acd3d2715
+181 w0 move_tab t43 to w1 at 4 -> ok emptied=false | 2e667e7371863256
+182 w0 cycle false -> false | 16fe73420b713d73
+183 w1 reorder 1 4 -> true | 7e781ad02a9f7b90
+184 w1 split Left -> p60 | 9f8052db3c9e7851
+185 w0 move_space 8 3 -> true | 6ad8de7969daa49f
+186 w1 move_pane p51 new tab in 1 at 2 -> Ok(PaneMoved { moved: true, tab_closed: true, space_closed: false }) | 3255429813df4d45
+187 w1 select_space 1 -> true | 3255429813df4d45
+188 w1 tear_off t47 to w0 -> adopted=true | 4a209efd3da0abc0
+189 w1 tear_off t38 to w0 -> adopted=true | b262a939afa67f6e
+190 w0 number 2 -> false | 41ce52dd054b6b89
+191 w1 move_space 1 0 -> false | 41ce52dd054b6b89
+192 w1 number 2 -> true | 41ce52dd054b6b89
+193 w1 reorder 0 2 -> true | 6a2b7cd8f6179b7a
+194 w1 rename_space 1 "  " -> true | 62e399a87dd57174
+195 w1 move_pane p45 into t34 -> Ok(PaneMoved { moved: false, tab_closed: false, space_closed: false }) | 62e399a87dd57174
+196 w1 split Up -> p61 | 64348b9b43d8c1f6
+197 w1 tear_off t39 to w0 -> adopted=true | c0fdf655f7774be3
+198 w0 split Left -> p62 | d07393461892aafb
+199 w1 close_tab t34 -> window | 93420a6e984a8be6
+w0 rev=2 tabs=1 active=0 range=0..1 bar=0 focused=p62 side_focus=- shown=None width=None pres=Hidden panes=[p62,p50] cells=[] geos=[p62:372x244,p50:372x244] resize=[]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=0 *
+  tab t39 idx=Some(0) title=None focus=p62 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Window tree=[p62,p50] side=[p50,p62] * [p62=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false } p50=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p62 in t39 scope=Pane
+ pane p50 in t39 scope=Pane
+w1 rev=0 tabs=1 active=0 range=0..1 bar=0 focused=p63 side_focus=- shown=None width=None pres=Hidden panes=[p63] cells=[] geos=[p63:748x244] resize=[p63:748x244]
+ space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=0 *
+  tab t48 idx=Some(0) title=None focus=p63 zoom=0 act=0 bell=0 exp=0 in_space=1 scope=Window tree=[p63] side=[p63] * [p63=PaneStatus { running_since: None, result: None, result_unseen: false, bell_unseen: false, output_unseen: false }]
+ pane p63 in t48 scope=Window

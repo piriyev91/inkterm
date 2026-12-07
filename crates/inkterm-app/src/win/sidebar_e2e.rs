@@ -31,14 +31,8 @@ impl Win {
         if mode.starts_with(SCRIPT) {
             return;
         }
-        let tabs: Vec<TabId> = self.model.window.tabs().iter().map(|t| t.id).collect();
-        let panes: Vec<Vec<PaneId>> = self
-            .model
-            .window
-            .tabs()
-            .iter()
-            .map(crate::layout::tab::Tab::panes)
-            .collect();
+        let tabs: Vec<TabId> = self.model.tabs().iter().map(|t| t.id).collect();
+        let panes: Vec<Vec<PaneId>> = self.model.tabs().iter().map(|t| t.panes()).collect();
         if tabs.len() < 5 || panes.len() != tabs.len() || panes[1].len() != 2 {
             tracing::warn!(
                 "sidebar e2e: expected at least 5 tabs with one split, got {}",
@@ -58,8 +52,8 @@ impl Win {
         let names = ["build", "tests", "docs", "deploy", "cache"];
         for (i, tab) in tabs.iter().enumerate() {
             match names.get(i) {
-                Some(name) => self.model.window.rename(*tab, Some(name)),
-                None => self.model.window.rename(*tab, Some(&format!("job {i}"))),
+                Some(name) => self.model.rename_tab(*tab, Some(name)),
+                None => self.model.rename_tab(*tab, Some(&format!("job {i}"))),
             };
         }
         for (pane, title) in [(panes[1][0], "lint"), (panes[1][1], "worker")] {
@@ -455,7 +449,7 @@ mod script {
             Act::NewTab => win.run_shortcut(Action::NewTab),
             Act::Move => move_tab(win),
             Act::Moved => {
-                let tabs = win.model.window.tabs().len();
+                let tabs = win.model.tab_count();
                 let alive = with(|s| s.move_pid).is_some_and(|pid| {
                     std::process::Command::new("/bin/kill")
                         .args(["-0", &pid.to_string()])
@@ -569,14 +563,10 @@ mod script {
     /// Sends the first tab's drop outside every window: the app tears it off into a new window,
     /// the panes keep their processes.
     fn move_tab(win: &mut Win) {
-        let Some(tab) = win.model.window.tabs().first().map(|t| t.id) else {
+        let Some(tab) = win.model.tab_at(0).map(|t| t.id) else {
             return;
         };
-        let pane = win
-            .model
-            .window
-            .tab(tab)
-            .and_then(|t| t.panes().first().copied());
+        let pane = win.model.tab(tab).and_then(|t| t.panes().first().copied());
         let pid = pane
             .and_then(|id| win.pane_mut(id))
             .and_then(|p| p.term.child_pid());
@@ -585,7 +575,7 @@ mod script {
             "sidebar e2e: move pid={} epoch={:.3} tabs={}",
             pid.map_or_else(|| "none".to_owned(), |p| p.to_string()),
             epoch(),
-            win.model.window.tabs().len()
+            win.model.tab_count()
         );
         let _ = win.proxy.send_event(UserEvent::TabDragReleased {
             window: win.window.id(),
@@ -626,7 +616,7 @@ mod script {
         }
         eprintln!(
             "sidebar e2e: bench64 tabs={} panes={}",
-            win.model.window.tabs().len(),
+            win.model.tab_count(),
             win.model.sidebar.workspaces().pane_count()
         );
     }

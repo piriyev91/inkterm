@@ -179,7 +179,7 @@ impl Win {
     /// Opens the inline rename of tab `index`, its text starting at the current label, in an
     /// editor over the label (D-FIX-15). `false` when there is no such tab or no editor view.
     pub(crate) fn begin_tab_rename(&mut self, index: usize) -> bool {
-        let Some(tab) = self.model.window.tabs().get(index) else {
+        let Some(tab) = self.model.tab_at(index) else {
             return false;
         };
         let id = tab.id;
@@ -277,8 +277,7 @@ impl Win {
         };
         let renamed = self
             .model
-            .window
-            .rename(edit.tab, crate::layout::window::rename_value(text));
+            .rename_tab(edit.tab, crate::layout::window::rename_value(text));
         // A tab label changed: the sidebar's view and its cached deadline follow (FR-SB-16 R1, R3).
         self.model.sidebar_rev += 1;
         self.sidebar_paint.mark_dirty();
@@ -346,14 +345,14 @@ impl Win {
         let Some(bar) = self.model.computed().and_then(|c| c.tab_bar) else {
             return;
         };
-        let active = self.model.window.active_index();
+        let active = self.model.active_index();
         let scheme = self.eff().scheme();
         let tabs = self
             .model
             .tab_cells()
             .into_iter()
             .filter_map(|cell| {
-                let tab = self.model.window.tabs().get(cell.index)?;
+                let tab = self.model.tab_at(cell.index)?;
                 let dot = tab_dot(scheme, tab.bell, tab.activity);
                 Some(TabSpec {
                     rect: px_rect(cell.rect),

@@ -1,13 +1,17 @@
 //! Window, tab and split layout (SPEC 3.2, 4.5 FR-WIN-1/2, FR-TAB-1, FR-SPL-1/2, 6, Q6).
 //!
 //! Pure data and geometry in points, device pixels and pane ids: no winit, wgpu or AppKit
-//! types, so T-LAYOUT runs headless. The window glue owns a [`window::Workspace`], resolves a
-//! [`tab::Viewport`] per window from its content size, backing scale and config, and draws the
-//! [`tab::Computed`] rectangles.
+//! types, so T-LAYOUT runs headless. The window glue owns one [`model::Model`] per window,
+//! resolves a [`tab::Viewport`] from the window's content size, backing scale and config, and
+//! draws the [`tab::Computed`] rectangles.
+//!
+//! One tab model (refactor step 6): the window's `inkterm_workspace::Sidebar` alone holds the
+//! spaces, the tab order and the shown tab; the model stores each tab's split tree by id.
 //!
 //! - [`tree`]: the split tree of a tab (ratios, split, close, equalise, divider moves).
 //! - [`tab`]: focus, zoom, focus by direction, keyboard resize, divider drag, layout.
-//! - [`window`]: tabs of a window, the workspace and its id allocator, moving tabs.
+//! - [`model`], [`space`]: one window's tabs and every operation that changes them.
+//! - [`window`]: window ids, the tab bar mode, the saved frame, a restored window's tabs.
 //! - [`session`]: session.json (serde, atomic write, debounce, robust load).
 
 #[allow(

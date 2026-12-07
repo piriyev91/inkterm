@@ -7,10 +7,11 @@ use std::time::{Duration, Instant};
 use proptest::prelude::*;
 
 use super::geom::{Axis, Direction, PxRect};
+use super::session::testing::{Ids, capture_stored};
 use super::session::{self, Debounce, NodeState, PaneState, Session};
 use super::tab::{Computed, PaneClose, Tab, TabId, Viewport};
 use super::tree::{PaneId, SplitTree};
-use super::window::{Closed, Frame, TabBarMode, TabMoved, Workspace};
+use super::window::{Frame, StoredWindow, TabBarMode};
 use super::{DIVIDER_PT, min_pane_size};
 
 use Direction::{Down, Left, Right, Up};
@@ -448,118 +449,9 @@ fn nested_divider_drag_respects_subtree_minimum() {
 // ---- tabs -----------------------------------------------------------------------------------
 
 #[test]
-fn tab_operations() {
-    let mut ws = Workspace::new();
-    let (w, t1, _) = ws.new_window();
-    let (t2, p2) = ws.new_tab(w).unwrap();
-    let (t3, _) = ws.new_tab(w).unwrap();
-    let win = ws.window_mut(w).unwrap();
-    assert_eq!(win.active_tab().unwrap().id, t3);
-    assert!(win.select_cycle(true));
-    assert_eq!(win.active_tab().unwrap().id, t1, "next wraps");
-    assert!(win.select_cycle(false));
-    assert_eq!(win.active_tab().unwrap().id, t3, "previous wraps");
-    assert!(win.select_number(2));
-    assert_eq!(win.active_tab().unwrap().id, t2);
-    assert!(win.select_number(9));
-    assert_eq!(win.active_tab().unwrap().id, t3, "Cmd+9 is the last tab");
-    assert!(!win.select_number(8), "no tab 8");
-    // Reorder keeps the active tab active.
-    assert!(win.reorder(2, 0));
-    assert_eq!(
-        win.tabs().iter().map(|t| t.id).collect::<Vec<_>>(),
-        vec![t3, t1, t2]
-    );
-    assert_eq!(win.active_tab().unwrap().id, t3);
-    // Rename; blank clears; control characters stripped.
-    assert!(win.rename(t1, Some("  build\u{7}  ")));
-    assert_eq!(win.tab(t1).unwrap().title(), Some("build"));
-    win.rename(t1, Some("   "));
-    assert_eq!(win.tab(t1).unwrap().title(), None);
-    // Activity and bell only for background tabs; cleared on activation.
-    assert!(win.note_activity(p2));
-    assert!(!win.note_activity(p2), "already set");
-    assert!(win.note_bell(p2));
-    assert!(win.tab(t2).unwrap().activity && win.tab(t2).unwrap().bell);
-    let active_pane = win.active_tab().unwrap().focused();
-    assert!(!win.note_activity(active_pane));
-    win.select(win.index_of(t2).unwrap());
-    assert!(!win.tab(t2).unwrap().activity && !win.tab(t2).unwrap().bell);
-    // Tab bar visibility.
+fn tab_bar_visibility_by_mode() {
     assert!(TabBarMode::Auto.visible(2) && !TabBarMode::Auto.visible(1));
     assert!(TabBarMode::Always.visible(1) && !TabBarMode::Never.visible(5));
-}
-
-#[test]
-fn closing_active_tab_activates_right_neighbour_then_left() {
-    let mut ws = Workspace::new();
-    let (w, t1, _) = ws.new_window();
-    let (t2, _) = ws.new_tab(w).unwrap();
-    let (t3, _) = ws.new_tab(w).unwrap();
-    ws.window_mut(w).unwrap().select(1);
-    assert_eq!(ws.close_tab(t2), Some(Closed::Tab(t2)));
-    assert_eq!(ws.window(w).unwrap().active_tab().unwrap().id, t3);
-    assert_eq!(ws.close_tab(t3), Some(Closed::Tab(t3)));
-    assert_eq!(ws.window(w).unwrap().active_tab().unwrap().id, t1);
-}
-
-#[test]
-fn close_pane_cascades_to_tab_and_window() {
-    let mut ws = Workspace::new();
-    let (w, t1, p1) = ws.new_window();
-    let v = vp(800.0, 600.0, 1.0);
-    let p2 = ws.split(w, Right, &v).unwrap();
-    let (t2, p3) = ws.new_tab(w).unwrap();
-    assert_eq!(ws.close_pane(p2), Some(Closed::Pane(t1)));
-    assert_eq!(ws.close_pane(p3), Some(Closed::Tab(t2)));
-    assert_eq!(ws.close_pane(p1), Some(Closed::Window(w)));
-    assert!(ws.windows().is_empty());
-    assert_eq!(ws.close_pane(p1), None);
-}
-
-#[test]
-fn move_tab_between_windows() {
-    let mut ws = Workspace::new();
-    let (w1, t1, p1) = ws.new_window();
-    let (t2, _) = ws.new_tab(w1).unwrap();
-    let (w2, t3, _) = ws.new_window();
-    assert_eq!(
-        ws.move_tab(t2, w2, 0),
-        Some(TabMoved {
-            closed_window: None
-        })
-    );
-    assert_eq!(ws.window(w2).unwrap().tabs()[0].id, t2);
-    assert_eq!(ws.window(w2).unwrap().active_tab().unwrap().id, t2);
-    assert_eq!(ws.window(w1).unwrap().tabs().len(), 1);
-    // Moving the last tab out closes the source window.
-    assert_eq!(
-        ws.move_tab(t1, w2, 99),
-        Some(TabMoved {
-            closed_window: Some(w1)
-        })
-    );
-    assert_eq!(ws.find_pane(p1), Some((w2, t1)));
-    assert_eq!(
-        ws.window(w2)
-            .unwrap()
-            .tabs()
-            .iter()
-            .map(|t| t.id)
-            .collect::<Vec<_>>(),
-        vec![t2, t3, t1]
-    );
-    // Drag out into a new window.
-    let w3 = ws.move_tab_to_new_window(t3).unwrap();
-    assert_eq!(ws.window(w3).unwrap().tabs()[0].id, t3);
-    assert_eq!(ws.windows().len(), 2);
-    let (w4, t4, _) = ws.new_window();
-    assert_eq!(
-        ws.move_tab_to_new_window(t4),
-        None,
-        "the only tab moves the window instead"
-    );
-    assert!(ws.window(w4).is_some());
 }
 
 // ---- session --------------------------------------------------------------------------------
@@ -572,46 +464,39 @@ fn scratch_dir(tag: &str) -> tempfile::TempDir {
 }
 
 /// Two windows, five tabs, nested splits, cwds, a rename, a zoom, a resized divider.
-fn m4_workspace() -> (Workspace, Viewport) {
+fn m4_workspace() -> (Vec<StoredWindow>, Viewport) {
     let v = vp(1200.0, 800.0, 2.0);
-    let mut ws = Workspace::new();
-    let (w1, t1, _) = ws.new_window();
-    ws.split(w1, Right, &v).unwrap();
-    ws.split(w1, Down, &v).unwrap();
-    ws.split(w1, Right, &v).unwrap();
-    {
-        let tab = ws.window_mut(w1).unwrap().tab_mut(t1).unwrap();
-        assert!(tab.resize(Left, 40.0, &v));
-    }
-    let (t2, _) = ws.new_tab(w1).unwrap();
-    ws.split(w1, Down, &v).unwrap();
-    ws.window_mut(w1).unwrap().rename(t2, Some("logs"));
-    let (_t3, _) = ws.new_tab(w1).unwrap();
-    ws.window_mut(w1).unwrap().select(1);
-    let (w2, _t4, _) = ws.new_window();
-    ws.split(w2, Down, &v).unwrap();
-    ws.split(w2, Right, &v).unwrap();
-    ws.window_mut(w2)
-        .unwrap()
-        .active_tab_mut()
-        .unwrap()
-        .toggle_zoom();
-    let (_t5, _) = ws.new_tab(w2).unwrap();
-    let win2 = ws.window_mut(w2).unwrap();
-    win2.frame = Some(Frame {
+    let mut ids = Ids::default();
+    let mut t1 = ids.tab();
+    ids.split(&mut t1, Right, &v);
+    ids.split(&mut t1, Down, &v);
+    ids.split(&mut t1, Right, &v);
+    assert!(t1.resize(Left, 40.0, &v));
+    let mut t2 = ids.tab();
+    ids.split(&mut t2, Down, &v);
+    t2.set_title(Some("logs"));
+    let t3 = ids.tab();
+    let mut w1 = ids.window(vec![t1, t2, t3], 1);
+    let mut t4 = ids.tab();
+    ids.split(&mut t4, Down, &v);
+    ids.split(&mut t4, Right, &v);
+    t4.toggle_zoom();
+    let t5 = ids.tab();
+    let mut w2 = ids.window(vec![t4, t5], 1);
+    w2.frame = Some(Frame {
         x: 1440.0,
         y: 25.0,
         width: 900.0,
         height: 600.0,
     });
-    win2.fullscreen = true;
-    ws.window_mut(w1).unwrap().frame = Some(Frame {
+    w2.fullscreen = true;
+    w1.frame = Some(Frame {
         x: 10.0,
         y: 40.0,
         width: 1200.0,
         height: 800.0,
     });
-    (ws, v)
+    (vec![w1, w2], v)
 }
 
 fn pane_info(p: PaneId) -> PaneState {
@@ -625,7 +510,7 @@ fn pane_info(p: PaneId) -> PaneState {
 #[test]
 fn session_round_trip_two_windows_five_tabs_nested() {
     let (ws, v) = m4_workspace();
-    let s1 = Session::capture(&ws, pane_info, |_| None);
+    let s1 = capture_stored(&ws, pane_info, |_| None);
     assert_eq!(s1.windows.len(), 2);
     assert_eq!(s1.windows.iter().map(|w| w.tabs.len()).sum::<usize>(), 5);
 
@@ -645,8 +530,8 @@ fn session_round_trip_two_windows_five_tabs_nested() {
     let restored = loaded.restore().unwrap();
     assert_eq!(restored.panes.len(), 4 + 2 + 1 + 3 + 1);
     // Each restored pane carries the profile and cwd of the pane at the same tree position.
-    let s2 = Session::capture(
-        &restored.workspace,
+    let s2 = capture_stored(
+        &restored.windows,
         |p| {
             restored
                 .panes
@@ -662,7 +547,7 @@ fn session_round_trip_two_windows_five_tabs_nested() {
         "layout, ratios, focus, zoom, titles, frames survive a round trip"
     );
     // Same rectangles after restore.
-    for (a, b) in ws.windows().iter().zip(restored.workspace.windows()) {
+    for (a, b) in ws.iter().zip(&restored.windows) {
         for (ta, tb) in a.tabs().iter().zip(b.tabs()) {
             let ra: Vec<_> = ta.layout(&v).panes.iter().map(|p| p.px).collect();
             let rb: Vec<_> = tb.layout(&v).panes.iter().map(|p| p.px).collect();
@@ -752,11 +637,11 @@ fn session_restore_repairs_or_skips_bad_layouts() {
     };
     let r = s.restore().unwrap();
     assert_eq!(
-        r.workspace.windows().len(),
+        r.windows.len(),
         1,
         "the window with no valid tab is dropped"
     );
-    let w = &r.workspace.windows()[0];
+    let w = &r.windows[0];
     assert!(w.frame.is_none(), "invalid frame dropped");
     assert_eq!(w.tabs().len(), 1);
     let t = &w.tabs()[0];
@@ -794,7 +679,7 @@ fn session_ignores_scrollback_fields_and_unknown_keys() {
     let r = s.restore().unwrap();
     assert_eq!(r.panes[0].1.cwd.as_deref(), Some("/tmp"));
     let out = String::from_utf8(
-        Session::capture(&r.workspace, |_| r.panes[0].1.clone(), |_| None)
+        capture_stored(&r.windows, |_| r.panes[0].1.clone(), |_| None)
             .to_json()
             .unwrap(),
     )
@@ -933,15 +818,10 @@ proptest! {
         }
         // The session round trip keeps the tree. serde_json (without `float_roundtrip`) may
         // parse a ratio 1 ulp off, which can move a boundary sitting exactly on .5 px by 1 px.
-        let mut ws = Workspace::new();
-        let (w, _, _) = ws.new_window();
-        let win = ws.window_mut(w).unwrap();
-        let old = win.active_tab().unwrap().id;
-        win.push_tab(t.clone());
-        win.remove_tab(old);
-        let s = Session::capture(&ws, |_| PaneState::default(), |_| None);
+        let ws = [Ids::default().window(vec![t.clone()], 0)];
+        let s = capture_stored(&ws, |_| PaneState::default(), |_| None);
         let r = Session::from_json(&s.to_json().unwrap()).unwrap().restore().unwrap();
-        let back = &r.workspace.windows()[0].tabs()[0];
+        let back = &r.windows[0].tabs()[0];
         let ra: Vec<_> = t.layout(&v).panes.iter().map(|p| p.px).collect();
         let rb: Vec<_> = back.layout(&v).panes.iter().map(|p| p.px).collect();
         prop_assert_eq!(ra.len(), rb.len());

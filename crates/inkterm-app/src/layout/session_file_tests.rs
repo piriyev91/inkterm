@@ -39,7 +39,10 @@ fn capture(models: &[Model], info: &HashMap<PaneId, PaneState>) -> Session {
     crate::session_glue::capture(
         models
             .iter()
-            .map(|m| (m.window.clone(), info.clone(), m.sidebar.capture()))
+            .map(|m| {
+                let state = m.session_window(|p| info.get(&p).cloned().unwrap_or_default());
+                (m.window_id(), state)
+            })
             .collect(),
     )
 }
@@ -49,8 +52,7 @@ fn capture(models: &[Model], info: &HashMap<PaneId, PaneState>) -> Session {
 /// saved spaces were installed.
 fn install(restored: &Restored) -> Vec<(Model, Option<Frame>, bool, bool)> {
     restored
-        .workspace
-        .windows()
+        .windows
         .iter()
         .map(|window| {
             let mut model = fresh();
@@ -69,7 +71,7 @@ fn install(restored: &Restored) -> Vec<(Model, Option<Frame>, bool, bool)> {
 /// Puts the first restored window into `model` and takes it out again, as `Win::restore_layout`
 /// does when a shell of the restored layout cannot be started.
 fn swap_in_and_back(model: &mut Model, restored: &Restored) {
-    let window = restored.workspace.windows()[0].clone();
+    let window = restored.windows[0].clone();
     let old = model.replace_window(window).unwrap();
     model.restore_window(old);
 }

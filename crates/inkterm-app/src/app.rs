@@ -23,7 +23,7 @@ use crate::instance::Intake;
 use crate::layout::model::TabHit;
 use crate::layout::session::Session;
 use crate::layout::tree::PaneId;
-use crate::layout::window::Window as LayoutWindow;
+use crate::layout::window::StoredWindow;
 use crate::menu_glue::{self, Checks, Dispatch, MenuBar, MenuPick};
 use crate::paste;
 use crate::responder::{self, Edit};
@@ -1204,7 +1204,7 @@ impl App {
             return false;
         };
         let mut opened = 0;
-        for window in restored.workspace.windows() {
+        for window in &restored.windows {
             let panes: Vec<_> = restored
                 .panes
                 .iter()
@@ -2569,7 +2569,7 @@ impl App {
 /// A window of the saved session: its layout, its panes and its sidebar (spaces, names, shown
 /// tab), as `add_win_with` installs them.
 type RestoredWindow = (
-    LayoutWindow,
+    StoredWindow,
     Vec<(PaneId, crate::layout::session::PaneState)>,
     inkterm_workspace::Sidebar,
 );
@@ -2586,11 +2586,7 @@ fn snapshot(wins: &mut HashMap<WindowId, Win>) -> Session {
     session_glue::capture(
         wins.values_mut()
             .filter(|w| !w.is_hotkey())
-            .map(|w| {
-                let (window, panes) = w.session_state();
-                let spaces = w.model.sidebar.capture();
-                (window, panes, spaces)
-            })
+            .map(Win::session_state)
             .collect(),
     )
 }

@@ -129,7 +129,7 @@ impl Win {
         }
         if !new.carry {
             // A reload that disables the gesture ends a carry (SPEC 3.3 Carry).
-            self.end_carry();
+            self.end_carry(self.panes.active_id());
         }
         if old.effects != new.effects {
             self.fall_config_changed();
@@ -187,7 +187,7 @@ impl Win {
             }
         }
         if cursor_changed {
-            self.set_drawn_cursor();
+            self.set_drawn_cursor(self.panes.active_id());
             self.window.request_redraw();
         }
 
@@ -327,7 +327,7 @@ impl Win {
             // The pose and the cursor shape depend on the model.
             let eff = self.eff();
             self.each_skin(|s, g| s.set_layout(g, &eff));
-            self.set_drawn_cursor();
+            self.set_drawn_cursor(self.panes.active_id());
         }
         self.apply_look();
         self.window.request_redraw();

@@ -68,19 +68,33 @@ impl Win {
             }
         }
         // Build: running and unseen output (its workspace is not shown).
-        self.sidebar_status(panes[0][0], Event::CommandRunning { running: true });
-        self.sidebar_status(panes[0][0], Event::Output);
-        // Tests: lint failed with 1, worker finished OK (unseen, not shown).
-        self.sidebar_status(panes[1][0], Event::CommandRunning { running: true });
         self.sidebar_status(
+            self.panes.active_id(),
+            panes[0][0],
+            Event::CommandRunning { running: true },
+        );
+        self.sidebar_status(self.panes.active_id(), panes[0][0], Event::Output);
+        // Tests: lint failed with 1, worker finished OK (unseen, not shown).
+        self.sidebar_status(
+            self.panes.active_id(),
+            panes[1][0],
+            Event::CommandRunning { running: true },
+        );
+        self.sidebar_status(
+            self.panes.active_id(),
             panes[1][0],
             Event::CommandFinished {
                 ran: true,
                 status: Some(1),
             },
         );
-        self.sidebar_status(panes[1][1], Event::CommandRunning { running: true });
         self.sidebar_status(
+            self.panes.active_id(),
+            panes[1][1],
+            Event::CommandRunning { running: true },
+        );
+        self.sidebar_status(
+            self.panes.active_id(),
             panes[1][1],
             Event::CommandFinished {
                 ran: true,
@@ -88,7 +102,7 @@ impl Win {
             },
         );
         // Deploy: a bell while unseen.
-        self.sidebar_status(panes[3][0], Event::Bell);
+        self.sidebar_status(self.panes.active_id(), panes[3][0], Event::Bell);
         if mode == "hover" {
             self.sidebar_set_hover(Some(RowTarget::Tab(tab_ref(tabs[1]))));
         }
@@ -410,7 +424,7 @@ mod script {
             Act::Workspaces3x2 => workspaces(win, 3, 2),
             Act::TypeStatus => type_status(win),
             Act::TypeSleep => {
-                let _ = win.pane.term.write_input(b"sleep 120\r");
+                let _ = win.panes.active().pane.term.write_input(b"sleep 120\r");
             }
             Act::SelectFirst => {
                 win.run_shortcut(Action::GotoWorkspace1);
@@ -501,7 +515,7 @@ mod script {
                 expanded: true,
             });
         }
-        win.sidebar_changed();
+        win.sidebar_changed(win.panes.active_id());
         eprintln!(
             "sidebar e2e: workspaces={} tabs={}",
             ids.len(),
@@ -529,7 +543,7 @@ mod script {
 
     /// One line of the rows when they changed since the last report.
     fn report_rows(win: &Win) {
-        let line = win.sidebar_with_view(|view| {
+        let line = win.sidebar_with_view(win.panes.active_id(), |view| {
             view.rows
                 .iter()
                 .map(|r| {

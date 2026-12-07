@@ -52,7 +52,12 @@ impl Win {
     /// window does not hold gives [`Outcome::None`].
     pub(crate) fn process_pane_events(&mut self, id: PaneId, on_exit: OnExit) -> Outcome {
         let focused_tab = self.model.active().panes().contains(&id);
-        match self.with_pane(id, |w| w.pane_events(id, on_exit, focused_tab)) {
+        let flow = if self.panes.has(id) {
+            Some(self.pane_events(id, on_exit, focused_tab))
+        } else {
+            None
+        };
+        match flow {
             Some(Flow::Bench(report)) => Outcome::Bench(report),
             Some(Flow::Close(status)) => {
                 if matches!(self.close_pane_id(id), Some(Closed::Window(_))) {
@@ -65,26 +70,26 @@ impl Win {
         }
     }
 
-    /// Events of the loaded pane `id`.
+    /// Events of pane `id`.
     #[allow(
         clippy::too_many_lines,
         reason = "one arm per terminal event; each arm is a single call into the window"
     )]
     fn pane_events(&mut self, id: PaneId, on_exit: OnExit, in_active_tab: bool) -> Flow {
-        self.pane.snapshot_due = true;
+        self.panes.at_mut(id).pane.snapshot_due = true;
         let focused = self.model.focused() == id;
         let mut flow = Flow::Keep;
-        for ev in self.pane.term.take_events() {
+        for ev in self.panes.at(id).pane.term.take_events() {
             // Titles, bells, marks and cwd feed the sidebar's labels (FR-SB-7, D-SB-ad): an event
             // rebuilds its view on the next draw. Output does not pass through here.
             if label_event(&ev) {
                 self.sidebar_paint.mark_dirty();
             }
             if shell_mark(&ev) {
-                self.pane.shell_marks_seen = true;
+                self.panes.at_mut(id).pane.shell_marks_seen = true;
             }
             if focused && title_refresh_mark(&ev) {
-                self.refresh_title();
+                self.refresh_title(id);
                 self.force_frame = true;
             }
             match ev {
@@ -95,18 +100,18 @@ impl Win {
                         self.window.set_title(&self.window_title(&t));
                         self.title_rev.set(self.title_rev.get().wrapping_add(1));
                     }
-                    self.pane.title = Some(t);
+                    self.panes.at_mut(id).pane.title = Some(t);
                     self.force_frame = true;
                 }
                 TermEvent::ResetTitle => {
-                    self.pane.title = None;
+                    self.panes.at_mut(id).pane.title = None;
                     if focused {
-                        self.refresh_title();
+                        self.refresh_title(id);
                     }
                     self.force_frame = true;
                 }
                 TermEvent::Bell => {
-                    self.sidebar_status(id, Event::Bell);
+                    self.sidebar_status(id, id, Event::Bell);
                     if !in_active_tab && self.model.window.note_bell(id) {
                         self.force_frame = true;
                     }
@@ -114,7 +119,7 @@ impl Win {
                 }
                 TermEvent::ChildExit(status) => {
                     tracing::info!(?status, pane = id.0, "child exited");
-                    self.sidebar_status(id, Event::ChildExit);
+                    self.sidebar_status(id, id, Event::ChildExit);
                     if let Some(b) = &self.bench {
                         return Flow::Bench(b.report(Instant::now()));
                     }
@@ -126,7 +131,7 @@ impl Win {
                     if close {
                         flow = Flow::Close(status);
                     } else {
-                        self.pane.hold = Some(match status {
+                        self.panes.at_mut(id).pane.hold = Some(match status {
                             Some(n) => format!("[process exited with status {n}]"),
                             None => "[process exited]".to_owned(),
                         });
@@ -135,7 +140,7 @@ impl Win {
                 }
                 TermEvent::Fault(msg) => {
                     tracing::error!(%msg, "pane fault");
-                    self.pane.hold = Some(format!(
+                    self.panes.at_mut(id).pane.hold = Some(format!(
                         "[terminal fault: {}]",
                         convert::sanitize_title(&msg)
                     ));
@@ -149,11 +154,11 @@ impl Win {
                         tracing::warn!("clipboard: {e}");
                     }
                 }
-                TermEvent::ClipboardLoadRequest(_) => self.clipboard_load_request(),
+                TermEvent::ClipboardLoadRequest(_) => self.clipboard_load_request(id),
                 // The app switched mouse modes: the I-beam / arrow follows at once (D141).
                 TermEvent::MouseCursorDirty => {
                     if in_active_tab && self.hover_pane == Some(id) {
-                        self.update_pointer_icon();
+                        self.update_pointer_icon(id);
                     }
                 }
                 // OSC 133 D: a long command that ended out of sight notifies (FR-SH-2).
@@ -162,22 +167,22 @@ impl Win {
                     duration,
                     ran,
                 } => {
-                    self.sidebar_status(id, Event::CommandFinished { ran, status });
-                    self.command_finished(status, duration, in_active_tab);
+                    self.sidebar_status(id, id, Event::CommandFinished { ran, status });
+                    self.command_finished(id, status, duration, in_active_tab);
                     self.mark_finished(id, status, ran, in_active_tab);
                 }
                 TermEvent::Cwd { host, path } => {
                     // The fallback title shows the folder (D-FIX-13).
                     if focused {
                         // The focused pane's folder names its workspace (D-SB-m).
-                        self.sidebar_cwd(id, host, path);
-                        self.refresh_title();
+                        self.sidebar_cwd(id, id, host, path);
+                        self.refresh_title(id);
                         self.force_frame = true;
                     }
                 }
                 // Running state of the pane's command (FR-SB-7, D294): the sidebar's source.
                 TermEvent::CommandRunning { running } => {
-                    self.sidebar_status(id, Event::CommandRunning { running });
+                    self.sidebar_status(id, id, Event::CommandRunning { running });
                 }
                 TermEvent::PromptMark(_)
                 | TermEvent::CursorBlinkingChange

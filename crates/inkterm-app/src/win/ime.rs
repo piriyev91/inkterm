@@ -190,46 +190,47 @@ pub(crate) fn forget_window(w: winit::window::WindowId) {
 
 impl Win {
     /// Typed text (IME commit): like a key, it returns the viewport to the bottom first.
-    pub(crate) fn commit(&mut self, text: &str) {
+    pub(crate) fn commit(&mut self, pn: crate::layout::tree::PaneId, text: &str) {
         if text.is_empty() {
             return;
         }
-        self.typed();
-        if self.pane.snap.display_offset > 0 {
-            self.pane.term.scroll(Scroll::Bottom);
+        self.typed(pn);
+        if self.panes.at(pn).pane.snap.display_offset > 0 {
+            self.panes.at(pn).pane.term.scroll(Scroll::Bottom);
         }
-        self.write(text.as_bytes());
+        self.write(pn, text.as_bytes());
     }
 
-    /// The cursor cell of the loaded pane (row, col), also while DECTCEM hides the cursor;
+    /// The cursor cell of pane `pn` (row, col), also while DECTCEM hides the cursor;
     /// `None` when it is scrolled out of the viewport.
-    fn ime_cell(&self) -> Option<(u32, u32)> {
-        let c = self.pane.snap.cursor;
+    fn ime_cell(&self, pn: crate::layout::tree::PaneId) -> Option<(u32, u32)> {
+        let c = self.panes.at(pn).pane.snap.cursor;
         Some((u32::try_from(c.row?).ok()?, u32::try_from(c.col).ok()?))
     }
 
-    /// Runs `ev` against the loaded pane's composition and applies the effect: the preedit is
+    /// Runs `ev` against pane `pn`'s composition and applies the effect: the preedit is
     /// handed to the renderer, committed text goes to the search field or the PTY.
-    fn ime_event(&mut self, ev: Ev<'_>) -> bool {
+    fn ime_event(&mut self, pn: crate::layout::tree::PaneId, ev: Ev<'_>) -> bool {
         // No composition is drawn over a held (exited) pane; the search field has its own text
         // bar, so the composition is not drawn at the PTY cursor either.
-        let drawable = self.pane.hold.is_none() && self.pane.search.is_none();
-        let at = self.ime_cell().unwrap_or((0, 0));
-        let mut state = content!(self).preedit().cloned();
+        let drawable =
+            self.panes.at(pn).pane.hold.is_none() && self.panes.at(pn).pane.search.is_none();
+        let at = self.ime_cell(pn).unwrap_or((0, 0));
+        let mut state = content!(self, pn).preedit().cloned();
         let before = state.clone();
         let fx = step(&mut state, at, ev);
         if !drawable && matches!(ev, Ev::Preedit(..)) {
             state = None;
         }
         if state != before {
-            content!(self).set_preedit(state);
+            content!(self, pn).set_preedit(state);
             self.window.request_redraw();
         }
         if let Some(text) = fx.send {
-            if self.pane.search.is_some() {
-                self.search_type(&text);
+            if self.panes.at(pn).pane.search.is_some() {
+                self.search_type(pn, &text);
             } else {
-                self.commit(&text);
+                self.commit(pn, &text);
             }
         }
         fx.swallow
@@ -242,14 +243,14 @@ impl Win {
         if self.sidebar_focus_active() {
             return;
         }
-        if self.pane.carry.ime(text) {
-            self.return_lamp();
+        if self.panes.active_mut().pane.carry.ime(text) {
+            self.return_lamp(self.panes.active_id());
         }
-        if !text.is_empty() && self.pane.snap.display_offset > 0 {
-            self.pane.term.scroll(Scroll::Bottom);
+        if !text.is_empty() && self.panes.active().pane.snap.display_offset > 0 {
+            self.panes.active().pane.term.scroll(Scroll::Bottom);
         }
-        self.ime_event(Ev::Preedit(text, cursor));
-        self.sync_ime();
+        self.ime_event(self.panes.active_id(), Ev::Preedit(text, cursor));
+        self.sync_ime(self.panes.active_id());
     }
 
     /// `Ime::Commit`. Returns `true` when the app should finish (a held, exited pane).
@@ -262,14 +263,14 @@ impl Win {
             }
             return false;
         }
-        if self.pane.carry.ime(text) {
-            self.return_lamp();
+        if self.panes.active_mut().pane.carry.ime(text) {
+            self.return_lamp(self.panes.active_id());
         }
-        if self.pane.hold.is_some() {
+        if self.panes.active().pane.hold.is_some() {
             return true;
         }
         // IME commit text is sent as UTF-8 (FR-IN-3), into the search field while it is open.
-        self.ime_event(Ev::Commit(text));
+        self.ime_event(self.panes.active_id(), Ev::Commit(text));
         false
     }
 
@@ -277,13 +278,13 @@ impl Win {
     pub(crate) fn ime_enabled(&mut self, enabled: bool) {
         tracing::debug!(enabled, "ime");
         if !enabled {
-            self.ime_event(Ev::Disabled);
+            self.ime_event(self.panes.active_id(), Ev::Disabled);
         }
     }
 
-    /// Whether the loaded pane shows a composition.
-    pub(crate) fn composing(&mut self) -> bool {
-        content!(self).preedit().is_some()
+    /// Whether pane `pn` shows a composition.
+    pub(crate) fn composing(&mut self, pn: crate::layout::tree::PaneId) -> bool {
+        content!(self, pn).preedit().is_some()
     }
 
     /// A key that the input method did not take reached the app during a composition: the
@@ -298,17 +299,17 @@ impl Win {
         } else {
             Ev::Disabled
         };
-        let swallow = self.ime_event(ev);
+        let swallow = self.ime_event(self.panes.active_id(), ev);
         self.ime_reset();
         swallow
     }
 
-    /// Commits the composition of the loaded pane when the pane lost the focus (pane switch,
+    /// Commits the composition of pane `pn` when the pane lost the focus (pane switch,
     /// tab switch, window focus), then clears the system and winit marked text so nothing is
     /// committed twice. Called from `set_drawn_cursor`, which runs for the old pane at every
     /// focus change.
-    fn ime_flush(&mut self) {
-        self.ime_event(Ev::Flush);
+    fn ime_flush(&mut self, pn: crate::layout::tree::PaneId) {
+        self.ime_event(pn, Ev::Flush);
         self.ime_reset();
     }
 
@@ -340,28 +341,28 @@ impl Win {
         self.window.set_ime_allowed(true);
     }
 
-    /// Keeps the composition and the candidate window on the loaded pane's cursor; called
+    /// Keeps the composition and the candidate window on the cursor of pane `pn`; called
     /// whenever the cursor, scroll position, geometry or pane focus changes.
-    pub(crate) fn sync_ime(&mut self) {
-        if self.composing() && !self.pane_focused() {
-            self.ime_flush();
+    pub(crate) fn sync_ime(&mut self, pn: crate::layout::tree::PaneId) {
+        if self.composing(pn) && !self.pane_focused(pn) {
+            self.ime_flush(pn);
             return;
         }
-        if self.loaded != self.model.focused() {
+        if pn != self.model.focused() {
             return;
         }
-        let Some((row, col)) = self.ime_cell() else {
+        let Some((row, col)) = self.ime_cell(pn) else {
             return;
         };
-        if let Some(mut p) = content!(self).preedit().cloned()
+        if let Some(mut p) = content!(self, pn).preedit().cloned()
             && (p.row, p.col) != (row, col)
         {
             p.row = row;
             p.col = col;
-            content!(self).set_preedit(Some(p));
+            content!(self, pn).set_preedit(Some(p));
         }
-        let wide = self.pane.drawn_cursor.is_some_and(|c| c.wide);
-        let (x, y, w, h) = cursor_area(&self.geo, row, col, wide);
+        let wide = self.panes.at(pn).pane.drawn_cursor.is_some_and(|c| c.wide);
+        let (x, y, w, h) = cursor_area(&self.panes.at(pn).geo, row, col, wide);
         self.window.set_ime_cursor_area(
             winit::dpi::PhysicalPosition::new(x, y),
             winit::dpi::PhysicalSize::new(w, h),

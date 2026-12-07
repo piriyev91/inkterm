@@ -109,28 +109,28 @@ impl Win {
 
     /// Ends focus mode when the sidebar stopped being expanded (a collapse, a narrow window, a
     /// config reload). Cheap; the key handler calls it before routing a press.
-    pub(crate) fn sidebar_focus_validate(&mut self) {
+    pub(crate) fn sidebar_focus_validate(&mut self, pn: crate::layout::tree::PaneId) {
         if self.sidebar_paint.focus().is_some()
             && !focus_survives(self.model.sidebar_presentation())
         {
-            self.sidebar_leave_focus();
+            self.sidebar_leave_focus(pn);
         }
     }
 
     /// Returns the keyboard focus to the terminal. A no-op outside focus mode.
-    pub(crate) fn sidebar_leave_focus(&mut self) {
+    pub(crate) fn sidebar_leave_focus(&mut self, pn: crate::layout::tree::PaneId) {
         if self.sidebar_paint.focus().is_none() {
             return;
         }
         self.sidebar_paint.set_focus(None);
-        self.focus_mode_redraw();
+        self.focus_mode_redraw(pn);
     }
 
     /// The terminal cursor follows the focus (unfocused while the sidebar has it) and the ring
     /// is drawn or removed.
-    fn focus_mode_redraw(&mut self) {
-        self.pane.snapshot_due = true;
-        self.set_drawn_cursor();
+    fn focus_mode_redraw(&mut self, pn: crate::layout::tree::PaneId) {
+        self.panes.at_mut(pn).pane.snapshot_due = true;
+        self.set_drawn_cursor(pn);
         self.force_frame = true;
         self.window.request_redraw();
     }
@@ -198,7 +198,7 @@ impl Win {
             return false;
         }
         if self.sidebar_send(Command::SetShown(Some(true))) {
-            self.sidebar_changed();
+            self.sidebar_changed(self.panes.active_id());
         }
         self.sidebar_relayout();
         self.force_frame = true;
@@ -216,10 +216,10 @@ impl Win {
             return;
         };
         if self.sidebar_send(Command::SetShown(Some(next))) {
-            self.sidebar_changed();
+            self.sidebar_changed(self.panes.active_id());
         }
         self.sidebar_relayout();
-        self.sidebar_focus_validate();
+        self.sidebar_focus_validate(self.panes.active_id());
         self.force_frame = true;
         self.window.request_redraw();
     }
@@ -231,7 +231,7 @@ impl Win {
             return;
         }
         if self.sidebar_paint.focus().is_some() {
-            self.sidebar_leave_focus();
+            self.sidebar_leave_focus(self.panes.active_id());
             return;
         }
         if !self.sidebar_show() {
@@ -245,7 +245,7 @@ impl Win {
         };
         self.sidebar_paint.set_focus(Some(start));
         self.sidebar_reveal(&nav, start);
-        self.focus_mode_redraw();
+        self.focus_mode_redraw(self.panes.active_id());
     }
 
     /// `rename_workspace`: the inline editor on the shown workspace's row, showing the sidebar
@@ -309,7 +309,7 @@ impl Win {
         mods: inkterm_input::Modifiers,
     ) -> bool {
         use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
-        self.sidebar_focus_validate();
+        self.sidebar_focus_validate(self.panes.active_id());
         if !self.sidebar_focus_active() {
             return false;
         }
@@ -320,14 +320,22 @@ impl Win {
             .is_some();
         match route_in_focus(&event.logical_key, chord_mods(mods), bound) {
             FocusRoute::Focus(key) => {
-                self.pane.consumed.press(event.physical_key);
+                self.panes
+                    .active_mut()
+                    .pane
+                    .consumed
+                    .press(event.physical_key);
                 if key.repeats() || !event.repeat {
                     self.sidebar_focus_key(key);
                 }
                 true
             }
             FocusRoute::Swallow => {
-                self.pane.consumed.press(event.physical_key);
+                self.panes
+                    .active_mut()
+                    .pane
+                    .consumed
+                    .press(event.physical_key);
                 true
             }
             FocusRoute::App => false,
@@ -337,7 +345,7 @@ impl Win {
     /// A key of focus mode (D287). The sidebar acts on the selected row.
     pub(crate) fn sidebar_focus_key(&mut self, key: FocusKey) {
         let Some(nav) = self.sidebar_nav() else {
-            self.sidebar_leave_focus();
+            self.sidebar_leave_focus(self.panes.active_id());
             return;
         };
         let selected = self
@@ -350,25 +358,25 @@ impl Win {
                 // A stale selection is replaced even when the key changes nothing.
                 if selected != self.sidebar_paint.focus() {
                     self.sidebar_paint.set_focus(selected);
-                    self.focus_mode_redraw();
+                    self.focus_mode_redraw(self.panes.active_id());
                 }
             }
             Step::Select(row) => {
                 self.sidebar_paint.set_focus(Some(row));
                 self.sidebar_reveal(&nav, row);
-                self.focus_mode_redraw();
+                self.focus_mode_redraw(self.panes.active_id());
             }
             Step::SetExpanded(target, expanded) => {
                 if self.sidebar_send(Command::SetExpanded { target, expanded }) {
-                    self.sidebar_changed();
-                    self.focus_mode_redraw();
+                    self.sidebar_changed(self.panes.active_id());
+                    self.focus_mode_redraw(self.panes.active_id());
                 }
             }
             Step::Activate(row) => {
-                self.sidebar_leave_focus();
+                self.sidebar_leave_focus(self.panes.active_id());
                 self.select_sidebar_row(row);
             }
-            Step::Leave => self.sidebar_leave_focus(),
+            Step::Leave => self.sidebar_leave_focus(self.panes.active_id()),
             Step::Rename(row) => self.sidebar_rename_row(row),
             Step::Close(row) => self.sidebar_focus_close(&nav, row),
             Step::Move(row, down) => self.sidebar_focus_move(row, down),
@@ -383,7 +391,7 @@ impl Win {
             return;
         }
         let Some(after) = self.sidebar_nav() else {
-            self.sidebar_leave_focus();
+            self.sidebar_leave_focus(self.panes.active_id());
             return;
         };
         if after.index_of(row).is_some() {
@@ -392,7 +400,7 @@ impl Win {
         // The row went: the selection takes the row now at its place.
         let next = after.rows.get(at.min(after.rows.len().saturating_sub(1)));
         self.sidebar_paint.set_focus(next.map(|r| r.target));
-        self.focus_mode_redraw();
+        self.focus_mode_redraw(self.panes.active_id());
     }
 
     /// Cmd+Option+Up / Down: moves the workspace or tab one place; the selection follows it.

@@ -53,8 +53,8 @@ impl Win {
     fn quick_layout(&self) -> QuickLayout {
         let side = self.model.sidebar_offset_px() as f32;
         let mut l = chrome::quick_layout(
-            self.geo.window_w as f32 - side,
-            self.geo.window_h as f32,
+            self.panes.active().geo.window_w as f32 - side,
+            self.panes.active().geo.window_h as f32,
             &self.chrome_metrics(),
         );
         let shift =
@@ -121,14 +121,17 @@ impl Win {
                 self.look.style = next_style(self.look.style);
                 self.apply_look();
                 let name = self.look.style.name();
-                self.show_notice(&format!(" ink style: {name} "));
+                self.show_notice(self.panes.active_id(), &format!(" ink style: {name} "));
             }
             Some(QuickButton::Theme) => self.run_shortcut(Action::ToggleTheme),
             Some(QuickButton::Sound) => {
                 // D-FIX-25: a session master mute of the typing and bell sounds; no file write.
                 let muted = !self.sounds.session_muted();
                 self.sounds.set_session_muted(muted);
-                self.show_notice(if muted { " sound off " } else { " sound on " });
+                self.show_notice(
+                    self.panes.active_id(),
+                    if muted { " sound off " } else { " sound on " },
+                );
             }
             Some(QuickButton::Plain) => self.run_shortcut(Action::TogglePlain),
             Some(QuickButton::Config) => self.run_shortcut(Action::OpenSettings),

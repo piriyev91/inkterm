@@ -43,7 +43,7 @@ mod imp {
         if !enabled() || !win.output_seen || with(|s| std::mem::replace(&mut s.armed, true)) {
             return;
         }
-        let _ = win.pane.term.write_input(b" ");
+        let _ = win.panes.active().pane.term.write_input(b" ");
         eprintln!("fall e2e: armed");
     }
 

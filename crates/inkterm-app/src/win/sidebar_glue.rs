@@ -266,17 +266,18 @@ impl Win {
     /// narrow state is the layout's own (D-SB-v), so the drawn presentation matches the panes.
     pub(crate) fn sidebar_view_input<'a>(
         &self,
+        pn: PaneId,
         config: &'a SidebarConfig,
         now: Instant,
     ) -> ViewInput<'a> {
-        let scale = f64::from(self.geo.scale);
-        let cell_w = f64::from(self.geo.cell_w) / scale;
-        let cell_h = f64::from(self.geo.cell_h) / scale;
-        let pad = f64::from(self.geo.pad) / scale;
+        let scale = f64::from(self.panes.at(pn).geo.scale);
+        let cell_w = f64::from(self.panes.at(pn).geo.cell_w) / scale;
+        let cell_h = f64::from(self.panes.at(pn).geo.cell_h) / scale;
+        let pad = f64::from(self.panes.at(pn).geo.pad) / scale;
         ViewInput {
             config,
-            window_w: f64::from(self.geo.window_w) / scale,
-            content_h: f64::from(self.geo.window_h) / scale,
+            window_w: f64::from(self.panes.at(pn).geo.window_w) / scale,
+            content_h: f64::from(self.panes.at(pn).geo.window_h) / scale,
             cell_h,
             title_inset: f64::from(TITLEBAR_PT),
             pane_area_min_w: crate::layout::min_pane_size(cell_w, cell_h, pad).0 + 20.0 * cell_w,
@@ -287,9 +288,9 @@ impl Win {
     }
 
     /// Recomputes the cached deadline when the sidebar is dirty or the deadline fired.
-    pub(crate) fn sidebar_refresh(&mut self, now: Instant) {
+    pub(crate) fn sidebar_refresh(&mut self, pn: PaneId, now: Instant) {
         let config = self.sidebar_config_here();
-        let input = self.sidebar_view_input(&config, now);
+        let input = self.sidebar_view_input(pn, &config, now);
         let quiet = config.mode == Mode::Never
             || self.occluded
             || config.detail == Detail::Minimal
@@ -308,35 +309,36 @@ impl Win {
     pub(crate) fn sidebar_tick(&mut self, now: Instant) {
         if self.sidebar_deadline().is_some_and(|at| now >= at) {
             self.sidebar_paint.mark_dirty();
-            self.sidebar_refresh(now);
+            self.sidebar_refresh(self.panes.active_id(), now);
             self.force_frame = true;
             self.window.request_redraw();
         }
     }
 
     /// The sidebar changed in a way the deadline or the view depends on.
-    pub(crate) fn sidebar_changed(&mut self) {
+    pub(crate) fn sidebar_changed(&mut self, pn: PaneId) {
         self.sidebar.mark_dirty();
         self.sidebar_paint.mark_dirty();
-        self.sidebar_refresh(Instant::now());
+        self.sidebar_refresh(pn, Instant::now());
         self.sync_window_title();
-        self.validate_sidebar_rename();
+        self.validate_sidebar_rename(pn);
         // Focus mode must not survive the sidebar hiding and come back on re-expansion.
-        self.sidebar_focus_validate();
+        self.sidebar_focus_validate(pn);
     }
 
     /// Feeds a status event of pane `id` (FR-SB-7). A changed status requests a redraw and
-    /// refreshes the cached deadline. The loaded pane's running start mirrors the crate's value
+    /// refreshes the cached deadline. The running start of pane `pn` mirrors the crate's value
     /// (D-SB-k).
-    pub(crate) fn sidebar_status(&mut self, id: PaneId, event: Event) {
+    pub(crate) fn sidebar_status(&mut self, pn: PaneId, id: PaneId, event: Event) {
         let pane = pane_ref(id);
         let now = Instant::now().saturating_duration_since(self.started);
         let changed = self.sidebar_send(Command::Status { pane, event, now });
-        if self.loaded == id {
-            self.pane.running_since = self.model.sidebar.status().pane(pane).running_since();
+        if pn == id {
+            self.panes.at_mut(pn).pane.running_since =
+                self.model.sidebar.status().pane(pane).running_since();
         }
         if changed {
-            self.sidebar_changed();
+            self.sidebar_changed(pn);
             // An occluded window requests no frame (D-SB-al); it is drawn again on un-occlusion.
             if SidebarFeed::frame_wanted(self.occluded, self.render_occluded) {
                 self.force_frame = true;
@@ -347,7 +349,7 @@ impl Win {
 
     /// Output of pane `id` as seen by the snapshot of this frame. Sent to the sidebar once per
     /// unseen transition only (D-SB-q, FR-SB-16 R4); `output` is whether the snapshot had damage.
-    pub(crate) fn sidebar_output(&mut self, id: PaneId, output: bool) {
+    pub(crate) fn sidebar_output(&mut self, pn: PaneId, id: PaneId, output: bool) {
         if !output {
             return;
         }
@@ -356,12 +358,18 @@ impl Win {
             return;
         }
         self.sidebar.outputs += 1;
-        self.sidebar_status(id, Event::Output);
+        self.sidebar_status(pn, id, Event::Output);
     }
 
     /// The working directory of the focused pane names its workspace (D-SB-m). A remote or
     /// unknown cwd changes nothing.
-    pub(crate) fn sidebar_cwd(&mut self, id: PaneId, host: Option<String>, path: String) {
+    pub(crate) fn sidebar_cwd(
+        &mut self,
+        pn: PaneId,
+        id: PaneId,
+        host: Option<String>,
+        path: String,
+    ) {
         let hosts: Vec<String> = crate::macos::host_name().into_iter().collect();
         let Some(dir) = crate::session_glue::local_path(Some((host, path)), &hosts) else {
             return;
@@ -375,14 +383,14 @@ impl Win {
         };
         let cwd = Some(dir.to_string_lossy().into_owned());
         if self.sidebar_send(Command::SetSpaceCwd { space, cwd }) {
-            self.sidebar_changed();
+            self.sidebar_changed(pn);
         }
     }
 
     /// The window is key or not (D281): the sidebar's seen rule.
     pub(crate) fn sidebar_key(&mut self, key: bool) {
         if self.sidebar.window_key(&mut self.model.sidebar, key) {
-            self.sidebar_changed();
+            self.sidebar_changed(self.panes.active_id());
         }
     }
 
@@ -393,14 +401,14 @@ impl Win {
             .sidebar
             .window_visible(&mut self.model.sidebar, visible)
         {
-            self.sidebar_changed();
+            self.sidebar_changed(self.panes.active_id());
         }
     }
 
-    /// Whether an output event of the loaded pane would reach the sidebar now (D-SB-al): the
+    /// Whether an output event of pane `pn` would reach the sidebar now (D-SB-al): the
     /// gate is open. Read only.
-    pub(crate) fn sidebar_output_wanted(&self) -> bool {
-        SidebarFeed::wants_output(&self.model.sidebar, pane_ref(self.loaded))
+    pub(crate) fn sidebar_output_wanted(&self, pn: PaneId) -> bool {
+        SidebarFeed::wants_output(&self.model.sidebar, pane_ref(pn))
     }
 
     /// Recomputes the cached deadline when the model's sidebar changed since the last check
@@ -408,7 +416,7 @@ impl Win {
     pub(crate) fn sidebar_model_moved(&mut self, now: Instant) {
         if self.sidebar.model_moved(self.model.sidebar_rev) {
             self.sidebar_paint.mark_dirty();
-            self.sidebar_refresh(now);
+            self.sidebar_refresh(self.panes.active_id(), now);
             self.sync_window_title();
         }
     }
@@ -436,7 +444,7 @@ impl Win {
     pub(crate) fn sidebar_init(&mut self, config: SidebarConfig) {
         self.sidebar.config = config;
         self.model.set_sidebar_config(self.sidebar_config_here());
-        self.sidebar_changed();
+        self.sidebar_changed(self.panes.active_id());
     }
 
     /// A config reload (FR-SB-13): a changed `sidebar.mode` clears the Cmd+B overrides of the
@@ -455,7 +463,7 @@ impl Win {
         if self.model.sync_sidebar() {
             self.relayout_panes();
         }
-        self.sidebar_changed();
+        self.sidebar_changed(self.panes.active_id());
         #[cfg(feature = "e2e-hooks")]
         self.sidebar.report();
     }
@@ -475,13 +483,13 @@ impl Win {
     /// relayout or PTY resize happens during the drag (D-SB-u).
     pub(crate) fn sidebar_set_width(&mut self, width: Option<f64>) {
         if self.sidebar_send(Command::SetWidth(width)) {
-            self.sidebar_changed();
+            self.sidebar_changed(self.panes.active_id());
         }
     }
 
     /// The window was resized or re-scaled: its rows and deadline depend on the size.
     pub(crate) fn sidebar_resized(&mut self) {
-        self.sidebar_changed();
+        self.sidebar_changed(self.panes.active_id());
     }
 }
 

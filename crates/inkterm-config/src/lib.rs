@@ -5,6 +5,7 @@
 //! - [`parse()`]: TOML text -> [`Config`] with located warnings (clamped numbers, unknown keys),
 //!   or the located errors that reject the whole file (wrong type, invalid enum value).
 //! - [`Config::resolve`]: profiles (FR-CFG-2).
+//! - [`cli`]: the command line as the last layer of the settings table ([`Config::resolve_layered`]).
 //! - [`default_config_toml`]: the fully commented default file (FR-CFG-3).
 //! - [`ConfigWatcher`] / [`LiveConfig`]: debounced live reload keeping the last good config.
 //! - [`keys`]: chords, the action list of SPEC 6 and the default bindings.
@@ -12,6 +13,7 @@
 //! No windowing, GPU or `AppKit` types: the app converts these values into its own.
 #![forbid(unsafe_code)]
 
+pub mod cli;
 pub mod diag;
 pub mod edit;
 pub mod keys;
@@ -25,6 +27,7 @@ pub mod store;
 mod template;
 mod watch;
 
+pub use cli::CliLayer;
 pub use diag::{Diagnostic, Severity};
 pub use keys::{Action, Binding, Chord, list_actions};
 pub use parse::{

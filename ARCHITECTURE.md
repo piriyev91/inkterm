@@ -54,8 +54,10 @@ dependencies at all.
 ### inkterm-config
 
 Configuration: the typed tables in `schema`, `parse` with located warnings and errors,
-profiles, the default file, `rows` (the settings rows), `store`, `keys` (chords and actions),
-and live reload (`ConfigWatcher`, `LiveConfig`) that keeps the last good config. Invariant: no
+profiles, `cli` (the command line as the last layer of the settings table: `FLAGS`, `CliLayer`,
+`Config::resolve_layered`; precedence defaults, file, profile, command line), the default file,
+`rows` (the settings rows), `store`, `keys` (chords and actions), and live reload
+(`ConfigWatcher`, `LiveConfig`) that keeps the last good config. Invariant: no
 window, GPU or AppKit crate; the Objective-C runtime is reached only through the file-watch
 crate `notify`.
 

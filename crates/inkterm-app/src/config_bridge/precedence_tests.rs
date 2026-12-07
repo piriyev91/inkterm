@@ -417,7 +417,7 @@ macro_rules! fingerprint_of {
 }
 
 /// Every field of `o` that a setting can drive. Skipped: `config` (the path of the temporary
-/// file) and `scheme` (the parser's own record of `--scheme`; its effect is `tuning.scheme`).
+/// file) and `layer` (the flags as given; their effect is in the other fields).
 fn fingerprint(o: &Options) -> Vec<(&'static str, String)> {
     let mut out = fingerprint_of!(o;
         show: command, profile, working_directory, given, cwd, env, keybindings, scrollback,
@@ -434,7 +434,7 @@ fn fingerprint(o: &Options) -> Vec<(&'static str, String)> {
             tab_bar, quick_bar, line_height, letter_spacing, ligatures, scroll_multiplier,
             alt_screen_arrows, link_schemes, detect_urls, word_separators, bell_visual,
             cursor_colour, selection_colour;
-        skip: config, scheme);
+        skip: config, layer);
     out.push(("tuning.scheme", text(&o.tuning.scheme)));
     out
 }
@@ -623,4 +623,29 @@ fn a_later_window_keeps_the_command_line_over_its_profile() {
         12.0_f32.to_bits(),
         "the hotkey panel keeps the flag"
     );
+}
+
+#[test]
+fn the_flag_table_lists_the_same_flags() {
+    let table: Vec<&str> = inkterm_config::cli::FLAGS.iter().map(|f| f.name).collect();
+    assert_eq!(table, FLAGS);
+}
+
+#[test]
+fn deriving_the_parse_output_again_changes_nothing() {
+    // `--bench-cat` alone is left out: the parser reports `on_exit = Close` for the bench run
+    // itself while the window takes the file's `general.on_exit` (R-f of the spec).
+    for case in CASES.iter().filter(|c| !c.args.contains(&"--bench-cat")) {
+        let cli = match parse_with_env(case.args.iter().map(|s| (*s).to_owned()), None) {
+            Ok(Parsed::Run(o)) => *o,
+            other => panic!("{:?}: {other:?}", case.args),
+        };
+        let defaults = Config::default().resolve_layered(None, &cli.layer).unwrap();
+        assert_eq!(
+            derive_options(&cli, &defaults, true),
+            cli,
+            "{:?}",
+            case.args
+        );
+    }
 }

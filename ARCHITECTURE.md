@@ -26,8 +26,9 @@ One keystroke: `App::window_event` receives the `winit` event and hands it to th
 Sound is triggered from the same routing.
 
 One PTY read: the pane thread reads and parses the bytes under the engine lock, then sends a
-coalesced wake. The main thread receives `UserEvent::Wakeup`, `pane_events` walks the panes,
-the window asks for a redraw, the frame takes a `Snapshot` of the damaged rows, the renderer
+coalesced wake that names the pane. The main thread receives `UserEvent::Wakeup(PaneId)`,
+`pane_wakeup` takes that pane's events in the one window that holds it,
+that window asks for a redraw, the frame takes a `Snapshot` of the damaged rows, the renderer
 (`inkterm-render`) rebuilds its instances and draws, and the frame is presented.
 
 A session server (`inkterm-mux`, with its wire protocol in `inkterm-mux-proto`) exists as a

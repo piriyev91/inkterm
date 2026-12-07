@@ -196,3 +196,17 @@ fn default_build_has_no_wake_e2e_hook() {
         cfg!(feature = "e2e-hooks")
     );
 }
+
+/// The key-mark probe (`INKTERM_KEY_E2E`, `src/win/key_e2e.rs`, refactor step 3) is compiled in
+/// only with the cargo feature `e2e-hooks`.
+#[test]
+fn default_build_has_no_key_e2e_hook() {
+    let bin = std::fs::read(Path::new(env!("CARGO_BIN_EXE_inkterm"))).expect("read the binary");
+    let has = contains(&bin, b"INKTERM_KEY_E2E");
+    assert_eq!(
+        has,
+        cfg!(feature = "e2e-hooks"),
+        "hook string present: {has}, feature e2e-hooks: {}",
+        cfg!(feature = "e2e-hooks")
+    );
+}

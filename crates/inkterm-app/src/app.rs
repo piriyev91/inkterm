@@ -2,7 +2,8 @@
 //! layout of SPEC 3.2 / 4.5 from M4).
 //!
 //! Frame scheduling (SPEC 5.6): the pane thread posts a coalesced wakeup through an
-//! [`EventLoopProxy`]; the main thread takes the pane's events and asks for a redraw. A redraw
+//! [`EventLoopProxy`] with its pane id; the main thread takes that pane's events and asks the
+//! pane's window for a redraw. A redraw
 //! copies the snapshot, converts damaged rows only, and renders only when something changed,
 //! so an idle window renders no frames. Skin animations (lamp follow, crossfades, reading
 //! mode, focus dim, strikes) advance by the real frame interval and request the next frame
@@ -44,8 +45,8 @@ use winit::window::WindowId;
 /// Messages from other threads to the event loop.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UserEvent {
-    /// A pane has a new snapshot or events.
-    Wakeup,
+    /// A pane has a new snapshot or events; the id names the pane (refactor step 3).
+    Wakeup(PaneId),
     /// The macOS accessibility display options changed.
     Accessibility,
     /// The map thread finished an ink-state map.
@@ -135,6 +136,69 @@ fn setup_actions(enabled: bool, list: Option<&str>) -> Option<Vec<inkterm_config
         })
         .collect();
     Some(actions)
+}
+
+/// The wakeup callback of pane `id` for `Terminal::spawn`: posts [`UserEvent::Wakeup`] with
+/// the pane's id through `send` (the event-loop proxy). The pane thread calls it, coalesced
+/// per pane (refactor step 3).
+pub(crate) fn pane_waker(
+    send: impl Fn(UserEvent) + Send + Sync + 'static,
+    id: PaneId,
+) -> impl Fn() + Send + Sync + 'static {
+    move || send(UserEvent::Wakeup(id))
+}
+
+/// The window a pane wakeup is for: the one that holds the pane. `wins` gives every window
+/// with whether it holds the pane; pane ids are process wide (`layout::model::alloc_id`), so
+/// at most one does. `None`: no window holds it (the pane closed while the event was queued).
+fn wake_owner<K>(wins: impl IntoIterator<Item = (K, bool)>) -> Option<K> {
+    wins.into_iter()
+        .find_map(|(window, holds)| holds.then_some(window))
+}
+
+/// Which panes of its window a window event marks `snapshot_due` (refactor step 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Marks {
+    /// None (`RedrawRequested`).
+    Nothing,
+    /// The focused pane only: a key or an input-method event reaches no other pane.
+    Focused,
+    /// Every pane of the window: focus, resize, scroll and pointer events may change what any
+    /// pane shows.
+    Every,
+}
+
+/// The [`Marks`] of `event`.
+fn snapshot_marks(event: &WindowEvent) -> Marks {
+    match event {
+        WindowEvent::RedrawRequested => Marks::Nothing,
+        WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_) => Marks::Focused,
+        _ => Marks::Every,
+    }
+}
+
+/// Marks `snapshot_due` on the panes of `w` that `marks` names; with `e2e-hooks` it also
+/// counts each mark for the key probe (`win/key_e2e.rs`).
+fn mark_snapshots(w: &mut Win, marks: Marks) {
+    match marks {
+        Marks::Nothing => {}
+        // Outside `Win::with_pane` the loaded pane is the focused one (`win/panes.rs`
+        // header); an action that shows another pane marks it itself (refactor step 3).
+        Marks::Focused => {
+            w.pane.snapshot_due = true;
+            #[cfg(feature = "e2e-hooks")]
+            crate::win::key_e2e::note_mark(w.loaded);
+        }
+        Marks::Every => {
+            for p in w.all_panes_mut() {
+                p.snapshot_due = true;
+            }
+            #[cfg(feature = "e2e-hooks")]
+            for id in w.model.all_panes() {
+                crate::win::key_e2e::note_mark(id);
+            }
+        }
+    }
 }
 
 /// PTY quiet time after which a finished output burst releases free memory.
@@ -266,6 +330,9 @@ pub struct App {
     /// The wake probe (`INKTERM_WAKE_E2E`, `e2e-hooks` only; `win/wake_e2e.rs`).
     #[cfg(feature = "e2e-hooks")]
     wake_probe: Option<crate::win::wake_e2e::Probe>,
+    /// The key-mark probe (`INKTERM_KEY_E2E`, `e2e-hooks` only; `win/key_e2e.rs`).
+    #[cfg(feature = "e2e-hooks")]
+    key_probe: Option<crate::win::key_e2e::Probe>,
     /// Slide timings collected for the self-test summary.
     slide_log: Vec<hotkey_panel::SlideStats>,
     /// A bulk output burst is running or just ended: when the PTYs have been quiet for
@@ -331,6 +398,8 @@ impl App {
             perf_burst: crate::settings::burst::Burst::from_env(Instant::now()),
             #[cfg(feature = "e2e-hooks")]
             wake_probe: crate::win::wake_e2e::Probe::from_env(Instant::now()),
+            #[cfg(feature = "e2e-hooks")]
+            key_probe: crate::win::key_e2e::Probe::from_env(Instant::now()),
             slide_log: Vec::new(),
             #[cfg(feature = "soak")]
             soak: crate::soak::Soak::from_env(),
@@ -1742,6 +1811,13 @@ impl App {
             .and_then(crate::win::wake_e2e::Probe::next_due);
         #[cfg(not(feature = "e2e-hooks"))]
         let wake = None;
+        #[cfg(feature = "e2e-hooks")]
+        let key = self
+            .key_probe
+            .as_ref()
+            .and_then(crate::win::key_e2e::Probe::next_due);
+        #[cfg(not(feature = "e2e-hooks"))]
+        let key = None;
         let scroll = self
             .wins
             .values()
@@ -1749,7 +1825,7 @@ impl App {
             .min();
         [
             shot, exit, paced, skin, session, relief, prewarm, selftest, soak, wanderer, mark,
-            title, scroll, preview, burst, sidebar, wake,
+            title, scroll, preview, burst, sidebar, wake, key,
         ]
         .into_iter()
         .flatten()
@@ -1870,41 +1946,46 @@ impl App {
         el.exit();
     }
 
-    fn pane_events(&mut self, el: &ActiveEventLoop) {
-        let ids: Vec<WindowId> = self.wins.keys().copied().collect();
-        for id in ids {
-            let Some(r) = self.wins.get_mut(&id) else {
-                continue;
-            };
-            match r.process_events(self.opts.on_exit) {
-                Outcome::None => {}
-                Outcome::Bench(report) => {
-                    println!("{report}");
-                    el.exit();
-                    return;
-                }
-                Outcome::WindowClosed(status) => {
-                    if self.hotkey_win == Some(id) {
-                        // The hotkey window's shell ended: a new session on the next show.
-                        self.drop_hotkey_win();
-                        self.apply_hotkey(el);
-                        continue;
-                    }
-                    if self.regular_wins() > 1 || self.keeps_running() {
-                        // Only this window closes.
-                        self.remove_win(id);
-                        continue;
-                    }
+    /// A wakeup of pane `pane`: the window that holds it takes that pane's events and is
+    /// asked for a frame; no other window is touched (refactor step 3). A pane no window
+    /// holds is ignored.
+    fn pane_wakeup(&mut self, el: &ActiveEventLoop, pane: PaneId) {
+        let owner = wake_owner(self.wins.iter().map(|(id, w)| (*id, w.has_pane(pane))));
+        let Some(id) = owner else {
+            tracing::trace!(pane = pane.0, "wakeup of a pane no window holds");
+            return;
+        };
+        let Some(r) = self.wins.get_mut(&id) else {
+            return;
+        };
+        match r.process_pane_events(pane, self.opts.on_exit) {
+            Outcome::None => {}
+            Outcome::Bench(report) => {
+                println!("{report}");
+                el.exit();
+                return;
+            }
+            Outcome::WindowClosed(status) => {
+                if self.hotkey_win == Some(id) {
+                    // The hotkey window's shell ended: a new session on the next show.
+                    self.drop_hotkey_win();
+                    self.apply_hotkey(el);
+                } else if self.regular_wins() > 1 || self.keeps_running() {
+                    // Only this window closes.
+                    self.remove_win(id);
+                } else {
                     self.exit_code = status.unwrap_or(1);
                     self.finish(el);
                     return;
                 }
+                self.reap_closed(el);
+                return;
             }
-            r.on_pane_wakeup();
-            #[cfg(feature = "e2e-hooks")]
-            if let Some(p) = self.wake_probe.as_mut() {
-                p.note_wake(id);
-            }
+        }
+        r.on_pane_wakeup();
+        #[cfg(feature = "e2e-hooks")]
+        if let Some(p) = self.wake_probe.as_mut() {
+            p.note_wake(id);
         }
         self.reap_closed(el);
     }
@@ -1995,13 +2076,13 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
-            UserEvent::Wakeup => {
+            UserEvent::Wakeup(pane) => {
                 self.burst.wakeup(Instant::now());
                 #[cfg(feature = "e2e-hooks")]
                 if let Some(p) = self.wake_probe.as_mut() {
                     p.note_event();
                 }
-                self.pane_events(el);
+                self.pane_wakeup(el, pane);
                 self.session_tick();
             }
             UserEvent::QuitRequested => self.quit_all(el),
@@ -2072,12 +2153,7 @@ impl ApplicationHandler<UserEvent> for App {
         let Some(r) = self.wins.get_mut(&id) else {
             return;
         };
-        if !matches!(event, WindowEvent::RedrawRequested) {
-            // Input, focus, resize and scroll may change what the snapshot shows.
-            for p in r.all_panes_mut() {
-                p.snapshot_due = true;
-            }
-        }
+        mark_snapshots(r, snapshot_marks(&event));
         match event {
             WindowEvent::CloseRequested => {
                 if r.confirm_close_window() {
@@ -2179,6 +2255,8 @@ impl ApplicationHandler<UserEvent> for App {
         self.burst_poll(el);
         #[cfg(feature = "e2e-hooks")]
         self.wake_poll(el);
+        #[cfg(feature = "e2e-hooks")]
+        self.key_poll(el);
         for w in self.wins.values_mut() {
             w.poll_title(now);
             w.scrollbar_tick(now);
@@ -2274,6 +2352,47 @@ impl App {
             eprintln!("{line}");
             el.exit();
         }
+    }
+
+    /// The key-mark probe's step due now (`INKTERM_KEY_E2E`): splits the first window and gives
+    /// its first pane the focus again, schedules the key, or leaves. Only with `e2e-hooks`.
+    #[cfg(feature = "e2e-hooks")]
+    fn key_poll(&mut self, el: &ActiveEventLoop) {
+        use crate::win::key_e2e::{self, Act};
+        let Some(mut probe) = self.key_probe.take() else {
+            return;
+        };
+        let first_win = self.wins.keys().next().copied();
+        match probe.poll(Instant::now()) {
+            Some(Act::Split) => {
+                if let Some(w) = first_win.and_then(|id| self.wins.get_mut(&id)) {
+                    let one = w.model.focused();
+                    probe.set_first(one);
+                    w.split(crate::layout::geom::Direction::Right);
+                    w.focus_pane(one);
+                }
+            }
+            Some(Act::Key) => {
+                let ready = first_win.and_then(|id| self.wins.get(&id)).and_then(|w| {
+                    let panes = w.model.all_panes();
+                    let one = probe.first()?;
+                    let other = panes.iter().copied().find(|p| *p != one)?;
+                    let ok = panes.len() == 2 && w.model.focused() == one;
+                    ok.then(|| crate::hotkey_panel::ns_window(&w.window))
+                        .flatten()
+                        .map(|window| (window, one, other))
+                });
+                if let Some((window, one, other)) = ready {
+                    key_e2e::schedule_key(window, one, other);
+                } else {
+                    eprintln!("key e2e: error=setup");
+                    el.exit();
+                }
+            }
+            Some(Act::Exit) => el.exit(),
+            None => {}
+        }
+        self.key_probe = Some(probe);
     }
 
     /// The wake probe's step due now (`INKTERM_WAKE_E2E`): opens the second window, starts the
@@ -2436,6 +2555,114 @@ fn snapshot(wins: &mut HashMap<WindowId, Win>) -> Session {
 mod tests {
     use super::setup_actions;
     use inkterm_config::keys::Action;
+
+    #[test]
+    fn wake_owner_is_the_window_that_holds_the_pane() {
+        use super::wake_owner;
+        assert_eq!(wake_owner([(1, false), (2, true), (3, false)]), Some(2));
+        assert_eq!(wake_owner([(7, true)]), Some(7));
+    }
+
+    #[test]
+    fn wake_owner_of_a_pane_no_window_holds_is_none() {
+        use super::wake_owner;
+        assert_eq!(wake_owner([(1, false), (2, false)]), None);
+        assert_eq!(wake_owner(std::iter::empty::<(u8, bool)>()), None);
+    }
+
+    /// Two panes on their real pane threads (`Terminal::with_source`): each posts
+    /// `Wakeup` with its own id, once, however many times it wakes before it is taken.
+    #[test]
+    fn pane_waker_posts_its_pane_id_once_until_taken() {
+        use super::{UserEvent, pane_waker};
+        use crate::layout::tree::PaneId;
+        use inkterm_term::{TermEvent, TermSize, Terminal, TerminalConfig};
+        use std::time::{Duration, Instant};
+
+        let (tx, rx) = std::sync::mpsc::channel::<UserEvent>();
+        let spawn = |id: u64| {
+            let tx = tx.clone();
+            Terminal::with_source(
+                TermSize::new(4, 20),
+                TerminalConfig::default(),
+                std::io::Cursor::new(b"hello".to_vec()),
+                std::io::sink(),
+                pane_waker(
+                    move |event| {
+                        let _ = tx.send(event);
+                    },
+                    PaneId(id),
+                ),
+            )
+            .expect("source pane")
+        };
+        let (a, b) = (spawn(7), spawn(9));
+        // Each pane wakes twice (its output, then the end of its source) before anything is taken.
+        let start = Instant::now();
+        while a.is_alive() || b.is_alive() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "panes never ended"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The end-of-source event is queued right after `alive` clears.
+        std::thread::sleep(Duration::from_millis(200));
+        let mut got: Vec<UserEvent> = rx.try_iter().collect();
+        got.sort_by_key(|e| match e {
+            UserEvent::Wakeup(p) => p.0,
+            _ => u64::MAX,
+        });
+        assert_eq!(
+            got,
+            vec![UserEvent::Wakeup(PaneId(7)), UserEvent::Wakeup(PaneId(9))]
+        );
+        // Both wakes of a pane were one event; after the take nothing is pending.
+        for t in [&a, &b] {
+            assert!(
+                t.take_events()
+                    .iter()
+                    .any(|e| matches!(e, TermEvent::ChildExit(None)))
+            );
+        }
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// A key reaches only the focused pane: every input-method event marks only that pane
+    /// (refactor step 3). A `KeyboardInput` event cannot be built outside winit (spec 1.7).
+    #[test]
+    fn an_input_method_event_marks_only_the_focused_pane() {
+        use super::{Marks, snapshot_marks};
+        use winit::event::{Ime, WindowEvent};
+        for ime in [
+            Ime::Enabled,
+            Ime::Preedit("k".into(), Some((0, 1))),
+            Ime::Commit("k".into()),
+            Ime::Disabled,
+        ] {
+            assert_eq!(snapshot_marks(&WindowEvent::Ime(ime)), Marks::Focused);
+        }
+    }
+
+    #[test]
+    fn other_window_events_mark_every_pane_and_a_redraw_marks_none() {
+        use super::{Marks, snapshot_marks};
+        use winit::dpi::PhysicalSize;
+        use winit::event::{Modifiers, WindowEvent};
+        assert_eq!(
+            snapshot_marks(&WindowEvent::RedrawRequested),
+            Marks::Nothing
+        );
+        assert_eq!(snapshot_marks(&WindowEvent::Focused(true)), Marks::Every);
+        assert_eq!(
+            snapshot_marks(&WindowEvent::Resized(PhysicalSize::new(800, 600))),
+            Marks::Every
+        );
+        assert_eq!(
+            snapshot_marks(&WindowEvent::ModifiersChanged(Modifiers::default())),
+            Marks::Every
+        );
+    }
 
     #[test]
     fn setup_hook_is_off_without_the_automation_gate() {

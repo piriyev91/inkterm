@@ -1,4 +1,4 @@
-//! Terminal events of every pane of a window: titles, bells, child exits, clipboard writes.
+//! Terminal events of one pane of a window: titles, bells, child exits, clipboard writes.
 
 use super::Win;
 use crate::cli::OnExit;
@@ -48,27 +48,21 @@ pub(crate) enum Outcome {
 }
 
 impl Win {
-    /// Takes the events of every pane (the wakeup does not say which pane it was for).
-    pub(crate) fn process_events(&mut self, on_exit: OnExit) -> Outcome {
-        let mut exits: Vec<(PaneId, Option<i32>)> = Vec::new();
-        for id in self.model.all_panes() {
-            let focused_tab = self.model.active().panes().contains(&id);
-            let r = self.with_pane(id, |w| w.pane_events(id, on_exit, focused_tab));
-            match r {
-                Some(Flow::Bench(report)) => return Outcome::Bench(report),
-                Some(Flow::Close(status)) => exits.push((id, status)),
-                Some(Flow::Keep) | None => {}
+    /// Takes the events of pane `id`, the pane a wakeup named (refactor step 3). A pane this
+    /// window does not hold gives [`Outcome::None`].
+    pub(crate) fn process_pane_events(&mut self, id: PaneId, on_exit: OnExit) -> Outcome {
+        let focused_tab = self.model.active().panes().contains(&id);
+        match self.with_pane(id, |w| w.pane_events(id, on_exit, focused_tab)) {
+            Some(Flow::Bench(report)) => Outcome::Bench(report),
+            Some(Flow::Close(status)) => {
+                if matches!(self.close_pane_id(id), Some(Closed::Window(_))) {
+                    Outcome::WindowClosed(status)
+                } else {
+                    Outcome::None
+                }
             }
+            Some(Flow::Keep) | None => Outcome::None,
         }
-        let mut last = None;
-        for (id, status) in exits {
-            last = status;
-            if matches!(self.close_pane_id(id), Some(Closed::Window(_))) {
-                return Outcome::WindowClosed(last);
-            }
-        }
-        let _ = last;
-        Outcome::None
     }
 
     /// Events of the loaded pane `id`.

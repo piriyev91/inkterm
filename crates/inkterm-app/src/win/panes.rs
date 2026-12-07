@@ -7,7 +7,6 @@
 //! load the pane they need for the length of the call.
 
 use super::{Win, terminal_config};
-use crate::app::UserEvent;
 use crate::close::{self, ProcTable, Scope};
 use crate::layout::geom::Direction;
 use crate::layout::model::{Relayout, SplitRefused, inherit_cwd};
@@ -199,9 +198,12 @@ impl Win {
     fn spawn_slot(&self, id: PaneId, cwd: Option<PathBuf>, size: TermSize) -> Result<Slot, String> {
         let o = &self.opts_layout;
         let proxy = self.proxy.clone();
-        let wakeup = move || {
-            let _ = proxy.send_event(UserEvent::Wakeup);
-        };
+        let wakeup = crate::app::pane_waker(
+            move |event| {
+                let _ = proxy.send_event(event);
+            },
+            id,
+        );
         let pty = PtyOptions {
             command: super::test_shell(None),
             cwd,

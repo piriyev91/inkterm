@@ -6,7 +6,7 @@ coordinator): step 3 only, "the wakeup carries a PaneId and only the changed win
 extended by the owner on 2026-12-04 (answer "3 + klaviatura, atomic ayri (Recommended)") with
 "a key marks only the focused pane", limited to the `KeyboardInput` / `Ime` handling in
 `inkterm-app` (D-R3-41). Step 4 and later, and the future step 3b, are out of scope. Decisions
-**D-R3-1..D-R3-84** (section 14). Section 21 lists the coordinator items, all closed.
+**D-R3-1..D-R3-85** (section 14). Section 21 lists the coordinator items, all closed.
 
 **Owner rule (in force from 2026-12-03): the spec decides everything before the build** (names,
 paths, contents, commands, expected numbers); the developer never chooses. A point this spec does
@@ -902,31 +902,54 @@ these two lines:
       }
   }
 
-  ```
-- **B8** (`fn window_event`). Replace the six lines of 1.7 item 1 with:
-  ```rust
-          match snapshot_marks(&event) {
-              Marks::Nothing => {}
-              // Outside `Win::with_pane` the loaded pane is the focused one (`win/panes.rs`
-              // header); an action that shows another pane marks it itself (refactor step 3).
-              Marks::Focused => {
-                  r.pane.snapshot_due = true;
-                  #[cfg(feature = "e2e-hooks")]
-                  crate::win::key_e2e::note_mark(r.loaded);
+  /// Marks `snapshot_due` on the panes of `w` that `marks` names; with `e2e-hooks` it also
+  /// counts each mark for the key probe (`win/key_e2e.rs`).
+  fn mark_snapshots(w: &mut Win, marks: Marks) {
+      match marks {
+          Marks::Nothing => {}
+          // Outside `Win::with_pane` the loaded pane is the focused one (`win/panes.rs`
+          // header); an action that shows another pane marks it itself (refactor step 3).
+          Marks::Focused => {
+              w.pane.snapshot_due = true;
+              #[cfg(feature = "e2e-hooks")]
+              crate::win::key_e2e::note_mark(w.loaded);
+          }
+          Marks::Every => {
+              for p in w.all_panes_mut() {
+                  p.snapshot_due = true;
               }
-              Marks::Every => {
-                  for p in r.all_panes_mut() {
-                      p.snapshot_due = true;
-                  }
-                  #[cfg(feature = "e2e-hooks")]
-                  for id in r.model.all_panes() {
-                      crate::win::key_e2e::note_mark(id);
-                  }
+              #[cfg(feature = "e2e-hooks")]
+              for id in w.model.all_panes() {
+                  crate::win::key_e2e::note_mark(id);
               }
           }
+      }
+  }
+
   ```
-  Nothing else of `window_event` changes. The two `#[cfg(feature = "e2e-hooks")]` statements
-  are the mark counter of the key probe (5.7, D-R3-67); a default build has neither.
+  `mark_snapshots` is a private free function of `app.rs` (D-R3-85), as
+  `restore_after_failed_open(src: &mut Win, ...)` already is; `Win` is imported at `app.rs:32`
+  (`use crate::win::{Adopted, Outcome, Taken, Win};`); `pane`, `loaded`, `model`
+  (`win/mod.rs:334-338`) are `pub(crate)` and `all_panes_mut` is `pub(crate)`
+  (`win/panes.rs:105`); `Marks` is `Copy`.
+- **B8** (`fn window_event`, D-R3-85). Replace the six lines of 1.7 item 1 with this one line:
+  ```rust
+          mark_snapshots(r, snapshot_marks(&event));
+  ```
+  Nothing else of `window_event` changes. `r` is the `&mut Win` of
+  `let Some(r) = self.wins.get_mut(&id) else {` (`wins: HashMap<WindowId, Win>`, `app.rs:261`);
+  the call reborrows it, and `r` is used again by the `match event` below. The two
+  `#[cfg(feature = "e2e-hooks")]` statements of `mark_snapshots` are the mark counter of the key
+  probe (5.7, D-R3-67); a default build has neither. Line budget (`clippy::too_many_lines`,
+  limit 100, counted without blank and comment lines): `window_event` has 87 lines at commit B
+  (the draft-5 inline `match` gave 103; its 17 counted lines are replaced by 1; counted on the
+  edited tree on 2026-12-07).
+  **On a tree that already holds the draft-5 B8** (the 19-line `match snapshot_marks(&event) {`
+  block in `window_event`, as the builder's tree on 2026-12-07): insert the `mark_snapshots` text
+  above (its doc comment through its closing `}` and one blank line) directly after the blank
+  line that follows the closing `}` of `fn snapshot_marks`, and replace that 19-line block (from
+  `        match snapshot_marks(&event) {` through its closing `        }`, the line before
+  `        match event {`) with the one B8 line. Then `cargo fmt --all` and continue at AC-7.
 - **B9** (struct `App`, the key probe). After the line
   `    wake_probe: Option<crate::win::wake_e2e::Probe>,` (added by A1, occurs once) insert:
   ```rust
@@ -1436,7 +1459,7 @@ Expected report line (stderr, once per run): `key e2e: focused_marks=<f> other_m
 when an `Ime(Disabled)` is queued (D-R3-74, U-13 closed); only `f >= 1` and `o == 0` are
 asserted. The counter is app-only: `MARKS` lives in this
 `e2e-hooks` file and is incremented only by the two `#[cfg(feature = "e2e-hooks")]` statements
-of B8; `inkterm-term`, `inkterm-mux`, `inkterm-mux-proto` are untouched (D-R3-67).
+of `mark_snapshots` (B7, B8, D-R3-85); `inkterm-term`, `inkterm-mux`, `inkterm-mux-proto` are untouched (D-R3-67).
 
 ### 5.8 `crates/inkterm-app/tests/it/hook_guard.rs` (Part B, 1 test; D-R3-69)
 
@@ -2226,8 +2249,10 @@ SS() { cargo test -p inkterm-mux --locked --offline 2>&1 | grep '^test result'; 
   prints `crates/inkterm-app/src/win/mod.rs:1` and `crates/inkterm-app/src/win/panes.rs:1`;
   `grep -c 'fn process_pane_events' crates/inkterm-app/src/win/events.rs` prints `1`;
   `grep -c 'if !matches!(event, WindowEvent::RedrawRequested) {' crates/inkterm-app/src/app.rs`
-  prints `0` and `grep -c 'match snapshot_marks(&event) {' crates/inkterm-app/src/app.rs` prints
-  `1`; `grep -c 'key_e2e::note_mark(' crates/inkterm-app/src/app.rs` prints `2`;
+  prints `0`; `grep -c '^        mark_snapshots(r, snapshot_marks(&event));$' crates/inkterm-app/src/app.rs`
+  prints `1`; `grep -c '^fn mark_snapshots(w: &mut Win, marks: Marks) {$' crates/inkterm-app/src/app.rs`
+  prints `1`; `grep -c 'match snapshot_marks(&event) {' crates/inkterm-app/src/app.rs` prints
+  `0` (D-R3-85); `grep -c 'key_e2e::note_mark(' crates/inkterm-app/src/app.rs` prints `2`;
   `test -f crates/inkterm-app/src/win/key_e2e.rs && echo ok` prints `ok`;
   `git diff "$(cat target/r3-commit-a.txt)" --name-only | LC_ALL=C sort` prints exactly
   these 12 lines (D-R3-53, D-R3-77), plus the line `docs/specs/refactor-step3.md` after
@@ -2577,7 +2602,7 @@ git status --short        # exactly the 3 lines " M .gitignore", "?? docs/specs/
 | D-R3-64 | Sweep closures: AC-0 is an ordered list of exact commands; the shared definitions `X` and `SS` (section 12); AC-1 prints `rc=` and a warning count per check; AC-2 and AC-8 name the exact `diff ... \| grep '^[<>]'` command per listing; AC-4 and AC-11 read busy and idle counts with one `grep -o` each (the report order of the windows is `HashMap` order); AC-12 compares `ss-tests.txt` with one `diff`; 10.2 item 5 compares the `fail bench` subjects with `comm -13`; round 4 writes `target/r3-rt-4.out` | Each replaced a description the developer would have had to turn into a command |
 | D-R3-65 | **Coordinator ruling (2026-12-04):** D-R3-61 is confirmed: the developer stages and stops; the coordinator commits with the spec heredoc | Closes the open item on D-R3-61 |
 | D-R3-66 | **Coordinator ruling (2026-12-04):** the key marking gets a real-path test. T-KEY `wake_e2e::a_key_marks_only_the_focused_pane` (5.4; ignored, `e2e-hooks`, run by the `e2e-wake` stage through its `wake_e2e::` filter) starts the real binary hidden with `INKTERM_KEY_E2E=split`; the probe `win/key_e2e.rs` (5.7, new in Part B) splits the first window, focuses pane 1 again and types one `a` with `keyDown:` / `keyUp:` on the window's content view from an `NSTimer`, the step 0 harness mechanism (`win/latency_e2e.rs:153-190`, `:238-250`; `docs/specs/refactor-step0.md:926-938`, D-R0-30). Part B, commit B. Replaces D-R3-43 | Injection into the app process the test starts is possible and proven by step 0 (S-1a, S-1b PASS); `NSWindow::sendEvent` is not (`refactor-step0.md:926-929`) |
-| D-R3-67 | The mark counter is `thread_local! static MARKS: RefCell<HashMap<u64, u64>>` (pane id to count) in `win/key_e2e.rs`, incremented by `key_e2e::note_mark(PaneId)` from the two `#[cfg(feature = "e2e-hooks")]` statements of B8: `r.loaded` in the `Focused` arm, every `r.model.all_panes()` id in the `Every` arm. App-only; a default build has neither | It counts exactly what `window_event` marks; the timer callback reads it without access to `App` |
+| D-R3-67 | The mark counter is `thread_local! static MARKS: RefCell<HashMap<u64, u64>>` (pane id to count) in `win/key_e2e.rs`, incremented by `key_e2e::note_mark(PaneId)` from the two `#[cfg(feature = "e2e-hooks")]` statements of `mark_snapshots` (B7, B8, D-R3-85): `w.loaded` in the `Focused` arm, every `w.model.all_panes()` id in the `Every` arm. App-only; a default build has neither | It counts exactly what `window_event` marks; the timer callback reads it without access to `App` |
 | D-R3-68 | The probe reads both counts right before `keyDown:` and right after `keyUp:` (both synchronous, `refactor-step0.md:930-933`) and prints `key e2e: focused_marks=<f> other_marks=<o>`; T-KEY asserts `f >= 1` and `o == 0`; AC-11 checks the line with `grep -o`. `f` is 2, or 3 when an `Ime(Disabled)` is queued, and is not asserted (U-13 closed, D-R3-74) | The window encloses only this key's window events; an `Ime` event marks only the focused pane too |
 | D-R3-69 | `hook_guard` gains `default_build_has_no_key_e2e_hook` (5.8); `docs/MAP.md` gains the `key_e2e.rs` line and the T-KEY text (5.5); counts at commit B: listings 1818/50, 777/57, 677/3; `test passed=1773`; `wanderer-hook-guard passed=14`; `e2e-wake passed=2` | D-R3-36 (every hook variable has its guard test) and D-R3-52 (MAP lists every file) |
 | D-R3-70 | **Coordinator ruling (2026-12-04):** U-11 is closed: the rollback trigger of section 18 and T-KEY cover it | The real-path test checks the key's marks; a stale pane after a key action is a rollback trigger |
@@ -2595,6 +2620,7 @@ git status --short        # exactly the 3 lines " M .gitignore", "?? docs/specs/
 | D-R3-82 | **Coordinator ruling (2026-12-07):** `e2e-sound` is a real-device stage. AC-0 item 4a: on `e2e-sound FAIL` rerun that stage once (`just ci full e2e-sound`, log `target/r3-base-artifacts/e2e-sound-rerun.txt`); PASS satisfies item 4, FAIL is recorded as `e2e-sound NOT VERIFIED (audio device, machine state)` with loadavg and item 4 accepts exactly `e2e-sound FAIL` plus `e2e-hotkey SKIP`. AC-10: the tree status must equal BASE's final status, otherwise one rerun; FAIL after the rerun where BASE passed is a stop | BASE d906e07 gave `e2e-sound FAIL` (`sound::tests::mech_key_path_reaches_the_real_device`, `src/sound.rs:1174`); the same symptom in step 1 passed on a rerun (machine state) |
 | D-R3-83 | **Coordinator ruling (2026-12-07), owner request "tests take too long, write all the code first":** no scope or code change. AC-0 stays. Parts A and B run only fast gates before their commits (fmt-check, the builds, the listings, `just ci fast` with `test-unit`, `arch_rules`; Part B also R-KEY, AC-9 and the fast parts of AC-10 / AC-12). Every heavy gate runs once on the committed final tree in step 9: the `just ci full` of AC-10 (with `e2e-wake`: T-WAKE and T-KEY), AC-11, the `SS` part of AC-12, the driver of 10.2 (AC-14). Part A's `just ci full` subset is dropped as a duplicate (commit B's `test` contains commit A's tests). A heavy-gate failure is H-STOP: the coordinator rules the fix as a fix-up amend of commit B or a new commit C (13.3); the Part C commit is commit D (13.4). Amends D-R3-30 | The owner's request; each heavy gate ran up to twice per step before |
 | D-R3-84 | **Coordinator ruling (2026-12-07), delta review of D-R3-83:** AC-4 is restored before commit A (`caffeinate -dimsu just ci full e2e-wake`, read from `target/r3-a-artifacts/ci-wake-last.txt`: `e2e-wake PASS`, `passed=1`, `b >= 20`, `i = b`, one `done` line; no `go ci full`), step 4 is AC-1..AC-6; the AC-10 FAIL/FAIL row names both loadavg files; the rollback text and the status line name the commits A, B, C (fix) and D; 13.3 runs W-1/W-2 before either form and expects the 3-line `git status` of 13.2 after it | A broken probe must stop the work before commit A, not after commit B; the other three were inconsistencies |
+| D-R3-85 | **Coordinator ruling (2026-12-07):** no `#[allow]`; the B8 `match` (with its two `e2e-hooks` `note_mark` statements) moves into the private free function `fn mark_snapshots(w: &mut Win, marks: Marks)` of `app.rs`, inserted by B7 directly after `snapshot_marks`; B8 is the one line `mark_snapshots(r, snapshot_marks(&event));`; `window_event` is 87 counted lines (was 103); AC-9 checks both lines; listings and counts are unchanged (no test added); R-KEY is unaffected (its anchor is the `snapshot_marks` arm of B7, and without that arm `Every` still marks and counts the other pane) | `just clippy` failed AC-7 with `clippy::too_many_lines` on `App::window_event` (`app.rs:2128`, 103/100) |
 
 ## 15. Unverified statements (collected)
 

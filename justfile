@@ -210,7 +210,7 @@ e2e-reopen:
     cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 reopen_e2e::
 
 # Pane wakeups (refactor step 3): the real binary, hidden, two windows; an echo loop in one window's real
-# /bin/sh; each window reports the pane wakeups it was served (needs a GUI session).
+# /bin/sh; each window reports the pane wakeups it was served; T-KEY: a real key marks only the focused pane (needs a GUI session).
 e2e-wake:
     cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --nocapture --test-threads=1 wake_e2e::
 

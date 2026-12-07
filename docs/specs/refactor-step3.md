@@ -2661,13 +2661,13 @@ file.
 
 ### R3-REC-1 Commits and counts
 
-BASE `d906e07`; commit A `<short sha>`; commit B `<short sha>`; commit C `<short sha, or the word none>`.
+BASE `d906e07`; commit A `5881a71`; commit B `f0b1222`; commit C `none`.
 
 | Listing | BASE | Commit A | Commit B |
 |---|---|---|---|
-| default | <t>/<i> | <t>/<i> | <t>/<i> |
-| e2e | <t>/<i> | <t>/<i> | <t>/<i> |
-| soak | <t>/<i> | <t>/<i> | <t>/<i> |
+| default | 1811/50 | 1812/50 | 1818/50 |
+| e2e | 768/55 | 770/56 | 777/57 |
+| soak | 672/3 | 672/3 | 677/3 |
 
 (each cell is tests/ignored: tests = `wc -l target/r3-SIDE-artifacts/list-NAME.txt | awk '{print $1}'`,
 ignored = `wc -l target/r3-SIDE-artifacts/ign-NAME.txt | awk '{print $1}'`, with SIDE `base`,
@@ -2677,16 +2677,24 @@ ignored = `wc -l target/r3-SIDE-artifacts/ign-NAME.txt | awk '{print $1}'`, with
 ### R3-REC-2 Wake metric and bench verdict
 
 ```text
-<the 9 lines of target/r3-rt/verdict.txt>
-<the lines of target/r3-rt/bench-fails.txt, or the word none>
-loads: <every "START" line's load= value of target/r3-rt/progress.txt, in order, space separated>
+r3: W1 idle-wakes base=103.00 [103 103 102] tree=0.00 [0 0 0] status=ok
+r3: W2 busy-wakes base=103.00 tree=103.00 status=ok
+r3: W3 idle-redraws base=191.00 tree=90.00 status=recorded
+r3: W4 idle-frames base=0.00 tree=0.00 status=recorded
+r3: W5 events base=103.00 tree=103.00 status=recorded
+r3: mem base=146.00 tree=149.00 limit=153.30 rounds=3/3 status=ok
+r3: latency-p50 base=17.43 tree=16.91 limit=20.04 rounds=3/3 status=ok
+r3: latency-p99 base=27.19 tree=26.44 limit=31.27 rounds=3/3 status=ok
+r3: latency-p999 base=31.05 tree=32.85 limit=38.81 rounds=3/3 status=ok
+none
+loads: 22.71 19.91 15.72 1.17 1.38 2.72 2.38 1.81 2.27 2.76 3.09 2.96
 ```
 
 ### R3-REC-3 Coordinator rulings and scratch paths
 
-<one line "- Coordinator ruling <date> on <row>: <text>" per ruling, or the word None.>
+None
 
-Owner's cleanup command: `<the line printed by 10.2 item 6>`
+Owner's cleanup command: `rm -rf -- /tmp/r3-base.9Aas3j /tmp/r3-tree.YA0Ms3`
 
 ## 18. Rollback
 

@@ -23,8 +23,8 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-app/src/lib.rs (242) - library root: the module list and `run` (logging, CLI, config load, single-instance, event loop start)
 - crates/inkterm-app/src/main.rs (7) - binary entry: only `inkterm::run()` (`arch_rules` R-M1)
 - crates/inkterm-app/src/app.rs (1696) - application object and winit handler; `App`, `UserEvent`, `add_win`, config/menu hookup; the event loop's wake-up is the earliest deadline of every source, `Win::mark_deadline` included
-- crates/inkterm-app/src/cli.rs (944) - command line (FR-CFG-5) plus look/measurement flags; `Options` (incl. `Options.images`, set from the config file only), `Parsed`, `Tuning`, `CursorSkin`, `OnExit`
-- crates/inkterm-app/src/config_bridge.rs (957) - config file -> app/render options; `apply_look`, `apply_lamp`, `lamp_overrides`, `tuning`, `expand_tilde`, `image_config` (`[images]` -> `ImageConfig`)
+- crates/inkterm-app/src/cli.rs (944) - command line (FR-CFG-5) plus look/measurement flags; flags that set a config key go to `Options.layer` (`inkterm_config::cli`); `Options` (incl. `Options.images`, set from the config file only), `Parsed`, `Tuning`, `CursorSkin`, `OnExit`
+- crates/inkterm-app/src/config_bridge.rs (957) - resolved config (file, profile, command-line layer) -> app/render options; `derive_options`, `apply_look`, `apply_lamp`, `lamp_overrides`, `tuning`, `expand_tilde`, `image_config` (`[images]` -> `ImageConfig`)
 - crates/inkterm-app/src/config_bridge/precedence_tests.rs - precedence of the options through the real path (defaults < file < profile < command line): `CASES`, `fingerprint` (names every `Options` field), the golden matrix `precedence.golden` (captured, never typed; `docs/specs/refactor-step4.md` 4.3)
 - crates/inkterm-app/src/hotkey.rs (761) - global hotkey of the hotkey window (FR-HK-2); `hotkeys_for` (chord -> physical keys, ISO 0x0A + ANSI 0x32, media refused), `plan`, `Registry`, `selftest` hook
 - crates/inkterm-app/src/hotkey_panel.rs (1233) - hotkey window panel (FR-HK-1/3): winit NSWindow -> non-activating NSPanel class swap, display-link slide, geometry/easing (pure), `impl Win` hotkey show/hide/blur
@@ -118,6 +118,7 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-config/src/parse.rs (914) - TOML -> validated `Config` with located warnings; `load_file`, `load_or_default`, `parse`, `Loaded`, `LoadResult`
 - crates/inkterm-config/src/keys.rs (580) - key chords, `Action` list (SPEC 6), default bindings; `Chord`, `Action` (L252), `default_bindings` (L363), `list_actions` (L458)
 - crates/inkterm-config/src/profile.rs (134) - profiles as override sets; `Profile`, `Resolved`, `resolve`, `profile_names`
+- crates/inkterm-config/src/cli.rs - the command line as the last layer of the settings table: `FLAGS` (flag -> key, how the value is read), `Take`, `Flag`, `CliLayer` (`take`, `pins`, `keys`, `apply`), `Config::resolve_layered`
 - crates/inkterm-config/src/diag.rs (209) - diagnostics with file/line/column; `Diagnostic`, `Severity`, `LineIndex`
 - crates/inkterm-config/src/path.rs (103) - config file location and default-file creation; `default_config_path`, `create_default_file`
 - crates/inkterm-config/src/template.rs (169) - commented default config generated from the schema; `default_config_toml`
@@ -335,8 +336,8 @@ Live line numbers: `rg -n '^#{2,3} ' SPEC.md` (then `Read` with offset/limit).
 - Actions and default keybindings: crates/inkterm-config/src/keys.rs (`Action` enum, `default_bindings`, `list_actions`); user-facing list: `inkterm --list-actions`; SPEC 6.
 - Action dispatch: crates/inkterm-app/src/act/ (mod.rs exhaustive match, then app/edit/scroll/shell/view/workspace); chord lookup in shortcuts.rs.
 - Menus: menu.rs (data, accelerators, enabled state), menu_glue.rs (native install, dispatch, checks), responder.rs (Edit selectors).
-- Config wiring: config schema in inkterm-config/src/schema.rs, load in parse.rs, live reload in watch.rs; app side config_bridge.rs, win/config.rs, cli.rs (flag overrides).
-- Settings window: model and file writes in inkterm-config (rows.rs table, settings.rs model, store.rs atomic write, edit.rs `toml_edit`); AppKit window in inkterm-app/src/settings/; app glue in app.rs (`open_settings_window`, `refresh_settings`, `UserEvent::SettingsWrote` / `SettingsRecording`), config_bridge.rs (`reload_sink`, `given_keys`), win/config.rs (`runtime_overrides`, `clear_runtime_override`); SPEC 4.13.
+- Config wiring: config schema in inkterm-config/src/schema.rs, load in parse.rs, live reload in watch.rs; app side config_bridge.rs, win/config.rs, cli.rs (app-only flags); the command line as a layer of the settings table in inkterm-config/src/cli.rs.
+- Settings window: model and file writes in inkterm-config (rows.rs table, settings.rs model, store.rs atomic write, edit.rs `toml_edit`); AppKit window in inkterm-app/src/settings/; app glue in app.rs (`open_settings_window`, `refresh_settings`, `UserEvent::SettingsWrote` / `SettingsRecording`), config_bridge.rs (`reload_sink`, `command_line_keys`), win/config.rs (`runtime_overrides`, `clear_runtime_override`); SPEC 4.13.
 - IPC / open requests: instance.rs (intake, `OpenRequest`), ipc.rs (socket protocol), apple_events.rs (Launch Services); SPEC FR-CFG-6/7, SEC-7.
 - Lamp model: render model/lamp.rs (CPU) and shaders/pass_b.wgsl (GPU) must stay in step; look settings in model/look.rs; skin motion in skin.rs; carry in app carry.rs.
 - Goldens: crates/inkterm-render/tests/it/t_gold.rs and tests/golden/; update with `INKTERM_UPDATE_GOLDEN=1 cargo test -p inkterm-render --test it t_gold::`, review every changed PNG.

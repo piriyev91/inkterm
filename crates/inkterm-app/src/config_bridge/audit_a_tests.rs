@@ -68,8 +68,8 @@ fn reaches_options(path: &str) -> bool {
         "{path}: the field did not take the value"
     );
     let cli = cli();
-    let a = effective_options(&cli, &base.resolve(None).unwrap(), true);
-    let b = effective_options(&cli, &changed.resolve(None).unwrap(), true);
+    let a = derive_options(&cli, &base.resolve(None).unwrap(), true);
+    let b = derive_options(&cli, &changed.resolve(None).unwrap(), true);
     a != b
 }
 
@@ -121,8 +121,8 @@ fn palette_reaches_the_color_policy() {
     let pal = std::array::from_fn(|i| schema::Color(0x01_01_01 * (i as u32 + 1)));
     c.colors.palette = Some(pal);
     let cli = cli();
-    let a = effective_options(&cli, &Config::default().resolve(None).unwrap(), true);
-    let b = effective_options(&cli, &c.resolve(None).unwrap(), true);
+    let a = derive_options(&cli, &Config::default().resolve(None).unwrap(), true);
+    let b = derive_options(&cli, &c.resolve(None).unwrap(), true);
     assert_ne!(a.color_policy, b.color_policy);
 }
 

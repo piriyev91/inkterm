@@ -544,3 +544,32 @@ Coordinator ruling 2026-12-04 on latency-p999: NOT VERIFIED (D-R2-90): BASE stag
 Coordinator ruling 2026-12-04 on bench-not-pass: 3 bench stages of target/r2-rt3 are not PASS: base r1, r2, r3 (noisy frame rows); see D-R2-88, D-R2-89, D-R2-90. The tree r1 FAIL of the superseded series target/r2-rt (memory row, did not reproduce) is not counted
 
 loads: base 3.09 | tree 2.76 | tree 3.52 | base 3.28 | base 2.85 | tree 6.05
+
+## Refactor step 3 (the wakeup carries a PaneId, 2026-12-07)
+
+Machine and rule: as "Refactor step 2"; load rule D-R0-26a (no load wait, load1 recorded,
+no concurrent cargo / rustc). Sides: base = commit A `5881a71` (wake probe on the old sweep),
+tree = commit B `f0b1222`; same session, 3 alternating rounds, medians. load1 at START
+1.17-22.71, cores=10.
+
+### Pane wakeups in a two-window run (`just e2e-wake`, 5 s span, 100 echo lines in one window)
+
+| Row | Base median [rounds] | Tree median [rounds] | Status |
+|---|---|---|---|
+| idle-window wakes | 103.00 [103 103 102] | 0.00 [0 0 0] | ok |
+| busy-window wakes | 103.00 | 103.00 | ok |
+| idle-window redraws | 191.00 | 90.00 | recorded |
+| idle-window frames | 0.00 | 0.00 | recorded |
+| wakeup events | 103.00 | 103.00 | recorded |
+
+### Bench keys, base vs tree
+
+| Row | Base median | Tree median | Limit | Valid rounds | Status |
+|---|---|---|---|---|---|
+| mem (MB) | 146.00 | 149.00 | 153.30 | 3/3 | ok |
+| latency-p50 (ms) | 17.43 | 16.91 | 20.04 | 3/3 | ok |
+| latency-p99 (ms) | 27.19 | 26.44 | 31.27 | 3/3 | ok |
+| latency-p999 (ms) | 31.05 | 32.85 | 38.81 | 3/3 | ok |
+| I1..I4, M1..M3 | - | - | - | - | NOT MEASURED (baseline.sh M2 hang, D-R2-88; D-R3-26) |
+
+Bench stage failures (count, subject): none.

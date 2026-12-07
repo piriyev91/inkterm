@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use super::geom::Axis;
 use super::tab::{Tab, TabId, sanitise_title};
 use super::tree::{Node, PaneId, Split, SplitTree};
-use super::window::{Frame, Window, WindowId, Workspace};
+use super::window::{Frame, StoredWindow, WindowId};
 
 /// Format version; a file with another version is ignored.
 pub const SESSION_VERSION: u32 = 1;
@@ -95,10 +95,11 @@ pub struct PaneState {
     pub name: Option<String>,
 }
 
-/// A restored workspace and the panes the caller must spawn.
+/// The restored windows and the panes the caller must spawn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Restored {
-    pub workspace: Workspace,
+    /// The windows in the saved order, each with its tabs in flat order.
+    pub windows: Vec<StoredWindow>,
     pub panes: Vec<(PaneId, PaneState)>,
     /// The sidebar of each restored window (its spaces, shown tab and overrides), keyed by the
     /// window. Built by the crate's restore; the caller installs it in the window's model.
@@ -115,6 +116,39 @@ fn capture_node(node: &Node, info: &impl Fn(PaneId) -> PaneState) -> NodeState {
             ratios: s.ratios().to_vec(),
             children: s.children().iter().map(|c| capture_node(c, info)).collect(),
         },
+    }
+}
+
+impl WindowState {
+    /// One window as the session keeps it: its `tabs` in flat order, the sidebar's capture
+    /// (spaces, shown tab, overrides; FR-SB-3), and each pane's profile, folder and name from
+    /// `info`.
+    pub fn capture<'a>(
+        frame: Option<Frame>,
+        fullscreen: bool,
+        tabs: impl IntoIterator<Item = &'a Tab>,
+        captured: Captured,
+        info: impl Fn(PaneId) -> PaneState,
+    ) -> Self {
+        Self {
+            frame,
+            fullscreen,
+            active_tab: captured.active_tab,
+            spaces: captured.session,
+            tabs: tabs
+                .into_iter()
+                .map(|t| TabState {
+                    title: t.title().map(str::to_owned),
+                    focused: t
+                        .panes()
+                        .iter()
+                        .position(|p| *p == t.focused())
+                        .unwrap_or(0),
+                    zoomed: t.is_zoomed(),
+                    layout: capture_node(t.tree().root(), &info),
+                })
+                .collect(),
+        }
     }
 }
 
@@ -136,13 +170,12 @@ fn count_panes(node: &NodeState, depth: usize) -> Option<usize> {
 
 fn build_node(
     node: &NodeState,
-    ws: &mut Workspace,
-    alloc: &mut dyn FnMut(&mut Workspace) -> u64,
+    alloc: &mut dyn FnMut() -> u64,
     panes: &mut Vec<(PaneId, PaneState)>,
 ) -> Option<Node> {
     match node {
         NodeState::Pane(state) => {
-            let id = PaneId(alloc(ws));
+            let id = PaneId(alloc());
             let state = PaneState {
                 profile: state
                     .profile
@@ -164,7 +197,7 @@ fn build_node(
         } => {
             let children = children
                 .iter()
-                .map(|c| build_node(c, ws, alloc, panes))
+                .map(|c| build_node(c, alloc, panes))
                 .collect::<Option<Vec<_>>>()?;
             Split::new(*axis, children, ratios.clone()).map(Node::Split)
         }
@@ -181,71 +214,40 @@ fn single_space_sidebar(
 }
 
 impl Session {
-    /// Snapshot of the workspace; `info` gives each pane's profile, folder and name, and
-    /// `spaces` gives each window's sidebar capture (`None`: the window is saved as one space
-    /// showing its active tab, as before spaces existed).
-    pub fn capture(
-        ws: &Workspace,
-        info: impl Fn(PaneId) -> PaneState,
-        spaces: impl Fn(WindowId) -> Option<Captured>,
-    ) -> Self {
-        let windows = ws
-            .windows()
-            .iter()
-            .map(|w| {
-                let captured = spaces(w.id);
-                WindowState {
-                    frame: w.frame,
-                    fullscreen: w.fullscreen,
-                    active_tab: captured
-                        .as_ref()
-                        .map_or_else(|| w.active_index(), |c| c.active_tab),
-                    spaces: captured.map(|c| c.session).unwrap_or_default(),
-                    tabs: w
-                        .tabs()
-                        .iter()
-                        .map(|t| TabState {
-                            title: t.title().map(str::to_owned),
-                            focused: t
-                                .panes()
-                                .iter()
-                                .position(|p| *p == t.focused())
-                                .unwrap_or(0),
-                            zoomed: t.is_zoomed(),
-                            layout: capture_node(t.tree().root(), &info),
-                        })
-                        .collect(),
-                }
-            })
-            .collect();
+    /// The session of `windows`, in the given order.
+    pub fn new(windows: Vec<WindowState>) -> Self {
         Self {
             version: SESSION_VERSION,
             windows,
         }
     }
 
-    /// Build a workspace with fresh ids. Invalid tabs (bad split shape, too deep) are
-    /// skipped, windows without tabs are dropped; `None` when nothing is left or the session
-    /// has more than [`MAX_PANES`] panes.
+    /// Build the windows with fresh ids from a counter of its own (1, 2, ...). Invalid tabs
+    /// (bad split shape, too deep) are skipped, windows without tabs are dropped; `None` when
+    /// nothing is left or the session has more than [`MAX_PANES`] panes.
     pub fn restore(&self) -> Option<Restored> {
-        self.restore_inner(&mut |ws| ws.alloc())
+        let mut next = 0u64;
+        self.restore_inner(&mut || {
+            next += 1;
+            next
+        })
     }
 
     /// As [`Self::restore`], with ids from `alloc` (the running app's process-wide counter,
     /// so restored panes never collide with panes opened later).
     pub fn restore_with(&self, mut alloc: impl FnMut() -> u64) -> Option<Restored> {
-        self.restore_inner(&mut |_| alloc())
+        self.restore_inner(&mut alloc)
     }
 
     #[allow(
         clippy::too_many_lines,
         reason = "one pass per window: placeholders keep the saved tab indices aligned (D-SB-ah)"
     )]
-    fn restore_inner(&self, alloc: &mut dyn FnMut(&mut Workspace) -> u64) -> Option<Restored> {
+    fn restore_inner(&self, alloc: &mut dyn FnMut() -> u64) -> Option<Restored> {
         if self.version != SESSION_VERSION {
             return None;
         }
-        let mut ws = Workspace::new();
+        let mut windows = Vec::new();
         let mut panes = Vec::new();
         let mut sidebars = HashMap::new();
         let mut warnings = Vec::new();
@@ -258,7 +260,7 @@ impl Session {
             let mut tabs: Vec<(TabRef, Tab)> = Vec::new();
             let mut window_panes = Vec::new();
             for t in &w.tabs {
-                let tab_id = TabId(alloc(&mut ws));
+                let tab_id = TabId(alloc());
                 let tab_ref = TabRef::new(tab_id.0);
                 let Some(count) = count_panes(&t.layout, 0) else {
                     skipped_tabs += 1;
@@ -280,7 +282,7 @@ impl Session {
                 }
                 let mut mine = Vec::new();
                 let Some(tree) =
-                    build_node(&t.layout, &mut ws, alloc, &mut mine).and_then(SplitTree::from_root)
+                    build_node(&t.layout, alloc, &mut mine).and_then(SplitTree::from_root)
                 else {
                     skipped_tabs += 1;
                     placeholders.push((tab_ref, Vec::new()));
@@ -341,17 +343,14 @@ impl Session {
             let shown = restored.workspaces.shown_tab();
             let active = flat.iter().position(|t| Some(*t) == shown).unwrap_or(0);
             warnings.extend(restored.warnings.iter().cloned());
-            let mut it = ordered.into_iter();
-            let Some(first) = it.next() else { continue };
-            let mut win = Window::new(WindowId(alloc(&mut ws)), first);
-            for t in it {
-                win.push_tab(t);
+            if ordered.is_empty() {
+                continue;
             }
-            win.select(active);
+            let mut win = StoredWindow::new(WindowId(alloc()), ordered, active);
             win.frame = w.frame.filter(Frame::is_valid);
             win.fullscreen = w.fullscreen;
             sidebars.insert(win.id, Sidebar::from_restored(&restored));
-            ws.push_window(win);
+            windows.push(win);
             panes.extend(window_panes);
         }
         if skipped_tabs > 0 {
@@ -368,8 +367,8 @@ impl Session {
             1 => warnings,
             more => vec![format!("{} (and {} more)", warnings[0], more - 1)],
         };
-        (!ws.windows().is_empty()).then_some(Restored {
-            workspace: ws,
+        (!windows.is_empty()).then_some(Restored {
+            windows,
             panes,
             sidebars,
             warnings,
@@ -536,6 +535,66 @@ impl Debounce {
     }
 }
 
+/// Hand-built windows for the session tests of the layout and of the session glue.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::{Captured, PaneState, Session, WindowState};
+    use crate::layout::geom::Direction;
+    use crate::layout::tab::{Tab, TabId, Viewport};
+    use crate::layout::tree::PaneId;
+    use crate::layout::window::{StoredWindow, WindowId};
+    use inkterm_workspace::SpacesSession;
+
+    /// Ids for hand-built tabs, panes and windows: 1, 2, ...
+    #[derive(Default)]
+    pub(crate) struct Ids(u64);
+
+    impl Ids {
+        pub(crate) fn next(&mut self) -> u64 {
+            self.0 += 1;
+            self.0
+        }
+
+        /// A tab of one pane.
+        pub(crate) fn tab(&mut self) -> Tab {
+            let pane = PaneId(self.next());
+            Tab::new(TabId(self.next()), pane)
+        }
+
+        /// Splits the focused pane of `tab`; the new pane is focused.
+        pub(crate) fn split(&mut self, tab: &mut Tab, dir: Direction, v: &Viewport) -> PaneId {
+            let pane = PaneId(self.next());
+            assert!(tab.can_split(dir, v) && tab.split(dir, pane));
+            pane
+        }
+
+        /// A window of `tabs` showing the tab at `active`.
+        pub(crate) fn window(&mut self, tabs: Vec<Tab>, active: usize) -> StoredWindow {
+            StoredWindow::new(WindowId(self.next()), tabs, active)
+        }
+    }
+
+    /// The session of `windows`. `spaces` gives a window's sidebar capture; `None` saves the
+    /// window as a build before spaces did (no space fields, the window's shown tab).
+    pub(crate) fn capture_stored(
+        windows: &[StoredWindow],
+        info: impl Fn(PaneId) -> PaneState,
+        spaces: impl Fn(WindowId) -> Option<Captured>,
+    ) -> Session {
+        let windows = windows
+            .iter()
+            .map(|w| {
+                let captured = spaces(w.id).unwrap_or(Captured {
+                    session: SpacesSession::default(),
+                    active_tab: w.active_index(),
+                });
+                WindowState::capture(w.frame, w.fullscreen, w.tabs(), captured, &info)
+            })
+            .collect();
+        Session::new(windows)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,7 +639,7 @@ mod tests {
         };
         // The session is under its overall cap; the window is over its own.
         let r = s.restore().unwrap();
-        let w = &r.workspace.windows()[0];
+        let w = &r.windows[0];
         assert_eq!(w.tabs().len(), 5);
         assert_eq!(r.panes.len(), max);
         // Another window of the same session has its own budget.
@@ -604,7 +663,7 @@ mod tests {
             windows: vec![window; MAX_PANES / max + 1],
         };
         let r = s.restore().unwrap();
-        assert_eq!(r.workspace.windows().len(), MAX_PANES / max);
+        assert_eq!(r.windows.len(), MAX_PANES / max);
         assert_eq!(r.panes.len(), MAX_PANES);
     }
 
@@ -628,7 +687,7 @@ mod tests {
         };
         let r = s.restore().unwrap();
         assert_eq!(r.panes.len(), MAX_PANES);
-        assert_eq!(r.workspace.windows().last().unwrap().tabs().len(), 2);
+        assert_eq!(r.windows.last().unwrap().tabs().len(), 2);
     }
 
     /// A tab with one pane, with an optional title.
@@ -696,7 +755,7 @@ mod tests {
         assert_eq!(loaded, s);
         let restored = loaded.restore().unwrap();
         assert!(restored.warnings.is_empty(), "a clean file repairs nothing");
-        let w = &restored.workspace.windows()[0];
+        let w = &restored.windows[0];
         assert_eq!(w.tabs().len(), 4);
         assert_eq!(w.active_index(), 3, "the shown tab is restored");
         let captured = restored.sidebars[&w.id].capture();
@@ -713,7 +772,7 @@ mod tests {
         let s = Session::from_json(json).unwrap();
         assert_eq!(s.windows[0].spaces, SpacesSession::default());
         let restored = s.restore().unwrap();
-        let w = &restored.workspace.windows()[0];
+        let w = &restored.windows[0];
         let ws = restored.sidebars[&w.id].workspaces();
         assert_eq!(ws.len(), 1, "one space holds every tab");
         assert_eq!(ws.flat_tabs().len(), 3);
@@ -806,7 +865,7 @@ mod tests {
             restored.warnings.is_empty(),
             "a placeholder is dropped silently"
         );
-        let w = &restored.workspace.windows()[0];
+        let w = &restored.windows[0];
         let titles: Vec<_> = w
             .tabs()
             .iter()
@@ -848,7 +907,7 @@ mod tests {
             windows: vec![window(), window()],
         };
         let restored = s.restore().unwrap();
-        assert_eq!(restored.workspace.windows().len(), 2);
+        assert_eq!(restored.windows.len(), 2);
         assert_eq!(restored.warnings.len(), 1, "one diagnostic line");
         assert!(restored.warnings[0].contains("out of range"));
         assert!(restored.warnings[0].ends_with("(and 1 more)"));
@@ -859,7 +918,7 @@ mod tests {
         use super::super::model::{Metrics, Model};
         use super::super::window::TabBarMode;
         let restored = two_spaces().restore().unwrap();
-        let window = restored.workspace.windows()[0].clone();
+        let window = restored.windows[0].clone();
         let metrics = Metrics {
             scale: 2.0,
             width_px: 1600,
@@ -881,7 +940,7 @@ mod tests {
             Some("api")
         );
         assert_eq!(model.active_index(), 3);
-        model.assert_mirror();
+        model.assert_model();
     }
 
     #[test]
@@ -944,7 +1003,7 @@ mod tests {
         };
         let restored = s.restore().unwrap();
         let info: HashMap<PaneId, PaneState> = restored.panes.iter().cloned().collect();
-        let captured = Session::capture(&restored.workspace, |id| info[&id].clone(), |_| None);
+        let captured = testing::capture_stored(&restored.windows, |id| info[&id].clone(), |_| None);
         assert_eq!(
             captured.windows[0].tabs[0].layout,
             NodeState::Pane(PaneState {

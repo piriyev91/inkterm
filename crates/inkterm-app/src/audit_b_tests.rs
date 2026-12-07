@@ -12,9 +12,11 @@ use winit::keyboard::{Key as WKey, KeyCode, NamedKey as WNamed, PhysicalKey, Smo
 
 use crate::close::{self, Scope};
 use crate::layout::geom::Direction;
-use crate::layout::tab::{Tab, TabId, Viewport};
+use crate::layout::model::{Metrics, Model, SplitRefused};
+use crate::layout::space::TabNav;
+use crate::layout::tab::{Tab, TabId};
 use crate::layout::tree::PaneId;
-use crate::layout::window::Workspace;
+use crate::layout::window::TabBarMode;
 use crate::shortcuts::{Bindings, Route};
 
 fn chord(s: &str) -> Chord {
@@ -198,59 +200,69 @@ fn escape_and_named_keys_are_chords_only_with_a_modifier_or_by_name() {
 // Tabs and panes (FR-TAB-1, FR-SPL-1, FR-WIN-1)
 // ---------------------------------------------------------------------------------------------
 
-fn window_with_tabs(n: usize) -> (Workspace, crate::layout::window::WindowId, Vec<TabId>) {
-    let mut ws = Workspace::new();
-    let (w, t0, _) = ws.new_window();
-    let mut tabs = vec![t0];
+/// A window of `n` tabs with one pane each, the last one shown.
+fn window_with_tabs(n: usize) -> (Model, Vec<TabId>) {
+    let metrics = Metrics {
+        scale: 2.0,
+        width_px: 2400,
+        height_px: 1600,
+        cell_w: 16,
+        cell_h: 34,
+        desk_margin_pt: 0.0,
+        title_inset_pt: 28.0,
+        padding_pt: 12.0,
+    };
+    let (mut m, _) = Model::new(metrics, TabBarMode::Auto);
     for _ in 1..n {
-        tabs.push(ws.new_tab(w).unwrap().0);
+        m.new_tab().unwrap();
     }
-    (ws, w, tabs)
+    let tabs = m.tabs().iter().map(|t| t.id).collect();
+    (m, tabs)
 }
 
 #[test]
 fn goto_tab_n_cycle_and_last_tab() {
-    let (mut ws, w, _) = window_with_tabs(5);
-    let win = ws.window_mut(w).unwrap();
+    let (mut win, _) = window_with_tabs(5);
     assert_eq!(win.active_index(), 4, "a new tab is activated");
-    assert!(win.select_number(1));
+    assert!(win.navigate(TabNav::Number(1)));
     assert_eq!(win.active_index(), 0);
-    assert!(!win.select_number(7), "no tab 7 among 5: nothing happens");
+    assert!(
+        !win.navigate(TabNav::Number(7)),
+        "no tab 7 among 5: nothing happens"
+    );
     assert_eq!(win.active_index(), 0);
-    assert!(win.select_number(9), "Cmd+9 is the LAST tab");
+    assert!(win.navigate(TabNav::Number(9)), "Cmd+9 is the LAST tab");
     assert_eq!(win.active_index(), 4);
-    assert!(win.select_cycle(true));
+    assert!(win.navigate(TabNav::Cycle(true)));
     assert_eq!(win.active_index(), 0, "wraps forward");
-    assert!(win.select_cycle(false));
+    assert!(win.navigate(TabNav::Cycle(false)));
     assert_eq!(win.active_index(), 4, "wraps backward");
-    assert!(!win.select_number(0) && !win.select_number(10));
+    assert!(!win.navigate(TabNav::Number(0)) && !win.navigate(TabNav::Number(10)));
 }
 
 #[test]
 fn single_tab_cycles_do_nothing_and_a_one_tab_window_has_no_tab_bar_by_default() {
-    let (mut ws, w, _) = window_with_tabs(1);
-    assert!(!ws.window_mut(w).unwrap().select_cycle(true));
-    assert!(!crate::layout::window::TabBarMode::default().visible(1));
+    let (mut win, _) = window_with_tabs(1);
+    assert!(!win.navigate(TabNav::Cycle(true)));
+    assert!(!TabBarMode::default().visible(1));
 }
 
 #[test]
 fn reorder_keeps_the_active_tab_active_and_clamps() {
-    let (mut ws, w, tabs) = window_with_tabs(4);
-    let win = ws.window_mut(w).unwrap();
-    win.select(1);
-    assert!(win.reorder(1, 3));
+    let (mut win, tabs) = window_with_tabs(4);
+    assert!(win.navigate(TabNav::Index(1)));
+    assert!(win.reorder_tabs(1, 3));
     assert_eq!(win.tabs()[3].id, tabs[1]);
     assert_eq!(win.active_index(), 3, "the moved active tab stays active");
-    assert!(win.reorder(0, 99), "target clamped to the end");
+    assert!(win.reorder_tabs(0, 99), "target clamped to the end");
     assert_eq!(win.tabs().last().unwrap().id, tabs[0]);
     assert_eq!(win.tabs()[win.active_index()].id, tabs[1]);
-    assert!(!win.reorder(9, 0) && !win.reorder(2, 2));
+    assert!(!win.reorder_tabs(9, 0) && !win.reorder_tabs(2, 2));
 }
 
 #[test]
 fn activity_and_bell_marks_set_only_in_the_background_and_clear_on_select() {
-    let (mut ws, w, _) = window_with_tabs(2);
-    let win = ws.window_mut(w).unwrap();
+    let (mut win, _) = window_with_tabs(2);
     let first = win.tabs()[0].focused();
     let second = win.tabs()[1].focused();
     assert!(!win.note_activity(second), "the active tab gets no dot");
@@ -258,7 +270,7 @@ fn activity_and_bell_marks_set_only_in_the_background_and_clear_on_select() {
     assert!(!win.note_activity(first), "already set");
     assert!(win.note_bell(first));
     assert!(win.tabs()[0].activity && win.tabs()[0].bell);
-    win.select(0);
+    assert!(win.navigate(TabNav::Index(0)));
     assert!(
         !win.tabs()[0].activity && !win.tabs()[0].bell,
         "selecting clears both marks"
@@ -267,45 +279,33 @@ fn activity_and_bell_marks_set_only_in_the_background_and_clear_on_select() {
 
 #[test]
 fn closing_tabs_moves_the_active_index_correctly() {
-    let (mut ws, w, tabs) = window_with_tabs(4);
-    ws.window_mut(w).unwrap().select(2);
+    let (mut win, tabs) = window_with_tabs(4);
+    assert!(win.navigate(TabNav::Index(2)));
     // Closing a tab to the left of the active one keeps the same tab active.
-    ws.close_tab(tabs[0]).unwrap();
-    let win = ws.window(w).unwrap();
+    win.close_tab(tabs[0]).unwrap();
     assert_eq!(win.tabs()[win.active_index()].id, tabs[2]);
+    // Closing the active tab shows its right neighbour, else its left one.
+    win.close_tab(tabs[2]).unwrap();
+    assert_eq!(win.tabs()[win.active_index()].id, tabs[3]);
+    win.close_tab(tabs[3]).unwrap();
+    assert_eq!(win.tabs()[win.active_index()].id, tabs[1]);
     // Closing the last remaining tab closes the window.
-    for t in [tabs[1], tabs[2]] {
-        ws.close_tab(t).unwrap();
-    }
     assert!(matches!(
-        ws.close_tab(tabs[3]),
+        win.close_tab(tabs[1]),
         Some(crate::layout::window::Closed::Window(_))
     ));
-    assert!(ws.windows().is_empty());
-}
-
-fn vp() -> Viewport {
-    Viewport::new(1200.0, 800.0, 2.0)
 }
 
 #[test]
 fn sixty_four_panes_per_window_across_tabs_then_a_refusal() {
-    let (mut ws, w, _) = window_with_tabs(1);
+    let (mut win, _) = window_with_tabs(1);
     for _ in 0..63 {
-        let first = ws.window(w).unwrap().tabs().len();
-        // Alternate: new tabs also count toward the window limit.
-        assert!(ws.new_tab(w).is_some() || first > 0);
+        // New tabs also count toward the window limit.
+        win.new_tab().unwrap();
     }
     // 64 tabs of one pane each: a split in any tab is refused (window limit, not tab limit).
-    let total: usize = ws
-        .window(w)
-        .unwrap()
-        .tabs()
-        .iter()
-        .map(|t| t.panes().len())
-        .sum();
-    assert_eq!(total, 64);
-    assert_eq!(ws.split(w, Direction::Right, &vp()), None);
+    assert_eq!(win.all_panes().len(), 64);
+    assert_eq!(win.split(Direction::Right), Err(SplitRefused::WindowFull));
 }
 
 #[test]
@@ -577,14 +577,13 @@ fn tab_rename_value_trims_and_empty_restores_the_automatic_title() {
     assert_eq!(rename_value("  build  "), Some("build"));
     assert_eq!(rename_value(""), None);
     assert_eq!(rename_value(" \t "), None, "whitespace-only is empty");
-    let (mut ws, w, tabs) = window_with_tabs(2);
-    let win = ws.window_mut(w).unwrap();
-    assert!(win.rename(tabs[0], rename_value("logs")));
+    let (mut win, tabs) = window_with_tabs(2);
+    assert!(win.rename_tab(tabs[0], rename_value("logs")));
     assert_eq!(win.tabs()[0].title(), Some("logs"));
-    assert!(win.rename(tabs[0], rename_value("   ")));
+    assert!(win.rename_tab(tabs[0], rename_value("   ")));
     assert_eq!(win.tabs()[0].title(), None, "the automatic title returns");
     assert!(
-        !win.rename(TabId(9999), Some("x")),
+        !win.rename_tab(TabId(u64::MAX), Some("x")),
         "unknown tab is refused"
     );
 }

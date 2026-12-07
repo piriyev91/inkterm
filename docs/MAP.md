@@ -52,14 +52,15 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-app/src/act/workspace.rs (72) - tab, split, focus, resize, zoom, close actions; `act_workspace`
 - crates/inkterm-app/src/layout/mod.rs (64) - layout module root; `min_pane_size`
 - crates/inkterm-app/src/layout/geom.rs (175) - axes, directions, device-pixel rects; `Axis`, `Direction`, `PxRect`
-- crates/inkterm-app/src/layout/model.rs (638) - headless window model: tabs, per-pane geometry and PTY sizes, hit test, tab bar cells, cwd inheritance, T-LAYOUT glue tests; `Model`, `Metrics`, `Relayout`, `TabHit`, `inherit_cwd`
+- crates/inkterm-app/src/layout/model.rs (638) - headless window model: the tab store keyed by `TabId` (order and shown tab come from the window's `inkterm_workspace::Sidebar`), per-pane geometry and PTY sizes, hit test, tab bar cells, cwd inheritance, T-LAYOUT glue tests; `Model`, `Metrics`, `Relayout`, `TabHit`, `inherit_cwd`
+- crates/inkterm-app/src/layout/space.rs (2319) - every operation that changes a window's tabs, through the sidebar first (spaces, tab moves, pane moves, restore); `TabNav`, `PaneDrop`, `PaneMoved`, `Replaced`, `sidebar_from_tabs`
 - crates/inkterm-app/src/layout/tree.rs (562) - n-ary split tree with ratios (FR-SPL-1); `PaneId`, `Node`, `Split`, `Divider`, `DividerId`
 - crates/inkterm-app/src/layout/tab.rs (514) - one tab: tree, focus, zoom, layout to rects; `TabId`, `Viewport`, `PaneRect`
-- crates/inkterm-app/src/layout/window.rs (394) - windows, tabs, workspace data model; `WindowId`, `Window`, `TabBarMode`, `Frame`
+- crates/inkterm-app/src/layout/window.rs (161) - window-level values: ids, tab bar mode, saved frame, tab cycling and numbering, the tabs of a restored window; `WindowId`, `StoredWindow`, `TabBarMode`, `Frame`
 - crates/inkterm-app/src/layout/session.rs (552) - session restore (FR-WIN-2); `Session`, `WindowState`, `TabState`, `NodeState`, `PaneState`, `Restored`
 - crates/inkterm-app/src/layout/tests.rs (956) - layout unit tests
 - crates/inkterm-app/src/layout/trace_tests.rs (584) - T-R6-TRACE: a recorded pseudo-random run of the tab model of two windows, compared with `tests/data/r6/trace.txt`
-- crates/inkterm-app/src/layout/session_file_tests.rs (416) - T-R6-FILE: recorded session files (`tests/data/r6/session-*.json`), what restoring them gives and what the next save writes
+- crates/inkterm-app/src/layout/session_file_tests.rs (418) - T-R6-FILE: recorded session files (`tests/data/r6/session-*.json`), what restoring them gives and what the next save writes
 - crates/inkterm-app/src/win/mod.rs (923) - one window: surface, renderer, geometry, chrome state, panes; `Win` (incl. `gfx: MarkGfx`, `mark_frames`), `MapWorker`, `Bench`, `show_banner`, `replaces_notice`
 - crates/inkterm-app/src/win/panes.rs (742) - the per-pane store `Panes` (one `Slot` per `PaneId`, one of them active), focus, new tab / split / close / select tab, relayout; `Panes`, `Slot`, `rid`
 - crates/inkterm-app/src/win/events.rs (131) - terminal events of one pane of a window (title, bell, child exit, command finished); `Outcome`

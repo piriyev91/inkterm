@@ -5,10 +5,11 @@
 
 use super::geom::{Direction, PxRect, to_px};
 use super::min_pane_size;
-use super::space::sidebar_from_window;
+use super::session::{PaneState, WindowState};
+use super::space::sidebar_from_tabs;
 use super::tab::{Computed, Tab, TabId, Viewport};
 use super::tree::PaneId;
-use super::window::{Closed, Frame, TabBarMode, Window, WindowId};
+use super::window::{Closed, Frame, TabBarMode, WindowId};
 use inkterm_render::model::geometry::{Geometry, LayoutOpts, Rect};
 use inkterm_workspace::Sidebar;
 use inkterm_workspace::config::{
@@ -117,9 +118,17 @@ pub(crate) enum SplitRefused {
 }
 
 pub(crate) struct Model {
-    pub window: Window,
+    /// The window's id in the session order (the oldest window has the lowest id).
+    pub(super) id: WindowId,
+    /// The last known frame, kept up to date by the window glue for the session (FR-WIN-2).
+    pub(super) frame: Option<Frame>,
+    pub(super) fullscreen: bool,
+    /// The split tree, focus, zoom, title and marks of every tab, by id. It holds no order and
+    /// no shown tab: both are read from `sidebar`, the one tab model of the window (refactor
+    /// step 6). Its keys are the sidebar's tabs; only [`super::space`] adds and removes them.
+    pub(super) store: HashMap<TabId, Tab>,
     /// The window's spaces, tab order, shown tab and pane limits (D-SB-j). Changed only through
-    /// the adapter in [`super::space`].
+    /// the functions in [`super::space`].
     pub(crate) sidebar: Sidebar,
     /// Counts every change of `sidebar` (a changed apply, a replace, a restore), so the window's
     /// cached sidebar deadline knows when to recompute (FR-SB-16 R3, M2).
@@ -143,12 +152,16 @@ impl Model {
     /// A window with one tab and one pane.
     pub(crate) fn new(metrics: Metrics, tab_bar: TabBarMode) -> (Self, PaneId) {
         let pane = PaneId(alloc_id());
-        let window = Window::new(WindowId(alloc_id()), Tab::new(TabId(alloc_id()), pane));
-        // A window with one tab and one pane always mirrors into a sidebar.
-        let sidebar = sidebar_from_window(&window).unwrap_or_default();
+        let id = WindowId(alloc_id());
+        let tab = Tab::new(TabId(alloc_id()), pane);
+        // One tab with one pane is always inside the sidebar's limits.
+        let sidebar = sidebar_from_tabs([&tab], Some(tab.id)).unwrap_or_default();
         (
             Self {
-                window,
+                id,
+                frame: None,
+                fullscreen: false,
+                store: HashMap::from([(tab.id, tab)]),
                 sidebar,
                 sidebar_rev: 0,
                 sidebar_config: SidebarConfig::default(),
@@ -295,87 +308,135 @@ impl Model {
 
     /// Every pane of every tab.
     pub(crate) fn all_panes(&self) -> Vec<PaneId> {
-        self.window.tabs().iter().flat_map(Tab::panes).collect()
+        self.tabs().into_iter().flat_map(Tab::panes).collect()
+    }
+
+    /// The tab ids in flat order: space by space, tab by tab (FR-SB-1), read from the sidebar
+    /// (the order of its `flat_tabs()`).
+    pub(super) fn order(&self) -> impl Iterator<Item = TabId> + '_ {
+        let spaces = self.sidebar.workspaces().spaces();
+        spaces
+            .iter()
+            .flat_map(|s| s.tabs().iter().map(|t| TabId(t.id().get())))
+    }
+
+    /// The id of the shown tab.
+    pub(super) fn shown_id(&self) -> Option<TabId> {
+        let shown = self.sidebar.workspaces().shown_tab();
+        shown.map(|r| TabId(r.get()))
     }
 
     /// Every tab of the window in flat order: space by space, tab by tab (FR-SB-1). A flat
     /// index (`TabNav::Index`, `TabCell::index`) addresses this list.
     pub(crate) fn tabs(&self) -> Vec<&Tab> {
-        self.window.tabs().iter().collect()
+        self.order().filter_map(|id| self.store.get(&id)).collect()
     }
 
     /// Number of tabs in the window, over every space.
     pub(crate) fn tab_count(&self) -> usize {
-        self.window.tabs().len()
+        self.sidebar.workspaces().tab_count()
     }
 
     /// The tab at a flat index.
     pub(crate) fn tab_at(&self, index: usize) -> Option<&Tab> {
-        self.window.tabs().get(index)
+        self.store.get(&self.order().nth(index)?)
     }
 
     /// The shown tab; `None` only while the window holds no tab (its only tab was taken out).
     pub(crate) fn active_tab(&self) -> Option<&Tab> {
-        self.window.active_tab()
+        self.store.get(&self.shown_id()?)
     }
 
     pub(crate) fn active_tab_mut(&mut self) -> Option<&mut Tab> {
-        self.window.active_tab_mut()
+        let shown = self.shown_id()?;
+        self.store.get_mut(&shown)
     }
 
     /// The flat index of the shown tab (0 while the window holds no tab).
     pub(crate) fn active_index(&self) -> usize {
-        self.window.active_index()
+        let shown = self.shown_id();
+        shown.and_then(|id| self.index_of(id)).unwrap_or(0)
     }
 
     pub(crate) fn tab(&self, id: TabId) -> Option<&Tab> {
-        self.window.tab(id)
+        self.store.get(&id)
     }
 
     pub(crate) fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
-        self.window.tab_mut(id)
+        self.store.get_mut(&id)
     }
 
     /// The flat index of a tab.
     pub(crate) fn index_of(&self, id: TabId) -> Option<usize> {
-        self.window.index_of(id)
+        self.order().position(|t| t == id)
     }
 
     /// The tab holding `pane`.
     pub(crate) fn tab_of(&self, pane: PaneId) -> Option<&Tab> {
-        self.window.tab_of(pane)
+        self.store.values().find(|t| t.tree().contains(pane))
     }
 
     /// Renames a tab (`None` or blank clears the override). `false` for an unknown tab.
     pub(crate) fn rename_tab(&mut self, id: TabId, title: Option<&str>) -> bool {
-        self.window.rename(id, title)
+        let Some(t) = self.store.get_mut(&id) else {
+            return false;
+        };
+        t.set_title(title);
+        true
     }
 
     /// Output from `pane`: sets the activity dot when its tab is in the background. Returns
     /// whether the dot was set by this call.
     pub(crate) fn note_activity(&mut self, pane: PaneId) -> bool {
-        self.window.note_activity(pane)
+        self.mark(pane, |t| &mut t.activity)
     }
 
     /// A bell from `pane`: sets the bell mark when its tab is in the background. Returns
     /// whether the mark was set by this call.
     pub(crate) fn note_bell(&mut self, pane: PaneId) -> bool {
-        self.window.note_bell(pane)
+        self.mark(pane, |t| &mut t.bell)
+    }
+
+    fn mark(&mut self, pane: PaneId, flag: impl Fn(&mut Tab) -> &mut bool) -> bool {
+        let shown = self.shown_id();
+        let Some(t) = self.store.values_mut().find(|t| t.tree().contains(pane)) else {
+            return false;
+        };
+        let is_shown = Some(t.id) == shown;
+        let f = flag(t);
+        if is_shown || *f {
+            return false;
+        }
+        *f = true;
+        true
+    }
+
+    /// This window as the session file keeps it (FR-WIN-2, FR-SB-3): the recorded frame and
+    /// full screen state, the tabs in flat order, the spaces, and each pane's profile, folder
+    /// and name from `info`.
+    pub(crate) fn session_window(&self, info: impl Fn(PaneId) -> PaneState) -> WindowState {
+        WindowState::capture(
+            self.frame,
+            self.fullscreen,
+            self.tabs(),
+            self.sidebar.capture(),
+            info,
+        )
     }
 
     /// The window's id in the session order (the oldest window has the lowest id).
     pub(crate) fn window_id(&self) -> WindowId {
-        self.window.id
+        self.id
     }
 
     /// Records the window's frame for the session file (FR-WIN-2).
     pub(crate) fn set_frame(&mut self, frame: Frame) {
-        self.window.frame = Some(frame);
+        self.frame = Some(frame);
     }
 
     /// Records whether the window is full screen, for the session file (FR-WIN-2).
     pub(crate) fn set_fullscreen(&mut self, fullscreen: bool) {
-        self.window.fullscreen = fullscreen;
+        self.fullscreen = fullscreen;
     }
 
     /// Lays the active tab out. Reports the geometry of the visible panes and the PTY
@@ -397,12 +458,15 @@ impl Model {
         self.computed = Some(computed);
         // Background tabs follow the window size too, so their programs reflow before the
         // tab is shown. A zoomed tab lays out only its zoomed pane (siblings keep their size).
-        let active = self.window.active_index();
-        for (i, tab) in self.window.tabs().iter().enumerate() {
-            if i == active {
-                continue;
-            }
-            for p in tab.layout(&vp).panes {
+        let shown = self.shown_id();
+        let background: Vec<Computed> = self
+            .tabs()
+            .into_iter()
+            .filter(|t| Some(t.id) != shown)
+            .map(|t| t.layout(&vp))
+            .collect();
+        for computed in background {
+            for p in computed.panes {
                 let geo = self.pane_geometry(p.px, opts);
                 let size = self.pty_size_of(&geo);
                 if self.sizes.insert(p.pane, size) != Some(size) {
@@ -501,7 +565,7 @@ impl Model {
 
     /// Closes a pane (the last one closes its tab, the last tab the window).
     pub(crate) fn close_pane(&mut self, pane: PaneId) -> Option<Closed> {
-        let tab = self.window.tab_of(pane)?.id;
+        let tab = self.tab_of(pane)?.id;
         match self.tab_mut(tab)?.close_pane(pane) {
             super::tab::PaneClose::Closed => {
                 self.forget(pane);
@@ -515,8 +579,8 @@ impl Model {
 
     /// Closes a tab; the window's last tab leaves the window empty (`Closed::Window`).
     pub(crate) fn close_tab(&mut self, tab: TabId) -> Option<Closed> {
-        let panes = self.window.tab(tab)?.panes();
-        if self.window.tabs().len() == 1 {
+        let panes = self.tab(tab)?.panes();
+        if self.tab_count() == 1 {
             for p in panes {
                 self.forget(p);
             }
@@ -560,11 +624,7 @@ impl Model {
         } else {
             let fit = usize::try_from((avail + gap) / (floor + gap)).unwrap_or(0);
             let count = fit.clamp(1, n);
-            let active = self
-                .window
-                .active_index()
-                .saturating_sub(range.start)
-                .min(n - 1);
+            let active = self.active_index().saturating_sub(range.start).min(n - 1);
             let first = if active < count {
                 0
             } else {
@@ -883,7 +943,7 @@ mod tests {
         // The window is full at 64 panes; a refused tab changes neither side (no PTY is made).
         assert_eq!(m.new_tab(), Err(SplitRefused::WindowFull));
         assert_eq!(m.tab_count(), MAX_PANES_PER_WINDOW);
-        m.assert_mirror();
+        m.assert_model();
     }
 
     #[test]
@@ -945,7 +1005,7 @@ mod tests {
         }
         assert_eq!(n, MAX_PANES_PER_TAB);
         assert_eq!(m.split(Direction::Right), Err(SplitRefused::TabFull));
-        m.assert_mirror();
+        m.assert_model();
     }
 }
 

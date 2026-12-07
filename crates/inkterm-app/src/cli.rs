@@ -1,6 +1,7 @@
-//! Command line (SPEC FR-CFG-5, plus measurement and look flags). Flags given on the command
-//! line override the configuration file: [`Options::given`] records them, and
-//! [`crate::config_bridge`] fills every other field from the configuration.
+//! Command line (SPEC FR-CFG-5, plus measurement and look flags). A flag that sets a
+//! configuration key is read by the flag table of `inkterm-config`
+//! ([`inkterm_config::cli::FLAGS`]) into [`Options::layer`], the command-line layer of the
+//! settings table; [`crate::config_bridge`] fills the options from the resolved configuration.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -42,26 +43,6 @@ pub enum OnExit {
     Hold,
     /// Always close.
     Close,
-}
-
-/// `--scheme paper|night` (D298): the colour scheme of the lamp theme. The app maps it to
-/// `appearance.scheme` when the flag is given.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SchemeArg {
-    /// Light paper, dark ink.
-    Paper,
-    /// Dark grey paper lit by the lamp, light ink.
-    Night,
-}
-
-impl SchemeArg {
-    fn parse(s: &str) -> Option<Self> {
-        match s {
-            "paper" => Some(Self::Paper),
-            "night" => Some(Self::Night),
-            _ => None,
-        }
-    }
 }
 
 /// Look parameters that only the configuration file sets (`None` = the preset's value).
@@ -150,9 +131,11 @@ pub struct Options {
     pub profile: Option<String>,
     /// `--working-directory DIR`: start directory of the first window (else the profile's).
     pub working_directory: Option<PathBuf>,
-    /// Flags given on the command line, as typed (`--font-size`): they win over the
-    /// configuration file.
+    /// Every `--flag` given on the command line, as typed (`--font-size`).
     pub given: BTreeSet<String>,
+    /// The flags that set a configuration key, as the command-line layer of the settings
+    /// table: they win over the configuration file and over every profile.
+    pub layer: inkterm_config::cli::CliLayer,
     /// Working directory of new panes: `--working-directory`, else the profile's `cwd`.
     pub cwd: Option<PathBuf>,
     /// Profile environment (default profile's entries, then the profile's).
@@ -218,8 +201,6 @@ pub struct Options {
     pub preset: Preset,
     /// `--theme lamp|daylight`.
     pub theme: ThemeKind,
-    /// `--scheme paper|night` (`None` = not given: the file's `appearance.scheme` applies).
-    pub scheme: Option<SchemeArg>,
     /// `--plain`.
     pub plain: bool,
     /// `--ink-style fresh|seasoned|worn|clean`.
@@ -335,6 +316,7 @@ impl Default for Options {
             profile: None,
             working_directory: None,
             given: BTreeSet::new(),
+            layer: inkterm_config::cli::CliLayer::default(),
             cwd: None,
             env: Vec::new(),
             keybindings: BTreeMap::new(),
@@ -368,7 +350,6 @@ impl Default for Options {
             bench_hidden: false,
             preset: Preset::Spec,
             theme: ThemeKind::Lamp,
-            scheme: None,
             plain: false,
             // Fresh by default: crisp, dark ink like the design mock.
             ink_style: InkStyle::Fresh,
@@ -566,11 +547,8 @@ fn choice<T>(flag: &str, v: Option<String>, f: impl Fn(&str) -> Option<T>) -> Re
     f(&v).ok_or_else(|| format!("{flag}: unknown value {v:?}"))
 }
 
-/// Look flags (temporary until the M4 config). Returns `false` for an unknown flag.
-#[allow(
-    clippy::too_many_lines,
-    reason = "one match arm per flag until the M4 config replaces them"
-)]
+/// Look flags that set no configuration key (candidates, accessibility overrides). Returns
+/// `false` for an unknown flag.
 fn look_flag(
     o: &mut Options,
     arg: &str,
@@ -578,71 +556,6 @@ fn look_flag(
 ) -> Result<bool, String> {
     match arg {
         "--look-preset" => o.preset = choice(arg, it.next(), Preset::parse)?,
-        "--theme" => o.theme = choice(arg, it.next(), ThemeKind::parse)?,
-        "--scheme" => o.scheme = Some(choice(arg, it.next(), SchemeArg::parse)?),
-        "--plain" => o.plain = true,
-        "--ink-style" => o.ink_style = choice(arg, it.next(), InkStyle::parse)?,
-        "--colors" => o.colors = choice(arg, it.next(), ColorMode::parse)?,
-        "--cursor-skin" => {
-            o.cursor_skin = choice(arg, it.next(), |s| match s {
-                "guide" => Some(CursorSkin::Guide),
-                "classic" => Some(CursorSkin::Classic),
-                _ => None,
-            })?;
-        }
-        "--copy-on-select" | "--bell-audio" => {
-            let on = choice(arg, it.next(), |s| match s {
-                "on" => Some(true),
-                "off" => Some(false),
-                _ => None,
-            })?;
-            if arg == "--copy-on-select" {
-                o.copy_on_select = on;
-            } else {
-                o.bell_audio = on;
-            }
-        }
-        "--cursor-blink" => {
-            o.cursor_blink = choice(arg, it.next(), |s| match s {
-                "on" => Some(true),
-                "off" => Some(false),
-                _ => None,
-            })?;
-        }
-        "--cursor-blink-timeout" => {
-            let secs: u64 = number(arg, it.next())?;
-            o.cursor_blink_timeout = (secs > 0).then(|| Duration::from_secs(secs));
-        }
-        "--lamp-model" => o.lamp_model = Some(choice(arg, it.next(), LampModel::parse)?),
-        "--lamp-floor" => {
-            let f: f32 = number(arg, it.next())?;
-            if !(0.0..=1.0).contains(&f) {
-                return Err("--lamp-floor must be between 0 and 1".to_owned());
-            }
-            o.lamp_floor = Some(f);
-        }
-        "--lamp-gates" => o.lamp_gates = Some(choice(arg, it.next(), BottomGates::parse)?),
-        "--desk-margin" => {
-            let pt: f32 = number(arg, it.next())?;
-            if !(0.0..=40.0).contains(&pt) {
-                return Err("--desk-margin must be between 0 and 40".to_owned());
-            }
-            o.desk_margin = pt;
-        }
-        "--lamp" => {
-            o.lamp = Some(choice(arg, it.next(), |s| match s {
-                "on" => Some(true),
-                "off" => Some(false),
-                _ => None,
-            })?);
-        }
-        "--lamp-follow-ms" => {
-            let ms: f32 = number(arg, it.next())?;
-            if !(0.0..=400.0).contains(&ms) {
-                return Err("--lamp-follow-ms must be between 0 and 400".to_owned());
-            }
-            o.follow_ms = Some(ms);
-        }
         "--lamp-soft" => o.lamp_soft = Some(true),
         "--lamp-hard" => o.lamp_soft = Some(false),
         "--lamp-candidate" => {
@@ -675,13 +588,6 @@ fn look_flag(
             o.lamp_set.push((name.to_owned(), value));
         }
         "--no-flicker" => o.no_flicker = true,
-        "--vignette" => {
-            let v: f32 = number(arg, it.next())?;
-            if !(0.0..=1.0).contains(&v) {
-                return Err("--vignette must be between 0 and 1".to_owned());
-            }
-            o.vignette = Some(v);
-        }
         "--emissive-y" => {
             let y: f32 = number(arg, it.next())?;
             if !(0.30..=0.95).contains(&y) {
@@ -689,7 +595,6 @@ fn look_flag(
             }
             o.emissive_y = Some(y);
         }
-        "--follow-system" => o.follow_system = true,
         "--reduce-motion" => o.reduce_motion = true,
         "--increase-contrast" => o.increase_contrast = true,
         "--focus" => {
@@ -852,46 +757,14 @@ pub fn parse_with_env(
                 }
                 o.command = Some(rest);
             }
-            "--font" => o.font = Some(it.next().ok_or("--font needs a family")?),
             "--select" => {
                 o.select = Some(parse_select(it.next())?);
-            }
-            "--font-size" => {
-                let size: f32 = number(&arg, it.next())?;
-                if !(4.0..=96.0).contains(&size) {
-                    return Err("--font-size must be between 4 and 96".to_owned());
-                }
-                o.font_size = size;
             }
             "--font-file" => {
                 let path = PathBuf::from(it.next().ok_or("--font-file needs a path")?);
                 check_font_file(&path)?;
                 o.font_files.push(path);
             }
-            "--font-weight" => o.font_weight = choice(&arg, it.next(), FontWeight::parse)?,
-            "--font-embolden" => {
-                let px: f32 = number(&arg, it.next())?;
-                if !(0.0..=1.0).contains(&px) {
-                    return Err("--font-embolden must be between 0 and 1".to_owned());
-                }
-                o.font_embolden = px;
-            }
-            "--cols" => {
-                let cols = number::<u16>(&arg, it.next())?;
-                if !(2..=1000).contains(&cols) {
-                    return Err("--cols must be between 2 and 1000".to_owned());
-                }
-                o.cols = cols;
-            }
-            "--rows" => {
-                let rows = number::<u16>(&arg, it.next())?;
-                if !(1..=500).contains(&rows) {
-                    return Err("--rows must be between 1 and 500".to_owned());
-                }
-                o.rows = rows;
-            }
-            "--hold" => o.on_exit = OnExit::Hold,
-            "--close" => o.on_exit = OnExit::Close,
             "--bench-cat" => {
                 o.bench_cat = Some(PathBuf::from(it.next().ok_or("--bench-cat needs a file")?));
             }
@@ -904,12 +777,19 @@ pub fn parse_with_env(
             "--render-occluded" => o.render_occluded = true,
             "--bench-hidden" => (o.bench_hidden, o.render_occluded) = (true, true),
             other => {
-                if !look_flag(&mut o, other, &mut it)? {
+                if let Some(flag) = inkterm_config::cli::flag(other) {
+                    o.layer.take(flag, &mut it)?;
+                } else if !look_flag(&mut o, other, &mut it)? {
                     return Err(format!("unknown argument {other:?}\n\n{USAGE}"));
                 }
             }
         }
     }
+    // The command line alone: the flags of the settings table over the built-in defaults.
+    let defaults = inkterm_config::Config::default()
+        .resolve_layered(None, &o.layer)
+        .map_err(|e| e.to_string())?;
+    let mut o = crate::config_bridge::derive_options(&o, &defaults, true);
     if o.bench_hidden {
         match o.exit_after {
             None => return Err("--bench-hidden needs --exit-after".to_owned()),
@@ -925,6 +805,13 @@ pub fn parse_with_env(
         }
         o.command = Some(vec!["/bin/cat".to_owned(), file.display().to_string()]);
         o.on_exit = OnExit::Close;
+        // A flag that pinned `general.on_exit` stays pinned, now to `close`; without such a
+        // flag the configuration file's `general.on_exit` applies to the window (R-f).
+        if o.layer.pins("general.on_exit")
+            && let Some(close) = inkterm_config::cli::flag("--close")
+        {
+            o.layer.take(close, &mut std::iter::empty::<String>())?;
+        }
     }
     Ok(Parsed::Run(Box::new(o)))
 }
@@ -1076,15 +963,40 @@ mod tests {
 
     #[test]
     fn scheme_flag_is_parsed_and_unset_by_default() {
-        assert_eq!(run(&[]).scheme, None, "absent: the file decides");
-        assert_eq!(run(&["--scheme", "paper"]).scheme, Some(SchemeArg::Paper));
-        assert_eq!(run(&["--scheme", "night"]).scheme, Some(SchemeArg::Night));
+        let unset = run(&[]);
         assert_eq!(
-            run(&["--theme", "lamp", "--scheme", "night"]).scheme,
-            Some(SchemeArg::Night)
+            unset.tuning.scheme,
+            Scheme::Paper,
+            "absent: the default scheme"
+        );
+        assert!(
+            !unset.layer.pins("appearance.scheme"),
+            "absent: the file decides"
+        );
+        let paper = run(&["--scheme", "paper"]);
+        assert_eq!(paper.tuning.scheme, Scheme::Paper);
+        assert!(paper.layer.pins("appearance.scheme"));
+        assert_eq!(run(&["--scheme", "night"]).tuning.scheme, Scheme::Night);
+        assert_eq!(
+            run(&["--theme", "lamp", "--scheme", "night"]).tuning.scheme,
+            Scheme::Night
         );
         assert!(parse(["--scheme".to_owned(), "dark".to_owned()]).is_err());
         assert!(parse(["--scheme".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn every_layer_flag_is_in_the_usage_text() {
+        for f in inkterm_config::cli::FLAGS {
+            assert!(USAGE.contains(f.name), "{}", f.name);
+        }
+    }
+
+    #[test]
+    fn the_built_in_defaults_are_the_schema_defaults() {
+        // `Options::default()` is written by hand; the parser derives its output from
+        // `Config::default()`. The two must not drift apart.
+        assert_eq!(run(&[]), Options::default());
     }
 
     #[test]

@@ -2,9 +2,9 @@
 //! [`Options`].
 //!
 //! [`ConfigState`] loads the file (`--config`, else the default location), resolves the profile
-//! (`--profile`, else `general.default_profile`) and turns the result into [`Options`] with
-//! [`effective_options`]: every setting comes from the file unless the same flag was given on
-//! the command line (`Options::given`), so command-line flags keep winning after a live reload.
+//! (`--profile`, else `general.default_profile`) with the command line as the last layer
+//! (`Config::resolve_layered`, `Options::layer`) and turns the result into [`Options`] with
+//! [`derive_options`], so command-line flags keep winning after a live reload.
 //! The file is watched on a background thread; a reload arrives through the channel of the
 //! state and is applied by the event loop (`UserEvent::ConfigReloaded`). A rejected reload keeps
 //! the last good configuration and yields the located diagnostics as banner text.
@@ -167,24 +167,26 @@ fn expand_tilde(cwd: &str) -> PathBuf {
     }
 }
 
-/// The options of a window: `cli` (the command line) with every setting it did not give taken
-/// from `r` (the resolved profile of the configuration file). `inherit_command` keeps the
-/// command line's `-e` command (the first window); a window opened later starts the profile's
-/// command (or the login shell).
+/// The options of a window: `base` (the command line as parsed) with every setting of the
+/// settings table taken from `r`, the resolved profile with the command line already applied
+/// as its last layer ([`Config::resolve_layered`]). `inherit_command` keeps the command line's
+/// `-e` command (the first window); a window opened later starts the profile's command (or the
+/// login shell).
 #[allow(
     clippy::too_many_lines,
     reason = "one assignment per setting of the file"
 )]
-pub(crate) fn effective_options(cli: &Options, r: &Resolved, inherit_command: bool) -> Options {
+pub(crate) fn derive_options(base: &Options, r: &Resolved, inherit_command: bool) -> Options {
     let c = &r.config;
-    let given = |flags: &[&str]| flags.iter().any(|f| cli.given.contains(*f));
-    let mut o = cli.clone();
+    // Whether a command-line flag gave this key (the few rules that need to know).
+    let pins = |path: &str| base.layer.pins(path);
+    let mut o = base.clone();
     o.command = if inherit_command {
-        cli.command.clone().or_else(|| r.command.clone())
+        base.command.clone().or_else(|| r.command.clone())
     } else {
         r.command.clone()
     };
-    o.cwd = cli
+    o.cwd = base
         .working_directory
         .as_ref()
         .map(|d| std::path::absolute(d).unwrap_or_else(|_| d.clone()))
@@ -192,35 +194,20 @@ pub(crate) fn effective_options(cli: &Options, r: &Resolved, inherit_command: bo
     o.env = r.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     o.keybindings.clone_from(&c.keybindings);
 
-    // Font (SPEC 3.7). The default family is left to the bundled chain.
-    if !given(&["--font"]) && c.font.family != schema::Font::default().family {
-        o.font = Some(c.font.family.clone());
-    }
-    if !given(&["--font-size"]) {
-        o.font_size = c.font.size.clamp(4.0, 96.0);
-    }
-    if !given(&["--font-weight"])
-        && let Some(w) = FontWeight::parse(c.font.weight.name())
-    {
+    // Font (SPEC 3.7). The default family is left to the bundled chain unless `--font` names it.
+    o.font = (pins("font.family") || c.font.family != schema::Font::default().family)
+        .then(|| c.font.family.clone());
+    o.font_size = c.font.size.clamp(4.0, 96.0);
+    if let Some(w) = FontWeight::parse(c.font.weight.name()) {
         o.font_weight = w;
     }
-    if !given(&["--font-embolden"]) {
-        o.font_embolden = c.font.embolden.clamp(0.0, 1.0);
-    }
+    o.font_embolden = c.font.embolden.clamp(0.0, 1.0);
 
     // Window and process.
-    if !given(&["--cols"]) {
-        o.cols = c.window.columns.clamp(2, 1000);
-    }
-    if !given(&["--rows"]) {
-        o.rows = c.window.rows.clamp(1, 500);
-    }
-    if !given(&["--hold", "--close"]) {
-        o.on_exit = on_exit(c.general.on_exit);
-    }
-    if !given(&["--desk-margin"]) {
-        o.desk_margin = c.window.desk_margin.clamp(0.0, 40.0);
-    }
+    o.cols = c.window.columns.clamp(2, 1000);
+    o.rows = c.window.rows.clamp(1, 500);
+    o.on_exit = on_exit(c.general.on_exit);
+    o.desk_margin = c.window.desk_margin.clamp(0.0, 40.0);
     o.padding_pt = c.window.padding.clamp(0.0, 100.0);
     o.tab_bar = match c.window.tab_bar {
         schema::TabBar::Auto => TabBarMode::Auto,
@@ -250,69 +237,44 @@ pub(crate) fn effective_options(cli: &Options, r: &Resolved, inherit_command: bo
     o.osc52_max_bytes = usize::try_from(c.clipboard.osc52_max_bytes).unwrap_or(usize::MAX);
 
     // Look (SPEC 3.3 to 3.10).
-    if !given(&["--theme"])
-        && let Some(t) = ThemeKind::parse(c.appearance.theme.name())
-    {
+    if let Some(t) = ThemeKind::parse(c.appearance.theme.name()) {
         o.theme = t;
     }
     // `--theme` without `--follow-system` pins the theme: the system appearance no longer
     // picks it.
-    o.follow_system = if given(&["--theme"]) && !given(&["--follow-system"]) {
+    o.follow_system = if pins("appearance.theme") && !pins("appearance.follow_system") {
         false
     } else {
-        cli.follow_system || c.appearance.follow_system
+        c.appearance.follow_system
     };
-    o.plain = cli.plain || c.appearance.plain;
-    o.vignette = cli.vignette.or(c.appearance.vignette);
-    if !given(&["--ink-style"])
-        && let Some(s) = InkStyle::parse(c.ink.style.name())
-    {
+    o.plain = c.appearance.plain;
+    o.vignette = c.appearance.vignette;
+    if let Some(s) = InkStyle::parse(c.ink.style.name()) {
         o.ink_style = s;
     }
-    if !given(&["--colors"])
-        && let Some(m) = ColorMode::parse(c.colors.mode.name())
-    {
+    if let Some(m) = ColorMode::parse(c.colors.mode.name()) {
         o.colors = m;
     }
-    if !given(&["--cursor-skin"]) {
-        o.cursor_skin = cursor_skin(c.cursor.skin);
-    }
-    if !given(&["--lamp"]) {
-        o.lamp = c.lamp.enabled;
-    }
+    o.cursor_skin = cursor_skin(c.cursor.skin);
+    o.lamp = c.lamp.enabled;
     // Option is the only modifier SPEC 7 allows besides `none` (no command-line flag exists).
     o.carry = c.lamp.carry && c.lamp.carry_modifier != schema::CarryModifier::None;
-    // The file's defaults leave the preset's model and gates alone.
-    if !given(&["--lamp-model"]) {
-        o.lamp_model = (c.lamp.model != schema::LampModel::default())
-            .then(|| LampModel::parse(c.lamp.model.name()))
-            .flatten();
-    }
-    if !given(&["--lamp-gates"]) {
-        o.lamp_gates = (c.lamp.bottom.gates != schema::BottomGates::default())
-            .then(|| BottomGates::parse(c.lamp.bottom.gates.name()))
-            .flatten();
-    }
-    if !given(&["--lamp-floor"]) {
-        o.lamp_floor = c.lamp.bottom.floor;
-    }
-    if !given(&["--lamp-follow-ms"]) {
-        o.follow_ms = differs(c.lamp.follow_ms, schema::Lamp::default().follow_ms)
-            .then_some(c.lamp.follow_ms.clamp(0.0, 400.0));
-    }
+    // The file's defaults leave the preset's model and gates alone; a flag names them.
+    o.lamp_model = (pins("lamp.model") || c.lamp.model != schema::LampModel::default())
+        .then(|| LampModel::parse(c.lamp.model.name()))
+        .flatten();
+    o.lamp_gates = (pins("lamp.bottom.gates")
+        || c.lamp.bottom.gates != schema::BottomGates::default())
+    .then(|| BottomGates::parse(c.lamp.bottom.gates.name()))
+    .flatten();
+    o.lamp_floor = c.lamp.bottom.floor;
+    o.follow_ms = (pins("lamp.follow_ms")
+        || differs(c.lamp.follow_ms, schema::Lamp::default().follow_ms))
+    .then_some(c.lamp.follow_ms.clamp(0.0, 400.0));
     // The file's lamp values first, so `--lamp-set` and `--lamp-half-angle` override them.
     o.lamp_set = lamp_overrides(&c.lamp);
-    o.lamp_set.extend(cli.lamp_set.iter().cloned());
+    o.lamp_set.extend(base.lamp_set.iter().cloned());
     o.tuning = tuning(c);
-    // `--scheme` wins over `appearance.scheme` (the same pattern as `--theme`).
-    if given(&["--scheme"])
-        && let Some(arg) = cli.scheme
-    {
-        o.tuning.scheme = match arg {
-            crate::cli::SchemeArg::Paper => Scheme::Paper,
-            crate::cli::SchemeArg::Night => Scheme::Night,
-        };
-    }
     o.option_as_meta = match c.input.option_as_meta {
         schema::OptionAsMeta::None => inkterm_input::OptionAsMeta::None,
         schema::OptionAsMeta::Left => inkterm_input::OptionAsMeta::Left,
@@ -330,12 +292,8 @@ pub(crate) fn effective_options(cli: &Options, r: &Resolved, inherit_command: bo
     };
 
     // Behaviour.
-    if !given(&["--copy-on-select"]) {
-        o.copy_on_select = c.selection.copy_on_select;
-    }
-    if !given(&["--bell-audio"]) {
-        o.bell_audio = c.bell.audio;
-    }
+    o.copy_on_select = c.selection.copy_on_select;
+    o.bell_audio = c.bell.audio;
     o.bell_strength = match c.bell.strength {
         schema::BellStrength::Soft => inkterm_audio::BellStrength::Soft,
         schema::BellStrength::Medium => inkterm_audio::BellStrength::Medium,
@@ -354,13 +312,9 @@ pub(crate) fn effective_options(cli: &Options, r: &Resolved, inherit_command: bo
     o.shell_inject = c.shell_integration.inject;
     o.editor_defaults = c.shell_integration.editor_defaults;
     o.images = image_config(&c.images);
-    if !given(&["--cursor-blink"]) {
-        o.cursor_blink = c.cursor.blink;
-    }
-    if !given(&["--cursor-blink-timeout"]) {
-        o.cursor_blink_timeout = (c.cursor.blink_timeout_s > 0)
-            .then(|| Duration::from_secs(u64::from(c.cursor.blink_timeout_s)));
-    }
+    o.cursor_blink = c.cursor.blink;
+    o.cursor_blink_timeout = (c.cursor.blink_timeout_s > 0)
+        .then(|| Duration::from_secs(u64::from(c.cursor.blink_timeout_s)));
     o.blink_half_period = Duration::from_millis(u64::from(c.cursor.blink_interval_ms.max(1)));
     o
 }
@@ -576,7 +530,7 @@ impl ConfigState {
     }
 
     /// The options of a window with `profile` (`None` = the command line's / the default
-    /// profile). See [`effective_options`] for `inherit_command`.
+    /// profile). See [`derive_options`] for `inherit_command`.
     ///
     /// # Errors
     /// No such profile (the message lists the defined ones).
@@ -588,9 +542,9 @@ impl ConfigState {
         let config = self.effective();
         let wanted = profile.or(self.cli.profile.as_deref());
         let resolved = config
-            .resolve(wanted)
+            .resolve_layered(wanted, &self.cli.layer)
             .map_err(|e| format!("{e}; defined: {}", config.profile_names().join(", ")))?;
-        Ok(effective_options(&self.cli, &resolved, inherit_command))
+        Ok(derive_options(&self.cli, &resolved, inherit_command))
     }
 
     /// The options an open hotkey panel takes when `hotkey_window.profile` changes to `profile`
@@ -833,46 +787,8 @@ impl ConfigState {
 
     /// The config keys the command line gave (FR-SET-4: "Overridden on the command line").
     pub(crate) fn command_line_keys(&self) -> std::collections::BTreeSet<String> {
-        given_keys(&self.cli)
+        self.cli.layer.keys()
     }
-}
-
-/// The config keys that command-line flags in `cli.given` pin (the flags `effective_options`
-/// lets win over the file).
-pub(crate) fn given_keys(cli: &Options) -> std::collections::BTreeSet<String> {
-    const FLAGS: &[(&str, &str)] = &[
-        ("--font", "font.family"),
-        ("--font-size", "font.size"),
-        ("--font-weight", "font.weight"),
-        ("--font-embolden", "font.embolden"),
-        ("--cols", "window.columns"),
-        ("--rows", "window.rows"),
-        ("--hold", "general.on_exit"),
-        ("--close", "general.on_exit"),
-        ("--desk-margin", "window.desk_margin"),
-        ("--theme", "appearance.theme"),
-        ("--scheme", "appearance.scheme"),
-        ("--follow-system", "appearance.follow_system"),
-        ("--plain", "appearance.plain"),
-        ("--vignette", "appearance.vignette"),
-        ("--ink-style", "ink.style"),
-        ("--colors", "colors.mode"),
-        ("--cursor-skin", "cursor.skin"),
-        ("--lamp", "lamp.enabled"),
-        ("--lamp-model", "lamp.model"),
-        ("--lamp-gates", "lamp.bottom.gates"),
-        ("--lamp-floor", "lamp.bottom.floor"),
-        ("--lamp-follow-ms", "lamp.follow_ms"),
-        ("--copy-on-select", "selection.copy_on_select"),
-        ("--bell-audio", "bell.audio"),
-        ("--cursor-blink", "cursor.blink"),
-        ("--cursor-blink-timeout", "cursor.blink_timeout_s"),
-    ];
-    FLAGS
-        .iter()
-        .filter(|(flag, _)| cli.given.contains(*flag))
-        .map(|(_, key)| (*key).to_owned())
-        .collect()
 }
 
 /// An `f32` of the file as the `f64` its decimal text names (0.42, not 0.41999998...).
@@ -1095,14 +1011,14 @@ mod tests {
             Scheme::Night,
             "--scheme wins over the file"
         );
-        assert!(given_keys(&o).contains("appearance.scheme"));
+        assert!(o.layer.pins("appearance.scheme"));
         let night = dir.file("[appearance]\nscheme = \"night\"\n");
         let (_, p) = ConfigState::load(&with_config(&["--scheme", "paper"], &night)).unwrap();
         assert_eq!(p.tuning.scheme, Scheme::Paper);
         // Without the flag the file decides and the key is not pinned.
         let (_, f) = ConfigState::load(&with_config(&[], &night)).unwrap();
         assert_eq!(f.tuning.scheme, Scheme::Night);
-        assert!(!given_keys(&f).contains("appearance.scheme"));
+        assert!(!f.layer.pins("appearance.scheme"));
     }
 
     #[test]

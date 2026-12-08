@@ -3,13 +3,15 @@
 //! a double-click on a row. The `NSTextField` itself is `tab_editor.rs`; the glue that opens it is
 //! `win/sidebar_rename.rs`.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use inkterm_workspace::RowTarget;
+use inkterm_workspace::space::sanitise_name;
 use inkterm_workspace::view::Rect;
 
-use crate::layout::tab::sanitise_title;
-use crate::win::tabbar::DOUBLE_CLICK;
+/// Two presses on one row label (or on one tab label of the tab bar, D-FIX-15) within this time
+/// are a double-click.
+pub(crate) const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
 /// Where a row's label starts after its indent, in points: the disclosure box (16), the mark
 /// slot (9) and the gap (6). Mirrors `LABEL_INDENT_PT` of `inkterm-render`'s sidebar drawing.
@@ -61,11 +63,12 @@ pub(crate) fn reveal_scroll(
     next.clamp(0.0, max.max(0.0))
 }
 
-/// The name a committed text stores: control characters removed, capped, trimmed. `None` (empty
-/// or control-only) returns the row to its automatic name.
+/// The name a committed text stores: control characters removed, capped, trimmed (the workspace
+/// crate's rename rule, which is the tab title rule). `None` (empty or control-only) returns the
+/// row to its automatic name.
 #[must_use]
 pub(crate) fn committed_name(text: &str) -> Option<String> {
-    sanitise_title(Some(text))
+    sanitise_name(text)
 }
 
 /// An open sidebar rename: the row, the structure it was opened against and the field's rect.
@@ -175,7 +178,6 @@ pub(crate) fn is_row_double(
 mod tests {
     use super::*;
     use inkterm_workspace::{PaneRef, SpaceId, TabRef};
-    use std::time::Duration;
 
     fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
         Rect { x, y, w, h }

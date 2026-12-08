@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use inkterm_config::keys::{Action, Binding, Chord};
 use inkterm_term::LinkTarget;
-use muda::MenuEvent;
+use muda::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use objc2::MainThreadMarker;
 use winit::event_loop::EventLoopProxy;
 use winit::window::{Window, WindowId};
@@ -22,10 +22,12 @@ use winit::window::{Window, WindowId};
 use crate::app::UserEvent;
 use crate::menu::{
     self, AppMenu, Command, ContextAction, ContextInfo, MenuState, ProfileTarget, Shortcuts,
+    item_accelerator,
 };
 use crate::responder::{self, EditEnabled, KeyMonitor};
 use crate::secure_input::{self, Carbon, SecureInput, Tracking};
 use crate::shortcuts::Bindings;
+use crate::sidebar_menu::Entry as SidebarEntry;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2_app_kit::{NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification};
@@ -432,13 +434,57 @@ pub(crate) fn show_context(
     CONTEXT.with(|c| *c.borrow_mut() = None);
 }
 
+/// Appends the sidebar's `items` to a `muda` menu or submenu through `append`.
+fn sidebar_menu_append(
+    append: &dyn Fn(&dyn muda::IsMenuItem) -> muda::Result<()>,
+    items: &[SidebarEntry],
+    shortcuts: &Shortcuts,
+) {
+    for entry in items {
+        let result = match entry {
+            SidebarEntry::Item {
+                cmd,
+                title,
+                enabled,
+                shortcut,
+            } => append(&MenuItem::with_id(
+                MenuId::new(crate::sidebar_menu::menu_id(cmd)),
+                title,
+                *enabled,
+                shortcut.and_then(|a| item_accelerator(shortcuts, a)),
+            )),
+            SidebarEntry::Submenu {
+                title,
+                enabled,
+                items,
+            } => {
+                let sub = Submenu::new(*title, *enabled);
+                sidebar_menu_append(&|i| sub.append(i), items, shortcuts);
+                append(&sub)
+            }
+            SidebarEntry::Separator => append(&PredefinedMenuItem::separator()),
+        };
+        if let Err(e) = result {
+            tracing::warn!(target: "inkterm::sidebar_menu", "sidebar menu: {e}");
+        }
+    }
+}
+
+/// Builds the `muda` menu of the sidebar's `items` (main thread only).
+#[must_use]
+fn sidebar_menu_native(shortcuts: &Shortcuts, items: &[SidebarEntry]) -> Menu {
+    let menu = Menu::new();
+    sidebar_menu_append(&|i| menu.append(i), items, shortcuts);
+    menu
+}
+
 /// Pops the sidebar's context menu `items` over `window` at (`x`, `y`) logical points. Returns
 /// when the menu is dismissed; a chosen item arrives as [`UserEvent::Menu`] with `data` (only
 /// the window) attached. `false` when no menu could be shown (no view, not the main thread).
 pub(crate) fn show_sidebar_context(
     window: &Window,
     shortcuts: &Shortcuts,
-    items: &[crate::sidebar_menu::Entry],
+    items: &[SidebarEntry],
     data: ContextData,
     (x, y): (f64, f64),
 ) -> bool {
@@ -448,7 +494,7 @@ pub(crate) fn show_sidebar_context(
     if MainThreadMarker::new().is_none() {
         return false;
     }
-    let menu = crate::sidebar_menu::build(shortcuts, items);
+    let menu = sidebar_menu_native(shortcuts, items);
     CONTEXT.with(|c| *c.borrow_mut() = Some(data));
     // SAFETY: `view` is the live content view of `window` (borrowed for this call) and we are
     // on the main thread (checked above).

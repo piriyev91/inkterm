@@ -30,7 +30,7 @@ mod shell_e2e;
 pub(crate) mod sidebar;
 #[cfg(feature = "e2e-hooks")]
 mod sidebar_e2e;
-mod sidebar_focus;
+pub(crate) mod sidebar_focus;
 pub(crate) mod sidebar_glue;
 mod sidebar_input;
 mod sidebar_menu;

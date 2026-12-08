@@ -5,7 +5,7 @@
 use super::{DEFAULT_TITLE, Win, srgb_u32};
 use crate::layout::geom::PxRect;
 use crate::layout::tab::Tab;
-use crate::macos;
+use inkterm_macos::macos;
 use inkterm_render::chrome::{self, Metrics, TabBarSpec, TabSpec};
 use inkterm_render::model::geometry::Rect;
 use inkterm_render::model::look::Scheme;

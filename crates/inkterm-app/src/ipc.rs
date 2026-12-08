@@ -7,7 +7,7 @@
 //! start a second instance instead of sending `new_window` here. A process that cannot take
 //! the lock gets [`Claim::Running`]: it is a client, connects to `ipc.sock`, sends one request
 //! and exits (a Launch Services launch while an instance runs is delivered to that instance as
-//! Apple Events by the system, `crate::apple_events`, and never reaches this module). A socket
+//! Apple Events by the system, `inkterm_macos::apple_events`, and never reaches this module). A socket
 //! file found next to a lock we hold is stale (a crashed instance) and is replaced.
 //!
 //! Wire format: a 4-byte big-endian length, then that many bytes of JSON, at most
@@ -315,15 +315,17 @@ pub fn peer_token(stream: &UnixStream) -> io::Result<[u32; 8]> {
 /// pid-based (a reused parent pid can name the wrong program).
 #[must_use]
 pub fn requester_of(stream: &UnixStream) -> Requester {
-    let name = |p: u32| crate::macos::process_path(p).or_else(|| crate::macos::process_name(p));
+    let name = |p: u32| {
+        inkterm_macos::macos::process_path(p).or_else(|| inkterm_macos::macos::process_name(p))
+    };
     let (pid, process) = match peer_token(stream) {
         Ok(token) => (
             Some(token[5]).filter(|p| *p > 0),
-            crate::macos::process_path_by_token(&token),
+            inkterm_macos::macos::process_path_by_token(&token),
         ),
         Err(_) => (peer_pid(stream).ok(), None),
     };
-    let parent_pid = pid.and_then(crate::macos::parent_pid);
+    let parent_pid = pid.and_then(inkterm_macos::macos::parent_pid);
     Requester {
         pid,
         process,

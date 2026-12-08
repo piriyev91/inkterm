@@ -27,9 +27,9 @@ use super::sidebar_input::{drop_preview_rect, ghost_line};
 use super::srgb_u32;
 use super::tabbar::{cached_process, never_focused_label};
 use crate::layout::tree::PaneId;
-use crate::macos;
 use crate::pane::Pane;
 use inkterm_core::sidebar::drop::{Dragged, DropTarget};
+use inkterm_macos::macos;
 
 /// The colours a sidebar is drawn in: the tab bar's set for the scheme (D-SB-ag, FR-SB-6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

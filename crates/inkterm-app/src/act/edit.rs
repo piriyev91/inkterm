@@ -1,10 +1,10 @@
 //! Edit actions: copy / paste / select all, the clipboard and the search overlay.
 
 use crate::convert;
-use crate::macos;
 use crate::paste;
 use crate::search::SearchUi;
 use crate::win::Win;
+use inkterm_macos::macos;
 use inkterm_term::{Direction, Scroll, ViewportPoint};
 use winit::event::KeyEvent;
 use winit::keyboard::{Key as WKey, NamedKey as WNamed};

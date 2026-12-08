@@ -8,6 +8,7 @@ members = [
     "crates/inkterm-render",
     "crates/inkterm-app",
     "crates/inkterm-core",
+    "crates/inkterm-macos",
     "crates/inkterm-workspace",
     "crates/inkterm-mux-proto",
     "crates/inkterm-mux",
@@ -74,6 +75,7 @@ inkterm-config = { path = "crates/inkterm-config" }
 inkterm-audio = { path = "crates/inkterm-audio" }
 inkterm-render = { path = "crates/inkterm-render" }
 inkterm-core = { path = "crates/inkterm-core" }
+inkterm-macos = { path = "crates/inkterm-macos" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

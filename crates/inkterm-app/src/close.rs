@@ -6,7 +6,7 @@
 //! never asks. The process lookup sits behind [`ProcTable`] so the counting is testable.
 
 use crate::layout::tree::PaneId;
-use crate::macos;
+use inkterm_macos::macos;
 
 /// What is about to close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

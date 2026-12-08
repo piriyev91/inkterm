@@ -1,0 +1,29 @@
+[package]
+name = "inkterm-macos"
+description = "Inkterm macOS platform glue: the AppKit and Objective-C calls of the app and their unsafe code"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+objc2.workspace = true
+# Only the classes the modules of this crate name; the app lists its own.
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSResponder", "NSMenu", "NSMenuItem", "NSPasteboard", "NSPasteboardItem", "NSAlert", "NSButton", "NSControl", "NSView", "NSWindow", "NSCursor", "NSFont", "NSParagraphStyle", "NSScrollView", "NSTextView", "NSText", "NSTextField", "NSTextContainer", "NSBitmapImageRep", "NSImageRep", "NSGraphics", "NSCell", "objc2-core-foundation"] }
+objc2-foundation = { workspace = true, features = ["NSOperation", "block2", "NSUserDefaults", "NSAppleEventDescriptor", "NSAppleEventManager", "NSEnumerator"] }
+block2.workspace = true
+# Process queries of `macos` (`proc_pidpath`, `gethostname`, `geteuid`).
+libc.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -217,7 +217,7 @@ pub(crate) fn local_path(
 /// Current directory of the pane's foreground process (the shell when idle).
 pub(crate) fn process_cwd(term: &Terminal) -> Option<PathBuf> {
     let pid = term.foreground_job().or_else(|| term.child_pid())?;
-    crate::macos::process_cwd(pid)
+    inkterm_macos::macos::process_cwd(pid)
 }
 
 /// The window's frame in logical points: outer position and inner size.

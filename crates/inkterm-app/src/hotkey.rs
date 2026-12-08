@@ -19,18 +19,6 @@ use std::time::Instant;
 /// and press time.
 pub(crate) type Notify = Arc<dyn Fn(u32, Instant) + Send + Sync>;
 
-#[link(name = "Carbon", kind = "framework")]
-unsafe extern "C" {
-    fn IsSecureEventInputEnabled() -> u8;
-}
-
-/// Whether any process has Secure Event Input on (it can hide key events from other
-/// processes; logged with the hotkey start-up to rule it in or out).
-pub(crate) fn secure_input_enabled() -> bool {
-    // SAFETY: a plain Carbon query without arguments.
-    unsafe { IsSecureEventInputEnabled() != 0 }
-}
-
 /// Keys that need a `CGEventTap` (Accessibility), refused as the hotkey (D6).
 fn is_media(code: Code) -> bool {
     matches!(
@@ -248,7 +236,7 @@ impl Registry {
             let manager = GlobalHotKeyManager::new()
                 .map_err(|e| format!("hotkey_window: cannot start the hotkey service: {e}"))?;
             tracing::info!(
-                secure_event_input = secure_input_enabled(),
+                secure_event_input = crate::secure_input::system_enabled(),
                 "hotkey service started"
             );
             self.manager = Some(manager);

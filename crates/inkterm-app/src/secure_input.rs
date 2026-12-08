@@ -36,13 +36,12 @@ pub const DEFAULTS_KEY: &str = "SecureKeyboardEntry";
 unsafe extern "C" {
     fn EnableSecureEventInput() -> i32;
     fn DisableSecureEventInput() -> i32;
-    #[cfg(test)]
     fn IsSecureEventInputEnabled() -> u8;
 }
 
 /// Whether secure event input is on in this login session (any process may have turned it
-/// on, e.g. a password field).
-#[cfg(test)]
+/// on, e.g. a password field). It can hide key events from other processes, so it is logged
+/// with every enable and disable here and with the hotkey start-up.
 #[must_use]
 pub fn system_enabled() -> bool {
     // SAFETY: a HIToolbox query without arguments; callable from any thread.
@@ -68,10 +67,15 @@ impl Backend for Carbon {
         // enable).
         let status = unsafe { EnableSecureEventInput() };
         if status != 0 {
-            tracing::warn!(status, "EnableSecureEventInput failed");
+            tracing::warn!(
+                target: "inkterm::secure_input",
+                status,
+                "EnableSecureEventInput failed"
+            );
         }
         tracing::info!(
-            secure_event_input = crate::hotkey::secure_input_enabled(),
+            target: "inkterm::secure_input",
+            secure_event_input = system_enabled(),
             "secure keyboard entry enabled"
         );
     }
@@ -80,10 +84,15 @@ impl Backend for Carbon {
         // SAFETY: as above; only called while our enable is outstanding.
         let status = unsafe { DisableSecureEventInput() };
         if status != 0 {
-            tracing::warn!(status, "DisableSecureEventInput failed");
+            tracing::warn!(
+                target: "inkterm::secure_input",
+                status,
+                "DisableSecureEventInput failed"
+            );
         }
         tracing::info!(
-            secure_event_input = crate::hotkey::secure_input_enabled(),
+            target: "inkterm::secure_input",
+            secure_event_input = system_enabled(),
             "secure keyboard entry disabled"
         );
     }
@@ -245,6 +254,7 @@ pub fn track<B: Backend + 'static>(
                     s.set_app_active(active);
                 } else {
                     tracing::warn!(
+                        target: "inkterm::secure_input",
                         active,
                         "secure keyboard entry: activation change dropped (controller busy)"
                     );

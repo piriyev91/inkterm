@@ -3,7 +3,6 @@
 
 use crate::carry::KeyKind;
 use crate::keys;
-use crate::macos;
 use crate::menu::{ContextAction, ContextInfo, Shortcuts};
 use crate::menu_glue::{self, ContextData};
 use crate::search;
@@ -135,7 +134,7 @@ impl Win {
         match (item, &data.link) {
             // Links open as Cmd-click does (SEC-4): allowed schemes only, files revealed.
             (ContextAction::OpenLink | ContextAction::RevealInFinder, Some(target)) => {
-                macos::open_link(target);
+                crate::links::open_link(target);
             }
             (ContextAction::CopyLink, Some(target)) => {
                 let text = data.uri.clone().unwrap_or_else(|| match target {

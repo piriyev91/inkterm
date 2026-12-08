@@ -36,6 +36,7 @@ mod keys;
 #[cfg(test)]
 mod lamp_pty;
 mod layout;
+mod links;
 mod logging;
 mod macos;
 mod mark;
@@ -47,6 +48,7 @@ mod notify;
 mod pane;
 mod paste;
 mod print;
+mod registry;
 mod responder;
 mod search;
 mod secure_input;
@@ -90,13 +92,16 @@ fn render_ipc_dialog_flag() -> Option<ExitCode> {
     if flag != "--render-ipc-dialog" {
         return None;
     }
-    Some(match macos::render_ipc_dialog(std::path::Path::new(png)) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("inkterm: --render-ipc-dialog: {e}");
-            ExitCode::from(1)
-        }
-    })
+    let (message, info) = instance::sample_command_prompt();
+    Some(
+        match macos::render_ipc_dialog(std::path::Path::new(png), &message, &info) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("inkterm: --render-ipc-dialog: {e}");
+                ExitCode::from(1)
+            }
+        },
+    )
 }
 
 /// Runs the application: parses the command line, loads the configuration, claims the single

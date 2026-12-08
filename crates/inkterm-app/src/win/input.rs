@@ -116,7 +116,7 @@ impl Win {
         if let Some(target) =
             inkterm_term::check_link(&link.uri, &self.panes.at(pn).pane.link_policy)
         {
-            macos::open_link(&target);
+            crate::links::open_link(&target);
         }
         true
     }

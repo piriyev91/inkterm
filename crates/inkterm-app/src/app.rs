@@ -1534,7 +1534,7 @@ impl App {
         } else if settings.enabled
             && !self.secure_noted
             && self.hotkeys.is_registered()
-            && hotkey::secure_input_enabled()
+            && crate::secure_input::system_enabled()
         {
             // As iTerm2 says: Secure Input hides key events from other processes.
             self.secure_noted = true;

@@ -20,7 +20,7 @@ use inkterm_term::{LinkTarget, TermEvent, TermSize, Terminal, TerminalConfig};
 use crate::act::edit::{confirmed_clipboard_text, finish_clipboard_load};
 use crate::instance::{self, OpenRequest};
 use crate::ipc::{self, Claim, NewWindow};
-use crate::macos;
+use crate::links;
 use crate::paste::{self, Plan};
 
 // ---------- SEC-2 ----------
@@ -149,14 +149,14 @@ fn sec3_dropped_file_goes_through_the_paste_plan() {
 /// operand after `--`, even when it looks like an option or names an application.
 #[test]
 fn sec4_open_link_reveals_files_and_never_executes() {
-    assert_eq!(macos::OPEN_PROGRAM, "/usr/bin/open");
+    assert_eq!(links::OPEN_PROGRAM, "/usr/bin/open");
     let os = |a: &[&str]| a.iter().map(OsString::from).collect::<Vec<_>>();
     assert_eq!(
-        macos::open_link_args(&LinkTarget::Url("https://example.com/x".into())),
+        links::open_link_args(&LinkTarget::Url("https://example.com/x".into())),
         os(&["--", "https://example.com/x"])
     );
     assert_eq!(
-        macos::open_link_args(&LinkTarget::File(PathBuf::from("/Applications/Evil.app"))),
+        links::open_link_args(&LinkTarget::File(PathBuf::from("/Applications/Evil.app"))),
         os(&["-R", "--", "/Applications/Evil.app"])
     );
     let nasty_url = "mailto:a@b.c -a /bin/sh";
@@ -165,7 +165,7 @@ fn sec4_open_link_reveals_files_and_never_executes() {
         (LinkTarget::Url(nasty_url.into()), nasty_url, 0),
         (LinkTarget::File(nasty_file.into()), nasty_file, 1),
     ] {
-        let args = macos::open_link_args(&target);
+        let args = links::open_link_args(&target);
         // Options, then `--`, then exactly the target.
         assert_eq!(args.len(), flags + 2, "{args:?}");
         assert_eq!(args[flags], "--");
@@ -190,7 +190,7 @@ fn sec4_open_link_reveals_files_and_never_executes() {
         "/tmp/x.command",
         "/tmp/-R",
     ] {
-        let args = macos::open_link_args(&LinkTarget::File(p.into()));
+        let args = links::open_link_args(&LinkTarget::File(p.into()));
         assert_eq!(args[0], "-R", "{p}");
     }
 }

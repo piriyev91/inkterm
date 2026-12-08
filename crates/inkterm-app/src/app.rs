@@ -562,16 +562,16 @@ impl App {
         &mut self,
         el: &ActiveEventLoop,
         id: WindowId,
-        cmd: crate::sidebar_menu::Cmd,
+        cmd: inkterm_core::sidebar::menu::Cmd,
     ) {
         match (cmd.verb, cmd.target) {
             (
-                crate::sidebar_menu::Verb::MoveToNewWindow,
+                inkterm_core::sidebar::menu::Verb::MoveToNewWindow,
                 Some(inkterm_workspace::RowTarget::Space(space)),
             ) => {
                 self.space_to_new_window(el, id, space);
             }
-            (crate::sidebar_menu::Verb::MoveToNewWindow, _) => {}
+            (inkterm_core::sidebar::menu::Verb::MoveToNewWindow, _) => {}
             _ => {
                 if let Some(w) = self.wins.get_mut(&id) {
                     w.sidebar_menu_run(cmd);

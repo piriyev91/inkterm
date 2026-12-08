@@ -13,9 +13,9 @@ use inkterm_config::keys::Mods;
 use inkterm_workspace::{PaneRef, RowTarget, SpaceId, TabRef};
 use winit::keyboard::{Key as WKey, NamedKey as WNamed, NativeKey};
 
-use crate::sidebar_keys::commit_focus_key;
-use crate::sidebar_rename::{committed_name, is_row_double};
 use crate::win::sidebar_focus::focus_route;
+use inkterm_core::sidebar::keys::commit_focus_key;
+use inkterm_core::sidebar::rename::{committed_name, is_row_double};
 
 /// Compares `actual` with the recorded text; on a difference writes `actual` to
 /// `target/r7-actual/<name>` (the repository's `target/`) and fails with the first differing line.

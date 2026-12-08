@@ -83,6 +83,16 @@ navigation, the per-pane status state machine, the `sidebar` facade (commands in
 out) and the additive `session` schema. Invariant: no window, GPU, AppKit or PTY code, and no
 clock reads (time is passed in).
 
+### inkterm-core
+
+The application core without I/O. Today it holds one feature slice: the sidebar's pure
+decisions (`sidebar::drop`, `sidebar::keys`, `sidebar::menu`, `sidebar::rename`): where a
+dragged row lands, what a key means in the sidebar's focus mode, the context menus as plain
+data, and the rules of the inline rename. A key press arrives as the crate's own `Logical` key,
+never as a window-system type. Invariant: it depends only on `inkterm-config` and
+`inkterm-workspace` among the Inkterm crates (`inkterm-input` is also allowed), and never on a
+window, GPU, AppKit, terminal, renderer or audio crate.
+
 ### inkterm-mux-proto
 
 The wire protocol of the session server: the frame codec, typed control messages, data frames,
@@ -101,8 +111,9 @@ The application and the only leaf: a library target `inkterm` (`src/lib.rs`: eve
 the entry point `run`) plus the binary `inkterm` whose `src/main.rs` only calls
 `inkterm::run()`. The library holds `App` and `UserEvent`, `Win` (one window: panes, tabs,
 sidebar, frame loop), menus, dock, Apple Events, IPC, settings window, hotkey panel, the
-bridge from config values to runtime options, and the test hooks. Its only public item is
-`run`. It is the only crate allowed to use `winit`, AppKit and the other GUI crates.
+bridge from config values to runtime options, and the test hooks. The sidebar's pure decisions
+are not here but in `inkterm-core`; the app keeps the window glue that calls them
+(`win/sidebar_*.rs`). Its only public item is `run`. It is the only crate allowed to use `winit`, AppKit and the other GUI crates.
 
 ## Invariants
 
@@ -117,11 +128,12 @@ Only invariants a check enforces are listed, each with its guard.
   through `notify`, audio through `rodio`, render through `wgpu`); no library crate has a direct
   `objc2*` or `block2` dependency.** Guard: `arch_rules`.
 - **Layering: input, workspace, config, audio, term, render and mux-proto depend on no other
-  Inkterm crate; mux depends only on term and mux-proto; the app is the only leaf.** Guard:
-  `arch_rules`.
+  Inkterm crate; core depends only on input, workspace and config and never reaches term,
+  render, audio, mux or the app; mux depends only on term and mux-proto; the app is the only
+  leaf.** Guard: `arch_rules`.
 - **`inkterm-input` has no dependencies; `inkterm-mux-proto` depends only on `serde` and
   `serde_json`.** Guard: `arch_rules`.
-- **No `unsafe` in config, audio, workspace, input and mux-proto (`forbid`), and none in term,
+- **No `unsafe` in config, audio, workspace, input, core and mux-proto (`forbid`), and none in term,
   render and mux except audited, annotated spots (`deny`).** Guard: the
   `#![forbid(unsafe_code)]` / `#![deny(unsafe_code)]` attribute in each `lib.rs`.
 - **A default build carries no end-to-end test hook.** Guard: `crates/inkterm-app/tests/it/hook_guard.rs`

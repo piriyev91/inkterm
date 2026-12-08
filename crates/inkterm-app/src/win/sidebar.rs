@@ -26,10 +26,10 @@ use super::sidebar_focus::focus_ring;
 use super::sidebar_input::{drop_preview_rect, ghost_line};
 use super::srgb_u32;
 use super::tabbar::{cached_process, never_focused_label};
-use crate::layout::sidebar_drop::{Dragged, DropTarget};
 use crate::layout::tree::PaneId;
 use crate::macos;
 use crate::pane::Pane;
+use inkterm_core::sidebar::drop::{Dragged, DropTarget};
 
 /// The colours a sidebar is drawn in: the tab bar's set for the scheme (D-SB-ag, FR-SB-6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -471,7 +471,7 @@ impl Win {
             .map_or(view.rect.y, |h| h.rect.y + h.rect.h);
         let extent = view.rows.last().map_or(0.0, |r| r.rect.y + r.rect.h - top);
         let max = (extent - (bottom - top).max(0.0)).max(0.0);
-        Some(crate::sidebar_rename::reveal_scroll(
+        Some(inkterm_core::sidebar::rename::reveal_scroll(
             current, row.rect.y, row.rect.h, top, bottom, max,
         ))
     }

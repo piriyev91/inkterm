@@ -1,6 +1,6 @@
 //! The sidebar's keyboard side in one window (FR-SB-11, D286, D287): Cmd+B, the workspace
 //! chords, rename by key and the focus mode with its selection ring. What each key means is
-//! decided by the pure functions of [`crate::sidebar_keys`]; the glue here calls the flows that
+//! decided by the pure functions of [`inkterm_core::sidebar::keys`]; the glue here calls the flows that
 //! exist (the tab switch with its focus settling, the close confirmations, the move operations,
 //! the inline rename), so a key never does what a click would not.
 
@@ -17,7 +17,7 @@ use winit::keyboard::{Key as WKey, NamedKey as WNamed};
 use super::Win;
 use crate::layout::tab::TabId;
 use crate::shortcuts::chord_mods;
-use crate::sidebar_keys::{
+use inkterm_core::sidebar::keys::{
     FocusKey, FocusRoute, Logical, Named, NavRow, SpaceNav, Step, focus_survives, move_index,
     reveal_scroll, route_in_focus, space_target, step, toggled_shown,
 };

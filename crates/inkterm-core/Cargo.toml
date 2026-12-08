@@ -1,0 +1,22 @@
+[package]
+name = "inkterm-core"
+description = "Inkterm application core without I/O: the decisions of the app's features as pure code"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+# Chords and actions (`keys::Action`, `keys::Mods`): the sidebar's keys and menu shortcuts.
+inkterm-config.workspace = true
+# The sidebar model the decisions read (rows, spaces, tabs and panes as opaque ids).
+inkterm-workspace = { path = "../inkterm-workspace" }
+
+[lints]
+workspace = true

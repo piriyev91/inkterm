@@ -115,6 +115,15 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-app/src/logging.rs (237) - file logging for `tracing`, `~/Library/Logs/Inkterm/`; `open_log`, `FileSubscriber`, `parse_level`
 - crates/inkterm-app/proptest-regressions/ - saved proptest seeds (untracked, generated)
 
+### inkterm-core (app core without I/O: pure decisions, tested headless; refactor step 7)
+
+- crates/inkterm-core/src/lib.rs - crate root; `#![forbid(unsafe_code)]`; the dependency rules are `arch_rules` R-F2 and R-7 in `inkterm-app`
+- crates/inkterm-core/src/sidebar/mod.rs - the sidebar's decisions: the four modules below
+- crates/inkterm-core/src/sidebar/drop.rs - where a dragged sidebar row lands (FR-SB-10, D283): `locate`, `resolve`, `Dragged`, `DropTarget`, `Located`, `Site` (was `inkterm-app/src/layout/sidebar_drop.rs`)
+- crates/inkterm-core/src/sidebar/keys.rs - the sidebar's keys (FR-SB-11, D286, D287): workspace chords, Cmd+B, the focus mode (`Logical`, `Named`, `focus_key`, `route_in_focus`, `commit_focus_key`, `step`, `NavRow`, `FocusKey`, `FocusRoute`), `reveal_scroll` (was `inkterm-app/src/sidebar_keys.rs`)
+- crates/inkterm-core/src/sidebar/menu.rs - the sidebar's context menus as plain data (FR-SB-8, D284): `Verb`, `Cmd`, `Facts`, `facts_for`, `Entry`, `entries`, `menu_id`, `decode`; the `muda` menu is built in `inkterm-app/src/menu_glue.rs` (`sidebar_menu_native`) (was `inkterm-app/src/sidebar_menu.rs`)
+- crates/inkterm-core/src/sidebar/rename.rs - the inline rename of a sidebar row (FR-SB-9, D-SB-w): `label_rect`, `reveal_scroll`, `committed_name`, `Open`, `Now`, `Cancel`, `cancel_reason`, `commit_applies`, `is_row_double`, `DOUBLE_CLICK` (was `inkterm-app/src/sidebar_rename.rs`)
+
 ### inkterm-config (schema, parse, keys, live reload)
 
 - crates/inkterm-config/src/lib.rs (82) - crate root and default-file round-trip tests

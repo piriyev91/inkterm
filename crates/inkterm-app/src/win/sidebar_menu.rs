@@ -1,6 +1,6 @@
 //! The sidebar's context menus in one window (FR-SB-8, D284): opening the menu at the pointer
 //! and running the chosen item. The items and their enabled state are pure data in
-//! [`crate::sidebar_menu`]; every action here calls a flow that exists (new tab and workspace,
+//! [`inkterm_core::sidebar::menu`]; every action here calls a flow that exists (new tab and workspace,
 //! the close confirmations, the move operations of the drag and drop).
 
 use inkterm_config::keys::Action;
@@ -18,7 +18,7 @@ use crate::layout::tab::TabId;
 use crate::layout::tree::PaneId;
 use crate::menu::Shortcuts;
 use crate::menu_glue::{self, ContextData};
-use crate::sidebar_menu::{self, Cmd, Verb};
+use inkterm_core::sidebar::menu::{self as sidebar_menu, Cmd, Verb};
 
 impl Win {
     /// Whether the row still exists (a menu is modal: the row may go before its pick arrives).

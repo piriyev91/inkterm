@@ -17,10 +17,10 @@ use winit::window::CursorIcon;
 
 use super::Win;
 use super::sidebar::{DropPreview, HandlePress, RowDrag, RowPress};
-use crate::layout::sidebar_drop::{self, Dragged, DropTarget, Located, Site};
 use crate::layout::space::{TabNav, tab_ref};
 use crate::layout::tree::PaneId;
-use crate::sidebar_rename::is_row_double;
+use inkterm_core::sidebar::drop::{self as sidebar_drop, Dragged, DropTarget, Located, Site};
+use inkterm_core::sidebar::rename::is_row_double;
 
 /// A second press of the handle within this span resets the width (FR-SB-5).
 const HANDLE_DOUBLE: Duration = Duration::from_millis(400);

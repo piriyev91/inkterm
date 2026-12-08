@@ -9,12 +9,14 @@
 //!
 //! - [`apple_events`]: Launch Services entry points (open-document, reopen, get-URL and quit
 //!   Apple Events, the Finder services).
+//! - [`display_link`]: the display link of a window (frame pacing).
 //! - [`dock`]: the Dock icon click and the Dock menu.
 //! - [`macos`]: small AppKit and process calls (beep, alerts, the Dock badge, process names).
 //! - [`secure_input`]: Secure Keyboard Entry.
 //! - `registry` (private): the one main-thread registry, the state AppKit callbacks reach.
 
 pub mod apple_events;
+pub mod display_link;
 pub mod dock;
 pub mod macos;
 mod registry;

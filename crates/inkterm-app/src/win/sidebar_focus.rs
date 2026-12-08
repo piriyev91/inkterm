@@ -6,19 +6,52 @@
 
 use std::time::Instant;
 
+use inkterm_config::keys::Mods;
 use inkterm_render::model::color::srgb_to_linear;
 use inkterm_render::model::geometry::Rect;
 use inkterm_render::window::ChromeRect;
 use inkterm_workspace::view::Rect as PtRect;
 use inkterm_workspace::{Command, Presentation, RowTarget, SpaceId};
+use winit::keyboard::{Key as WKey, NamedKey as WNamed};
 
 use super::Win;
 use crate::layout::tab::TabId;
 use crate::shortcuts::chord_mods;
 use crate::sidebar_keys::{
-    FocusKey, FocusRoute, NavRow, SpaceNav, Step, focus_survives, move_index, reveal_scroll,
-    route_in_focus, space_target, step, toggled_shown,
+    FocusKey, FocusRoute, Logical, Named, NavRow, SpaceNav, Step, focus_survives, move_index,
+    reveal_scroll, route_in_focus, space_target, step, toggled_shown,
 };
+
+/// The route of a `winit` press while the sidebar has the keyboard focus (FR-SB-11, D287): the
+/// logical key goes to the sidebar's own key rules.
+#[must_use]
+pub(crate) fn focus_route(key: &WKey, mods: Mods, bound: bool) -> FocusRoute {
+    route_in_focus(logical(key), mods, bound)
+}
+
+/// The logical key of a `winit` key as the sidebar's key rules read it: the eleven named keys
+/// they have a use for, the text of a key that produces text, and `Other` for the rest (any
+/// other named key, a dead key, an unknown key).
+fn logical(key: &WKey) -> Logical<'_> {
+    match key {
+        WKey::Named(named) => match named {
+            WNamed::ArrowUp => Logical::Named(Named::ArrowUp),
+            WNamed::ArrowDown => Logical::Named(Named::ArrowDown),
+            WNamed::ArrowLeft => Logical::Named(Named::ArrowLeft),
+            WNamed::ArrowRight => Logical::Named(Named::ArrowRight),
+            WNamed::Home => Logical::Named(Named::Home),
+            WNamed::End => Logical::Named(Named::End),
+            WNamed::Enter => Logical::Named(Named::Enter),
+            WNamed::Space => Logical::Named(Named::Space),
+            WNamed::Escape => Logical::Named(Named::Escape),
+            WNamed::F2 => Logical::Named(Named::F2),
+            WNamed::Backspace => Logical::Named(Named::Backspace),
+            _ => Logical::Other,
+        },
+        WKey::Character(text) => Logical::Text(text.as_str()),
+        _ => Logical::Other,
+    }
+}
 
 /// The focus ring's line width in points (FR-SB-11: a 1.5 pt ink outline).
 pub(crate) const RING_PT: f64 = 1.5;
@@ -318,7 +351,7 @@ impl Win {
             .bindings
             .route(&base, &event.logical_key, event.physical_key, mods)
             .is_some();
-        match route_in_focus(&event.logical_key, chord_mods(mods), bound) {
+        match focus_route(&event.logical_key, chord_mods(mods), bound) {
             FocusRoute::Focus(key) => {
                 self.panes
                     .active_mut()
@@ -470,6 +503,34 @@ mod tests {
         let edges = focus_ring(PtRect::new(0.0, 0.0, 2.0, 2.0), 1.0, 0x00ff_ffff);
         for e in &edges {
             assert!(e.rect.x1 >= e.rect.x0 && e.rect.y1 >= e.rect.y0);
+        }
+    }
+
+    #[test]
+    fn every_path_that_changes_the_sidebar_rechecks_the_focus_mode() {
+        // Every path that changes the sidebar re-checks it, and a swallowed focus key leaves a
+        // carried lamp alone.
+        let glue = include_str!("sidebar_glue.rs");
+        let at = glue.find("pub(crate) fn sidebar_changed").unwrap();
+        assert!(glue[at..at + 600].contains("sidebar_focus_validate("));
+        let input = include_str!("input.rs");
+        let at = input.find("// shortcuts are classified below.").unwrap();
+        assert!(input[at..at + 250].contains("carry.held()"));
+        assert!(input[at..at + 250].contains("!self.sidebar_focus_active()"));
+    }
+
+    #[test]
+    fn the_ime_entry_points_are_gated_by_focus_mode() {
+        // `ime_commit` and `ime_preedit_sel` are the only ways composed text reaches the PTY
+        // (the key handler sends nothing in focus mode): both must test the focus first.
+        let src = include_str!("ime.rs");
+        for name in ["fn ime_preedit_sel(", "fn ime_commit("] {
+            let at = src.find(name).expect(name);
+            let body = &src[at..at + 600];
+            assert!(
+                body.contains("sidebar_focus_active()"),
+                "{name} is not gated by the sidebar's focus mode"
+            );
         }
     }
 }

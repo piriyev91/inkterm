@@ -108,7 +108,9 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-app/src/print.rs (63) - Print through the macOS print panel; `print_text`, `PrintOutcome`
 - crates/inkterm-app/src/close.rs (319) - close confirmations (FR-PTY-5): programs running per scope behind `ProcTable`, one dialog text, `general.confirm_close_running`; `Scope`, `running`, `aggregate`, `decide`, `confirm`, `texts`
 - crates/inkterm-app/src/session_glue.rs (514) - session save/restore glue (FR-WIN-2): debounced writer, snapshot of the windows, restored pane folder, frame clamping; `Saver`, `capture`, `load_restored`, `restore_cwd`, `clamp_frame`, `apply_frame`
-- crates/inkterm-app/src/macos.rs (184) - small AppKit calls: beep, press-and-hold, confirm dialogs, open link, process name and cwd; `beep`, `confirm_paste`, `open_link`
+- crates/inkterm-app/src/macos.rs (184) - small AppKit calls: beep, press-and-hold, confirm dialogs, process name and cwd; `beep`, `confirm_paste`
+- crates/inkterm-app/src/links.rs - opens a checked link (SEC-4) with `/usr/bin/open`, no AppKit call: `OPEN_PROGRAM`, `open_link_args`, `open_link` (in `macos.rs` until refactor step 8)
+- crates/inkterm-app/src/registry.rs - the one main-thread registry (refactor step 8): the state AppKit callbacks reach, one slot per former `thread_local!` static of `apple_events.rs` and `dock.rs`; `Registry`, `with`
 - crates/inkterm-app/src/a11y.rs (80) - Reduce motion / Increase contrast observer; `DisplayOptions`, `Observer`, `SystemMotion` (the production `MotionPolicy` of the letter fall)
 - crates/inkterm-app/src/sound.rs (488) - sound wiring (FR-SND): `Sounds` (one lazily created engine per app, `configure` on start/reload, `set_secure` mute, `key`, `bell`), `Player` trait (fake in tests), `SoundConfig`, `kind_for_key` (user key -> `SoundKind`: Cmd/Ctrl/nav/F-keys silent); fed by `win/input.rs` (user key presses) and `Win::bell`
 - crates/inkterm-app/src/secure_input.rs (402) - Secure Keyboard Entry (FR-IN-7, SEC-9); `Backend`, `Carbon`, `system_enabled`

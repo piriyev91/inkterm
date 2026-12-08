@@ -29,7 +29,10 @@ One PTY read: the pane thread reads and parses the bytes under the engine lock, 
 coalesced wake that names the pane. The main thread receives `UserEvent::Wakeup(PaneId)`,
 `pane_wakeup` takes that pane's events in the one window that holds it,
 that window asks for a redraw, the frame takes a `Snapshot` of the damaged rows, the renderer
-(`inkterm-render`) rebuilds its instances and draws, and the frame is presented.
+(`inkterm-render`) rebuilds its instances and draws, and the frame is presented. A window that
+is on screen draws at most one frame per refresh of its display: a frame asked for sooner
+waits for the next tick of the window's display link (`Win::frame_tick`), which runs only while
+a frame waits.
 
 A session server (`inkterm-mux`, with its wire protocol in `inkterm-mux-proto`) exists as a
 separate process and library. It is not wired into the app: the app depends on neither crate.
@@ -97,7 +100,8 @@ window, GPU, AppKit, terminal, renderer or audio crate.
 
 The macOS platform glue: AppKit and Objective-C calls and their `unsafe` code. Today it holds
 one slice: the Launch Services entry points (`apple_events`), the Dock click and Dock menu
-(`dock`), Secure Keyboard Entry (`secure_input`), the small AppKit and process calls (`macos`)
+(`dock`), Secure Keyboard Entry (`secure_input`), the small AppKit and process calls (`macos`),
+the display link of a window (`display_link`, frame pacing)
 and the private `registry`, the one set of main-thread state that AppKit callbacks reach. The
 rest of the app's AppKit code (menus, responder, hotkey panel, settings window) is still in
 `inkterm-app`. Invariant: it depends on no terminal, renderer or GPU crate, and among the

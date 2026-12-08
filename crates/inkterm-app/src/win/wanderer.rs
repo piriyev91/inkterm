@@ -105,6 +105,9 @@ impl Win {
         if self.occluded && !self.render_occluded {
             return None;
         }
+        if self.pace_waiting() {
+            return None;
+        }
         let t = self.wan.deadline()?;
         Some(self.clock0 + Duration::from_secs_f64(t.max(0.0)))
     }

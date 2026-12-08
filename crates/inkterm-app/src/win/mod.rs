@@ -25,6 +25,7 @@ mod latency;
 #[cfg(feature = "e2e-hooks")]
 mod latency_e2e;
 mod mark;
+mod pace;
 mod panes;
 mod quickbar;
 mod shell_e2e;
@@ -268,6 +269,23 @@ fn replaces_notice(
     )
 }
 
+/// The display link of `window` (refactor step 9): each tick posts [`UserEvent::FrameTick`].
+fn frame_link(
+    window: &Window,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> Option<inkterm_macos::display_link::DisplayLink> {
+    let mtm = objc2::MainThreadMarker::new()?;
+    let ns = crate::hotkey_panel::ns_window(window)?;
+    let (proxy, id) = (proxy.clone(), window.id());
+    inkterm_macos::display_link::DisplayLink::new(
+        mtm,
+        &ns,
+        Box::new(move || {
+            let _ = proxy.send_event(UserEvent::FrameTick(id));
+        }),
+    )
+}
+
 impl Drop for Win {
     fn drop(&mut self) {
         // The window is gone: its pressed-key set must not outlive it.
@@ -435,8 +453,12 @@ pub(crate) struct Win {
     pub(crate) render_occluded: bool,
     pub(crate) fallback: Option<Offscreen>,
     pub(crate) last_frame: Option<Instant>,
-    /// Pending paced redraw of the offscreen fallback.
+    /// Pending paced redraw: of the offscreen fallback, or the latest start of a frame that
+    /// waits for the display link (refactor step 9).
     pub(crate) paced_redraw: Option<Instant>,
+    /// Display-link pacing of the on-screen frames (refactor step 9); `None` in a hidden
+    /// automation run, in the hotkey window and when the window has no display link.
+    pub(crate) pacer: Option<pace::Pacer>,
     /// Process start (cold-start measurement).
     pub(crate) started: Instant,
     pub(crate) atlas_overflow_logged: bool,
@@ -1069,6 +1091,11 @@ impl Win {
         );
         let fall_rebuilds = renderer.glyph_rebuilds();
         let clock0 = Instant::now();
+        let pacer = if opts.bench_hidden || panel.is_some() {
+            None
+        } else {
+            frame_link(&window, proxy).map(pace::Pacer::new)
+        };
         let mut win = Self {
             panes: Panes::new(first, Slot { pane, geo, skin }),
             model,
@@ -1132,6 +1159,7 @@ impl Win {
             fallback: None,
             last_frame: None,
             paced_redraw: None,
+            pacer,
             started,
             atlas_overflow_logged: false,
             clipboard: None,

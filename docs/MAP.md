@@ -61,6 +61,7 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-app/src/layout/trace_tests.rs (584) - T-R6-TRACE: a recorded pseudo-random run of the tab model of two windows, compared with `tests/data/r6/trace.txt`
 - crates/inkterm-app/src/layout/session_file_tests.rs (418) - T-R6-FILE: recorded session files (`tests/data/r6/session-*.json`), what restoring them gives and what the next save writes
 - crates/inkterm-app/src/win/mod.rs (923) - one window: surface, renderer, geometry, chrome state, panes; `Win` (incl. `gfx: MarkGfx`, `mark_frames`), `MapWorker`, `Bench`, `show_banner`, `replaces_notice`
+- crates/inkterm-app/src/win/acquire.rs - drawable-acquire statistics of `--bench-cat` (refactor step 9): `Acquire` (`note`, `line`: the `bench-acquire:` report line with the calls of `Surface::get_current_texture`, their summed wait, p50, p99, the longest wait and the stalls), `STALL_US` (a wait of 4 ms or more is a stall)
 - crates/inkterm-app/src/win/panes.rs (742) - the per-pane store `Panes` (one `Slot` per `PaneId`, one of them active), focus, new tab / split / close / select tab, relayout; `Panes`, `Slot`, `rid`
 - crates/inkterm-app/src/win/events.rs (131) - terminal events of one pane of a window (title, bell, child exit, command finished); `Outcome`
 - crates/inkterm-app/src/win/tabbar.rs - collects the chrome layer: tab bar spec, then quick bar, search pill, banner; `chrome`, `chrome_metrics`, `px_rect` (P9)

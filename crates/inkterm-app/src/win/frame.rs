@@ -729,7 +729,12 @@ impl Win {
         let current = if self.occluded {
             wgpu::CurrentSurfaceTexture::Occluded
         } else {
-            self.surface.get_current_texture()
+            let t_acquire = Instant::now();
+            let current = self.surface.get_current_texture();
+            if let Some(b) = &mut self.bench {
+                b.acquire(t_acquire.elapsed());
+            }
+            current
         };
         let tex = match current {
             wgpu::CurrentSurfaceTexture::Success(t)

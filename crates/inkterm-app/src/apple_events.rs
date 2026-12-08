@@ -12,7 +12,6 @@
 //! Handlers run on the main thread and hand a [`Request`] to the sink given to [`install`]
 //! (the app forwards it to the event loop through its proxy).
 
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -28,6 +27,8 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter, NSString,
 };
+
+use crate::registry;
 
 /// Where an opened folder goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,18 +152,18 @@ fn percent_decode(s: &str) -> Option<String> {
 }
 
 /// Requests for a list of paths: one per distinct folder, in order.
-pub(crate) fn folder_requests(
-    paths: impl IntoIterator<Item = PathBuf>,
-    target: Target,
-) -> Vec<Request> {
+pub fn folder_requests(paths: impl IntoIterator<Item = PathBuf>, target: Target) -> Vec<Request> {
     let mut seen: Vec<PathBuf> = Vec::new();
     for path in paths {
         match folder_for(&path) {
             Some(folder) if !seen.contains(&folder) => seen.push(folder),
             Some(_) => {}
-            None => tracing::info!(
-                "apple events: ignored a path that is not an existing folder or file"
-            ),
+            None => {
+                tracing::info!(
+                    target: "inkterm::apple_events",
+                    "apple events: ignored a path that is not an existing folder or file"
+                );
+            }
         }
     }
     seen.into_iter()
@@ -197,36 +198,28 @@ pub struct QuitHook {
     pub ask: Box<dyn Fn()>,
 }
 
-thread_local! {
-    static QUIT: RefCell<Option<Rc<QuitHook>>> = const { RefCell::new(None) };
-}
-
 /// Sets the quit hook; without one a quit event quits at once.
 pub fn set_quit_hook(hook: QuitHook) {
-    QUIT.with_borrow_mut(|q| *q = Some(Rc::new(hook)));
+    registry::with(|r| *r.quit.borrow_mut() = Some(Rc::new(hook)));
 }
 
-/// Registration state (main thread only).
-struct State {
+/// Registration state (main thread only; the `launch` slot of [`crate::registry`]).
+pub(crate) struct State {
     /// Kept alive here: `NSAppleEventManager` and `servicesProvider` do not retain it.
     handler: Retained<Handler>,
     /// Launch notification observers (see [`install`]).
     observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
 
-/// The app's sink (shared, so it can be cloned out of the cell before it runs).
-type Sink = Rc<dyn Fn(Request)>;
-
-thread_local! {
-    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
-    static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
-}
+/// The app's sink (shared, so it can be cloned out of the cell before it runs; the `sink` slot
+/// of [`crate::registry`]).
+pub(crate) type Sink = Rc<dyn Fn(Request)>;
 
 /// Hands the requests to the sink. The sink is cloned out and the cell's borrow released
 /// before it runs: it is called from an Objective-C callback, where a panic from a re-entrant
 /// [`install`] (a `RefCell` double borrow) would abort the process.
 pub(crate) fn deliver(requests: Vec<Request>) {
-    let Some(sink) = SINK.with_borrow(Clone::clone) else {
+    let Some(sink) = registry::with(|r| r.sink.borrow().clone()) else {
         return;
     };
     for r in requests {
@@ -249,15 +242,19 @@ define_class!(
             _reply: &NSAppleEventDescriptor,
         ) {
             let paths = document_paths(event);
-            tracing::info!(count = paths.len(), "apple event: open documents");
+            tracing::info!(
+                target: "inkterm::apple_events",
+                count = paths.len(),
+                "apple event: open documents"
+            );
             deliver(folder_requests(paths, Target::Window));
         }
 
         #[unsafe(method(handleQuit:withReplyEvent:))]
         fn handle_quit(&self, _event: &NSAppleEventDescriptor, reply: &NSAppleEventDescriptor) {
-            let hook = QUIT.with_borrow(Clone::clone);
+            let hook = registry::with(|r| r.quit.borrow().clone());
             let busy = hook.as_ref().is_some_and(|h| (h.busy)());
-            tracing::info!(busy, "apple event: quit");
+            tracing::info!(target: "inkterm::apple_events", busy, "apple event: quit");
             match quit_reply(busy) {
                 QuitReply::Proceed => {
                     // AppKit's own quit handler is replaced by ours, so quit as it would.
@@ -280,7 +277,7 @@ define_class!(
 
         #[unsafe(method(handleReopen:withReplyEvent:))]
         fn handle_reopen(&self, _event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
-            tracing::info!("apple event: reopen");
+            tracing::info!(target: "inkterm::apple_events", "apple event: reopen");
             deliver(vec![Request::Reopen]);
         }
 
@@ -290,7 +287,11 @@ define_class!(
                 .and_then(|d| d.stringValue())
                 .map(|s| s.to_string());
             let path = url.as_deref().and_then(file_url_path);
-            tracing::info!(file = path.is_some(), "apple event: get URL");
+            tracing::info!(
+                target: "inkterm::apple_events",
+                file = path.is_some(),
+                "apple event: get URL"
+            );
             deliver(folder_requests(path, Target::Window));
         }
 
@@ -301,7 +302,7 @@ define_class!(
             _user_data: Option<&NSString>,
             _error: *mut *mut NSString,
         ) {
-            tracing::info!("service: new window at folder");
+            tracing::info!(target: "inkterm::apple_events", "service: new window at folder");
             deliver(folder_requests(pasteboard_paths(pboard), Target::Window));
         }
 
@@ -312,7 +313,7 @@ define_class!(
             _user_data: Option<&NSString>,
             _error: *mut *mut NSString,
         ) {
-            tracing::info!("service: new tab at folder");
+            tracing::info!(target: "inkterm::apple_events", "service: new tab at folder");
             deliver(folder_requests(pasteboard_paths(pboard), Target::Tab));
         }
     }
@@ -370,18 +371,17 @@ fn pasteboard_paths(pboard: &NSPasteboard) -> Vec<PathBuf> {
 /// is not running) is dispatched, and once more on `NSApplicationDidFinishLaunching`.
 /// Verified in the M4 spike (docs/STACK.md, "macOS glue").
 pub fn install(mtm: MainThreadMarker, sink: impl Fn(Request) + 'static) {
-    let existing = STATE.with_borrow(|s| s.as_ref().map(|st| st.handler.clone()));
+    let existing = registry::with(|r| r.launch.borrow().as_ref().map(|st| st.handler.clone()));
     let handler = existing.unwrap_or_else(|| {
         let this = Handler::alloc(mtm).set_ivars(());
         // SAFETY: `NSObject`'s `init` on a freshly allocated instance of our subclass.
         unsafe { msg_send![super(this), init] }
     });
-    let observers = STATE
-        .with_borrow_mut(|s| s.take().map(|st| st.observers))
+    let observers = registry::with(|r| r.launch.borrow_mut().take().map(|st| st.observers))
         .unwrap_or_else(launch_observers);
-    SINK.with_borrow_mut(|s| *s = Some(Rc::new(sink)));
-    STATE.with_borrow_mut(|s| {
-        *s = Some(State {
+    registry::with(|r| *r.sink.borrow_mut() = Some(Rc::new(sink)));
+    registry::with(|r| {
+        *r.launch.borrow_mut() = Some(State {
             handler: handler.clone(),
             observers,
         });
@@ -391,7 +391,9 @@ pub fn install(mtm: MainThreadMarker, sink: impl Fn(Request) + 'static) {
 
 /// Registers again with the existing handler and sink; no-op before [`install`].
 pub fn reinstall(mtm: MainThreadMarker) {
-    if let Some(handler) = STATE.with_borrow(|s| s.as_ref().map(|st| st.handler.clone())) {
+    if let Some(handler) =
+        registry::with(|r| r.launch.borrow().as_ref().map(|st| st.handler.clone()))
+    {
         register(mtm, &handler);
     }
 }
@@ -454,7 +456,7 @@ fn register(mtm: MainThreadMarker, handler: &Handler) {
         // SAFETY: `setEventHandler:andSelector:forEventClass:andEventID:` takes an object, a
         // selector with the `(NSAppleEventDescriptor *, NSAppleEventDescriptor *)` signature
         // that the handler class implements (above), and two `FourCharCode`s (`u32`). The
-        // manager does not retain the handler; `STATE` keeps it alive for the process.
+        // manager does not retain the handler; the registry keeps it alive for the process.
         unsafe {
             let _: () = msg_send![
                 &*manager,
@@ -468,7 +470,7 @@ fn register(mtm: MainThreadMarker, handler: &Handler) {
     let app = NSApplication::sharedApplication(mtm);
     // SAFETY: the provider implements the `NSMessage` selectors declared under `NSServices`
     // in Info.plist with the `(NSPasteboard *, NSString *, NSString **)` signature; AppKit
-    // does not retain it and `STATE` keeps it alive.
+    // does not retain it and the registry keeps it alive.
     unsafe { app.setServicesProvider(Some(object)) };
     // No `NSUpdateDynamicServices()`: the services are declared under `NSServices` in
     // Info.plist, which Launch Services reads at registration; the call only re-scans
@@ -507,11 +509,11 @@ mod tests {
         let counter = Rc::clone(&seen);
         let replaced = Rc::new(Cell::new(false));
         let flag = Rc::clone(&replaced);
-        SINK.with_borrow_mut(|s| {
-            *s = Some(Rc::new(move |_| {
+        registry::with(|r| {
+            *r.sink.borrow_mut() = Some(Rc::new(move |_| {
                 counter.set(counter.get() + 1);
                 // What a re-entrant `install` does: replace the sink while it runs.
-                SINK.with_borrow_mut(|s| *s = None);
+                registry::with(|r| *r.sink.borrow_mut() = None);
                 flag.set(true);
             }));
         });
@@ -522,7 +524,7 @@ mod tests {
             "the batch is delivered to the sink that started it"
         );
         assert!(replaced.get());
-        SINK.with_borrow_mut(|s| *s = None);
+        registry::with(|r| *r.sink.borrow_mut() = None);
         deliver(vec![Request::Reopen]);
         assert_eq!(seen.get(), 2);
     }

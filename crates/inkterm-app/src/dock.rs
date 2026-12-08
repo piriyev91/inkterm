@@ -11,7 +11,6 @@
 //! runs while the app is idle. The Dock menu reads a snapshot the app refreshes whenever its
 //! window list or a window title changes ([`set_windows`]).
 
-use std::cell::RefCell;
 use std::ffi::CString;
 
 use objc2::Encode as _;
@@ -22,10 +21,11 @@ use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
 use objc2_foundation::{NSObject, NSString};
 
 use crate::apple_events::{Request, deliver};
+use crate::registry;
 
 /// What the Dock click does, from the app's own terminal windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReopenAction {
+pub enum ReopenAction {
     /// A terminal window is on screen: nothing to create (the app only comes forward).
     Nothing,
     /// No terminal window at all: restore the saved layout or open a fresh window.
@@ -36,17 +36,18 @@ pub(crate) enum ReopenAction {
 
 /// One window of the app, as far as the reopen decision cares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct WinInfo {
+pub struct WinInfo {
     /// The drop-down hotkey window: a pre-warmed panel that is mostly hidden, never counts.
-    pub(crate) hotkey: bool,
+    pub hotkey: bool,
     /// Minimised into the Dock.
-    pub(crate) minimised: bool,
+    pub minimised: bool,
 }
 
 /// The reopen decision (the Dock icon was clicked, or the app was launched again). The
 /// hotkey window never counts as visible; a window in full screen (its own Space) is not
 /// minimised and counts; the Settings window is not a terminal window and does not count.
-pub(crate) fn reopen_action(wins: &[WinInfo]) -> ReopenAction {
+#[must_use]
+pub fn reopen_action(wins: &[WinInfo]) -> ReopenAction {
     let mut regular = wins.iter().filter(|w| !w.hotkey).peekable();
     if regular.peek().is_none() {
         return ReopenAction::OpenWindow;
@@ -60,13 +61,13 @@ pub(crate) fn reopen_action(wins: &[WinInfo]) -> ReopenAction {
 
 /// An open terminal window as the Dock menu lists it (never the hotkey window).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DockWindow {
+pub struct DockWindow {
     /// The winit window id as `u64` (never 0).
-    pub(crate) id: u64,
+    pub id: u64,
     /// The native window title.
-    pub(crate) title: String,
+    pub title: String,
     /// The key window, or the one that was key last.
-    pub(crate) key: bool,
+    pub key: bool,
 }
 
 /// What a Dock menu item stands for.
@@ -150,22 +151,20 @@ pub(crate) fn dock_entries(windows: &[DockWindow]) -> Vec<DockEntry> {
 /// Order-independent signature of what the Dock menu shows, from `(id, title revision, key)`
 /// per window: no allocation, so the app can compare it on every redraw and rebuild the list
 /// only when it differs.
-pub(crate) fn signature(items: impl Iterator<Item = (u64, u64, bool)>) -> u64 {
+pub fn signature(items: impl Iterator<Item = (u64, u64, bool)>) -> u64 {
     use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
     let build = BuildHasherDefault::<DefaultHasher>::default();
     items.fold(0u64, |acc, item| acc.wrapping_add(build.hash_one(item)))
 }
 
-thread_local! {
-    /// The open windows for the Dock menu (main thread only).
-    static WINDOWS: RefCell<Vec<DockWindow>> = const { RefCell::new(Vec::new()) };
-    /// The action target of the menu items (`NSMenuItem` does not retain its target).
-    static TARGET: RefCell<Option<Retained<Target>>> = const { RefCell::new(None) };
-}
-
 /// Replaces the windows the Dock menu lists; `true` when the list changed.
-pub(crate) fn set_windows(list: Vec<DockWindow>) -> bool {
-    WINDOWS.with_borrow_mut(|w| {
+#[allow(
+    clippy::must_use_candidate,
+    reason = "the app refreshes the list and has no use for the answer"
+)]
+pub fn set_windows(list: Vec<DockWindow>) -> bool {
+    registry::with(|r| {
+        let mut w = r.dock_windows.borrow_mut();
         if *w == list {
             false
         } else {
@@ -180,7 +179,7 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "InktermDockTarget"]
-    struct Target;
+    pub(crate) struct Target;
 
     impl Target {
         #[unsafe(method(dockPick:))]
@@ -189,7 +188,7 @@ define_class!(
                 DockChoice::NewWindow => Request::NewWindow,
                 DockChoice::Window(id) => Request::ShowWindow(id),
             };
-            tracing::info!(?request, "dock menu pick");
+            tracing::info!(target: "inkterm::dock", ?request, "dock menu pick");
             deliver(vec![request]);
         }
     }
@@ -204,16 +203,18 @@ unsafe extern "C-unwind" fn dock_menu(
     let Some(mtm) = MainThreadMarker::new() else {
         return std::ptr::null_mut();
     };
-    let target = TARGET.with_borrow_mut(|t| {
-        t.get_or_insert_with(|| {
-            let this = Target::alloc(mtm).set_ivars(());
-            // SAFETY: `NSObject`'s `init` on a freshly allocated instance of our subclass.
-            unsafe { msg_send![super(this), init] }
-        })
-        .clone()
+    let target = registry::with(|r| {
+        r.dock_target
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                let this = Target::alloc(mtm).set_ivars(());
+                // SAFETY: `NSObject`'s `init` on a freshly allocated instance of our subclass.
+                unsafe { msg_send![super(this), init] }
+            })
+            .clone()
     });
     let menu = NSMenu::new(mtm);
-    let entries = WINDOWS.with_borrow(|w| dock_entries(w));
+    let entries = registry::with(|r| dock_entries(&r.dock_windows.borrow()));
     for entry in entries {
         let item = match entry {
             DockEntry::Separator => NSMenuItem::separatorItem(mtm),
@@ -244,7 +245,7 @@ fn menu_item(
 ) -> Retained<NSMenuItem> {
     // SAFETY: a fresh item with the title, the `dockPick:` action that `Target` implements
     // (`(NSMenuItem *)` signature) and an empty key equivalent; the target is kept alive by
-    // `TARGET` and the item only holds it weakly.
+    // the registry and the item only holds it weakly.
     unsafe {
         let item = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
@@ -267,7 +268,7 @@ unsafe extern "C-unwind" fn should_handle_reopen(
     _app: *mut AnyObject,
     _has_visible_windows: Bool,
 ) -> Bool {
-    tracing::info!("delegate: reopen");
+    tracing::info!(target: "inkterm::dock", "delegate: reopen");
     deliver(vec![Request::Reopen]);
     Bool::NO
 }
@@ -275,10 +276,10 @@ unsafe extern "C-unwind" fn should_handle_reopen(
 /// Adds the two delegate methods to winit's delegate class. Call it on the main thread after
 /// the event loop is built (winit set its delegate then) and before it runs. Returns whether
 /// both were added (a class that already has one keeps it and returns `false`).
-pub(crate) fn install(mtm: MainThreadMarker) -> bool {
+pub fn install(mtm: MainThreadMarker) -> bool {
     let app = NSApplication::sharedApplication(mtm);
     let Some(delegate) = app.delegate() else {
-        tracing::warn!("dock: no application delegate");
+        tracing::warn!(target: "inkterm::dock", "dock: no application delegate");
         return false;
     };
     let object: &AnyObject = delegate.as_ref();
@@ -316,7 +317,7 @@ pub(crate) fn install(mtm: MainThreadMarker) -> bool {
             )
         };
         if !added.as_bool() {
-            tracing::warn!(?selector, "dock: delegate method not added");
+            tracing::warn!(target: "inkterm::dock", ?selector, "dock: delegate method not added");
             all = false;
         }
     }

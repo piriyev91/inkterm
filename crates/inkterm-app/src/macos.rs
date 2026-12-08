@@ -57,6 +57,7 @@ unsafe extern "C" {
 /// Asks the malloc zones to return free pages to the system (`malloc_zone_pressure_relief`
 /// on every zone, no byte goal); returns the bytes released. Called once after a bulk output
 /// burst ends, because a burst leaves the allocator's free lists (and so the RSS) high.
+#[must_use]
 pub fn release_free_memory() -> usize {
     // SAFETY: a null zone means all zones and a zero goal means as much as possible; the call
     // takes no pointers into our memory and is safe from any thread.
@@ -157,11 +158,8 @@ pub fn confirm_paste(message: &str, preview: &str) -> bool {
 
 /// The paste sheet of [`confirm_paste`], built but not run (the debug `--ui-selftest` builds it
 /// to catch a wrong selector or encoding before a real paste does).
-pub(crate) fn paste_sheet(
-    mtm: MainThreadMarker,
-    message: &str,
-    preview: &str,
-) -> Retained<NSAlert> {
+#[must_use]
+pub fn paste_sheet(mtm: MainThreadMarker, message: &str, preview: &str) -> Retained<NSAlert> {
     let summary = format!(
         "{}, {}",
         plural(preview.lines().count(), "line", "lines"),
@@ -342,20 +340,19 @@ pub fn confirm_ipc_command(message: &str, info: &str) -> bool {
     ipc_answer(alert.runModal())
 }
 
-/// Debug builds only (`inkterm --render-ipc-dialog PNG`): builds the D121 alert from fixed
-/// sample data through [`build_ipc_alert`], draws its content view into a bitmap and writes the
+/// Debug builds only (`inkterm --render-ipc-dialog PNG`): builds the D121 alert from the
+/// caller's sample data (`message`, `info`) through [`build_ipc_alert`], draws its content view into a bitmap and writes the
 /// PNG. The window is never ordered front, nothing is run modally and no command is executed.
 /// Prints the button frames, so the order can be checked without looking at the screen.
 ///
 /// # Errors
 /// A message when this is not the main thread or the bitmap cannot be made or written.
 #[cfg(debug_assertions)]
-pub fn render_ipc_dialog(path: &std::path::Path) -> Result<(), String> {
+pub fn render_ipc_dialog(path: &std::path::Path, message: &str, info: &str) -> Result<(), String> {
     use objc2_app_kit::NSBitmapImageFileType;
     let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
     let _app = NSApplication::sharedApplication(mtm);
-    let (message, info) = crate::instance::sample_command_prompt();
-    let alert = build_ipc_alert(mtm, &message, &info);
+    let alert = build_ipc_alert(mtm, message, info);
     for button in &alert.buttons() {
         eprintln!(
             "button {:?}: x={} width={} key={:?}",
@@ -399,30 +396,6 @@ pub fn host_name() -> Option<String> {
         (!name.is_empty()).then_some(name)
     })
     .clone()
-}
-
-/// The program that opens links: the system `open`, by absolute path (no `PATH` lookup).
-pub const OPEN_PROGRAM: &str = "/usr/bin/open";
-
-/// The arguments of [`OPEN_PROGRAM`] for a checked link (SEC-4): a URL goes to the system
-/// handler (`open -- URL`), a local file is only revealed in Finder (`open -R -- PATH`), never
-/// opened or executed. `--` ends the options, so a target that starts with `-` is an operand.
-#[must_use]
-pub fn open_link_args(target: &inkterm_term::LinkTarget) -> Vec<std::ffi::OsString> {
-    match target {
-        inkterm_term::LinkTarget::Url(u) => vec!["--".into(), u.into()],
-        inkterm_term::LinkTarget::File(p) => vec!["-R".into(), "--".into(), p.into()],
-    }
-}
-
-/// Opens a checked link (SEC-4), see [`open_link_args`]. Arguments go to `open` directly, no
-/// shell.
-pub fn open_link(target: &inkterm_term::LinkTarget) {
-    let mut cmd = std::process::Command::new(OPEN_PROGRAM);
-    cmd.args(open_link_args(target));
-    if let Err(e) = cmd.spawn() {
-        tracing::warn!("open link: {e}");
-    }
 }
 
 /// Executable path of a process (`proc_pidpath`); `None` if it is gone or not readable.

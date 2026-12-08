@@ -117,7 +117,8 @@ impl Rig {
                     self.send(Event::CommandFinished { ran, status });
                 }
                 TermEvent::Cwd { host, path } => {
-                    let hosts: Vec<String> = crate::macos::host_name().into_iter().collect();
+                    let hosts: Vec<String> =
+                        inkterm_macos::macos::host_name().into_iter().collect();
                     if let Some(dir) = crate::session_glue::local_path(Some((host, path)), &hosts) {
                         let cwd = Some(dir.to_string_lossy().into_owned());
                         let space = self.space;

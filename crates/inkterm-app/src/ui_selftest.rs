@@ -15,11 +15,11 @@ pub(crate) fn run() -> ExitCode {
     };
     let mut failed = 0_u8;
     // The paste sheet: a short multi-line paste and a huge one (the full text, no full layout).
-    let short = crate::macos::paste_sheet(mtm, "Paste several lines?", "ls\nrm -rf x\n");
+    let short = inkterm_macos::macos::paste_sheet(mtm, "Paste several lines?", "ls\nrm -rf x\n");
     drop(short);
     println!("PASS paste sheet builds (short)");
     let huge = "line\u{2192}\n".repeat(200_000);
-    let big = crate::macos::paste_sheet(mtm, "Paste?", &huge);
+    let big = inkterm_macos::macos::paste_sheet(mtm, "Paste?", &huge);
     drop(big);
     println!("PASS paste sheet builds (200 000 lines)");
     // The tab title editor's field: the label text in full.

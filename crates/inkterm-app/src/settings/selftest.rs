@@ -66,7 +66,7 @@ fn rig(dir: &Path, text: &str, spy: &Rc<Spy>) -> Result<(SettingsWindow, PathBuf
     let deps = Deps {
         path: path.clone(),
         policy: Policy {
-            uid: crate::macos::effective_uid(),
+            uid: inkterm_macos::macos::effective_uid(),
         },
         last_good,
         reload: {

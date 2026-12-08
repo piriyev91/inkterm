@@ -236,7 +236,7 @@ impl Registry {
             let manager = GlobalHotKeyManager::new()
                 .map_err(|e| format!("hotkey_window: cannot start the hotkey service: {e}"))?;
             tracing::info!(
-                secure_event_input = crate::secure_input::system_enabled(),
+                secure_event_input = inkterm_macos::secure_input::system_enabled(),
                 "hotkey service started"
             );
             self.manager = Some(manager);

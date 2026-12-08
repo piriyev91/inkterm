@@ -16,7 +16,6 @@ use crate::a11y;
 use crate::cli::Options;
 use crate::close::{self, Scope};
 use crate::config_bridge::{self, ConfigState};
-use crate::dock;
 use crate::hotkey::{self, selftest};
 use crate::hotkey_panel;
 use crate::instance::Intake;
@@ -31,6 +30,7 @@ use crate::session_glue::{self, Saver};
 use crate::win::tabbar::{DropFrame, DropTarget, local_point, pick_drop_target};
 use crate::win::{Adopted, Outcome, Taken, Win};
 use inkterm_config::schema::Val;
+use inkterm_macos::dock;
 use inkterm_render::chrome::BannerKind;
 use std::collections::HashMap;
 use std::path::Path;
@@ -903,7 +903,7 @@ impl App {
         }
         if !self.opts.bench_hidden {
             // Another app may be in front (a Dock menu pick): come forward first, then key.
-            crate::macos::activate_app();
+            inkterm_macos::macos::activate_app();
             w.window.focus_window();
         }
         self.front = Some(id);
@@ -916,7 +916,7 @@ impl App {
     /// of the request applies through the configuration.
     pub(crate) fn open(&mut self, el: &ActiveEventLoop, request: &OpenRequest) {
         // D121: a command named over the socket runs only after the user said yes.
-        if !crate::instance::command_allowed(request, &crate::macos::confirm_ipc_command) {
+        if !crate::instance::command_allowed(request, &inkterm_macos::macos::confirm_ipc_command) {
             return;
         }
         match request {
@@ -1379,7 +1379,7 @@ impl App {
         }
         // A hidden automation run neither activates the app nor shows the window (D133).
         if !self.opts.bench_hidden {
-            crate::macos::activate_app();
+            inkterm_macos::macos::activate_app();
         }
         let notes = self.settings_notes();
         let Some(state) = self.config.as_ref() else {
@@ -1442,7 +1442,7 @@ impl App {
             let deps = crate::settings::Deps {
                 path,
                 policy: inkterm_config::store::Policy {
-                    uid: crate::macos::effective_uid(),
+                    uid: inkterm_macos::macos::effective_uid(),
                 },
                 last_good: last_good.clone(),
                 reload,
@@ -1534,7 +1534,7 @@ impl App {
         } else if settings.enabled
             && !self.secure_noted
             && self.hotkeys.is_registered()
-            && crate::secure_input::system_enabled()
+            && inkterm_macos::secure_input::system_enabled()
         {
             // As iTerm2 says: Secure Input hides key events from other processes.
             self.secure_noted = true;
@@ -1872,7 +1872,7 @@ impl App {
         self.soak_tick(el);
         let now = Instant::now();
         if self.burst.due(now) {
-            let freed = crate::macos::release_free_memory();
+            let freed = inkterm_macos::macos::release_free_memory();
             tracing::debug!(freed, "memory relief after an output burst");
         }
         for r in self.wins.values_mut() {
@@ -2149,7 +2149,7 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
-            UserEvent::BellFallback => crate::macos::beep(),
+            UserEvent::BellFallback => inkterm_macos::macos::beep(),
             UserEvent::SettingsWrote(done) => {
                 if let Some(sw) = &self.settings {
                     sw.write_done(*done);

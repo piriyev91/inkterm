@@ -30,7 +30,6 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-app/src/hotkey_panel.rs (1233) - hotkey window panel (FR-HK-1/3): winit NSWindow -> non-activating NSPanel class swap, display-link slide, geometry/easing (pure), `impl Win` hotkey show/hide/blur
 - crates/inkterm-app/src/instance.rs (554) - single instance and open-request intake (FR-CFG-6/7, SEC-7); `OpenRequest`, `Origin`, `SpawnParams`
 - crates/inkterm-app/src/ipc.rs (799) - Unix-socket single instance protocol; `NewWindow`, `Wire`, `Reply`, `parse_request`, `validate`
-- crates/inkterm-app/src/apple_events.rs (608) - Launch Services open-document / reopen handlers; `Request`, `Target`, `State`, `deliver`
 - crates/inkterm-app/src/notify.rs (391) - command-finished notification (FR-SH-2, D94): pure `decide` policy (threshold, attended, bundled, permission), UNUserNotificationCenter post with first-use permission, Dock bounce + banner fallback; `impl Win::command_finished`
 - crates/inkterm-app/src/menu.rs (1546) - menu bar and context menu as plain data, accelerators; `ContextAction`, `item_enabled`, `accelerator`, `display_chord`
 - crates/inkterm-app/src/menu_glue.rs (568) - native `muda` menu install and dispatch; `MenuPick`, `Dispatch`, `Checks`, `ContextData`, `refresh`
@@ -108,12 +107,9 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-app/src/print.rs (63) - Print through the macOS print panel; `print_text`, `PrintOutcome`
 - crates/inkterm-app/src/close.rs (319) - close confirmations (FR-PTY-5): programs running per scope behind `ProcTable`, one dialog text, `general.confirm_close_running`; `Scope`, `running`, `aggregate`, `decide`, `confirm`, `texts`
 - crates/inkterm-app/src/session_glue.rs (514) - session save/restore glue (FR-WIN-2): debounced writer, snapshot of the windows, restored pane folder, frame clamping; `Saver`, `capture`, `load_restored`, `restore_cwd`, `clamp_frame`, `apply_frame`
-- crates/inkterm-app/src/macos.rs (184) - small AppKit calls: beep, press-and-hold, confirm dialogs, process name and cwd; `beep`, `confirm_paste`
 - crates/inkterm-app/src/links.rs - opens a checked link (SEC-4) with `/usr/bin/open`, no AppKit call: `OPEN_PROGRAM`, `open_link_args`, `open_link` (in `macos.rs` until refactor step 8)
-- crates/inkterm-app/src/registry.rs - the one main-thread registry (refactor step 8): the state AppKit callbacks reach, one slot per former `thread_local!` static of `apple_events.rs` and `dock.rs`; `Registry`, `with`
 - crates/inkterm-app/src/a11y.rs (80) - Reduce motion / Increase contrast observer; `DisplayOptions`, `Observer`, `SystemMotion` (the production `MotionPolicy` of the letter fall)
 - crates/inkterm-app/src/sound.rs (488) - sound wiring (FR-SND): `Sounds` (one lazily created engine per app, `configure` on start/reload, `set_secure` mute, `key`, `bell`), `Player` trait (fake in tests), `SoundConfig`, `kind_for_key` (user key -> `SoundKind`: Cmd/Ctrl/nav/F-keys silent); fed by `win/input.rs` (user key presses) and `Win::bell`
-- crates/inkterm-app/src/secure_input.rs (402) - Secure Keyboard Entry (FR-IN-7, SEC-9); `Backend`, `Carbon`, `system_enabled`
 - crates/inkterm-app/src/logging.rs (237) - file logging for `tracing`, `~/Library/Logs/Inkterm/`; `open_log`, `FileSubscriber`, `parse_level`
 - crates/inkterm-app/proptest-regressions/ - saved proptest seeds (untracked, generated)
 
@@ -125,6 +121,15 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-core/src/sidebar/keys.rs - the sidebar's keys (FR-SB-11, D286, D287): workspace chords, Cmd+B, the focus mode (`Logical`, `Named`, `focus_key`, `route_in_focus`, `commit_focus_key`, `step`, `NavRow`, `FocusKey`, `FocusRoute`), `reveal_scroll` (was `inkterm-app/src/sidebar_keys.rs`)
 - crates/inkterm-core/src/sidebar/menu.rs - the sidebar's context menus as plain data (FR-SB-8, D284): `Verb`, `Cmd`, `Facts`, `facts_for`, `Entry`, `entries`, `menu_id`, `decode`; the `muda` menu is built in `inkterm-app/src/menu_glue.rs` (`sidebar_menu_native`) (was `inkterm-app/src/sidebar_menu.rs`)
 - crates/inkterm-core/src/sidebar/rename.rs - the inline rename of a sidebar row (FR-SB-9, D-SB-w): `label_rect`, `reveal_scroll`, `committed_name`, `Open`, `Now`, `Cancel`, `cancel_reason`, `commit_applies`, `is_row_double`, `DOUBLE_CLICK` (was `inkterm-app/src/sidebar_rename.rs`)
+
+### inkterm-macos (macOS platform glue: AppKit and Objective-C calls with their `unsafe` code; refactor step 8)
+
+- crates/inkterm-macos/src/lib.rs - crate root; the dependency rules are `arch_rules` R-F3 in `inkterm-app`
+- crates/inkterm-macos/src/apple_events.rs - Launch Services entry points: open-document, reopen, get-URL and quit Apple Events, the Finder services; `Request`, `Target`, `QuitHook`, `install`, `folder_requests`, `deliver` (was `inkterm-app/src/apple_events.rs`)
+- crates/inkterm-macos/src/dock.rs - Dock icon click and Dock menu (D-APP-REOPEN-1): `reopen_action`, `WinInfo`, `DockWindow`, `set_windows`, `signature`, `install` (adds two methods to winit's delegate class) (was `inkterm-app/src/dock.rs`)
+- crates/inkterm-macos/src/macos.rs - small AppKit and process calls: beep, press-and-hold, confirm dialogs, the Dock badge, process name and cwd; `beep`, `confirm_paste`, `paste_sheet`, `process_name` (was `inkterm-app/src/macos.rs`)
+- crates/inkterm-macos/src/registry.rs - private: the one main-thread registry, the state AppKit callbacks reach, one slot per former `thread_local!` static of `apple_events.rs` and `dock.rs`; `Registry`, `with` (was `inkterm-app/src/registry.rs`)
+- crates/inkterm-macos/src/secure_input.rs - Secure Keyboard Entry (FR-IN-7, SEC-9); `Backend`, `Carbon`, `SecureInput`, `track`, `system_enabled` (was `inkterm-app/src/secure_input.rs`)
 
 ### inkterm-config (schema, parse, keys, live reload)
 

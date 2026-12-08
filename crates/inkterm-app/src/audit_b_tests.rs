@@ -499,7 +499,7 @@ fn bug_b_013_the_overlay_scrollbar_is_drawn() {
 fn bug_b_014_bell_while_inactive_sets_a_dock_badge() {
     let all = [
         include_str!("win/mod.rs"),
-        include_str!("macos.rs"),
+        include_str!("../../inkterm-macos/src/macos.rs"),
         include_str!("app.rs"),
     ];
     assert!(
@@ -515,7 +515,7 @@ fn bug_b_014_bell_while_inactive_sets_a_dock_badge() {
 fn deferred_b_015_dropped_text_is_pasted_with_the_paste_protection() {
     let all = [
         include_str!("app.rs"),
-        include_str!("macos.rs"),
+        include_str!("../../inkterm-macos/src/macos.rs"),
         include_str!("responder.rs"),
     ];
     assert!(

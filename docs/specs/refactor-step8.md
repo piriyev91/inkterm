@@ -1556,22 +1556,22 @@ R8-REC-1) stay as written. The two headings below are unique in this file.
 
 ### R8-REC-1 Commits and counts
 
-BASE `8be5c95`; commit A `<commit A>`; commit B `<commit B>`; commit C `<commit C or none>`.
+BASE `8be5c95`; commit A `cb9f33b`; commit B `3c6876d`; commit C `none`.
 
 | Listing | BASE | Commit A | Commit B |
 |---|---|---|---|
-| default | 1848/50 | <a default> | <b default> |
-| e2e | 743/57 | <a e2e> | <b e2e> |
-| soak | 643/3 | <a soak> | <b soak> |
+| default | 1848/50 | 1851/50 | 1851/50 |
+| e2e | 743/57 | 746/57 | 718/56 |
+| soak | 643/3 | 646/3 | 618/2 |
 
 | `unsafe` tokens (files/tokens) | BASE | Commit A | Commit B |
 |---|---|---|---|
-| workspace (`crates`) | 33/295 | <a workspace> | <b workspace> |
-| `crates/inkterm-app/src` | 24/261 | <a app> | <b app> |
-| `crates/inkterm-macos` | 0/0 | 0/0 | <b macos> |
+| workspace (`crates`) | 33/295 | 33/293 | 33/293 |
+| `crates/inkterm-app/src` | 24/261 | 24/259 | 20/204 |
+| `crates/inkterm-macos` | 0/0 | 0/0 | 4/55 |
 
-Heavy block header: `<line 1 of target/r8-b-artifacts/ci-full-last.txt>`; loadavg and cores
-`<the two lines of target/r8-b-artifacts/loadavg-ci-full.txt, joined by one blank>`. Bench
+Heavy block header: `ci full PASS run=20261208T084908Z-87330 sha=3c6876d dirty=1 t=404s pass=22 fail=0 skip=1 subset=1`; loadavg and cores
+`{ 2.35 2.81 2.98 } 10`. Bench
 stages: not run (D-R8-25).
 
 Migration row 8: slice 8a done; slices 8b, 8c, 8d, 8e deferred (D-R8-1).
@@ -1592,9 +1592,9 @@ This paragraph stays as written.)
 
 (Rulings made during the run only; rulings made before the build are in section 14.)
 
-<the R8-S line of AC-10, with its run ids>
+R8-S: e2e-sound PASS in the heavy block (run 20261208T084908Z-87330).
 
-<one line per coordinator ruling made during the run, in the form "R8-Hn, date, coordinator: text"; or the single word none>
+none
 
 ## 18. Rollback
 

@@ -1117,6 +1117,7 @@ dependencies = [
  "image",
  "inkterm-audio",
  "inkterm-config",
+ "inkterm-core",
  "inkterm-input",
  "inkterm-render",
  "inkterm-term",
@@ -1155,6 +1156,14 @@ dependencies = [
  "tempfile",
  "toml",
  "toml_edit",
+]
+
+[[package]]
+name = "inkterm-core"
+version = "0.1.0"
+dependencies = [
+ "inkterm-config",
+ "inkterm-workspace",
 ]
 
 [[package]]

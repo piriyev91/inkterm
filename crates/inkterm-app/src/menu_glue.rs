@@ -27,7 +27,7 @@ use crate::menu::{
 use crate::responder::{self, EditEnabled, KeyMonitor};
 use crate::secure_input::{self, Carbon, SecureInput, Tracking};
 use crate::shortcuts::Bindings;
-use crate::sidebar_menu::Entry as SidebarEntry;
+use inkterm_core::sidebar::menu::Entry as SidebarEntry;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2_app_kit::{NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification};
@@ -90,7 +90,7 @@ pub(crate) enum Dispatch {
     /// A context-menu item on the clicked window.
     Context(ContextAction),
     /// An item of a sidebar context menu on the clicked window.
-    Sidebar(crate::sidebar_menu::Cmd),
+    Sidebar(inkterm_core::sidebar::menu::Cmd),
 }
 
 /// Routes a menu command (pure, so the table is tested without AppKit). Every id the menus
@@ -448,7 +448,7 @@ fn sidebar_menu_append(
                 enabled,
                 shortcut,
             } => append(&MenuItem::with_id(
-                MenuId::new(crate::sidebar_menu::menu_id(cmd)),
+                MenuId::new(inkterm_core::sidebar::menu::menu_id(cmd)),
                 title,
                 *enabled,
                 shortcut.and_then(|a| item_accelerator(shortcuts, a)),

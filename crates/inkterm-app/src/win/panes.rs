@@ -11,13 +11,13 @@ use crate::close::{self, ProcTable, Scope};
 use crate::layout::geom::Direction;
 use crate::layout::model::{Relayout, SplitRefused, inherit_cwd};
 use crate::layout::session::{PaneState, WindowState};
-use crate::layout::sidebar_drop::{Dragged, DropTarget};
 use crate::layout::space::{PaneDrop, TabNav};
 use crate::layout::tab::{Tab, TabId};
 use crate::layout::tree::PaneId;
 use crate::layout::window::{Closed, StoredWindow, WindowId as LayoutWindowId};
 use crate::macos;
 use crate::pane::Pane;
+use inkterm_core::sidebar::drop::{Dragged, DropTarget};
 use inkterm_render::model::blink::{BlinkConfig, CursorBlink};
 use inkterm_render::model::geometry::Geometry;
 use inkterm_render::model::lamp::LightState;
@@ -999,7 +999,7 @@ impl Win {
         true
     }
 
-    /// Carries out a resolved sidebar drop (see [`crate::layout::sidebar_drop`]).
+    /// Carries out a resolved sidebar drop (see [`inkterm_core::sidebar::drop`]).
     pub(crate) fn apply_drop(&mut self, dragged: Dragged, target: DropTarget) -> bool {
         match (dragged, target) {
             (Dragged::Space(space), DropTarget::Space { to }) => self.move_space(space, to),

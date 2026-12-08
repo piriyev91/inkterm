@@ -872,7 +872,7 @@ pub enum Command {
     /// New window or tab with the named profile.
     Profile(ProfileTarget, String),
     /// An item of a sidebar context menu (FR-SB-8).
-    Sidebar(crate::sidebar_menu::Cmd),
+    Sidebar(inkterm_core::sidebar::menu::Cmd),
 }
 
 const PROFILE_WINDOW: &str = "profile_window:";
@@ -885,7 +885,7 @@ pub fn menu_id(cmd: &Command) -> String {
     match cmd {
         Command::Action(a) => a.name().to_owned(),
         Command::Context(c) => format!("{CONTEXT}{}", c.name()),
-        Command::Sidebar(c) => crate::sidebar_menu::menu_id(c),
+        Command::Sidebar(c) => inkterm_core::sidebar::menu::menu_id(c),
         Command::Profile(ProfileTarget::Window, n) => format!("{PROFILE_WINDOW}{n}"),
         Command::Profile(ProfileTarget::Tab, n) => format!("{PROFILE_TAB}{n}"),
     }
@@ -894,7 +894,7 @@ pub fn menu_id(cmd: &Command) -> String {
 /// The command of a `muda::MenuEvent` id; `None` for built-in items.
 #[must_use]
 pub fn decode(id: &str) -> Option<Command> {
-    if let Some(cmd) = crate::sidebar_menu::decode(id) {
+    if let Some(cmd) = inkterm_core::sidebar::menu::decode(id) {
         return Some(Command::Sidebar(cmd));
     }
     if let Some(n) = id.strip_prefix(PROFILE_WINDOW) {

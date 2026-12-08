@@ -165,7 +165,7 @@ const TAB_EDITOR_MIN_PT: f64 = 120.0;
 
 /// Two presses on one tab label within this time are a double-click (D-FIX-15): the interval of
 /// the sidebar's rows.
-pub(crate) const DOUBLE_CLICK: std::time::Duration = crate::sidebar_rename::DOUBLE_CLICK;
+pub(crate) const DOUBLE_CLICK: std::time::Duration = inkterm_core::sidebar::rename::DOUBLE_CLICK;
 
 /// Whether a press on tab `index` at `now` completes a double-click after `last` (D-FIX-15).
 pub(crate) fn is_double_click(

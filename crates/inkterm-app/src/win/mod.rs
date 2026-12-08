@@ -365,7 +365,7 @@ pub(crate) struct Win {
     /// Generation of the last editor opened (see `is_tab_editor`).
     pub(crate) tab_editor_gen: u64,
     /// The open inline rename of a sidebar row (FR-SB-9); its field is `tab_editor`.
-    pub(crate) sidebar_rename: Option<crate::sidebar_rename::Open>,
+    pub(crate) sidebar_rename: Option<inkterm_core::sidebar::rename::Open>,
     /// When the focused pane's fallback title is next looked at (`poll_title`, B-002).
     pub(crate) title_poll_at: Instant,
     pub(crate) region_icon: Option<CursorIcon>,

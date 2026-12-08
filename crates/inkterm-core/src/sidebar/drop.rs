@@ -26,7 +26,7 @@ use inkterm_workspace::{PaneRef, RowTarget, RowView, SpaceId, TabRef, Workspaces
 
 /// The row being dragged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Dragged {
+pub enum Dragged {
     Space(SpaceId),
     Tab(TabRef),
     Pane(PaneRef),
@@ -34,7 +34,7 @@ pub(crate) enum Dragged {
 
 /// Where the pointer is, in terms of rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Site {
+pub enum Site {
     /// Over the middle of a row.
     OnRow(RowTarget),
     /// Between rows: before the row, or at the end of the list when `None`.
@@ -44,14 +44,14 @@ pub(crate) enum Site {
 /// A [`Site`] with the y of what to draw: the insertion line for a gap, the row's top edge for
 /// a row (its height is the row's own).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Located {
+pub struct Located {
     pub site: Site,
     pub y: f64,
 }
 
 /// A resolved drop, in the vocabulary of the model operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DropTarget {
+pub enum DropTarget {
     /// `Model::move_space(space, to)`: `to` is the position among the spaces once the dragged
     /// one has left the list.
     Space { to: usize },
@@ -66,7 +66,7 @@ pub(crate) enum DropTarget {
 
 /// Why a site is not a drop target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DropRefusal {
+pub enum DropRefusal {
     /// The row is dropped on itself or on its own children.
     Carry,
     /// The drop would change nothing (its own place).
@@ -85,7 +85,7 @@ const EDGE: f64 = 0.25;
 /// in the bottom quarter the gap before the next row (the end of the list after the last),
 /// otherwise on the row. `None` when there are no rows or `y` is above the first row.
 #[must_use]
-pub(crate) fn locate(rows: &[RowView], y: f64) -> Option<Located> {
+pub fn locate(rows: &[RowView], y: f64) -> Option<Located> {
     let first = rows.first()?;
     if y < first.rect.y {
         return None;
@@ -123,11 +123,7 @@ pub(crate) fn locate(rows: &[RowView], y: f64) -> Option<Located> {
 ///
 /// # Errors
 /// See [`DropRefusal`].
-pub(crate) fn resolve(
-    ws: &Workspaces,
-    dragged: Dragged,
-    site: Site,
-) -> Result<DropTarget, DropRefusal> {
+pub fn resolve(ws: &Workspaces, dragged: Dragged, site: Site) -> Result<DropTarget, DropRefusal> {
     match dragged {
         Dragged::Space(space) => resolve_space(ws, space, site),
         Dragged::Tab(tab) => resolve_tab(ws, tab, site),

@@ -1,7 +1,7 @@
 //! The sidebar's context menus (FR-SB-8, D284): the items of a workspace, tab and pane row and of
-//! the empty space as plain data, their enabled state from the window's facts, the `muda` id of
-//! each item and the `muda` realisation. Everything but [`build`] is pure and tested headless;
-//! the `muda` objects must be created on the main thread.
+//! the empty space as plain data, their enabled state from the window's facts and the menu id of
+//! each item. Everything here is pure and tested headless; the native menu is built from the
+//! [`Entry`] list by the app's menu glue (`menu_glue.rs`, `sidebar_menu_native`).
 //!
 //! A menu item's id is `sidebar:<row>:<verb>[:<arg>]` (`<row>` is `s<id>` for a workspace,
 //! `t<id>` for a tab, `p<id>` for a pane, `e` for the empty space), so the pick that arrives
@@ -11,9 +11,6 @@
 
 use inkterm_config::keys::Action;
 use inkterm_workspace::{PaneRef, RowTarget, SpaceId, TabRef, Workspaces};
-use muda::{Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu};
-
-use crate::menu::{Shortcuts, item_accelerator};
 
 const PREFIX: &str = "sidebar:";
 
@@ -312,7 +309,7 @@ fn parse_verb(name: &str) -> Option<Verb> {
     })
 }
 
-/// The `muda` id of a command.
+/// The menu id of a command.
 #[must_use]
 pub(crate) fn menu_id(cmd: &Cmd) -> String {
     let row = match cmd.target {
@@ -324,7 +321,7 @@ pub(crate) fn menu_id(cmd: &Cmd) -> String {
     format!("{PREFIX}{row}:{}", verb_name(cmd.verb))
 }
 
-/// The command of a `muda` id; `None` when it is not a sidebar id.
+/// The command of a menu id; `None` when it is not a sidebar id.
 #[must_use]
 pub(crate) fn decode(id: &str) -> Option<Cmd> {
     let rest = id.strip_prefix(PREFIX)?;
@@ -339,49 +336,6 @@ pub(crate) fn decode(id: &str) -> Option<Cmd> {
         _ => return None,
     };
     Some(Cmd { target, verb })
-}
-
-fn append_all(
-    append: &dyn Fn(&dyn muda::IsMenuItem) -> muda::Result<()>,
-    items: &[Entry],
-    shortcuts: &Shortcuts,
-) {
-    for entry in items {
-        let result = match entry {
-            Entry::Item {
-                cmd,
-                title,
-                enabled,
-                shortcut,
-            } => append(&MenuItem::with_id(
-                MenuId::new(menu_id(cmd)),
-                title,
-                *enabled,
-                shortcut.and_then(|a| item_accelerator(shortcuts, a)),
-            )),
-            Entry::Submenu {
-                title,
-                enabled,
-                items,
-            } => {
-                let sub = Submenu::new(*title, *enabled);
-                append_all(&|i| sub.append(i), items, shortcuts);
-                append(&sub)
-            }
-            Entry::Separator => append(&PredefinedMenuItem::separator()),
-        };
-        if let Err(e) = result {
-            tracing::warn!("sidebar menu: {e}");
-        }
-    }
-}
-
-/// Builds the `muda` menu of `items` (main thread only).
-#[must_use]
-pub(crate) fn build(shortcuts: &Shortcuts, items: &[Entry]) -> Menu {
-    let menu = Menu::new();
-    append_all(&|i| menu.append(i), items, shortcuts);
-    menu
 }
 
 #[cfg(test)]

@@ -60,6 +60,8 @@ mod sidebar_keys;
 mod sidebar_menu;
 #[cfg(test)]
 mod sidebar_pty;
+#[cfg(test)]
+mod sidebar_record_tests;
 mod sidebar_rename;
 #[cfg(feature = "soak")]
 mod soak;

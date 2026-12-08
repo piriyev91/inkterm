@@ -2,13 +2,13 @@
 //! workspace a workspace chord selects, what Cmd+B stores, which keys the sidebar's focus mode
 //! takes and what each does to the selection, and the scroll that keeps the selection in view. The
 //! window glue is `win/sidebar_focus.rs`; the actions and their default chords are
-//! `inkterm-config/src/keys.rs`.
+//! `inkterm-config/src/keys.rs`. No window-system type is named here: a press arrives as a
+//! [`Logical`] key.
 
 use inkterm_config::keys::{Action, Mods};
 use inkterm_workspace::config::{Mode, Presentation, SidebarConfig, presentation};
 use inkterm_workspace::nav::{self, Dir};
 use inkterm_workspace::{RowTarget, SpaceId, TabRef};
-use winit::keyboard::{Key as WKey, NamedKey as WNamed};
 
 /// A workspace chord's target: the next or previous workspace (wrapping) or a numbered one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,27 +120,66 @@ impl FocusKey {
     }
 }
 
+/// The logical key of a press as the focus mode reads it: an owned value, so the rules below name
+/// no window-system type. The window glue makes it from the event's key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Logical<'a> {
+    /// A key without text that the focus mode has a use for.
+    Named(Named),
+    /// The text of a key that produces text.
+    Text(&'a str),
+    /// Any other key: a named key the focus mode has no use for, a dead key, an unknown key.
+    Other,
+}
+
+/// The keys without text that the focus mode has a use for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Named {
+    /// Up arrow.
+    ArrowUp,
+    /// Down arrow.
+    ArrowDown,
+    /// Left arrow.
+    ArrowLeft,
+    /// Right arrow.
+    ArrowRight,
+    /// Home.
+    Home,
+    /// End.
+    End,
+    /// Return.
+    Enter,
+    /// The space bar.
+    Space,
+    /// Escape.
+    Escape,
+    /// F2.
+    F2,
+    /// Backspace.
+    Backspace,
+}
+
 /// The focus-mode key of a press: `key` is the logical key, `mods` the chord modifiers.
 #[must_use]
-pub(crate) fn focus_key(key: &WKey, mods: Mods) -> Option<FocusKey> {
+pub(crate) fn focus_key(key: Logical<'_>, mods: Mods) -> Option<FocusKey> {
     let plain = mods.is_empty();
     match key {
-        WKey::Named(named) => match named {
-            WNamed::ArrowUp if plain => Some(FocusKey::Up),
-            WNamed::ArrowDown if plain => Some(FocusKey::Down),
-            WNamed::ArrowLeft if plain => Some(FocusKey::Left),
-            WNamed::ArrowRight if plain => Some(FocusKey::Right),
-            WNamed::Home if plain => Some(FocusKey::Home),
-            WNamed::End if plain => Some(FocusKey::End),
-            WNamed::Enter | WNamed::Space if plain => Some(FocusKey::Activate),
-            WNamed::Escape if plain => Some(FocusKey::Leave),
-            WNamed::F2 if plain => Some(FocusKey::Rename),
-            WNamed::Backspace if only(mods, true, false) => Some(FocusKey::Close),
-            WNamed::ArrowUp if only(mods, true, true) => Some(FocusKey::MoveUp),
-            WNamed::ArrowDown if only(mods, true, true) => Some(FocusKey::MoveDown),
+        Logical::Named(named) => match named {
+            Named::ArrowUp if plain => Some(FocusKey::Up),
+            Named::ArrowDown if plain => Some(FocusKey::Down),
+            Named::ArrowLeft if plain => Some(FocusKey::Left),
+            Named::ArrowRight if plain => Some(FocusKey::Right),
+            Named::Home if plain => Some(FocusKey::Home),
+            Named::End if plain => Some(FocusKey::End),
+            Named::Enter | Named::Space if plain => Some(FocusKey::Activate),
+            Named::Escape if plain => Some(FocusKey::Leave),
+            Named::F2 if plain => Some(FocusKey::Rename),
+            Named::Backspace if only(mods, true, false) => Some(FocusKey::Close),
+            Named::ArrowUp if only(mods, true, true) => Some(FocusKey::MoveUp),
+            Named::ArrowDown if only(mods, true, true) => Some(FocusKey::MoveDown),
             _ => None,
         },
-        WKey::Character(s) if !mods.cmd && !mods.ctrl && !mods.opt => {
+        Logical::Text(s) if !mods.cmd && !mods.ctrl && !mods.opt => {
             let mut chars = s.chars();
             match (chars.next(), chars.next()) {
                 (Some(c), None) if c.is_alphanumeric() => {
@@ -187,7 +226,7 @@ pub(crate) fn rename_tab_at(sidebar_expanded: bool, shown: Option<TabRef>) -> Re
 /// letter): one letter or digit is type-to-jump; anything else is dropped. Never sent to the PTY.
 #[must_use]
 pub(crate) fn commit_focus_key(text: &str) -> Option<FocusKey> {
-    focus_key(&WKey::Character(text.into()), Mods::default())
+    focus_key(Logical::Text(text), Mods::default())
 }
 
 /// Exactly Cmd (and Option when `opt`), no Ctrl and no Shift.
@@ -210,7 +249,7 @@ pub(crate) enum FocusRoute {
 /// The route of a press in focus mode: the sidebar's keys come first (Cmd+Option+Up moves a row
 /// here instead of focusing the pane above), then any bound app shortcut, else the key is dropped.
 #[must_use]
-pub(crate) fn route_in_focus(key: &WKey, mods: Mods, bound: bool) -> FocusRoute {
+pub(crate) fn route_in_focus(key: Logical<'_>, mods: Mods, bound: bool) -> FocusRoute {
     match focus_key(key, mods) {
         Some(k) => FocusRoute::Focus(k),
         None if bound => FocusRoute::App,
@@ -484,30 +523,31 @@ mod tests {
 
     #[test]
     fn the_focus_keys_of_the_spec() {
-        let k = |key: WNamed, mods| focus_key(&WKey::Named(key), mods);
-        assert_eq!(k(WNamed::ArrowUp, NONE), Some(FocusKey::Up));
-        assert_eq!(k(WNamed::ArrowDown, NONE), Some(FocusKey::Down));
-        assert_eq!(k(WNamed::ArrowLeft, NONE), Some(FocusKey::Left));
-        assert_eq!(k(WNamed::ArrowRight, NONE), Some(FocusKey::Right));
-        assert_eq!(k(WNamed::Home, NONE), Some(FocusKey::Home));
-        assert_eq!(k(WNamed::End, NONE), Some(FocusKey::End));
-        assert_eq!(k(WNamed::Enter, NONE), Some(FocusKey::Activate));
-        assert_eq!(k(WNamed::Space, NONE), Some(FocusKey::Activate));
-        assert_eq!(k(WNamed::Escape, NONE), Some(FocusKey::Leave));
-        assert_eq!(k(WNamed::F2, NONE), Some(FocusKey::Rename));
-        assert_eq!(k(WNamed::Backspace, CMD), Some(FocusKey::Close));
-        assert_eq!(k(WNamed::ArrowUp, CMD_OPT), Some(FocusKey::MoveUp));
-        assert_eq!(k(WNamed::ArrowDown, CMD_OPT), Some(FocusKey::MoveDown));
+        let k = |key: Named, mods| focus_key(Logical::Named(key), mods);
+        assert_eq!(k(Named::ArrowUp, NONE), Some(FocusKey::Up));
+        assert_eq!(k(Named::ArrowDown, NONE), Some(FocusKey::Down));
+        assert_eq!(k(Named::ArrowLeft, NONE), Some(FocusKey::Left));
+        assert_eq!(k(Named::ArrowRight, NONE), Some(FocusKey::Right));
+        assert_eq!(k(Named::Home, NONE), Some(FocusKey::Home));
+        assert_eq!(k(Named::End, NONE), Some(FocusKey::End));
+        assert_eq!(k(Named::Enter, NONE), Some(FocusKey::Activate));
+        assert_eq!(k(Named::Space, NONE), Some(FocusKey::Activate));
+        assert_eq!(k(Named::Escape, NONE), Some(FocusKey::Leave));
+        assert_eq!(k(Named::F2, NONE), Some(FocusKey::Rename));
+        assert_eq!(k(Named::Backspace, CMD), Some(FocusKey::Close));
+        assert_eq!(k(Named::ArrowUp, CMD_OPT), Some(FocusKey::MoveUp));
+        assert_eq!(k(Named::ArrowDown, CMD_OPT), Some(FocusKey::MoveDown));
         // A plain Backspace or a modified arrow is not the sidebar's.
-        assert_eq!(k(WNamed::Backspace, NONE), None);
-        assert_eq!(k(WNamed::ArrowUp, CMD), None);
-        assert_eq!(k(WNamed::ArrowUp, SHIFT), None);
-        assert_eq!(k(WNamed::Tab, NONE), None);
+        assert_eq!(k(Named::Backspace, NONE), None);
+        assert_eq!(k(Named::ArrowUp, CMD), None);
+        assert_eq!(k(Named::ArrowUp, SHIFT), None);
+        // A key the focus mode has no use for (Tab, F5, a dead key) is not the sidebar's.
+        assert_eq!(focus_key(Logical::Other, NONE), None);
     }
 
     #[test]
     fn typing_a_letter_jumps_on_every_layout() {
-        let ch = |s: &str, mods| focus_key(&WKey::Character(s.into()), mods);
+        let ch = |s: &str, mods| focus_key(Logical::Text(s), mods);
         assert_eq!(ch("a", NONE), Some(FocusKey::Jump('a')));
         assert_eq!(ch("A", SHIFT), Some(FocusKey::Jump('a')));
         assert_eq!(ch("7", NONE), Some(FocusKey::Jump('7')));
@@ -529,15 +569,6 @@ mod tests {
         assert!(focus_survives(Presentation::Expanded));
         assert!(!focus_survives(Presentation::Strip));
         assert!(!focus_survives(Presentation::Hidden));
-        // Every path that changes the sidebar re-checks it, and a swallowed focus key leaves a
-        // carried lamp alone.
-        let glue = include_str!("win/sidebar_glue.rs");
-        let at = glue.find("pub(crate) fn sidebar_changed").unwrap();
-        assert!(glue[at..at + 600].contains("sidebar_focus_validate("));
-        let input = include_str!("win/input.rs");
-        let at = input.find("// shortcuts are classified below.").unwrap();
-        assert!(input[at..at + 250].contains("carry.held()"));
-        assert!(input[at..at + 250].contains("!self.sidebar_focus_active()"));
     }
 
     #[test]
@@ -561,39 +592,24 @@ mod tests {
     }
 
     #[test]
-    fn the_ime_entry_points_are_gated_by_focus_mode() {
-        // `ime_commit` and `ime_preedit_sel` are the only ways composed text reaches the PTY
-        // (the key handler sends nothing in focus mode): both must test the focus first.
-        let src = include_str!("win/ime.rs");
-        for name in ["fn ime_preedit_sel(", "fn ime_commit("] {
-            let at = src.find(name).expect(name);
-            let body = &src[at..at + 600];
-            assert!(
-                body.contains("sidebar_focus_active()"),
-                "{name} is not gated by the sidebar's focus mode"
-            );
-        }
-    }
-
-    #[test]
     fn focus_mode_keys_never_reach_the_pty() {
         // Every key is the sidebar's, an app shortcut or dropped: the route type has no
         // "terminal" outcome, and an unbound key is swallowed, never passed on.
-        let keys: Vec<(WKey, Mods)> = vec![
-            (WKey::Named(WNamed::ArrowUp), NONE),
-            (WKey::Named(WNamed::ArrowLeft), CMD),
-            (WKey::Named(WNamed::Backspace), CMD),
-            (WKey::Named(WNamed::Backspace), NONE),
-            (WKey::Named(WNamed::Tab), NONE),
-            (WKey::Named(WNamed::Enter), SHIFT),
-            (WKey::Named(WNamed::F5), NONE),
-            (WKey::Character("x".into()), NONE),
-            (WKey::Character("x".into()), CMD),
-            (WKey::Character("-".into()), NONE),
-            (WKey::Character("\u{444}".into()), NONE),
+        let keys: Vec<(Logical<'_>, Mods)> = vec![
+            (Logical::Named(Named::ArrowUp), NONE),
+            (Logical::Named(Named::ArrowLeft), CMD),
+            (Logical::Named(Named::Backspace), CMD),
+            (Logical::Named(Named::Backspace), NONE),
+            (Logical::Other, NONE),
+            (Logical::Named(Named::Enter), SHIFT),
+            (Logical::Other, SHIFT),
+            (Logical::Text("x"), NONE),
+            (Logical::Text("x"), CMD),
+            (Logical::Text("-"), NONE),
+            (Logical::Text("\u{444}"), NONE),
         ];
         for (key, mods) in keys {
-            match route_in_focus(&key, mods, false) {
+            match route_in_focus(key, mods, false) {
                 FocusRoute::Focus(_) | FocusRoute::Swallow => {}
                 FocusRoute::App => panic!("{key:?} {mods:?}: an unbound key must not pass on"),
             }
@@ -603,23 +619,23 @@ mod tests {
     #[test]
     fn app_shortcuts_still_work_in_focus_mode() {
         // Cmd+T, Cmd+D ...: bound, not a focus key, so the bindings run them.
-        let t = WKey::Character("t".into());
-        assert_eq!(route_in_focus(&t, CMD, true), FocusRoute::App);
-        let d = WKey::Character("d".into());
-        assert_eq!(route_in_focus(&d, CMD, true), FocusRoute::App);
+        let t = Logical::Text("t");
+        assert_eq!(route_in_focus(t, CMD, true), FocusRoute::App);
+        let d = Logical::Text("d");
+        assert_eq!(route_in_focus(d, CMD, true), FocusRoute::App);
         // Ctrl+Tab (next tab) and Shift+PageUp (scroll) are bound without Cmd.
-        let tab = WKey::Named(WNamed::Tab);
+        let tab = Logical::Other;
         let ctrl = Mods { ctrl: true, ..NONE };
-        assert_eq!(route_in_focus(&tab, ctrl, true), FocusRoute::App);
+        assert_eq!(route_in_focus(tab, ctrl, true), FocusRoute::App);
         // The sidebar's own chord wins over the pane-focus binding of the same keys.
-        let up = WKey::Named(WNamed::ArrowUp);
+        let up = Logical::Named(Named::ArrowUp);
         assert_eq!(
-            route_in_focus(&up, CMD_OPT, true),
+            route_in_focus(up, CMD_OPT, true),
             FocusRoute::Focus(FocusKey::MoveUp)
         );
         // A bound plain key (a user rebinding of F5) still runs.
-        let f5 = WKey::Named(WNamed::F5);
-        assert_eq!(route_in_focus(&f5, NONE, true), FocusRoute::App);
+        let f5 = Logical::Other;
+        assert_eq!(route_in_focus(f5, NONE, true), FocusRoute::App);
     }
 
     fn rows() -> Vec<NavRow> {

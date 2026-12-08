@@ -1424,16 +1424,16 @@ R7-REC-1) stay as written. The two headings below are unique in this file.
 
 ### R7-REC-1 Commits and counts
 
-BASE `6a784ba`; commit A `<sha A>`; commit B `<sha B>`; commit C `<sha C or none>`.
+BASE `6a784ba`; commit A `dc99a83`; commit B `7c1383d`; commit C `none`.
 
 | Listing | BASE | Commit A | Commit B |
 |---|---|---|---|
-| default | <t>/<i> | <t>/<i> | <t>/<i> |
-| e2e | <t>/<i> | <t>/<i> | <t>/<i> |
-| soak | <t>/<i> | <t>/<i> | <t>/<i> |
+| default | 1844/50 | 1848/50 | 1848/50 |
+| e2e | 795/57 | 799/57 | 743/57 |
+| soak | 695/3 | 699/3 | 643/3 |
 
-Heavy block header: `<line 1 of target/r7-b-artifacts/ci-full-last.txt>`; loadavg
-`<content of target/r7-b-artifacts/loadavg-ci-full.txt>`. Bench stages: not run (D-R7-20).
+Heavy block header: `ci full FAIL run=20261208T073936Z-4593 sha=7c1383d dirty=1 t=410s pass=21 fail=1 skip=1 subset=1`; loadavg
+`{ 2.88 3.24 3.30 }`. Bench stages: not run (D-R7-20).
 
 Migration row 7: slice 7a done; slices 7b, 7c, 7d deferred (D-R7-39).
 
@@ -1449,7 +1449,7 @@ This paragraph stays as written.)
 
 (Rulings made during the run only; rulings made before the build are in section 14.)
 
-<one line per ruling: its D-R7 id, date, who ruled, the ruling; or the single word "none">
+R7-H1, 2026-12-08, coordinator: e2e-sound failed twice (run ids 20261208T073936Z-4593, 20261208T074642Z-18055) and passed on rerun2 (run id 20261208T075047Z-20080); real-device timing (D-R3-82), no code change, no commit C.
 
 ## 18. Rollback
 

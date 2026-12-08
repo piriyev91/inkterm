@@ -1617,28 +1617,34 @@ this file.
 
 ### R9-REC-1 Commits and counts
 
-BASE `5f7d371`; commit A `<sha A>`; commit B `<sha B>`; commit C `<sha C or none>`.
+BASE `5f7d371`; commit A `bc0156d`; commit B `3b386eb`; commit C `none`.
 
 | Listing | BASE | Commit A | Commit B |
 |---|---|---|---|
-| default | 1851/50 | <a default> | <b default> |
-| e2e | 718/56 | <a e2e> | <b e2e> |
-| soak | 618/2 | <a soak> | <b soak> |
+| default | 1851/50 | 1855/50 | 1862/50 |
+| e2e | 718/56 | 722/56 | 726/56 |
+| soak | 618/2 | 622/2 | 626/2 |
 
 | `unsafe` tokens (files/tokens) | BASE | Commit A | Commit B |
 |---|---|---|---|
-| workspace (`crates`) | 33/293 | <a workspace> | <b workspace> |
-| `crates/inkterm-app/src` | 20/204 | <a app> | <b app> |
-| `crates/inkterm-macos` | 4/55 | <a macos> | <b macos> |
+| workspace (`crates`) | 33/293 | 33/293 | 34/304 |
+| `crates/inkterm-app/src` | 20/204 | 20/204 | 20/204 |
+| `crates/inkterm-macos` | 4/55 | 4/55 | 5/66 |
 
-Heavy block header: `<line 1 of ci-full-last.txt>`; loadavg and cores
-`<the two lines of loadavg-ci-full.txt, joined by one blank>`.
+Heavy block header: `ci full FAIL run=20261208T110810Z-94288 sha=3b386eb dirty=1 t=1858s pass=26 fail=1 skip=2`; loadavg and cores
+`{ 1.62 1.77 1.98 } 10`.
 
 Bench stages (recorded, NOT VERIFIED, never a gate: D-R9-23); reference, step 6 run:
 `bench PASS;bench-wanderer FAIL;bench-mark PASS;bench-sidebar PASS;bench-stroke-gpu SKIP;bench-session-prov PASS;`
 
 ```
-<the six bench stage lines of ci-full-last.txt, then every line of it that starts with "fail bench">
+stage bench PASS t=514s pass=48 fail=0 info=28 loadavg=3.12,3.27 cores=10 mem=126.0MB peak=256.0MB gpu=68.0MB runs=5 unsettled=0 latency-p50=18.35ms latency-p99=23.59ms latency-p999=24.10ms latency-n=
+stage bench-wanderer FAIL t=165s passed=0 failed=1 ignored=0
+stage bench-mark PASS t=54s passed=1 failed=0 ignored=0
+stage bench-sidebar PASS t=698s passed=2 failed=0 ignored=0
+stage bench-stroke-gpu SKIP t=5s reason=timestamps passed=3 failed=0 ignored=0 proxy=0.200
+stage bench-session-prov PASS t=4s provisional=session-prov warn=0 discarded=0 loadavg=1.80,1.80
+fail bench-wanderer exit code=101 target/ci/20261208T110810Z-94288/bench-wanderer.log:81
 ```
 
 Migration row 9: slice 9a done; slices 9b, 9c, 9d, 9e deferred (D-R9-1).
@@ -1660,9 +1666,9 @@ This paragraph stays as written.)
 
 (Rulings made during the run only; rulings made before the build are in section 14.)
 
-<the R9-S line of AC-12>
+R9-S: e2e-sound PASS in the heavy block (run 20261208T110810Z-94288).
 
-<each ruling of the run as "D-R9-n: text", one per line, or the word none>
+R9-H1, 2026-12-08, coordinator: V-G7 FAIL because shot-a (unpaced reference, commit A) was captured before its first text draw; shot-b complete; V-G1..V-G6 PASS; no code change, no commit C, no rerun.
 
 ### R9-REC-3 The acceptance of migration row 9, as measured
 
@@ -1672,12 +1678,29 @@ gates are relative; every absolute number below (ms, MB/s, frames per second, pe
 taken on a loaded Mac and is NOT VERIFIED as such (the load rule, D-R0-26a).
 
 ```
-<every line of target/r9-b-artifacts/v-judge.txt, as printed>
+side a load1 2.05 2.47 2.93 3.51 3.83 cores 10
+side a median stalls 598 permille 988.4 blocked 95.43% p99 9.04 ms mbs 78.8 fps 119.0
+side a worst max-acquire 24.01 ms max-frame-gap 92.5 ms
+side b load1 2.43 2.75 2.86 3.47 3.93 cores 10
+side b median stalls 68 permille 113.9 blocked 18.51% p99 8.44 ms mbs 80.1 fps 118.5
+side b worst max-acquire 18.40 ms max-frame-gap 56.5 ms
+side b pace median ticked 549; 101 467 1599 492 | 16 572 2120 577 | 42 554 1906 566 | 83 523 1514 540 | 44 549 1815 561
+idle round 1: frames a 59 b 9; pace b 5 5 5 6
+idle round 2: frames a 10 b 9; pace b 3 7 7 8
+PASS V-G1 stalls per 1000 calls: b at most 0.25 x a
+PASS V-G2 share of wall time in get_current_texture: b at most 0.25 x a + 0.5 points
+PASS V-G3 throughput: b at least 0.90 x a
+PASS V-G4 frames per second: b at least 0.80 x a
+PASS V-G5 the link stopped when nothing waited, and paced the flood when side a stalls
+PASS V-G6 an idle window: no more frames than a + 60, at most 120 ticks
+FAIL V-G7 the two screenshots are byte-identical
+NOTE V-N1 (absolute, never blocks): no acquire of side b reached 4.0 ms: no (worst 18.40 ms)
+verdict FAIL
 ```
 
-Acceptance of migration row 9 (V-G1 and V-G2): <the word met, when the last line of the block above is "verdict PASS"; else the sentence of the coordinator's ruling>.
+Acceptance of migration row 9 (V-G1 and V-G2): met under R9-H1: V-G1 PASS (stalls per 1000 calls 988.4 -> 113.9, bound 0.25 x a) and V-G2 PASS (blocked 95.43% -> 18.51%); the judge's `verdict FAIL` comes from V-G7 only, ruled not caused by Part B.
 
-Migration row 10 (render-thread spike): <the words not triggered by this step, when the last line of the block above is "verdict PASS"; else the sentence of the coordinator's ruling>.
+Migration row 10 (render-thread spike): does not run (D-R9-50): row 9's acceptance is met under R9-H1.
 
 ## 18. Rollback
 

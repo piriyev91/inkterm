@@ -93,6 +93,16 @@ never as a window-system type. Invariant: it depends only on `inkterm-config` an
 `inkterm-workspace` among the Inkterm crates (`inkterm-input` is also allowed), and never on a
 window, GPU, AppKit, terminal, renderer or audio crate.
 
+### inkterm-macos
+
+The macOS platform glue: AppKit and Objective-C calls and their `unsafe` code. Today it holds
+one slice: the Launch Services entry points (`apple_events`), the Dock click and Dock menu
+(`dock`), Secure Keyboard Entry (`secure_input`), the small AppKit and process calls (`macos`)
+and the private `registry`, the one set of main-thread state that AppKit callbacks reach. The
+rest of the app's AppKit code (menus, responder, hotkey panel, settings window) is still in
+`inkterm-app`. Invariant: it depends on no terminal, renderer or GPU crate, and among the
+Inkterm crates only `inkterm-config` is allowed (it uses none today).
+
 ### inkterm-mux-proto
 
 The wire protocol of the session server: the frame codec, typed control messages, data frames,
@@ -110,27 +120,30 @@ on `inkterm-term` and `inkterm-mux-proto`; no window, GPU or AppKit crate.
 The application and the only leaf: a library target `inkterm` (`src/lib.rs`: every module and
 the entry point `run`) plus the binary `inkterm` whose `src/main.rs` only calls
 `inkterm::run()`. The library holds `App` and `UserEvent`, `Win` (one window: panes, tabs,
-sidebar, frame loop), menus, dock, Apple Events, IPC, settings window, hotkey panel, the
+sidebar, frame loop), menus, IPC, settings window, hotkey panel, the
 bridge from config values to runtime options, and the test hooks. The sidebar's pure decisions
 are not here but in `inkterm-core`; the app keeps the window glue that calls them
-(`win/sidebar_*.rs`). Its only public item is `run`. It is the only crate allowed to use `winit`, AppKit and the other GUI crates.
+(`win/sidebar_*.rs`). The Dock, Apple Events and Secure Keyboard Entry glue is not here but in
+`inkterm-macos`; the app wires it to the event loop. Its only public item is `run`. It and
+`inkterm-macos` are the only crates allowed to use `winit`, AppKit and the other GUI crates.
 
 ## Invariants
 
 Only invariants a check enforces are listed, each with its guard.
 
-- **Library crates never reach `winit`, `objc2-app-kit`, `muda`, `arboard`, `global-hotkey` or
-  `objc2-user-notifications`; only `inkterm-app` does.** Guard: the `arch_rules` test in
-  `inkterm-app`.
+- **Library crates other than `inkterm-macos` never reach `winit`, `objc2-app-kit`, `muda`,
+  `arboard`, `global-hotkey` or `objc2-user-notifications`; only `inkterm-app` and
+  `inkterm-macos` do.** Guard: the `arch_rules` test in `inkterm-app`.
 - **Only `inkterm-render` reaches `wgpu`, `naga` or `raw-window-handle`, and it never reaches
   `winit` in its normal graph.** Guard: `arch_rules`.
 - **Objective-C runtime crates reach a library crate only through its named carrier (config
-  through `notify`, audio through `rodio`, render through `wgpu`); no library crate has a direct
-  `objc2*` or `block2` dependency.** Guard: `arch_rules`.
+  through `notify`, audio through `rodio`, render through `wgpu`); no library crate other
+  than `inkterm-macos` has a direct `objc2*` or `block2` dependency.** Guard: `arch_rules`.
 - **Layering: input, workspace, config, audio, term, render and mux-proto depend on no other
   Inkterm crate; core depends only on input, workspace and config and never reaches term,
-  render, audio, mux or the app; mux depends only on term and mux-proto; the app is the only
-  leaf.** Guard: `arch_rules`.
+  render, audio, mux or the app; macos depends on no Inkterm crate except config and never
+  reaches term, render or a GPU crate; mux depends only on term and mux-proto; the app is the
+  only leaf.** Guard: `arch_rules`.
 - **`inkterm-input` has no dependencies; `inkterm-mux-proto` depends only on `serde` and
   `serde_json`.** Guard: `arch_rules`.
 - **No `unsafe` in config, audio, workspace, input, core and mux-proto (`forbid`), and none in term,

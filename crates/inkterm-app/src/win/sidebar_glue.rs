@@ -370,7 +370,7 @@ impl Win {
         host: Option<String>,
         path: String,
     ) {
-        let hosts: Vec<String> = crate::macos::host_name().into_iter().collect();
+        let hosts: Vec<String> = inkterm_macos::macos::host_name().into_iter().collect();
         let Some(dir) = crate::session_glue::local_path(Some((host, path)), &hosts) else {
             return;
         };

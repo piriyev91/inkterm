@@ -9,7 +9,6 @@
 mod a11y;
 mod act;
 mod app;
-mod apple_events;
 #[cfg(test)]
 mod arch_rules;
 #[cfg(test)]
@@ -19,7 +18,6 @@ mod cli;
 mod close;
 mod config_bridge;
 mod convert;
-mod dock;
 mod export;
 mod fall;
 mod hotkey;
@@ -38,7 +36,6 @@ mod lamp_pty;
 mod layout;
 mod links;
 mod logging;
-mod macos;
 mod mark;
 #[cfg(test)]
 mod mark_pty;
@@ -48,10 +45,8 @@ mod notify;
 mod pane;
 mod paste;
 mod print;
-mod registry;
 mod responder;
 mod search;
-mod secure_input;
 mod select;
 mod session_glue;
 mod settings;
@@ -80,6 +75,7 @@ use winit::platform::macos::EventLoopBuilderExtMacOS as _;
 
 use crate::app::{App, UserEvent};
 use crate::cli::Parsed;
+use inkterm_macos::{apple_events, dock};
 
 /// Debug builds only: `inkterm --render-ipc-dialog PNG` renders the D121 dialog to a PNG
 /// without showing it (no window, no modal loop, no command run). `None` for any other launch.
@@ -94,7 +90,7 @@ fn render_ipc_dialog_flag() -> Option<ExitCode> {
     }
     let (message, info) = instance::sample_command_prompt();
     Some(
-        match macos::render_ipc_dialog(std::path::Path::new(png), &message, &info) {
+        match inkterm_macos::macos::render_ipc_dialog(std::path::Path::new(png), &message, &info) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("inkterm: --render-ipc-dialog: {e}");

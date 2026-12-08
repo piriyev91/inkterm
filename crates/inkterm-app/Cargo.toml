@@ -44,6 +44,8 @@ inkterm-render.workspace = true
 inkterm-workspace = { path = "../inkterm-workspace" }
 # The app core without I/O (refactor step 7): the sidebar's pure decisions.
 inkterm-core.workspace = true
+# The macOS platform glue (refactor step 8): AppKit calls and their `unsafe` code.
+inkterm-macos.workspace = true
 winit.workspace = true
 wgpu.workspace = true
 tracing.workspace = true

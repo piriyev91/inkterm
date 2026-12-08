@@ -8,7 +8,6 @@ use crate::layout::geom::Axis;
 use crate::layout::model::{TabHit, Target};
 use crate::layout::space::TabNav;
 use crate::layout::tree::PaneId;
-use crate::macos;
 use crate::menu_glue::context_click;
 use crate::search::{self};
 use crate::select::{self};
@@ -18,6 +17,7 @@ use inkterm_input::{
     MouseButton, MouseEvent, MouseEventKind, MousePosition, WheelAction, WheelDirection,
     alt_screen_wheel_arrows_per_notch, encode_key, encode_mouse, wheel_action,
 };
+use inkterm_macos::macos;
 use inkterm_render::model::ink::STATE_DARK;
 use inkterm_render::skin::{LampTarget, Transition};
 use inkterm_term::{Scroll, ViewportPoint};

@@ -25,9 +25,9 @@ use crate::menu::{
     item_accelerator,
 };
 use crate::responder::{self, EditEnabled, KeyMonitor};
-use crate::secure_input::{self, Carbon, SecureInput, Tracking};
 use crate::shortcuts::Bindings;
 use inkterm_core::sidebar::menu::Entry as SidebarEntry;
+use inkterm_macos::secure_input::{self, Carbon, SecureInput, Tracking};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2_app_kit::{NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification};

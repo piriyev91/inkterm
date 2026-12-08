@@ -23,10 +23,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::apple_events::{self, Request, Target};
 use crate::cli::Options;
 use crate::config_bridge::{ProfileNames, check_profile};
 use crate::ipc::{self, Claim, NewWindow, Requester};
+use inkterm_macos::apple_events::{self, Request, Target};
 
 /// Most requests held before the event loop is ready; the rest are dropped (a launch delivers
 /// a handful, a flood is a misbehaving sender).

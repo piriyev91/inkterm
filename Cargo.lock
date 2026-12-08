@@ -1119,6 +1119,7 @@ dependencies = [
  "inkterm-config",
  "inkterm-core",
  "inkterm-input",
+ "inkterm-macos",
  "inkterm-render",
  "inkterm-term",
  "inkterm-workspace",
@@ -1169,6 +1170,19 @@ dependencies = [
 [[package]]
 name = "inkterm-input"
 version = "0.1.0"
+
+[[package]]
+name = "inkterm-macos"
+version = "0.1.0"
+dependencies = [
+ "block2 0.6.2",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "tempfile",
+ "tracing",
+]
 
 [[package]]
 name = "inkterm-mux"

@@ -1549,13 +1549,13 @@ filled by the developer.
 
 ### R6-REC-1 Commits and counts
 
-BASE `15be1ba`; commit A `<sha A>`; commit B `<sha B>`; commit C `<sha C or none>`.
+BASE `15be1ba`; commit A `2b16e9f`; commit B `e579d93`; commit C `none`.
 
 | Listing | BASE | Commit A | Commit B |
 |---|---|---|---|
-| default | <t>/<i> | <t>/<i> | <t>/<i> |
-| e2e | <t>/<i> | <t>/<i> | <t>/<i> |
-| soak | <t>/<i> | <t>/<i> | <t>/<i> |
+| default | 1841/50 | 1848/50 | 1844/50 |
+| e2e | 792/57 | 799/57 | 795/57 |
+| soak | 692/3 | 699/3 | 695/3 |
 
 (each cell is tests/ignored: tests = `wc -l target/r6-SIDE-artifacts/list-NAME.txt | awk '{print $1}'`,
 ignored = `wc -l target/r6-SIDE-artifacts/ign-NAME.txt | awk '{print $1}'`, with SIDE `base`,
@@ -1570,7 +1570,7 @@ This paragraph stays as written.)
 (Rulings made during the run only; the pre-build rulings D-R6-37..D-R6-45 are in section 14,
 D-R6-44.)
 
-<the D-R6 ids recorded during the run, one line each with its one-line summary, or the word None>
+D-R6-50 (2026-12-08, coordinator ruling on the review of commit B): in `closing_tabs_moves_the_active_index_correctly` the old `assert!(ws.windows().is_empty())` was dropped because `Model` has no window list; `Closed::Window` is still asserted.
 
 ### R6-REC-3 Owner restore check (owner action, not a builder step)
 

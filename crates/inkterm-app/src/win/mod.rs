@@ -9,6 +9,7 @@ macro_rules! content {
     };
 }
 
+mod acquire;
 mod banner;
 mod config;
 mod events;
@@ -297,9 +298,16 @@ pub(crate) struct Bench {
     last_frame: Option<Instant>,
     max_gap: Duration,
     frames: u64,
+    /// The waits in `get_current_texture` (refactor step 9).
+    acquire: acquire::Acquire,
 }
 
 impl Bench {
+    /// One `get_current_texture` call of the run returned after `wait`.
+    pub(crate) fn acquire(&mut self, wait: Duration) {
+        self.acquire.note(wait);
+    }
+
     fn frame(&mut self, now: Instant) {
         let since = self.last_frame.unwrap_or(self.start);
         self.max_gap = self.max_gap.max(now - since);
@@ -313,12 +321,13 @@ impl Bench {
         // The gap up to the end counts too (the UI must keep drawing until the child exits).
         let tail = end - self.last_frame.unwrap_or(self.start);
         format!(
-            "bench-cat: {:.1} MB in {:.3} s = {:.1} MB/s; frames {}; max frame gap {:.1} ms",
+            "bench-cat: {:.1} MB in {:.3} s = {:.1} MB/s; frames {}; max frame gap {:.1} ms\n{}",
             mb,
             secs,
             mb / secs,
             self.frames,
-            self.max_gap.max(tail).as_secs_f64() * 1e3
+            self.max_gap.max(tail).as_secs_f64() * 1e3,
+            self.acquire.line()
         )
     }
 }
@@ -988,6 +997,7 @@ impl Win {
                 last_frame: None,
                 max_gap: Duration::ZERO,
                 frames: 0,
+                acquire: acquire::Acquire::default(),
             }),
             None => None,
         };

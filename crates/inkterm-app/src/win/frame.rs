@@ -1,6 +1,6 @@
 //! Frame production: snapshot to rows, skin step, present or offscreen fallback, resize.
 
-use super::Win;
+use super::{Win, pace};
 use crate::convert;
 use crate::pane::LampPlan;
 use crate::search::{self};
@@ -71,6 +71,9 @@ impl Win {
         if (self.occluded || self.no_drawable) && !self.render_occluded {
             return None;
         }
+        if self.pace_waiting() {
+            return None;
+        }
         let flicker = (self.flicker_running() && !self.was_animating)
             .then(|| self.next_flicker.unwrap_or_else(Instant::now));
         let mut best = flicker;
@@ -90,6 +93,66 @@ impl Win {
             take(pane.mouse.autoscroll_at);
         }
         best
+    }
+
+    /// Whether a frame waits for the next tick of the display link (refactor step 9): that
+    /// frame serves every deadline of the window that only asks for a frame.
+    pub(crate) fn pace_waiting(&self) -> bool {
+        !self.occluded && !self.no_drawable && self.pacer.as_ref().is_some_and(pace::Pacer::waiting)
+    }
+
+    /// A frame request of an on-screen window (refactor step 9): true when it has to wait for
+    /// the next tick of the display link. A window that draws offscreen, has no drawable or is
+    /// being resized with the mouse is never made to wait. A waiting frame is also due two
+    /// refresh intervals from now, should the link not tick.
+    fn pace_wait(&mut self) -> bool {
+        let Some(p) = &mut self.pacer else {
+            return false;
+        };
+        if self.occluded || self.no_drawable || p.resizing() {
+            p.clear();
+            return false;
+        }
+        let now = Instant::now();
+        if p.request(now) {
+            if self.paced_redraw.is_none() {
+                self.paced_redraw = Some(now + 2 * p.interval());
+            }
+            true
+        } else {
+            self.paced_redraw = None;
+            false
+        }
+    }
+
+    /// A tick of the window's display link (refactor step 9): draws the frame that waits for
+    /// it; true when one was drawn.
+    pub(crate) fn frame_tick(&mut self) -> bool {
+        let drawable = !self.occluded && !self.no_drawable;
+        let Some(p) = &mut self.pacer else {
+            return false;
+        };
+        if !p.tick(drawable) {
+            return false;
+        }
+        self.redraw();
+        true
+    }
+
+    /// The pacing counts of the window (`now`, `ticked`, `waits`, `ticks`; refactor step 9);
+    /// `None` when the window is not paced.
+    pub(crate) fn pace_counts(&self) -> Option<[u64; 4]> {
+        self.pacer.as_ref().map(pace::Pacer::counts)
+    }
+
+    /// The pacing line of the `--bench-cat` report.
+    pub(crate) fn pace_line(&self) -> String {
+        match self.pace_counts() {
+            Some([now, ticked, waits, ticks]) => {
+                format!("bench-pace: now {now}; ticked {ticked}; waits {waits}; ticks {ticks}")
+            }
+            None => "bench-pace: off".to_owned(),
+        }
     }
 
     /// Panes of the active tab that are drawn (a zoomed tab shows its focused pane only).
@@ -632,6 +695,9 @@ impl Win {
             self.was_animating = false;
             return;
         }
+        if self.pace_wait() {
+            return;
+        }
         super::lamp_e2e::tick(self);
         super::shell_e2e::tick(self);
         #[cfg(feature = "e2e-hooks")]
@@ -759,6 +825,11 @@ impl Win {
             }
         };
         self.no_drawable = false;
+        if tex.is_some()
+            && let Some(p) = &mut self.pacer
+        {
+            p.drawn(now);
+        }
         let timing = if let Some(tex) = tex {
             let view = tex
                 .texture

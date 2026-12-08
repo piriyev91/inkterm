@@ -51,6 +51,9 @@ pub enum UserEvent {
     Accessibility,
     /// The map thread finished an ink-state map.
     MapReady,
+    /// A tick of a window's display link while a frame waits for it (refactor step 9,
+    /// `win/pace.rs`).
+    FrameTick(WindowId),
     /// An open request from the IPC socket or an Apple Event (`instance::Intake`).
     Open(OpenRequest),
     /// The watcher queued a reload of the configuration file (`config_bridge`).
@@ -1980,6 +1983,9 @@ impl App {
         if !el.exiting() {
             for r in self.wins.values() {
                 tracing::info!(frames = r.frames, "session end");
+                if let Some([now, ticked, waits, ticks]) = r.pace_counts() {
+                    tracing::info!(now, ticked, waits, ticks, "frame pacing");
+                }
             }
         }
         el.exit();
@@ -2147,6 +2153,12 @@ impl ApplicationHandler<UserEvent> for App {
                     if !r.occluded || r.render_occluded {
                         r.window.request_redraw();
                     }
+                }
+            }
+            UserEvent::FrameTick(id) => {
+                if self.wins.get_mut(&id).is_some_and(Win::frame_tick) {
+                    // As after `RedrawRequested`: the snapshot's selection decides Copy.
+                    self.sync_menu(false);
                 }
             }
             UserEvent::BellFallback => inkterm_macos::macos::beep(),

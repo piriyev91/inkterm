@@ -121,7 +121,11 @@ impl Win {
                     tracing::info!(?status, pane = id.0, "child exited");
                     self.sidebar_status(id, id, Event::ChildExit);
                     if let Some(b) = &self.bench {
-                        return Flow::Bench(b.report(Instant::now()));
+                        return Flow::Bench(format!(
+                            "{}\n{}",
+                            b.report(Instant::now()),
+                            self.pace_line()
+                        ));
                     }
                     let close = match on_exit {
                         OnExit::Close => true,

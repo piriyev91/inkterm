@@ -283,6 +283,9 @@ impl Win {
         if self.occluded && !self.render_occluded {
             return None;
         }
+        if self.pace_waiting() {
+            return None;
+        }
         let t = self
             .all_panes()
             .filter_map(|p| p.mark.deadline())

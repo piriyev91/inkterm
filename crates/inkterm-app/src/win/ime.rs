@@ -258,7 +258,7 @@ impl Win {
         // The sidebar has the keyboard (FR-SB-11): committed text never reaches the PTY; one
         // letter or digit is type-to-jump, anything else is dropped.
         if self.sidebar_focus_active() {
-            if let Some(key) = crate::sidebar_keys::commit_focus_key(text) {
+            if let Some(key) = inkterm_core::sidebar::keys::commit_focus_key(text) {
                 self.sidebar_focus_key(key);
             }
             return false;

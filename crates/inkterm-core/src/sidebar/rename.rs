@@ -11,11 +11,11 @@ use inkterm_workspace::view::Rect;
 
 /// Two presses on one row label (or on one tab label of the tab bar, D-FIX-15) within this time
 /// are a double-click.
-pub(crate) const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+pub const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
 /// Where a row's label starts after its indent, in points: the disclosure box (16), the mark
 /// slot (9) and the gap (6). Mirrors `LABEL_INDENT_PT` of `inkterm-render`'s sidebar drawing.
-pub(crate) const LABEL_INDENT_PT: f64 = 16.0 + 9.0 + 6.0;
+pub const LABEL_INDENT_PT: f64 = 16.0 + 9.0 + 6.0;
 /// Right padding of a row's content, in points (the drawing's `RIGHT_PAD_PT`).
 const RIGHT_PAD_PT: f64 = 8.0;
 /// The narrowest field worth opening, in points: a row with less label room is not renamed.
@@ -25,7 +25,7 @@ const MIN_FIELD_PT: f64 = 40.0;
 /// row `rect` with `indent`. The rows scroll under the fixed header: the row must lie fully inside
 /// `rows_top..rows_bottom`, else `None` (a row scrolled out of view is not edited).
 #[must_use]
-pub(crate) fn label_rect(rect: Rect, indent: f64, rows_top: f64, rows_bottom: f64) -> Option<Rect> {
+pub fn label_rect(rect: Rect, indent: f64, rows_top: f64, rows_bottom: f64) -> Option<Rect> {
     if rect.y < rows_top || rect.y + rect.h > rows_bottom {
         return None;
     }
@@ -45,14 +45,7 @@ pub(crate) fn label_rect(rect: Rect, indent: f64, rows_top: f64, rows_bottom: f6
 /// offset now. A row already fully in view keeps `current`; one above goes to the top edge, one
 /// below or partly below to the bottom edge; the result is clamped to `0..=max`.
 #[must_use]
-pub(crate) fn reveal_scroll(
-    current: f64,
-    row_y: f64,
-    row_h: f64,
-    top: f64,
-    bottom: f64,
-    max: f64,
-) -> f64 {
+pub fn reveal_scroll(current: f64, row_y: f64, row_h: f64, top: f64, bottom: f64, max: f64) -> f64 {
     let next = if row_y - current < top {
         row_y - top
     } else if row_y + row_h - current > bottom {
@@ -67,26 +60,26 @@ pub(crate) fn reveal_scroll(
 /// crate's rename rule, which is the tab title rule). `None` (empty or control-only) returns the
 /// row to its automatic name.
 #[must_use]
-pub(crate) fn committed_name(text: &str) -> Option<String> {
+pub fn committed_name(text: &str) -> Option<String> {
     sanitise_name(text)
 }
 
 /// An open sidebar rename: the row, the structure it was opened against and the field's rect.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Open {
+pub struct Open {
     /// The row being renamed.
-    pub(crate) target: RowTarget,
+    pub target: RowTarget,
     /// `Model::sidebar_structure` when the editor opened.
-    pub(crate) structure: u64,
+    pub structure: u64,
     /// The field's rectangle when it opened.
-    pub(crate) rect: Rect,
+    pub rect: Rect,
     /// [`label_key`] of the label the field opened with.
-    pub(crate) label: u64,
+    pub label: u64,
 }
 
 /// A key of a label text, to tell later whether a commit left it as it was.
 #[must_use]
-pub(crate) fn label_key(label: &str) -> u64 {
+pub fn label_key(label: &str) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
     label.hash(&mut h);
@@ -97,28 +90,28 @@ pub(crate) fn label_key(label: &str) -> u64 {
 /// Such a commit is a cancel, so F2 or a double-click followed by Enter never pins an automatic
 /// name; only an empty value returns the row to its automatic name.
 #[must_use]
-pub(crate) fn commit_unchanged(open: &Open, text: &str) -> bool {
+pub fn commit_unchanged(open: &Open, text: &str) -> bool {
     label_key(text) == open.label
 }
 
 /// What is true now, to be compared with an [`Open`] rename.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Now {
+pub struct Now {
     /// Whether the row still exists in the model.
-    pub(crate) exists: bool,
+    pub exists: bool,
     /// `Model::sidebar_structure` now.
-    pub(crate) structure: u64,
+    pub structure: u64,
     /// The row's field rectangle now; `None` when the row is not fully in view.
-    pub(crate) rect: Option<Rect>,
+    pub rect: Option<Rect>,
     /// Whether the sidebar is drawn expanded (a strip or a hidden sidebar has no rows).
-    pub(crate) expanded: bool,
+    pub expanded: bool,
     /// Whether the window has the keys.
-    pub(crate) key: bool,
+    pub key: bool,
 }
 
 /// Why an open rename is dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Cancel {
+pub enum Cancel {
     /// The row is gone.
     RowGone,
     /// Spaces, tabs or panes were added, removed or moved.
@@ -137,7 +130,7 @@ pub(crate) enum Cancel {
 /// changes, the sidebar hides or turns into a strip, the window loses the keys, the row scrolls
 /// out of view, or the label moves.
 #[must_use]
-pub(crate) fn cancel_reason(open: &Open, now: &Now) -> Option<Cancel> {
+pub fn cancel_reason(open: &Open, now: &Now) -> Option<Cancel> {
     if !now.key {
         return Some(Cancel::NotKey);
     }
@@ -160,17 +153,13 @@ pub(crate) fn cancel_reason(open: &Open, now: &Now) -> Option<Cancel> {
 /// Whether a commit may still land on `target` (a stale end event must never rename another row):
 /// the row exists and the structure is the one the editor opened against.
 #[must_use]
-pub(crate) fn commit_applies(open: &Open, exists: bool, structure: u64) -> bool {
+pub fn commit_applies(open: &Open, exists: bool, structure: u64) -> bool {
     exists && structure == open.structure
 }
 
 /// Whether a press on `row` at `now` completes a double-click after `last` (FR-SB-9).
 #[must_use]
-pub(crate) fn is_row_double(
-    last: Option<(RowTarget, Instant)>,
-    row: RowTarget,
-    now: Instant,
-) -> bool {
+pub fn is_row_double(last: Option<(RowTarget, Instant)>, row: RowTarget, now: Instant) -> bool {
     last.is_some_and(|(r, t)| r == row && now.saturating_duration_since(t) <= DOUBLE_CLICK)
 }
 

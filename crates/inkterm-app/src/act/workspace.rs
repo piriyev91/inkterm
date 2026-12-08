@@ -6,9 +6,9 @@ use crate::layout::RESIZE_STEP_PT;
 use crate::layout::geom::Direction;
 use crate::layout::space::TabNav;
 use crate::shortcuts::Shortcut;
-use crate::sidebar_keys::{RenameTabAt, rename_tab_at, workspace_nav};
 use crate::win::Win;
 use inkterm_config::keys::Action;
+use inkterm_core::sidebar::keys::{RenameTabAt, rename_tab_at, workspace_nav};
 use inkterm_workspace::RowTarget;
 
 impl Win {

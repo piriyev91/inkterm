@@ -16,7 +16,7 @@ const PREFIX: &str = "sidebar:";
 
 /// What a menu item does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Verb {
+pub enum Verb {
     /// A new tab (of the workspace; of the window's shown workspace for a tab row).
     NewTab,
     /// Splits the tab's focused pane, or the pane, to the right.
@@ -49,32 +49,32 @@ pub(crate) enum Verb {
 
 /// A chosen item: the verb and the row it was opened on (`None`: the empty space).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Cmd {
-    pub(crate) target: Option<RowTarget>,
-    pub(crate) verb: Verb,
+pub struct Cmd {
+    pub target: Option<RowTarget>,
+    pub verb: Verb,
 }
 
 /// The window's facts that decide the enabled state of the items of a row.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct Facts {
+pub struct Facts {
     /// The workspaces in list order, with their names (for "Move to Workspace").
-    pub(crate) spaces: Vec<(SpaceId, String)>,
+    pub spaces: Vec<(SpaceId, String)>,
     /// The workspace the row is in.
-    pub(crate) space: Option<SpaceId>,
+    pub space: Option<SpaceId>,
     /// A new tab or workspace fits (`Sidebar::can_add_tab`): a refused one spawns no PTY.
-    pub(crate) can_add_tab: bool,
+    pub can_add_tab: bool,
     /// A split of the row's tab fits (`Sidebar::can_add_pane`).
-    pub(crate) can_add_pane: bool,
+    pub can_add_pane: bool,
     /// The panes of the row's tab (a pane row's Zoom and Move to New Tab need two).
-    pub(crate) tab_panes: usize,
+    pub tab_panes: usize,
     /// The tabs of the row's workspace (a tab that is its workspace's only one cannot move to a
     /// new workspace).
-    pub(crate) space_tabs: usize,
+    pub space_tabs: usize,
 }
 
 /// The facts of window state `ws` for the menu of `target` (`None`: the empty space).
 #[must_use]
-pub(crate) fn facts_for(ws: &Workspaces, target: Option<RowTarget>) -> Facts {
+pub fn facts_for(ws: &Workspaces, target: Option<RowTarget>) -> Facts {
     let (space, tab) = match target {
         None => (None, None),
         Some(RowTarget::Space(space)) => (Some(space), None),
@@ -102,7 +102,7 @@ pub(crate) fn facts_for(ws: &Workspaces, target: Option<RowTarget>) -> Facts {
 
 /// One entry of a sidebar menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Entry {
+pub enum Entry {
     /// A command.
     Item {
         cmd: Cmd,
@@ -174,7 +174,7 @@ fn workspace_items(target: RowTarget, facts: &Facts, with_new: bool) -> Vec<Entr
 
 /// The menu of a row (`Some`) or of the empty space (`None`), in the order of FR-SB-8.
 #[must_use]
-pub(crate) fn entries(target: Option<RowTarget>, facts: &Facts) -> Vec<Entry> {
+pub fn entries(target: Option<RowTarget>, facts: &Facts) -> Vec<Entry> {
     let Some(row) = target else {
         return vec![
             item(None, Verb::NewWorkspace, "New Workspace", facts.can_add_tab),
@@ -311,7 +311,7 @@ fn parse_verb(name: &str) -> Option<Verb> {
 
 /// The menu id of a command.
 #[must_use]
-pub(crate) fn menu_id(cmd: &Cmd) -> String {
+pub fn menu_id(cmd: &Cmd) -> String {
     let row = match cmd.target {
         None => "e".to_owned(),
         Some(RowTarget::Space(s)) => format!("s{}", s.get()),
@@ -323,7 +323,7 @@ pub(crate) fn menu_id(cmd: &Cmd) -> String {
 
 /// The command of a menu id; `None` when it is not a sidebar id.
 #[must_use]
-pub(crate) fn decode(id: &str) -> Option<Cmd> {
+pub fn decode(id: &str) -> Option<Cmd> {
     let rest = id.strip_prefix(PREFIX)?;
     let (row, verb) = rest.split_once(':')?;
     let verb = parse_verb(verb)?;

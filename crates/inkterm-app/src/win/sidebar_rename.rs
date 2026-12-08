@@ -1,7 +1,7 @@
 //! The inline rename of a sidebar row in one window (FR-SB-9, D-SB-w): the `NSTextField` editor
 //! of `tab_editor.rs` is laid over the row's label (the tab bar's rename uses the same editor and
 //! the same generation counter, so only one field is ever open). What to commit, where the field
-//! sits and when it is dropped are pure functions in [`crate::sidebar_rename`]; only the glue to
+//! sits and when it is dropped are pure functions in [`inkterm_core::sidebar::rename`]; only the glue to
 //! the model and to the field is here.
 
 use inkterm_workspace::view::Rect;
@@ -10,7 +10,7 @@ use inkterm_workspace::{Presentation, RowTarget};
 use super::Win;
 use crate::layout::tab::TabId;
 use crate::layout::tree::PaneId;
-use crate::sidebar_rename::{self, Now, Open};
+use inkterm_core::sidebar::rename::{self as sidebar_rename, Now, Open};
 
 impl Win {
     /// The label and the field rectangle of `target` as the sidebar shows it now: the row's text

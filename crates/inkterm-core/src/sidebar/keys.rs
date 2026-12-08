@@ -12,7 +12,7 @@ use inkterm_workspace::{RowTarget, SpaceId, TabRef};
 
 /// A workspace chord's target: the next or previous workspace (wrapping) or a numbered one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SpaceNav {
+pub enum SpaceNav {
     /// The next (`true`) or previous (`false`) workspace, with wraparound.
     Cycle(bool),
     /// Workspace 1..8; 9 is the last one.
@@ -21,7 +21,7 @@ pub(crate) enum SpaceNav {
 
 /// The navigation a workspace action stands for; `None` for any other action.
 #[must_use]
-pub(crate) fn workspace_nav(action: Action) -> Option<SpaceNav> {
+pub fn workspace_nav(action: Action) -> Option<SpaceNav> {
     Some(match action {
         Action::NextWorkspace => SpaceNav::Cycle(true),
         Action::PreviousWorkspace => SpaceNav::Cycle(false),
@@ -41,7 +41,7 @@ pub(crate) fn workspace_nav(action: Action) -> Option<SpaceNav> {
 /// The workspace `nav` selects among `spaces` (in list order) when `active` is shown. `None` when
 /// there is no such workspace or it is the shown one already (nothing to switch).
 #[must_use]
-pub(crate) fn space_target(spaces: &[SpaceId], active: usize, nav: SpaceNav) -> Option<SpaceId> {
+pub fn space_target(spaces: &[SpaceId], active: usize, nav: SpaceNav) -> Option<SpaceId> {
     let len = spaces.len();
     let index = match nav {
         SpaceNav::Cycle(forward) => {
@@ -58,11 +58,7 @@ pub(crate) fn space_target(spaces: &[SpaceId], active: usize, nav: SpaceNav) -> 
 /// without the narrow rule (a narrow window still flips the saved choice, D-SB-i). `None` when
 /// nothing changes: `sidebar.mode = "never"` ignores the key.
 #[must_use]
-pub(crate) fn toggled_shown(
-    config: &SidebarConfig,
-    shown: Option<bool>,
-    spaces: usize,
-) -> Option<bool> {
+pub fn toggled_shown(config: &SidebarConfig, shown: Option<bool>, spaces: usize) -> Option<bool> {
     if config.mode == Mode::Never {
         return None;
     }
@@ -72,7 +68,7 @@ pub(crate) fn toggled_shown(
 
 /// A key the sidebar's focus mode takes (D287).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FocusKey {
+pub enum FocusKey {
     /// Selection up.
     Up,
     /// Selection down.
@@ -104,7 +100,7 @@ pub(crate) enum FocusKey {
 impl FocusKey {
     /// Whether a key repeat fires it again.
     #[must_use]
-    pub(crate) fn repeats(self) -> bool {
+    pub fn repeats(self) -> bool {
         matches!(
             self,
             Self::Up
@@ -123,7 +119,7 @@ impl FocusKey {
 /// The logical key of a press as the focus mode reads it: an owned value, so the rules below name
 /// no window-system type. The window glue makes it from the event's key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Logical<'a> {
+pub enum Logical<'a> {
     /// A key without text that the focus mode has a use for.
     Named(Named),
     /// The text of a key that produces text.
@@ -134,7 +130,7 @@ pub(crate) enum Logical<'a> {
 
 /// The keys without text that the focus mode has a use for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Named {
+pub enum Named {
     /// Up arrow.
     ArrowUp,
     /// Down arrow.
@@ -161,7 +157,7 @@ pub(crate) enum Named {
 
 /// The focus-mode key of a press: `key` is the logical key, `mods` the chord modifiers.
 #[must_use]
-pub(crate) fn focus_key(key: Logical<'_>, mods: Mods) -> Option<FocusKey> {
+pub fn focus_key(key: Logical<'_>, mods: Mods) -> Option<FocusKey> {
     let plain = mods.is_empty();
     match key {
         Logical::Named(named) => match named {
@@ -196,13 +192,13 @@ pub(crate) fn focus_key(key: Logical<'_>, mods: Mods) -> Option<FocusKey> {
 /// sidebar has rows to select. A collapsed or hidden one ends it, so it cannot come back when the
 /// sidebar expands again.
 #[must_use]
-pub(crate) fn focus_survives(presentation: Presentation) -> bool {
+pub fn focus_survives(presentation: Presentation) -> bool {
     presentation == Presentation::Expanded
 }
 
 /// Where the Rename Tab action edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RenameTabAt {
+pub enum RenameTabAt {
     /// The tab's label in the tab bar.
     Bar,
     /// The tab's row in the sidebar (the bar is hidden while the sidebar is expanded).
@@ -214,7 +210,7 @@ pub(crate) enum RenameTabAt {
 /// The place Rename Tab edits: the shown tab's row while the sidebar is expanded (it hides the
 /// tab bar, FR-SB-5), else the bar.
 #[must_use]
-pub(crate) fn rename_tab_at(sidebar_expanded: bool, shown: Option<TabRef>) -> RenameTabAt {
+pub fn rename_tab_at(sidebar_expanded: bool, shown: Option<TabRef>) -> RenameTabAt {
     match (sidebar_expanded, shown) {
         (true, Some(tab)) => RenameTabAt::Row(tab),
         (true, None) => RenameTabAt::Nothing,
@@ -225,7 +221,7 @@ pub(crate) fn rename_tab_at(sidebar_expanded: bool, shown: Option<TabRef>) -> Re
 /// The focus-mode key of text committed by the input method (a dead-key accent, a composed
 /// letter): one letter or digit is type-to-jump; anything else is dropped. Never sent to the PTY.
 #[must_use]
-pub(crate) fn commit_focus_key(text: &str) -> Option<FocusKey> {
+pub fn commit_focus_key(text: &str) -> Option<FocusKey> {
     focus_key(Logical::Text(text), Mods::default())
 }
 
@@ -237,7 +233,7 @@ fn only(mods: Mods, cmd: bool, opt: bool) -> bool {
 /// Where a key press goes while the sidebar has the keyboard focus. There is no variant that
 /// reaches the PTY (D287: the keys never do).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FocusRoute {
+pub enum FocusRoute {
     /// The sidebar takes it.
     Focus(FocusKey),
     /// An app shortcut: the bindings run it as usual (Cmd+T, Cmd+D, ...).
@@ -249,7 +245,7 @@ pub(crate) enum FocusRoute {
 /// The route of a press in focus mode: the sidebar's keys come first (Cmd+Option+Up moves a row
 /// here instead of focusing the pane above), then any bound app shortcut, else the key is dropped.
 #[must_use]
-pub(crate) fn route_in_focus(key: Logical<'_>, mods: Mods, bound: bool) -> FocusRoute {
+pub fn route_in_focus(key: Logical<'_>, mods: Mods, bound: bool) -> FocusRoute {
     match focus_key(key, mods) {
         Some(k) => FocusRoute::Focus(k),
         None if bound => FocusRoute::App,
@@ -259,20 +255,20 @@ pub(crate) fn route_in_focus(key: Logical<'_>, mods: Mods, bound: bool) -> Focus
 
 /// One selectable row of the sidebar, in list order.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct NavRow {
+pub struct NavRow {
     /// The row.
-    pub(crate) target: RowTarget,
+    pub target: RowTarget,
     /// 0 workspace, 1 tab, 2 pane.
-    pub(crate) depth: u8,
+    pub depth: u8,
     /// `Some(expanded)` for a row with a disclosure triangle.
-    pub(crate) expanded: Option<bool>,
+    pub expanded: Option<bool>,
     /// The label the type-to-jump matches.
-    pub(crate) label: String,
+    pub label: String,
 }
 
 /// What a focus key does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Step {
+pub enum Step {
     /// Nothing changes.
     Stay,
     /// The selection moves to a row.
@@ -294,7 +290,7 @@ pub(crate) enum Step {
 /// What `key` does with `rows` and the `selected` row. A selection that is not in the list counts
 /// as the first row.
 #[must_use]
-pub(crate) fn step(rows: &[NavRow], selected: Option<RowTarget>, key: FocusKey) -> Step {
+pub fn step(rows: &[NavRow], selected: Option<RowTarget>, key: FocusKey) -> Step {
     if key == FocusKey::Leave {
         return Step::Leave;
     }
@@ -360,7 +356,7 @@ pub(crate) fn step(rows: &[NavRow], selected: Option<RowTarget>, key: FocusKey) 
 
 /// The index a one-place move lands on in a list of `len`, or `None` at the end of the list.
 #[must_use]
-pub(crate) fn move_index(len: usize, index: usize, down: bool) -> Option<usize> {
+pub fn move_index(len: usize, index: usize, down: bool) -> Option<usize> {
     if down {
         (index + 1 < len).then_some(index + 1)
     } else {
@@ -371,7 +367,7 @@ pub(crate) fn move_index(len: usize, index: usize, down: bool) -> Option<usize> 
 /// The scroll offset that shows the row `[row_y, row_y + row_h)` (unscrolled content
 /// coordinates) inside the rows area `[top, bottom)`: unchanged when it is in view already.
 #[must_use]
-pub(crate) fn reveal_scroll(scroll: f64, row_y: f64, row_h: f64, top: f64, bottom: f64) -> f64 {
+pub fn reveal_scroll(scroll: f64, row_y: f64, row_h: f64, top: f64, bottom: f64) -> f64 {
     let y = row_y - scroll;
     if y < top {
         (row_y - top).max(0.0)

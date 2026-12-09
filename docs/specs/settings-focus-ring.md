@@ -9,7 +9,12 @@ so AppKit draws its blue keyboard focus ring around the key view. Clicking anoth
 the selection (the dark fill) but does not move the key view, so the ring stays on the row that
 was focused first (reported: a blue frame stuck around "General" whatever is selected).
 
-## Decision
+## Decision (superseded part: the system ring is now off)
+
+Follow-up, 2026-12-09: the owner reported the blue ring itself as a stray frame around the
+selected row. The sidebar items now carry `NSFocusRingTypeNone`; the selection fill is the only
+focus sign, and the key view still moves with the selection so keyboard navigation and
+accessibility are unchanged. No ring is drawn at all. The text below records the first round.
 
 The selected sidebar item is always the key view. `Inner::show_section` already repaints every
 item with its selected flag; it now also makes the selected item the window's first responder.

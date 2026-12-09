@@ -11,7 +11,7 @@ use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send, sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSBezierPath, NSButton, NSColor, NSControl, NSEvent, NSFont,
+    NSApplication, NSBezierPath, NSButton, NSColor, NSControl, NSEvent, NSFocusRingType, NSFont,
     NSFontAttributeName, NSForegroundColorAttributeName, NSStringDrawing as _, NSView,
 };
 use objc2_foundation::{NSDictionary, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
@@ -110,6 +110,9 @@ impl DrawnButton {
         // SAFETY: `init` of the superclass on a freshly allocated object.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
         this.setBordered(false);
+        // The selection fill is the focus: AppKit's blue ring around a sidebar item looks like a
+        // stray frame around the selected row and reports to the owner as a bug.
+        this.setFocusRingType(NSFocusRingType::None);
         this.setTitle(&NSString::from_str(title));
         this
     }

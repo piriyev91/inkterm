@@ -3,7 +3,7 @@
 [![CI](https://github.com/piriyev91/inkterm/actions/workflows/ci.yml/badge.svg)](https://github.com/piriyev91/inkterm/actions/workflows/ci.yml)
 [![Licence: MIT OR Apache-2.0](https://img.shields.io/badge/licence-MIT%20OR%20Apache--2.0-blue.svg)](#licence)
 
-![Inkterm: a typewriter page under a lamp](docs/readme/hero.png)
+![Typing in Inkterm: the lamp follows the cursor](docs/readme/hero.gif)
 
 A terminal for macOS that looks like a typewriter page under a lamp: heavy slab type with
 imperfect ink on textured paper, in a dark room where the only light is a warm cone that follows

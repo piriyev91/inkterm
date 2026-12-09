@@ -367,6 +367,20 @@ fn exercise(dir: &Path) -> Result<Vec<Check>, String> {
         read,
     );
 
+    // Snow (docs/specs/snow.md): the Appearance switch writes `effects.snow` at once.
+    let before = read();
+    if let Some(Controls::Toggle(c)) = inner.row_ui_for("effects.snow").map(|r| &r.controls) {
+        c.set_state(NSControlStateValueOn);
+        fire(c);
+    }
+    let (_, added) = changed(&before, &read());
+    expect(
+        &mut out,
+        "snow_row_toggles_effects_snow",
+        added.iter().any(|l| l == "snow = true"),
+        || format!("added {added:?}"),
+    );
+
     // The kitty sheet: Cancel writes nothing and the switch goes back; Turn On writes.
     spy.kitty_answer.set(false);
     let before = read();

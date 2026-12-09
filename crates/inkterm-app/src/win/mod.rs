@@ -37,6 +37,7 @@ pub(crate) mod sidebar_glue;
 mod sidebar_input;
 mod sidebar_menu;
 mod sidebar_rename;
+mod snow;
 pub(crate) mod tabbar;
 #[cfg(feature = "e2e-hooks")]
 pub(crate) mod wake_e2e;
@@ -440,6 +441,8 @@ pub(crate) struct Win {
     map_worker: MapWorker,
     /// Flicker clock origin.
     pub(crate) clock0: Instant,
+    /// When the snow started falling in this window (`effects.snow`, `docs/specs/snow.md`).
+    pub(crate) snow_start: Instant,
     /// Time of the last skin step.
     pub(crate) last_step: Instant,
     /// The skin was animating after the last rendered frame.
@@ -1174,6 +1177,7 @@ impl Win {
             pinned_focus: opts.focus,
             map_worker: MapWorker::spawn(proxy.clone())?,
             clock0,
+            snow_start: Instant::now(),
             last_step: Instant::now(),
             was_animating: false,
             last_flicker: 1.0,

@@ -146,8 +146,8 @@ pub(crate) fn fill_floored(
     });
 }
 
-/// A floating dot (quick bar icons, unlit).
-fn disc(ch: &mut Chrome, cx: f32, cy: f32, d: f32, colour: [f32; 4]) {
+/// A floating dot (quick bar icons, unlit; also the app's snow flakes).
+pub fn disc(ch: &mut Chrome, cx: f32, cy: f32, d: f32, colour: [f32; 4]) {
     fill(
         ch,
         rect(cx - d / 2.0, cy - d / 2.0, d, d),

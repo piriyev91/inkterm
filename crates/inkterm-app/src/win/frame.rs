@@ -50,6 +50,9 @@ fn flicker_interval() -> Duration {
     Duration::from_secs_f32(1.0 / FLICKER_FPS)
 }
 
+/// Ticks per second while the snow falls (`docs/specs/snow.md`): a slow drift needs no more.
+const SNOW_FPS: f32 = 30.0;
+
 /// Whether the lamp reads (SPEC 3.3): the reading-mode setting is on, no carry is in progress
 /// and the viewport is scrolled back past the cursor or a search is open. The snapshot's
 /// cursor visibility (DECTCEM) is deliberately not an input (D139).
@@ -64,8 +67,8 @@ fn reading_decision(
 }
 
 impl Win {
-    /// When the skin needs a frame without other input: flicker (30 fps), the end of the
-    /// next blink phase (none while steady, so an idle window with
+    /// When the skin needs a frame without other input: flicker (30 fps), the snow (30 fps),
+    /// the end of the next blink phase (none while steady, so an idle window with
     /// a steady cursor renders no frames).
     pub(crate) fn skin_deadline(&self) -> Option<Instant> {
         if (self.occluded || self.no_drawable) && !self.render_occluded {
@@ -80,6 +83,7 @@ impl Win {
         let mut take = |t: Option<Instant>| {
             best = [best, t].into_iter().flatten().min();
         };
+        take(self.snow_deadline());
         take(super::lamp_e2e::deadline(self));
         take(super::shell_e2e::deadline(self));
         // The copied pill goes away on its own frame.
@@ -168,6 +172,21 @@ impl Win {
     pub(crate) fn flicker_running(&self) -> bool {
         self.panes.active().skin.flickering(&self.eff())
             && (self.render_occluded || !(self.occluded || self.no_drawable))
+    }
+
+    /// Whether the snow falls in this window: `effects.snow` on and macOS Reduce Motion off,
+    /// as for the other effects (`docs/specs/snow.md`).
+    pub(crate) fn snow_running(&self) -> bool {
+        self.opts_layout.effects.snow && !self.look.reduce_motion
+    }
+
+    /// The next 1/30 s tick of the snow: the frame that keeps it moving without other events.
+    fn snow_deadline(&self) -> Option<Instant> {
+        if !self.snow_running() {
+            return None;
+        }
+        let ticks = self.snow_start.elapsed().as_secs_f32() * SNOW_FPS;
+        Some(self.snow_start + Duration::from_secs_f32((ticks.floor() + 1.0) / SNOW_FPS))
     }
 
     /// Bookkeeping of the measurement hooks for a snapshot just taken: the cold-start log
@@ -800,6 +819,8 @@ impl Win {
                 >= FLICKER_MIN_STEP;
         }
         let drawn: Vec<_> = visible.iter().map(|&id| super::rid(id)).collect();
+        // The snow moves on every frame of its own ticks, so its frames are never dropped.
+        let snow = self.snow_running();
         if !self.renderer.needs_frame_in(Some(&drawn))
             && !self.force_frame
             && !map_changed
@@ -809,6 +830,7 @@ impl Win {
             && !fall.draw
             && !wan.draw
             && !mark_draw
+            && !snow
         {
             // Nothing to draw: a dropped (stale) map result is recomputed now rather than at
             // the next input.

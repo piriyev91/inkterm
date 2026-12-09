@@ -270,9 +270,9 @@ volume = 0.5
 # Silent while Secure Keyboard Entry is on.
 mute_on_secure_input = true
 
-# Letter fall (FR-FX), wanderer (FR-WAN) and result mark (FR-MARK). Global only, not in
-# profiles. `enabled`, `sound`, `wanderer` and `result_mark` apply at once; the physics
-# keys apply to the next clear.
+# Letter fall (FR-FX), wanderer (FR-WAN), result mark (FR-MARK) and snow. Global only,
+# not in profiles. `enabled`, `sound`, `wanderer`, `result_mark` and `snow` apply at once;
+# the physics keys apply to the next clear.
 [effects]
 # Letters fall when the screen is cleared; off: clears are instant (also off while macOS
 # Reduce Motion is on).
@@ -302,6 +302,8 @@ wanderer = true
 # A small mark at the top-right of a pane when a command finishes (OSC 133 shell integration);
 # off in plain mode.
 result_mark = true
+# Small flakes of the theme's tints drift down the sheet; off while macOS Reduce Motion is on.
+snow = false
 
 # Shell integration (FR-SH).
 [shell_integration]

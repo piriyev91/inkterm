@@ -18,7 +18,7 @@ const COPIED: &str = "Copied";
 
 impl Win {
     /// The sheet area and the first y below the title-bar strip and the tab bar.
-    fn content_area(&self) -> Option<(Rect, f32)> {
+    pub(super) fn content_area(&self) -> Option<(Rect, f32)> {
         let c = self.model.computed()?;
         let strip = c
             .panes

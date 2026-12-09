@@ -29,6 +29,12 @@
             "context": "gate"
           },
           {
+            "context": "test"
+          },
+          {
+            "context": "security"
+          },
+          {
             "context": "pr-title"
           },
           {
@@ -55,13 +61,6 @@
           "squash"
         ]
       }
-    }
-  ],
-  "bypass_actors": [
-    {
-      "actor_id": 5,
-      "actor_type": "RepositoryRole",
-      "bypass_mode": "always"
     }
   ]
 }

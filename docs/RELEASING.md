@@ -11,7 +11,8 @@ but GitHub refuses to enforce the settings and CodeQL/dependency-review stop at 
 2. Every required check is green: `gate`, `pr-title`, `lint`, `codeql`, `dependency-review`.
 3. Squash merge. The release workflow starts on `main`.
 4. `release-plz` opens or updates the release PR: version bump, `CHANGELOG.md`, title
-   `chore(release): v<version>`.
+   `chore(release): v<version>`. Only `inkterm-app` is released (`.release-plz.toml`): the other
+   crates ship inside the same binary, and its changelog pulls their commits in.
 5. Squash merge the release PR. The workflow tags `v<version>` and creates the GitHub Release
    whose body is the changelog release-plz wrote.
 6. The `dist` job builds the universal ad-hoc signed DMG (`just dist`, profile `dist`, no
@@ -32,9 +33,9 @@ deletion, no force push, no bypass actors. Also set squash-only merges and delet
 in the repository settings.
 
 The script also applies the separate `tags` ruleset (`.github/rulesets/tags.json`): `v*` tags are
-never deleted or moved. The `main` ruleset carries a bypass for the repository admin role so a
-release PR opened by the bot (which has no checks of its own) can be merged by the owner; the
-release workflow and the owner are the only users of it.
+never deleted or moved. The `main` ruleset has no bypass actors, admins included: the release PR
+is opened by `release-plz` with the `RELEASE_PLZ_TOKEN` secret, so its checks run like any other
+PR and it merges through the same gate.
 
 ## Approvals
 
@@ -43,11 +44,12 @@ one developer: a required approval would block every PR including the release PR
 still restricted to the owner because he holds the only write access; nobody else can merge.
 `.github/CODEOWNERS` is `* @piriyev91` so any future collaborator's change lands in his review.
 
-Required checks, by name: `gate`, `pr-title`, `lint`, `codeql`, `dependency-review`. The names are
-the job ids in `.github/workflows/ci.yml` and `pr.yml`; renaming a job means updating
-`.github/rulesets/main.json` and this list in the same change. `gate` runs fmt, clippy, the
-deterministic unit suites, `cargo deny` and `cargo audit`; the `*_pty_real` tests drive real
-shells and are wall-clock bound, so they stay in the local heavy block.
+Required checks, by name: `gate`, `test`, `security`, `pr-title`, `lint`, `codeql`,
+`dependency-review`. The names are the job ids in `.github/workflows/ci.yml` and `pr.yml`;
+renaming a job means updating `.github/rulesets/main.json` and this list in the same change.
+`gate` runs fmt and clippy, `test` the deterministic unit suites (the `*_pty_real` tests drive
+real shells and are wall-clock bound, so they stay in the local heavy block), and `security`
+runs `cargo deny` and `cargo audit` on a Linux runner. The three run at the same time.
 
 ## The token
 
@@ -55,10 +57,12 @@ shells and are wall-clock bound, so they stay in the local heavy block.
 `contents: write` and `pull-requests: write` on the `release-plz` job only.
 
 A pull request opened with `GITHUB_TOKEN` does not start `pull_request` workflows, so the release
-PR would have no checks and could not merge under the ruleset. Create a fine-grained personal
-access token (repository `inkterm`, `Contents: read and write`, `Pull requests: read and write`),
-store it as the Actions secret `RELEASE_PLZ_TOKEN`; `release.yml` uses it for release-plz and
-falls back to `GITHUB_TOKEN` when it is absent. Rotate it at least once a year.
+PR would have no checks and could not merge under the ruleset. The fine-grained personal access
+token (repository `inkterm`, `Contents: read and write`, `Pull requests: read and write`) is
+stored as the Actions secret `RELEASE_PLZ_TOKEN`; `release.yml` uses it for release-plz and falls
+back to `GITHUB_TOKEN` when it is absent (the release PR then has no checks and only the owner can
+merge it with the ruleset bypass, which no longer exists). Rotate it at least once a year — the
+current one expires 2027-03-09.
 
 ## Failure handling
 

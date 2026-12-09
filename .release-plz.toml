@@ -4,6 +4,9 @@
 # Versions and tags come from git tags, never from a registry (every crate is publish = false).
 git_only = true
 publish = false
+# Only the app is released. The other crates are internal pieces of the same binary: releasing
+# them would tag, open a release PR and write a changelog section for each of them.
+release = false
 # One changelog for the whole workspace, at the repository root.
 changelog_update = true
 changelog_path = "./CHANGELOG.md"
@@ -17,9 +20,23 @@ semver_check = false
 
 [[package]]
 name = "inkterm-app"
+release = true
 git_tag_name = "v{{ version }}"
 git_tag_enable = true
 git_release_enable = true
+# Every crate ships inside the app, so the changelog lists their commits too.
+changelog_include = [
+    "inkterm-term",
+    "inkterm-input",
+    "inkterm-config",
+    "inkterm-audio",
+    "inkterm-render",
+    "inkterm-core",
+    "inkterm-macos",
+    "inkterm-workspace",
+    "inkterm-mux-proto",
+    "inkterm-mux",
+]
 
 [changelog]
 # Conventional commits only: a commit that matches none of the parsers is left out.

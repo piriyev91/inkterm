@@ -86,6 +86,16 @@ colour stays an explicit highlighter. The default (no override) becomes the inve
 the full non-bench heavy block before the branch is offered; `just bundle` for the hand-over
 build. No visible-window run is needed: the change is in the cell conversion and a golden.
 
+## Results
+
+Built 2026-12-09 on `fix/selection-inverse` from `main` `0e4e582`; commit `5db96b3`.
+
+`cargo fmt --check` clean; `just clippy` clean; `cargo test --workspace` green (app lib 641,
+render lib 172, render it 131); `just ci full test e2e-window` PASS `passed=16`; the full
+non-bench heavy block PASS on every stage (23 PASS, `e2e-hotkey` SKIP reason=visible),
+`stage test passed=1848`. No golden changed (`colors_exact.png` is pre-existing GPU jitter and
+was reverted). The owner checks the look on the installed app.
+
 ## Rollback
 
 `git revert` the single commit: the selection returns to the amber wash with no state or file

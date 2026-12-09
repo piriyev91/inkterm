@@ -7,6 +7,271 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/piriyev91/inkterm/releases/tag/inkterm-mux-v0.1.1) - 2026-12-09
+
+### Added
+
+- session server WP-SS1..3 (proto, mirror engine, server core) - wip
+- auto-inject the shell integration for zsh and bash (D266)
+- hardening, release readiness and security audit (M6)
+
+### Changed
+
+- step 1 part A, one tests/it binary per crate
+
+### Documentation
+
+- the hero shows the clear-screen letter fall ([#10](https://github.com/piriyev91/inkterm/pull/10))
+- a README with a hero screenshot ([#7](https://github.com/piriyev91/inkterm/pull/7))
+
+### Fixed
+
+- functional audit fixes, live perf settings and vim defaults
+
+## [0.1.1](https://github.com/piriyev91/inkterm/releases/tag/inkterm-mux-proto-v0.1.1) - 2026-12-09
+
+### Added
+
+- session server WP-SS1..3 (proto, mirror engine, server core) - wip
+- auto-inject the shell integration for zsh and bash (D266)
+- hardening, release readiness and security audit (M6)
+
+### Changed
+
+- step 1 part A, one tests/it binary per crate
+
+### Documentation
+
+- the hero shows the clear-screen letter fall ([#10](https://github.com/piriyev91/inkterm/pull/10))
+- a README with a hero screenshot ([#7](https://github.com/piriyev91/inkterm/pull/7))
+
+### Fixed
+
+- functional audit fixes, live perf settings and vim defaults
+
+## [0.1.1](https://github.com/piriyev91/inkterm/compare/v0.1.0...v0.1.1) - 2026-12-09
+
+### Documentation
+
+- the hero shows the clear-screen letter fall ([#10](https://github.com/piriyev91/inkterm/pull/10))
+- a README with a hero screenshot ([#7](https://github.com/piriyev91/inkterm/pull/7))
+
+### Fixed
+
+- the settings sidebar carries no system focus ring ([#8](https://github.com/piriyev91/inkterm/pull/8))
+
+## [0.1.1](https://github.com/piriyev91/inkterm/releases/tag/inkterm-macos-v0.1.1) - 2026-12-09
+
+### Added
+
+- auto-inject the shell integration for zsh and bash (D266)
+- hardening, release readiness and security audit (M6)
+
+### Changed
+
+- step 9 part B, on-screen frames are paced by the window's display link
+- step 8 part B, new crate inkterm-macos with the Launch Services, Dock and secure-input glue
+
+### Documentation
+
+- the hero shows the clear-screen letter fall ([#10](https://github.com/piriyev91/inkterm/pull/10))
+- a README with a hero screenshot ([#7](https://github.com/piriyev91/inkterm/pull/7))
+
+### Fixed
+
+- a moved tab keeps its profile, a started shell names its pane
+- secure input follows the key window, quit waits for a modal alert
+- the tab bar owns its presses, the empty band is the title bar
+- functional audit fixes, live perf settings and vim defaults
+
+## [0.1.1](https://github.com/piriyev91/inkterm/releases/tag/inkterm-core-v0.1.1) - 2026-12-09
+
+### Added
+
+- compact sidebar, group separators and a Copied pill
+- auto-inject the shell integration for zsh and bash (D266)
+- hardening, release readiness and security audit (M6)
+
+### Changed
+
+- step 7 part B, new crate inkterm-core with the sidebar's pure decisions
+
+### Documentation
+
+- the hero shows the clear-screen letter fall ([#10](https://github.com/piriyev91/inkterm/pull/10))
+- a README with a hero screenshot ([#7](https://github.com/piriyev91/inkterm/pull/7))
+
+### Fixed
+
+- the tab bar owns its presses, the empty band is the title bar
+- functional audit fixes, live perf settings and vim defaults
+
+## [0.1.1](https://github.com/piriyev91/inkterm/releases/tag/inkterm-workspace-v0.1.1) - 2026-12-09
+
+### Added
+
+- compact sidebar, group separators and a Copied pill
+- sidebar integration (workspaces, status marks, drag and drop, rename, keys, settings)
+- inkterm-workspace crate and sidebar spec
+- auto-inject the shell integration for zsh and bash (D266)
+- hardening, release readiness and security audit (M6)
+
+### Changed
+
+- step 1 part A, one tests/it binary per crate
+
+### Documentation
+
+- the hero shows the clear-screen letter fall ([#10](https://github.com/piriyev91/inkterm/pull/10))
+- a README with a hero screenshot ([#7](https://github.com/piriyev91/inkterm/pull/7))
+
+### Fixed
+
+- functional audit fixes, live perf settings and vim defaults
+
+## [0.1.1](https://github.com/piriyev91/inkterm/releases/tag/inkterm-render-v0.1.1) - 2026-12-09
+
+### Added
+
+- compact sidebar, group separators and a Copied pill
+- sidebar integration (workspaces, status marks, drag and drop, rename, keys, settings)
+- night colour scheme for the lamp theme
+- auto-inject the shell integration for zsh and bash (D266)
+- result marks on screen after each command (M9 WP1e)
+- Lottie layer with velato flattening sink (M9 WP1d)
+- automated test runner, git hooks and idle redraw fix (D250-D263)
+- GPU stroke and fill layers, lamp slide on Enter and Lottie result-mark spec (M9 WP1a-c)
+- wanderer in the dark corner (M8)
+- clear-screen letter fall, settings window and mechanical sound pack (M7)
+- hardening, release readiness and security audit (M6)
+- hotkey window, sounds, shell integration and inline images (M5)
+- windows, tabs, splits and native macOS app (M4)
+- interaction and protocols (M3)
+- lamp skin, bottom lamp model and terminal parity basics
+- scaffold Inkterm with look prototype and terminal core on screen
+
+### Changed
+
+- step 1 part A, one tests/it binary per crate
+
+### Documentation
+
+- the hero shows the clear-screen letter fall ([#10](https://github.com/piriyev91/inkterm/pull/10))
+- a README with a hero screenshot ([#7](https://github.com/piriyev91/inkterm/pull/7))
+
+### Fixed
+
+- a selection shows the cell colours inverted
+- a lost GPU device is logged and the session saved
+- functional audit fixes, live perf settings and vim defaults
+
+## [0.1.1](https://github.com/piriyev91/inkterm/releases/tag/inkterm-audio-v0.1.1) - 2026-12-09
+
+### Added
+
+- auto-inject the shell integration for zsh and bash (D266)
+- clear-screen letter fall, settings window and mechanical sound pack (M7)
+- hardening, release readiness and security audit (M6)
+- hotkey window, sounds, shell integration and inline images (M5)
+- scaffold Inkterm with look prototype and terminal core on screen
+
+### Changed
+
+- step 1 part A, one tests/it binary per crate
+
+### Documentation
+
+- the hero shows the clear-screen letter fall ([#10](https://github.com/piriyev91/inkterm/pull/10))
+- a README with a hero screenshot ([#7](https://github.com/piriyev91/inkterm/pull/7))
+
+### Fixed
+
+- functional audit fixes, live perf settings and vim defaults
+
+## [0.1.1](https://github.com/piriyev91/inkterm/releases/tag/inkterm-config-v0.1.1) - 2026-12-09
+
+### Added
+
+- sidebar integration (workspaces, status marks, drag and drop, rename, keys, settings)
+- night colour scheme for the lamp theme
+- auto-inject the shell integration for zsh and bash (D266)
+- automated test runner, git hooks and idle redraw fix (D250-D263)
+- GPU stroke and fill layers, lamp slide on Enter and Lottie result-mark spec (M9 WP1a-c)
+- wanderer in the dark corner (M8)
+- clear-screen letter fall, settings window and mechanical sound pack (M7)
+- hardening, release readiness and security audit (M6)
+- hotkey window, sounds, shell integration and inline images (M5)
+- windows, tabs, splits and native macOS app (M4)
+- scaffold Inkterm with look prototype and terminal core on screen
+
+### Changed
+
+- step 4 part B, the command line is a layer of the settings table
+- step 1 part A, one tests/it binary per crate
+
+### Documentation
+
+- the hero shows the clear-screen letter fall ([#10](https://github.com/piriyev91/inkterm/pull/10))
+- a README with a hero screenshot ([#7](https://github.com/piriyev91/inkterm/pull/7))
+
+### Fixed
+
+- functional audit fixes, live perf settings and vim defaults
+- apply the paper colour setting and outline pale swatches
+
+## [0.1.1](https://github.com/piriyev91/inkterm/releases/tag/inkterm-input-v0.1.1) - 2026-12-09
+
+### Added
+
+- auto-inject the shell integration for zsh and bash (D266)
+- hardening, release readiness and security audit (M6)
+- interaction and protocols (M3)
+- scaffold Inkterm with look prototype and terminal core on screen
+
+### Changed
+
+- step 1 part A, one tests/it binary per crate
+
+### Documentation
+
+- the hero shows the clear-screen letter fall ([#10](https://github.com/piriyev91/inkterm/pull/10))
+- a README with a hero screenshot ([#7](https://github.com/piriyev91/inkterm/pull/7))
+
+### Fixed
+
+- functional audit fixes, live perf settings and vim defaults
+
+## [0.1.1](https://github.com/piriyev91/inkterm/releases/tag/inkterm-term-v0.1.1) - 2026-12-09
+
+### Added
+
+- session server WP-SS1..3 (proto, mirror engine, server core) - wip
+- sidebar integration (workspaces, status marks, drag and drop, rename, keys, settings)
+- auto-inject the shell integration for zsh and bash (D266)
+- automated test runner, git hooks and idle redraw fix (D250-D263)
+- GPU stroke and fill layers, lamp slide on Enter and Lottie result-mark spec (M9 WP1a-c)
+- clear-screen letter fall, settings window and mechanical sound pack (M7)
+- hardening, release readiness and security audit (M6)
+- hotkey window, sounds, shell integration and inline images (M5)
+- windows, tabs, splits and native macOS app (M4)
+- interaction and protocols (M3)
+- lamp skin, bottom lamp model and terminal parity basics
+- scaffold Inkterm with look prototype and terminal core on screen
+
+### Changed
+
+- step 1 part A, one tests/it binary per crate
+
+### Documentation
+
+- the hero shows the clear-screen letter fall ([#10](https://github.com/piriyev91/inkterm/pull/10))
+- a README with a hero screenshot ([#7](https://github.com/piriyev91/inkterm/pull/7))
+
+### Fixed
+
+- functional audit fixes, live perf settings and vim defaults
+- keep line marks across reflow with short scrollback
+
 ## [0.1.1](https://github.com/piriyev91/inkterm/compare/inkterm-mux-v0.1.0...inkterm-mux-v0.1.1) - 2026-12-09
 
 ### Added

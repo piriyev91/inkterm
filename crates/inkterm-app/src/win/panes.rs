@@ -1068,6 +1068,13 @@ impl Win {
         }
     }
 
+    /// Closes the active pane, which shows its exit message (FR-PTY-4): the key press that
+    /// ends the hold closes this pane only (D-BF1-1).
+    pub(crate) fn close_held_pane(&mut self) {
+        let id = self.panes.active_id();
+        self.close_pane_id(id);
+    }
+
     /// Closes pane `id`; an emptied tab closes, the window's last tab closes the window
     /// (`close_requested`). Returns what closed.
     pub(crate) fn close_pane_id(&mut self, id: PaneId) -> Option<Closed> {

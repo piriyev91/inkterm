@@ -1,0 +1,394 @@
+//! Real-window probe (`docs/specs/bugfix-1.md` section 4; `e2e-hooks` only).
+//!
+//! With `INKTERM_WINDOW_E2E=<scenario>` the app runs a fixed script against its first window:
+//! actions (a new tab, a configured action, bytes typed into the shell) and AppKit input events
+//! built here and delivered from an `NSTimer` callback, outside any winit handler ([`deliver`]).
+//!
+//! - **A window on screen** (a run without `--bench-hidden`; the stage `e2e-window` with
+//!   `CI_VISIBLE=1`): a mouse event is put at the end of the application's event queue
+//!   (`-[NSApplication postEvent:atStart:]`), so the run loop takes it out again and it travels
+//!   `-[NSApplication sendEvent:]`, `-[NSWindow sendEvent:]`, the hit test and the view, the
+//!   path of a real click from the queue on; AppKit's own tracking loops (a press in the title
+//!   bar) find the following events in the queue. A key event goes to `-[NSWindow sendEvent:]`.
+//! - **A hidden window** (`--bench-hidden`) is never the key window and takes no event from
+//!   the queue: there a mouse event goes to the content view (`mouseDown:` and so on) and a key
+//!   event to the first responder (`keyDown:`), the path of the key probe (`key_e2e.rs`). No hit
+//!   test and no title bar take part, so the scenarios about them are run on screen only.
+//!
+//! The script prints one `window e2e:` line per report step and `window e2e: done` at its end;
+//! the run then ends. The app drives the steps (`App::window_poll`). Nothing in a script reads
+//! the pointer or the keyboard of the machine.
+
+use std::ptr::NonNull;
+use std::time::{Duration, Instant};
+
+use block2::RcBlock;
+use inkterm_config::keys::Action;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{MainThreadMarker, class, msg_send};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSWindow};
+use objc2_foundation::{NSPoint, NSString, NSTimer};
+
+use super::Win;
+
+/// Environment variable: the scenario name.
+pub(crate) const ENV: &str = "INKTERM_WINDOW_E2E";
+
+/// An input event is delivered this many seconds after its step ran.
+const EVENT_DELAY_S: f64 = 0.02;
+/// A place in the window a mouse step aims at.
+#[derive(Clone, Copy)]
+pub(crate) enum Spot {
+    /// The sidebar's width handle at half the window's height, moved right by this many points.
+    Handle(f64),
+}
+
+/// A key a key step types.
+#[derive(Clone, Copy)]
+pub(crate) enum Key {
+    Char(char),
+    Escape,
+}
+
+/// One step of a script.
+#[derive(Clone, Copy)]
+pub(crate) enum Step {
+    /// A new tab (the action New Tab).
+    NewTab,
+    /// A configured action, run as its shortcut would.
+    Act(Action),
+    /// Bytes typed into the focused pane's shell.
+    Type(&'static [u8]),
+    /// The left button goes down at the spot, with this click count.
+    Press(Spot, u8),
+    /// The pointer moves to the spot with the left button down.
+    Move(Spot),
+    /// The left button goes up at the spot, with this click count.
+    Release(Spot, u8),
+    /// A key press and its release.
+    Key(Key),
+    /// Print the state line with this label.
+    Report(&'static str),
+    /// Print `window e2e: done` and end the run.
+    Exit,
+}
+
+/// The script of `scenario`: each step with the time it waits after the one before, in ms.
+#[allow(
+    clippy::too_many_lines,
+    reason = "a table of scripts, one arm per scenario"
+)]
+fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
+    use Step::{Act, Exit, Move, NewTab, Press, Release, Report, Type};
+    let steps = match scenario {
+        // SK-1: a key in a pane that shows its exit message closes that pane only. Two tabs;
+        // the shell of the second one exits with status 3 and is held; `a` is typed.
+        "hold-key" => vec![
+            (1500, NewTab),
+            (1500, Type(b"exit 3\r")),
+            (1500, Report("held")),
+            (100, Step::Key(Key::Char('a'))),
+            (800, Report("keyed")),
+            (100, Act(Action::NewTab)),
+            (800, Report("alive")),
+            (100, Exit),
+        ],
+        // SK-2: Escape during a drag of the sidebar's width handle ends the drag only.
+        "esc-drag" => vec![
+            (1500, NewTab),
+            (800, Report("start")),
+            (100, Press(Spot::Handle(0.0), 1)),
+            (50, Move(Spot::Handle(20.0))),
+            (50, Move(Spot::Handle(40.0))),
+            (300, Report("dragging")),
+            (100, Step::Key(Key::Escape)),
+            (500, Report("escaped")),
+            (100, Release(Spot::Handle(40.0), 1)),
+            (500, Report("released")),
+            (100, Exit),
+        ],
+        _ => return None,
+    };
+    Some(steps)
+}
+
+pub(crate) struct Probe {
+    steps: Vec<(u64, Step)>,
+    next: usize,
+    /// When the step before `next` ran.
+    since: Instant,
+}
+
+impl Probe {
+    /// The probe of `INKTERM_WINDOW_E2E`, when it is set. An unknown scenario is an error of the
+    /// run (exit 2).
+    pub(crate) fn from_env(now: Instant) -> Option<Self> {
+        let scenario = std::env::var(ENV).ok()?;
+        let Some(steps) = script(&scenario) else {
+            eprintln!("window e2e: error=unknown-scenario");
+            std::process::exit(2);
+        };
+        Some(Self {
+            steps,
+            next: 0,
+            since: now,
+        })
+    }
+
+    /// Whether no step ran yet.
+    pub(crate) fn at_start(&self) -> bool {
+        self.next == 0
+    }
+
+    /// The step due at `now`.
+    pub(crate) fn poll(&mut self, now: Instant) -> Option<Step> {
+        let (wait, step) = *self.steps.get(self.next)?;
+        if now.duration_since(self.since) < Duration::from_millis(wait) {
+            return None;
+        }
+        self.next += 1;
+        self.since = now;
+        Some(step)
+    }
+
+    /// When the event loop must wake for the probe.
+    pub(crate) fn next_due(&self) -> Option<Instant> {
+        let (wait, _) = self.steps.get(self.next)?;
+        Some(self.since + Duration::from_millis(*wait))
+    }
+}
+
+/// A left-button mouse event of `kind` at `at` (window points, y from the bottom).
+fn mouse_event(
+    window: &NSWindow,
+    kind: NSEventType,
+    at: (f64, f64),
+    clicks: isize,
+) -> Option<Retained<NSEvent>> {
+    NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind,
+        NSPoint::new(at.0, at.1),
+        NSEventModifierFlags::empty(),
+        super::latency_e2e::now_ns() as f64 / 1e9,
+        window.windowNumber(),
+        None,
+        0,
+        clicks,
+        1.0,
+    )
+}
+
+/// A key event of `key` for `window`.
+fn key_event(window: &NSWindow, kind: NSEventType, key: Key) -> Option<Retained<NSEvent>> {
+    // ANSI virtual key codes (D-R0-13).
+    let (text, code): (String, u16) = match key {
+        Key::Escape => ("\u{1b}".to_owned(), 53),
+        Key::Char(c) => (
+            c.to_string(),
+            match c {
+                'a' => 0,
+                'b' => 11,
+                _ => 7,
+            },
+        ),
+    };
+    let text = NSString::from_str(&text);
+    let none: Option<&AnyObject> = None;
+    // SAFETY: the documented NSEvent factory with plain arguments, on the main thread.
+    unsafe {
+        msg_send![class!(NSEvent),
+            keyEventWithType: kind,
+            location: NSPoint::new(0.0, 0.0),
+            modifierFlags: NSEventModifierFlags::empty(),
+            timestamp: super::latency_e2e::now_ns() as f64 / 1e9,
+            windowNumber: window.windowNumber(),
+            context: none,
+            characters: &*text,
+            charactersIgnoringModifiers: &*text,
+            isARepeat: false,
+            keyCode: code]
+    }
+}
+
+/// Delivers `events` to `window` in order, from an `NSTimer` callback [`EVENT_DELAY_S`] from
+/// now (outside any winit handler).
+///
+/// A window on screen gets them the way AppKit would hand them on: a mouse event goes to the
+/// end of the application's event queue, a key event to the window's `sendEvent:`. A hidden
+/// window takes no event from either (it is never the key window and has no hit test), so
+/// there a mouse event goes to the content view and a key event to the first responder (the
+/// content view while the window itself is the first responder).
+fn deliver(window: Retained<NSWindow>, events: Vec<Option<Retained<NSEvent>>>) {
+    let block = RcBlock::new(move |_timer: NonNull<NSTimer>| {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let on_screen = window.isVisible();
+        for e in events.iter().flatten() {
+            let kind = e.r#type();
+            let key = kind == NSEventType::KeyDown || kind == NSEventType::KeyUp;
+            if on_screen && key {
+                window.sendEvent(e);
+            } else if on_screen {
+                NSApplication::sharedApplication(mtm).postEvent_atStart(e, false);
+            } else {
+                send_to_view(&window, e, kind);
+            }
+        }
+    });
+    // SAFETY: the block is only run by the main run loop, the thread that created it; a
+    // one-shot timer is retained by the run loop.
+    let _timer = unsafe {
+        NSTimer::scheduledTimerWithTimeInterval_repeats_block(EVENT_DELAY_S, false, &block)
+    };
+}
+
+/// The hidden-window path of [`deliver`].
+fn send_to_view(window: &NSWindow, event: &NSEvent, kind: NSEventType) {
+    let Some(view) = window.contentView() else {
+        return;
+    };
+    let responder = window.firstResponder();
+    let window_is_first = responder
+        .as_deref()
+        .is_none_or(|r| std::ptr::eq(std::ptr::from_ref(r).cast::<NSWindow>(), window));
+    let key_target: &AnyObject = match &responder {
+        Some(r) if !window_is_first => r,
+        _ => &view,
+    };
+    // SAFETY: each selector takes one NSEvent and is implemented by every NSResponder; main
+    // thread, the receivers are alive (the window keeps its content view and first responder).
+    unsafe {
+        if kind == NSEventType::KeyDown {
+            let _: () = msg_send![key_target, keyDown: event];
+        } else if kind == NSEventType::KeyUp {
+            let _: () = msg_send![key_target, keyUp: event];
+        } else if kind == NSEventType::LeftMouseDown {
+            let _: () = msg_send![&*view, mouseDown: event];
+        } else if kind == NSEventType::LeftMouseDragged {
+            let _: () = msg_send![&*view, mouseDragged: event];
+        } else if kind == NSEventType::LeftMouseUp {
+            let _: () = msg_send![&*view, mouseUp: event];
+        }
+    }
+}
+
+impl Win {
+    /// Where `spot` is, in window points with y from the bottom of the content view.
+    fn window_e2e_spot(&self, window: &NSWindow, spot: Spot) -> Option<(f64, f64)> {
+        let height = window.contentView()?.frame().size.height;
+        let (x, y_top) = match spot {
+            Spot::Handle(dx) => (self.model.sidebar_width_pt() - 1.0 + dx, height / 2.0),
+        };
+        Some((x, height - y_top))
+    }
+
+    /// Runs one step of the probe's script on this window. `false`: the step could not run.
+    pub(crate) fn window_e2e_step(&mut self, step: Step) -> bool {
+        let Some(window) = crate::hotkey_panel::ns_window(&self.window) else {
+            return false;
+        };
+        let mouse = |kind: NSEventType, spot: Spot, clicks: u8| {
+            let at = self.window_e2e_spot(&window, spot)?;
+            Some(mouse_event(&window, kind, at, isize::from(clicks)))
+        };
+        match step {
+            Step::NewTab => self.new_tab(),
+            Step::Act(action) => self.run_shortcut(action),
+            Step::Type(bytes) => {
+                let _ = self.panes.active().pane.term.write_input(bytes);
+            }
+            Step::Press(spot, clicks) => {
+                let Some(e) = mouse(NSEventType::LeftMouseDown, spot, clicks) else {
+                    return false;
+                };
+                deliver(window, vec![e]);
+            }
+            Step::Move(spot) => {
+                let Some(e) = mouse(NSEventType::LeftMouseDragged, spot, 1) else {
+                    return false;
+                };
+                deliver(window, vec![e]);
+            }
+            Step::Release(spot, clicks) => {
+                let Some(e) = mouse(NSEventType::LeftMouseUp, spot, clicks) else {
+                    return false;
+                };
+                deliver(window, vec![e]);
+            }
+            Step::Key(key) => {
+                let events = vec![
+                    key_event(&window, NSEventType::KeyDown, key),
+                    key_event(&window, NSEventType::KeyUp, key),
+                ];
+                deliver(window, events);
+            }
+            Step::Report(_) | Step::Exit => {}
+        }
+        true
+    }
+
+    /// The state of this window for a report line.
+    pub(crate) fn window_e2e_state(&self) -> String {
+        let (frame, zoomed, mini) = crate::hotkey_panel::ns_window(&self.window).map_or(
+            ("0x0".to_owned(), false, false),
+            |w| {
+                let f = w.frame();
+                (
+                    format!("{:.0}x{:.0}", f.size.width, f.size.height),
+                    w.isZoomed(),
+                    w.isMiniaturized(),
+                )
+            },
+        );
+        let tabs = self.model.tabs();
+        let order: Vec<String> = tabs.iter().map(|t| t.id.0.to_string()).collect();
+        let titles: Vec<String> = tabs
+            .iter()
+            .map(|t| t.title().map_or_else(|| "-".to_owned(), str::to_owned))
+            .collect();
+        let shown: Vec<String> = self
+            .visible_panes()
+            .iter()
+            .map(|p| p.0.to_string())
+            .collect();
+        format!(
+            "frame={frame} zoomed={zoomed} mini={mini} tabs={} active={} order={} titles={} \
+             rename={} editor={} panes={} shown={} focused={} tab_zoomed={} hold={} \
+             sidebar={:.0} ghost={}",
+            tabs.len(),
+            self.model.active_index(),
+            order.join(","),
+            titles.join(","),
+            self.tab_rename.is_some() || self.sidebar_rename.is_some(),
+            self.tab_editor.is_some(),
+            self.model.all_panes().len(),
+            shown.join(","),
+            self.model.focused().0,
+            self.model.active().is_zoomed(),
+            self.panes.active().pane.hold.is_some(),
+            self.model.sidebar_width_pt(),
+            self.sidebar_paint.ghost().is_some(),
+        )
+    }
+
+    /// Brings a window that is on screen to the front and makes it the key window, so the
+    /// script's keys and clicks meet the state a user's would. A hidden window stays hidden.
+    pub(crate) fn window_e2e_front(&self) {
+        let (Some(mtm), Some(window)) = (
+            MainThreadMarker::new(),
+            crate::hotkey_panel::ns_window(&self.window),
+        ) else {
+            return;
+        };
+        if window.isVisible() {
+            #[allow(
+                deprecated,
+                reason = "the only call that fronts an app that is not active"
+            )]
+            NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+            window.makeKeyAndOrderFront(None);
+        }
+    }
+}

@@ -214,6 +214,35 @@ e2e-reopen:
 e2e-wake:
     cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --nocapture --test-threads=1 wake_e2e::
 
+# T-WIN (docs/specs/bugfix-1.md section 4): regression tests through a real window, the hook
+# INKTERM_WINDOW_E2E=<scenario> (src/win/window_e2e.rs). The `hidden_` tests run the real binary hidden
+# (--bench-hidden, never a visible window; needs a GUI session). With CI_VISIBLE=1 the `visible_` tests run
+# too: each shows one test window in front for a few seconds (own HOME, config and TMPDIR; an automation
+# run, so no instance lock) and drives it with AppKit events; they need an unlocked screen and fail on a
+# locked one.
+e2e-window:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    filters="window_e2e::hidden_"
+    if [ "${CI_VISIBLE:-}" = 1 ]; then
+        reg="$(/usr/sbin/ioreg -n Root -d1)" || { echo "e2e-window: cannot read the screen state"; exit 1; }
+        if [ "$(printf '%s\n' "$reg" | grep -c '"IOConsoleLocked" = Yes')" != 0 ]; then
+            echo "e2e-window: the screen is locked; the visible tests need an unlocked screen"
+            exit 1
+        fi
+        filters="$filters window_e2e::visible_"
+    fi
+    # Each filter must list at least one test (D-R1-24): a typo would silently drop tests.
+    for f in $filters; do
+        out="$(cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --list --format terse --ignored "$f")" \
+            || { echo "e2e-window: build or list failed for filter $f"; exit 1; }
+        n="$(printf '%s\n' "$out" | grep -c ': test$' || true)"
+        [ "$n" -gt 0 ] || { echo "e2e-window: filter $f matches no test"; exit 1; }
+    done
+    for f in $filters; do
+        cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --nocapture --test-threads=1 "$f"
+    done
+
 # Shell integration without an rc edit (`shell_integration.inject`): the real binary, hidden, runs the default login
 # zsh with a temporary ZDOTDIR whose .zshrc has no Inkterm line; `true` and `false` at its real prompt
 # give result marks with status 0 and 1 in the log (needs a GUI session). The injection folder is read-only

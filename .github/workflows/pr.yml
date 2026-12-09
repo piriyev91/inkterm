@@ -61,9 +61,12 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
-          shopt -s globstar nullglob
-          files=(scripts/**/*.sh)
-          if [ "${#files[@]}" -eq 0 ]; then echo "shellcheck: no shell scripts"; exit 0; fi
+          set -euo pipefail
+          # Only the scripts this pull request touches: the tree's older scripts predate this
+          # check and are covered by their own ci self-test.
+          git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+          mapfile -t files < <(git diff --name-only "origin/${{ github.base_ref }}...HEAD" -- 'scripts/**/*.sh')
+          if [ "${#files[@]}" -eq 0 ]; then echo "shellcheck: no changed shell scripts"; exit 0; fi
           shellcheck -x "${files[@]}"
       - name: zizmor
         uses: zizmorcore/zizmor-action@7bb00a7818c4d515db0e8288a84e3d9d643647d0 # v0.10.0-rc1

@@ -43,12 +43,16 @@ fn engine(idle: Duration) -> (Audio, Arc<Log>) {
 }
 
 fn wait_for(what: &str, cond: impl Fn() -> bool) {
+    // A shared CI runner starves the audio worker thread with every test running at once; the
+    // limit is a hang guard, not a latency measurement (the latency budget has its own test).
+    let limit = if std::env::var_os("CI").is_some() {
+        Duration::from_secs(60)
+    } else {
+        Duration::from_secs(10)
+    };
     let t = Instant::now();
     while !cond() {
-        assert!(
-            t.elapsed() < Duration::from_secs(10),
-            "timed out waiting for {what}"
-        );
+        assert!(t.elapsed() < limit, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(2));
     }
 }

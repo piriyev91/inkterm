@@ -732,7 +732,7 @@ impl App {
         let raw = cwd.or(opts.cwd.as_deref());
         let cwd = crate::instance::resolve_cwd(raw);
         let mut r = Win::new(el, opts, &self.proxy, self.started, cwd.as_deref())?;
-        r.profile = profile;
+        r.set_profile(profile);
         if let Some(state) = self.config.as_ref() {
             r.sidebar_init(state.sidebar_settings());
         }
@@ -1606,7 +1606,7 @@ impl App {
                     for note in w.apply_options(&o) {
                         tracing::info!("hotkey window: {note}");
                     }
-                    w.profile = Some(settings.profile.clone());
+                    w.set_profile(Some(settings.profile.clone()));
                 }
             }
             None => {
@@ -1650,7 +1650,7 @@ impl App {
             Some(spec),
             &mut None,
         )?;
-        r.profile = Some(settings.profile.clone());
+        r.set_profile(Some(settings.profile.clone()));
         r.sounds = std::rc::Rc::clone(&self.sounds);
         r.install_panel(settings.height, settings.hide_on_blur)?;
         r.sync_palette();

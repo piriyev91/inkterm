@@ -404,6 +404,9 @@ pub(crate) struct Win {
     pub(crate) title_poll_at: Instant,
     pub(crate) region_icon: Option<CursorIcon>,
     pub(crate) swallow_release: bool,
+    /// Keys whose press Inkterm consumed: the window owns the set, so a release or a repeat of
+    /// one is swallowed whatever pane has the focus (D-BF2-3).
+    pub(crate) consumed: crate::keys::Consumed,
     /// The window asked to be closed (the app closes it after the event).
     pub(crate) close_requested: bool,
     /// Bumped whenever the native window title is set (the Dock menu list refreshes on it).
@@ -1141,6 +1144,7 @@ impl Win {
             title_poll_at: Instant::now(),
             region_icon: None,
             swallow_release: false,
+            consumed: crate::keys::Consumed::default(),
             close_requested: false,
             title_rev: std::cell::Cell::new(0),
             window,
@@ -1390,6 +1394,8 @@ impl Win {
         // Losing key status dims the scene to 70% over 200 ms and stops the flicker; it ends
         // a carry (SPEC 3.3 Carry "Ends immediately").
         if !focused {
+            // No pointer capture outlives the key status (SK-5, D-BF2-4).
+            self.capture = input::capture_after(self.capture, input::CaptureStep::ResignKey);
             self.sidebar_cancel_drags();
             self.cancel_sidebar_rename();
             self.wan_hide();

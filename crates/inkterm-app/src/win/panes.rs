@@ -847,6 +847,9 @@ impl Win {
             Err(e) => {
                 tracing::error!("new tab: {e}");
                 self.model.close_pane(id);
+                // The focus settles as it does after a spawn that worked (SK-7, D-BF2-6): the
+                // keys and the light go back to the pane that had them.
+                self.settle_focus(prev, shown);
                 self.relayout_panes();
                 self.show_notice(self.panes.active_id(), &format!(" {e} "));
             }

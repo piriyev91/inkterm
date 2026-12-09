@@ -329,3 +329,20 @@ fn hidden_return_on_an_untouched_rename_keeps_the_automatic_title() {
     );
     assert_eq!(ran.field("kept", "titles"), "-,-", "a title was stored");
 }
+
+/// SK-3 (D-BF1-50): a focus change in a zoomed tab ends the zoom on screen as well as in the
+/// model. Before the fix the screen kept the zoomed pane and keys went to a hidden one.
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_a_focus_change_in_a_zoomed_tab_shows_every_pane_again() {
+    let ran = start(&Run::hidden("zoom-focus"), |_| {});
+    let zoomed = ran.field("zoomed", "focused");
+    assert_eq!(ran.field("zoomed", "tab_zoomed"), "true");
+    assert_eq!(ran.field("zoomed", "shown"), zoomed, "only the zoomed pane");
+    let focused = ran.field("moved", "focused");
+    assert_ne!(focused, zoomed, "the focus did not move");
+    assert_eq!(ran.field("moved", "tab_zoomed"), "false");
+    let shown = ran.field("moved", "shown");
+    assert_eq!(shown.split(',').count(), 2, "shown={shown}");
+    assert!(shown.split(',').any(|p| p == focused), "shown={shown}");
+}

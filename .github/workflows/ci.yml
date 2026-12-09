@@ -34,7 +34,7 @@ jobs:
       contents: read
       checks: write
       issues: write
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,13 +57,12 @@ jobs:
         run: cargo fmt --all -- --check
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: cargo test
+      - name: cargo test (unit tests)
         run: |
-          # The audio engine's integration suite measures wall-clock playback through a fake
-          # device; a shared runner starves its worker, so it runs in the local heavy block and
-          # through the e2e-sound stage, not here. Its deterministic unit tests stay.
-          cargo test --workspace --exclude inkterm-audio
-          cargo test -p inkterm-audio --lib
+          # The unit suites are the deterministic half and run everywhere. The integration
+          # suites (real PTYs, the audio engine's wall clock, window-server e2e) stay in the
+          # local heavy block: a shared runner starves them and the red would be noise.
+          cargo test --workspace --lib
       - name: cargo deny
         run: cargo deny check
       - name: cargo audit

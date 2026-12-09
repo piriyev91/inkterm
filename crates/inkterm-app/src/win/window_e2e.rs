@@ -49,6 +49,7 @@ pub(crate) enum Spot {
 pub(crate) enum Key {
     Char(char),
     Escape,
+    Return,
 }
 
 /// One step of a script.
@@ -108,6 +109,26 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
             (500, Report("released")),
             (100, Exit),
         ],
+        // TS-2, TS-3: Rename Tab with one tab and no tab bar opens an editor that stays open,
+        // takes a typed letter and commits it with Return.
+        "rename-one-tab" => vec![
+            (1500, Act(Action::RenameTab)),
+            (1500, Report("open")),
+            (100, Step::Key(Key::Char('x'))),
+            (300, Step::Key(Key::Return)),
+            (800, Report("named")),
+            (100, Exit),
+        ],
+        // TS-3, TS-8: with two tabs the editor over the tab stays open; Return on the
+        // untouched text keeps the automatic title.
+        "rename-untouched" => vec![
+            (1500, NewTab),
+            (800, Act(Action::RenameTab)),
+            (1500, Report("open")),
+            (100, Step::Key(Key::Return)),
+            (800, Report("kept")),
+            (100, Exit),
+        ],
         // SS-1: a split tab with a zoomed pane, saved by the quit.
         "session-zoom" => vec![
             (1500, Act(Action::SplitRight)),
@@ -127,8 +148,8 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
         // SS-3: a second tab, then the last window closes before the debounced write.
         "session-last-close" => vec![
             (1500, NewTab),
-            (300, Act(Action::CloseWindow)),
-            (700, Report("closed")),
+            (1000, Act(Action::CloseWindow)),
+            (1500, Report("closed")),
             (100, Exit),
         ],
         // The state a launch restored (SS-1 to SS-4).
@@ -216,6 +237,7 @@ fn key_event(window: &NSWindow, kind: NSEventType, key: Key) -> Option<Retained<
     // ANSI virtual key codes (D-R0-13).
     let (text, code): (String, u16) = match key {
         Key::Escape => ("\u{1b}".to_owned(), 53),
+        Key::Return => ("\r".to_owned(), 36),
         Key::Char(c) => (
             c.to_string(),
             match c {

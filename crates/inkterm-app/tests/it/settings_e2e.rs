@@ -45,6 +45,7 @@ const EXPECTED: &[&str] = &[
     "typed_value_is_clamped_with_the_loader_warning",
     "not_a_number_is_not_written",
     "dimmed_row_is_disabled",
+    "focus_ring_follows_the_section",
     "play_sample_uses_the_shown_pack_and_volume",
     "kitty_cancel_writes_nothing",
     "kitty_turn_on_writes",

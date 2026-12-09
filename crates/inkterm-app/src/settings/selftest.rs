@@ -24,7 +24,7 @@ use inkterm_config::store::Policy;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSAccessibility as _, NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSControl,
-    NSControlStateValueOff, NSControlStateValueOn, NSDeviceRGBColorSpace, NSView,
+    NSControlStateValueOff, NSControlStateValueOn, NSDeviceRGBColorSpace, NSResponder, NSView,
 };
 use objc2_foundation::{NSDictionary, NSString};
 
@@ -471,6 +471,36 @@ fn exercise(dir: &Path) -> Result<Vec<Check>, String> {
         two && sw.section() == Section::General,
         || format!("{:?}", sw.section()),
     );
+
+    // The keyboard focus ring follows the section: the selected item is the key view.
+    let key_view_is = |section: Section| -> bool {
+        let Some(i) = Section::ALL.iter().position(|s| *s == section) else {
+            return false;
+        };
+        let (Some(b), Some(fr)) = (inner.ui().sidebar.get(i), inner.window.firstResponder()) else {
+            return false;
+        };
+        let item: &NSResponder = b;
+        std::ptr::eq(&raw const *fr, &raw const *item) && b.isAccessibilitySelected()
+    };
+    let picked = Section::Appearance;
+    if let Some(b) = Section::ALL
+        .iter()
+        .position(|s| *s == picked)
+        .and_then(|i| inner.ui().sidebar.get(i))
+    {
+        fire(b);
+    }
+    let picked_ok = inner.section.get() == picked && key_view_is(picked);
+    sw.step_section(1);
+    let stepped_ok = key_view_is(sw.section());
+    expect(
+        &mut out,
+        "focus_ring_follows_the_section",
+        picked_ok && stepped_ok,
+        || format!("picked {picked_ok} stepped {stepped_ok}"),
+    );
+    inner.show_section(Section::General);
 
     // The recorder: starting suspends the hotkey, ending restores it (once); a recorded chord
     // is written in config syntax.

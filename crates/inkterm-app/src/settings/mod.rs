@@ -46,7 +46,8 @@ use objc2_app_kit::{
     NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSAppearance, NSAppearanceCustomization as _,
     NSAppearanceNameAqua, NSApplication, NSBackingStoreType, NSColor, NSColorPanel, NSColorSpace,
     NSColorWell, NSControl, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventMask,
-    NSEventType, NSPopUpButton, NSWindow, NSWindowDidResignKeyNotification, NSWindowStyleMask,
+    NSEventType, NSPopUpButton, NSResponder, NSWindow, NSWindowDidResignKeyNotification,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSObjectNSDelayedPerforming as _, NSPoint, NSRect,
@@ -619,6 +620,12 @@ impl Inner {
         let ui = self.ui();
         for (n, b) in ui.sidebar.iter().enumerate() {
             b.set_look(Look::Section { selected: n == i });
+        }
+        // The selected item is the key view, so the system focus ring sits on it and moves
+        // with the selection (the selection fill and the ring are the same row).
+        if let Some(item) = ui.sidebar.get(i) {
+            let item: &NSResponder = item;
+            let _ = self.window.makeFirstResponder(Some(item));
         }
         if let Some(doc) = ui.docs.get(i) {
             ui.scroll.setDocumentView(Some(doc));

@@ -51,10 +51,10 @@ jobs:
           # from the Actions tab with the ruleset bypass.
           GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
 
-  # release-plz lists every workspace crate in its output and only inkterm-app has tags and
-  # releases enabled, so an ordinary push still reports releases_created=true. This job picks the
-  # app's entry and leaves the tag empty when there is none, so a push that released nothing skips
-  # the DMG build instead of failing it.
+  # Only inkterm-app is released (see .release-plz.toml), but release-plz can still report an
+  # output without the app's entry (for example when the release was already published). This job
+  # picks the app's entry and leaves the tag empty when there is none, so a push that released
+  # nothing skips the DMG build instead of failing it.
   plan:
     needs: release-plz
     if: needs.release-plz.outputs.releases_created == 'true'

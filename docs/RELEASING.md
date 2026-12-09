@@ -11,7 +11,8 @@ but GitHub refuses to enforce the settings and CodeQL/dependency-review stop at 
 2. Every required check is green: `gate`, `pr-title`, `lint`, `codeql`, `dependency-review`.
 3. Squash merge. The release workflow starts on `main`.
 4. `release-plz` opens or updates the release PR: version bump, `CHANGELOG.md`, title
-   `chore(release): v<version>`.
+   `chore(release): v<version>`. Only `inkterm-app` is released (`.release-plz.toml`): the other
+   crates ship inside the same binary, and its changelog pulls their commits in.
 5. Squash merge the release PR. The workflow tags `v<version>` and creates the GitHub Release
    whose body is the changelog release-plz wrote.
 6. The `dist` job builds the universal ad-hoc signed DMG (`just dist`, profile `dist`, no

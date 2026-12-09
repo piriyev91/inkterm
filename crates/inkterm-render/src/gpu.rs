@@ -1,5 +1,6 @@
 //! wgpu (Metal) renderer: pass A (washes + ink glyph instances) and pass B (post-process).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -90,6 +91,24 @@ pub fn block_on<F: std::future::Future>(f: F) -> F::Output {
     }
 }
 
+/// Set by the device-lost callback (MR-6, D-BF2-11): the device is gone and nothing recovers
+/// it. One flag for the process, because the loss leaves every window without a device.
+static DEVICE_LOST: AtomicBool = AtomicBool::new(false);
+
+/// Answers whether the device was lost since the last take (MR-6): `true` once per loss. The
+/// app logs it and writes the session, so a relaunch restores the layout; the window keeps
+/// its last frame.
+#[must_use]
+pub fn take_device_lost() -> bool {
+    DEVICE_LOST.swap(false, Ordering::SeqCst)
+}
+
+/// Records a loss. This is the whole body of the callback, which runs on the thread that lost
+/// the device and may neither log nor call wgpu again.
+fn note_device_lost() {
+    DEVICE_LOST.store(true, Ordering::SeqCst);
+}
+
 /// Instance, adapter, device and queue.
 #[derive(Debug)]
 pub struct Gpu {
@@ -140,6 +159,8 @@ impl Gpu {
             required_limits: wgpu::Limits::default(),
             ..Default::default()
         }))?;
+        // A lost device is only recorded here (MR-6): the app logs it on its next wake-up.
+        device.set_device_lost_callback(|_reason, _message| note_device_lost());
         Ok(Self {
             instance,
             adapter,
@@ -2930,5 +2951,37 @@ impl Offscreen {
             out.extend_from_slice(&raw[s..s + row as usize]);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::PoisonError;
+
+    /// The latch is process-wide; these tests take it in turn.
+    static GATE: Mutex<()> = Mutex::new(());
+
+    fn gate() -> std::sync::MutexGuard<'static, ()> {
+        GATE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[test]
+    fn a_device_loss_is_taken_once() {
+        let _g = gate();
+        let _ = take_device_lost();
+        note_device_lost();
+        assert!(take_device_lost(), "the first take reports the loss");
+        assert!(!take_device_lost(), "the report is consumed");
+    }
+
+    #[test]
+    fn a_repeated_loss_report_does_not_queue_a_second_one() {
+        let _g = gate();
+        let _ = take_device_lost();
+        note_device_lost();
+        note_device_lost();
+        assert!(take_device_lost(), "one report");
+        assert!(!take_device_lost(), "the second callback adds none");
     }
 }

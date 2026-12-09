@@ -3,8 +3,9 @@
 Status: **draft 3, 2026-12-08: written and spiked; the coordinator's rulings on O-1..O-6 and on
 the review of draft 2 recorded (D-BF1-71..D-BF1-79); draft 3 reviewed on 2026-12-08: PASS; the
 reviewer's text notes N1 and U-12 are applied (the SK-4 row of section 21, U-12 of section 15).
-Amendment A1 (section 23, 2026-12-09: history rewrite and repo-only inputs) added; not yet
-reviewed. Where A1 restates a check, A1 is the text in force.** Draft 2 failed
+Amendment A1 (section 23, 2026-12-09: history rewrite and repo-only inputs) added and reviewed
+on 2026-12-09: PASS after the corrections of D-BF1-80, D-BF1-81 and D-BF1-82. Where A1 restates a check,
+A1 is the text in force.** Draft 2 failed
 its independent review with two regressions in the patches (Part B gave every restored pane the
 focused pane's size; Part E left the title strip over the expanded sidebar dead); draft 3 fixes
 both, adds the review's other rulings and regenerates every patch, manifest and count
@@ -161,7 +162,7 @@ Parts depend on each other only through the two test-layer files (`win/window_e2
   `app.rs:2651`, verified). The session tests need the save and restore paths, so `session-*`
   scenarios switch them on inside the `e2e-hooks` build only (D-BF1-12).
 
-### 1.3 Counts at BASE (sourced: step 9 record R9-REC-1, `target/r9-b-artifacts/`)
+### 1.3 Counts at BASE (sourced: step 9 record R9-REC-1, `docs/handoff/artifacts/ci-full-last.txt`)
 
 | What | BASE |
 |---|---|
@@ -818,7 +819,7 @@ EOF
 | D-BF1-60 | Order A, B, C, D (SK-3), E (title bar): proven parts first, the part with an open visible proof last | section 0 |
 | D-BF1-61 | Two specs: 14 bugs here, 15 in `bugfix-2` with their decisions made in section 21 | section 3 |
 | D-BF1-62 | The developer applies patches and runs gates; the coordinator commits after an independent review of each part | house process |
-| D-BF1-63 | The reference of the heavy block is step 9's summary `target/r9-b-artifacts/ci-full-last.txt` | BASE differs from it by one docs commit |
+| D-BF1-63 | The reference of the heavy block is step 9's summary `docs/handoff/artifacts/ci-full-last.txt` | BASE differs from it by one docs commit |
 | D-BF1-70 | The `e2e-sound` rule of the heavy block is D-R8-27 | step 8 |
 | D-BF1-71 | O-1 closed: AC-9 is the gate of Part E; U-2 (no zoom on a real double-click on a tab) and U-3 (the window follows a drag on the empty band) are checked by hand in the session of D-BF1-74; a failing AC-9 is H-STOP with the two prepared rulings | coordinator, 2026-12-08 |
 | D-BF1-72 | O-2 closed: VS-2 is built by `bugfix-2` (section 21), not here | coordinator, 2026-12-08 |
@@ -829,6 +830,9 @@ EOF
 | D-BF1-77 | O-6 closed, first half: MR-1 (Secure Keyboard Entry in the hotkey window) is the **first commit** of `bugfix-2` | coordinator, 2026-12-08 |
 | D-BF1-78 | O-6 closed, second half: MR-2 (a quit event during a modal alert) is built by `bugfix-2` | coordinator, 2026-12-08 |
 | D-BF1-79 | The review of draft 2 (FAIL, findings F1..F9) is ruled: F1 -> D-BF1-20, F2 -> D-BF1-45, F3 -> D-BF1-24, F4 -> D-BF1-4, F5 and F6 -> D-BF1-15, F7 -> D-BF1-77 and D-BF1-78, F8 -> R-5, O-3 and the by-hand list of O-4, F9 -> section 13 and the status counts of AC-2..AC-5. Every patch, manifest, hash and count of this spec is of draft 3 | coordinator, 2026-12-08 |
+| D-BF1-80 | The build uses the rustup toolchain 1.98.1: every build command and every ci stage runs with `/opt/homebrew/opt/rustup/bin` first in the `PATH`, `CI_PATH=/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin` and `RUSTUP_TOOLCHAIN=1.98.1`; `rustup default` is not changed. Homebrew's `rust` formula now ships 1.100.1; it stays installed and is not used. P-0's `cargo --version` therefore reads `cargo 1.98.1 (797e8a9bc 2026-08-05)` without the ` (Homebrew)` suffix; every other P-0 value is unchanged | owner's ruling, 2026-12-09 (a Homebrew upgrade since the spec was recorded) |
+| D-BF1-81 | The review of amendment A1 (2026-12-09) found three items; their corrections are written into this spec under this ruling instead of a new BASE commit: the P-0 cargo line (D-BF1-80), the A1 review note in the status header and section 23, and the two `target/r9-b-artifacts/` references (section 1.3, D-BF1-63). The corrected text is staged with commit A (13.1); the tree at BASE stays `db5f49f`. D-BF1-82 adjusts the two clean-tree lines of P-0 and P-1 to tolerate exactly this one modified file | review of A1, 2026-12-09 |
+| D-BF1-82 | The clean-tree lines of P-0 (23.3) and P-1 (23.4) read `git status --short | grep -vc '^ M docs/specs/bugfix-1.md$'` and expect `0`: the A1 review corrections (D-BF1-81) are the one line allowed before commit A, as in section 13 and the AC-1..AC-5 status filter. Every other line is a STOP | review of A1, second round, 2026-12-09 |
 
 ## 15. Unverified statements (collected)
 
@@ -1031,7 +1035,8 @@ D-BF1-77, D-BF1-78; D-BF1-76 records where the pre-build rulings live).
 
 ## 23. Amendment A1 (2026-12-09): history rewrite and repo-only inputs
 
-Status: added 2026-12-09, **not yet reviewed**. Where this section restates a check, this text is
+Status: added 2026-12-09, reviewed 2026-12-09: PASS after the corrections of D-BF1-80,
+D-BF1-81 and D-BF1-82. Where this section restates a check, this text is
 in force and the earlier text of that check is replaced; everything not named here is unchanged.
 
 ### 23.1 Why
@@ -1097,15 +1102,20 @@ these tools must be present first, and installing them needs the owner's OK.
 
 ```bash
 command -v just cargo-nextest cargo-deny python3 | wc -l | tr -d ' '   # 4
-cargo --version                                                        # cargo 1.98.1 (797e8a9bc 2026-08-05) (Homebrew)
+cargo --version                                                        # cargo 1.98.1 (797e8a9bc 2026-08-05) (the D-BF1-80 environment, see below)
 rustup toolchain list | grep -c nightly-2026-11-15                     # 1
 PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH" cargo +nightly-2026-11-15 fuzz --version; echo "rc=$?"   # cargo-fuzz 0.13.2, then rc=0
 launchctl managername                                                  # Aqua (a logged-in GUI session)
 ```
 
-Recorded on the owner's Mac (2026-12-09): `command -v` printed `/opt/homebrew/bin/just`,
+Recorded on the owner's Mac (2026-12-09, D-BF1-80): `command -v` printed `/opt/homebrew/bin/just`,
 `/opt/homebrew/bin/cargo-nextest`, `/opt/homebrew/bin/cargo-deny`, `/opt/homebrew/bin/python3`;
-the other lines printed exactly the values above. The fuzz line sets `PATH` as the recipe
+`cargo` is the rustup toolchain 1.98.1, so every build command and every ci stage runs with
+`PATH=/opt/homebrew/opt/rustup/bin:...`, `CI_PATH=/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin`
+and `RUSTUP_TOOLCHAIN=1.98.1` exported; `rustup default` is not changed. Homebrew's `rust`
+formula now ships 1.100.1; it stays installed and is not used (`cargo --version` from it reads
+`cargo 1.100.1 (3acc79c0c 2026-11-05) (Homebrew)`). The other lines printed exactly the values
+above. The fuzz line sets `PATH` as the recipe
 `fuzz-check` does (`justfile:140`): the `cargo` first on the default `PATH` is Homebrew's,
 which has no `+toolchain` support (`cargo +nightly-2026-11-15 fuzz --version` without that
 `PATH` printed `error: no such command: +nightly-2026-11-15` and exited 101). A logged-in GUI
@@ -1120,7 +1130,7 @@ AC-6 stops at stage `esc`.
 ```bash
 just setup; echo "rc=$?"                                          # last lines: setup: esctest2 at 2798f12149a19c3295e9b4853ab2da4b2eff1b2b in tools/esctest2, then rc=0
 cargo fetch --locked --offline >/dev/null 2>&1; echo "rc=$?"     # rc=0
-git status --short | wc -l | tr -d ' '                            # 0
+git status --short | grep -vc '^ M docs/specs/bugfix-1.md$'     # 0 (D-BF1-82: the A1 review corrections are the one allowed line)
 mkdir -p target/bf1-base-keep && cp -p docs/handoff/patches/bf1/* target/bf1-base-keep/
 cp -p docs/handoff/artifacts/r2-list.sh target/bf1-r2-list.sh
 git rev-parse --short HEAD > target/bf1-base.txt
@@ -1143,7 +1153,7 @@ from `docs/handoff/artifacts/` it would not. Both new names follow the `bf1-*` r
 - **P-1** (replaces the whole item):
   ```bash
   git rev-parse --abbrev-ref HEAD                                   # session-server
-  git status --short | wc -l | tr -d ' '                            # 0 (the tree is clean)
+  git status --short | grep -vc '^ M docs/specs/bugfix-1.md$'     # 0 (D-BF1-82: the tree is clean but for the A1 review corrections)
   git diff --name-only 9a3cc82 "$(cat target/bf1-base.txt)" -- . ':(exclude)docs' ':(exclude).gitignore' | wc -l | tr -d ' '   # 0
   git diff --name-only 9a3cc82 "$(cat target/bf1-base.txt)" | wc -l | tr -d ' '                                               # 23 (the list of 23.2)
   ```

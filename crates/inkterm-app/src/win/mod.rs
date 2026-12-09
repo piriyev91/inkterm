@@ -41,6 +41,8 @@ pub(crate) mod tabbar;
 #[cfg(feature = "e2e-hooks")]
 pub(crate) mod wake_e2e;
 mod wanderer;
+#[cfg(feature = "e2e-hooks")]
+pub(crate) mod window_e2e;
 
 pub(crate) use events::Outcome;
 pub(crate) use panes::{Adopted, Panes, Slot, Taken, rid};

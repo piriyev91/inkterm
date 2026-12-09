@@ -11,3 +11,4 @@ __pycache__/
 *.pyc
 # Owner Lottie downloads (never committed; FR-LOT-2, D217)
 assets/lottie-src/
+dist/

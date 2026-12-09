@@ -1,0 +1,199 @@
+diff --git a/crates/inkterm-app/src/tab_editor.rs b/crates/inkterm-app/src/tab_editor.rs
+index f3c19e3..4dfb7ab 100644
+--- a/crates/inkterm-app/src/tab_editor.rs
++++ b/crates/inkterm-app/src/tab_editor.rs
+@@ -124,10 +124,9 @@ impl TabEditor {
+             let _: () = msg_send![&*field, setDelegate: &*delegate];
+         }
+         view.addSubview(&field);
+-        if let Some(w) = view.window() {
+-            // SAFETY: main-thread AppKit call on the live window of the view.
+-            let _: bool = unsafe { msg_send![&*w, makeFirstResponder: &*field] };
+-        }
++        // `selectText:` alone starts the edit: it makes the field's editor the first responder
++        // and selects the text. A `makeFirstResponder:` before it started a first edit that
++        // `selectText:` then ended, and that end cancelled the rename (bugfix-1 D-BF1-30).
+         // SAFETY: main-thread AppKit call; `nil` sender selects the whole text.
+         unsafe {
+             field.selectText(None);
+diff --git a/crates/inkterm-app/src/win/tabbar.rs b/crates/inkterm-app/src/win/tabbar.rs
+index fc75f7f..712f14e 100644
+--- a/crates/inkterm-app/src/win/tabbar.rs
++++ b/crates/inkterm-app/src/win/tabbar.rs
+@@ -163,6 +163,32 @@ pub(crate) fn tab_dot(scheme: Scheme, bell: bool, activity: bool) -> Option<u32>
+ /// The narrowest title editor, in points (B-008).
+ const TAB_EDITOR_MIN_PT: f64 = 120.0;
+ 
++/// The width of the title editor when no tab cell shows the tab, in points (bugfix-1 D-BF1-31).
++const BARLESS_EDITOR_PT: f64 = 220.0;
++
++/// The left edge the editor keeps clear when no tab bar is shown: the window buttons, as the
++/// tab bar does (`BAR_LEFT_PT` of the layout).
++const BARLESS_LEFT_PT: f64 = 78.0;
++
++/// Where the title editor goes when no tab cell shows the tab (one tab under `tab_bar = "auto"`,
++/// or `"never"`): in the title strip, `strip_h` points high, centred over the content right of
++/// the sidebar and never over the window buttons (bugfix-1 D-BF1-31). `(x, y_top, w, h)` in
++/// view points.
++pub(crate) fn barless_editor(view_w: f64, sidebar_w: f64, strip_h: f64) -> (f64, f64, f64, f64) {
++    let left = sidebar_w.max(BARLESS_LEFT_PT);
++    let room = (view_w - left).max(TAB_EDITOR_MIN_PT);
++    let w = BARLESS_EDITOR_PT.min(room);
++    let centred = sidebar_w + (view_w - sidebar_w - w) / 2.0;
++    (centred.max(left), 0.0, w, strip_h)
++}
++
++/// Whether the text a rename commits is the text its editor opened with: nothing is stored then,
++/// so an automatic title stays automatic (bugfix-1 D-BF1-32; the sidebar rows' rule,
++/// `sidebar::rename::commit_unchanged`).
++pub(crate) fn rename_unchanged(opened_with: &str, text: &str) -> bool {
++    opened_with.trim() == text.trim()
++}
++
+ /// Two presses on one tab label within this time are a double-click (D-FIX-15): the interval of
+ /// the sidebar's rows.
+ pub(crate) const DOUBLE_CLICK: std::time::Duration = inkterm_core::sidebar::rename::DOUBLE_CLICK;
+@@ -212,7 +238,15 @@ impl Win {
+             .into_iter()
+             .find(|c| c.index == index)
+         else {
+-            return false;
++            // No bar: the editor sits in the title strip.
++            let scale = self.window.scale_factor();
++            let view_w = f64::from(self.window.inner_size().width) / scale;
++            let at = barless_editor(
++                view_w,
++                self.model.sidebar_width_pt(),
++                f64::from(inkterm_render::model::geometry::TITLEBAR_PT),
++            );
++            return self.open_editor_at(at, text);
+         };
+         let scale = self.window.scale_factor();
+         let r = cell.rect;
+@@ -276,6 +310,11 @@ impl Win {
+         let Some(edit) = self.tab_rename.take() else {
+             return false;
+         };
++        if rename_unchanged(&edit.text, text) {
++            self.force_frame = true;
++            self.window.request_redraw();
++            return false;
++        }
+         let renamed = self
+             .model
+             .rename_tab(edit.tab, crate::layout::window::rename_value(text));
+@@ -377,6 +416,30 @@ impl Win {
+     }
+ }
+ 
++#[cfg(test)]
++mod rename_tests {
++    use super::{barless_editor, rename_unchanged};
++
++    #[test]
++    fn the_editor_without_a_bar_is_centred_in_the_title_strip() {
++        // 900 pt wide, no sidebar: centred.
++        assert_eq!(barless_editor(900.0, 0.0, 28.0), (340.0, 0.0, 220.0, 28.0));
++        // The 40 pt strip of the sidebar: centred over the content right of it.
++        assert_eq!(barless_editor(900.0, 40.0, 28.0), (360.0, 0.0, 220.0, 28.0));
++        // A narrow window: never over the window buttons, never narrower than the minimum.
++        assert_eq!(barless_editor(250.0, 0.0, 28.0), (78.0, 0.0, 172.0, 28.0));
++        assert_eq!(barless_editor(150.0, 0.0, 28.0), (78.0, 0.0, 120.0, 28.0));
++    }
++
++    #[test]
++    fn a_rename_that_keeps_the_opening_text_changes_nothing() {
++        assert!(rename_unchanged("zsh", "zsh"));
++        assert!(rename_unchanged("zsh", " zsh "));
++        assert!(!rename_unchanged("zsh", "build"));
++        assert!(!rename_unchanged("zsh", ""));
++    }
++}
++
+ #[cfg(test)]
+ mod label_tests {
+     use super::*;
+diff --git a/crates/inkterm-app/src/win/window_e2e.rs b/crates/inkterm-app/src/win/window_e2e.rs
+index e7d77dc..f5540c4 100644
+--- a/crates/inkterm-app/src/win/window_e2e.rs
++++ b/crates/inkterm-app/src/win/window_e2e.rs
+@@ -49,6 +49,7 @@ pub(crate) enum Spot {
+ pub(crate) enum Key {
+     Char(char),
+     Escape,
++    Return,
+ }
+ 
+ /// One step of a script.
+@@ -108,6 +109,26 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
+             (500, Report("released")),
+             (100, Exit),
+         ],
++        // TS-2, TS-3: Rename Tab with one tab and no tab bar opens an editor that stays open,
++        // takes a typed letter and commits it with Return.
++        "rename-one-tab" => vec![
++            (1500, Act(Action::RenameTab)),
++            (1500, Report("open")),
++            (100, Step::Key(Key::Char('x'))),
++            (300, Step::Key(Key::Return)),
++            (800, Report("named")),
++            (100, Exit),
++        ],
++        // TS-3, TS-8: with two tabs the editor over the tab stays open; Return on the
++        // untouched text keeps the automatic title.
++        "rename-untouched" => vec![
++            (1500, NewTab),
++            (800, Act(Action::RenameTab)),
++            (1500, Report("open")),
++            (100, Step::Key(Key::Return)),
++            (800, Report("kept")),
++            (100, Exit),
++        ],
+         // SS-1: a split tab with a zoomed pane, saved by the quit.
+         "session-zoom" => vec![
+             (1500, Act(Action::SplitRight)),
+@@ -216,6 +237,7 @@ fn key_event(window: &NSWindow, kind: NSEventType, key: Key) -> Option<Retained<
+     // ANSI virtual key codes (D-R0-13).
+     let (text, code): (String, u16) = match key {
+         Key::Escape => ("\u{1b}".to_owned(), 53),
++        Key::Return => ("\r".to_owned(), 36),
+         Key::Char(c) => (
+             c.to_string(),
+             match c {
+diff --git a/crates/inkterm-app/tests/it/window_e2e.rs b/crates/inkterm-app/tests/it/window_e2e.rs
+index 63c8e65..c268eeb 100644
+--- a/crates/inkterm-app/tests/it/window_e2e.rs
++++ b/crates/inkterm-app/tests/it/window_e2e.rs
+@@ -300,3 +300,32 @@ fn hidden_a_session_that_is_not_fully_restored_is_kept_as_a_copy() {
+     let kept = ran.session_file().with_file_name("session.json.bad");
+     assert_eq!(std::fs::read(kept).unwrap(), lost);
+ }
++
++/// TS-2, TS-3 (D-BF1-30, D-BF1-31): Rename Tab with one tab (no tab bar) opens an editor, the
++/// editor stays open, takes a letter and commits it. Before the fix the action did nothing
++/// without a bar, and every editor cancelled itself as it opened.
++#[test]
++#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
++fn hidden_rename_tab_works_with_one_tab_and_no_bar() {
++    let ran = start(&Run::hidden("rename-one-tab"), |_| {});
++    assert_eq!(ran.field("open", "tabs"), "1");
++    assert_eq!(ran.field("open", "rename"), "true", "no rename is open");
++    assert_eq!(ran.field("open", "editor"), "true", "the editor is gone");
++    assert_eq!(ran.field("named", "editor"), "false");
++    assert_eq!(ran.field("named", "titles"), "x", "the typed title");
++}
++
++/// TS-3, TS-8 (D-BF1-30, D-BF1-32): the editor over a tab stays open, and Return on the text it
++/// opened with keeps the automatic title. Before the fix that text became a fixed title.
++#[test]
++#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
++fn hidden_return_on_an_untouched_rename_keeps_the_automatic_title() {
++    let ran = start(&Run::hidden("rename-untouched"), |_| {});
++    assert_eq!(ran.field("open", "editor"), "true", "the editor is gone");
++    assert_eq!(
++        ran.field("kept", "editor"),
++        "false",
++        "Return did not end it"
++    );
++    assert_eq!(ran.field("kept", "titles"), "-,-", "a title was stored");
++}

@@ -1,0 +1,80 @@
+diff --git a/crates/inkterm-app/src/win/panes.rs b/crates/inkterm-app/src/win/panes.rs
+index 7fac2a7..04df3a9 100644
+--- a/crates/inkterm-app/src/win/panes.rs
++++ b/crates/inkterm-app/src/win/panes.rs
+@@ -1215,8 +1215,19 @@ impl Win {
+     pub(crate) fn focus_pane(&mut self, id: PaneId) {
+         let shown = self.window_light();
+         let prev = self.model.focused();
++        let zoomed = self.model.active().is_zoomed();
+         if self.model.active_tab_mut().is_some_and(|t| t.focus(id)) {
+             self.settle_focus(prev, shown);
++            self.relayout_after_zoom(zoomed);
++        }
++    }
++
++    /// Lays out again when a focus change ended the zoom of the active tab (`Tab::focus`): the
++    /// panes the zoom hid are back on screen (bugfix-1 D-BF1-50). `zoomed` is the state before
++    /// the change.
++    fn relayout_after_zoom(&mut self, zoomed: bool) {
++        if zoomed && !self.model.active().is_zoomed() {
++            self.relayout_panes();
+         }
+     }
+ 
+@@ -1228,8 +1239,10 @@ impl Win {
+         let vp = self.model.viewport();
+         let shown = self.window_light();
+         let prev = self.model.focused();
++        let zoomed = self.model.active().is_zoomed();
+         if self.model.active_tab_mut().is_some_and(|t| f(t, &vp)) {
+             self.settle_focus(prev, shown);
++            self.relayout_after_zoom(zoomed);
+         }
+     }
+ 
+diff --git a/crates/inkterm-app/src/win/window_e2e.rs b/crates/inkterm-app/src/win/window_e2e.rs
+index f5540c4..8900c29 100644
+--- a/crates/inkterm-app/src/win/window_e2e.rs
++++ b/crates/inkterm-app/src/win/window_e2e.rs
+@@ -129,6 +129,15 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
+             (800, Report("kept")),
+             (100, Exit),
+         ],
++        // SK-3: a focus change by keyboard in a zoomed tab ends the zoom on screen too.
++        "zoom-focus" => vec![
++            (1500, Act(Action::SplitRight)),
++            (800, Act(Action::ZoomPane)),
++            (800, Report("zoomed")),
++            (100, Act(Action::FocusPaneLeft)),
++            (800, Report("moved")),
++            (100, Exit),
++        ],
+         // SS-1: a split tab with a zoomed pane, saved by the quit.
+         "session-zoom" => vec![
+             (1500, Act(Action::SplitRight)),
+diff --git a/crates/inkterm-app/tests/it/window_e2e.rs b/crates/inkterm-app/tests/it/window_e2e.rs
+index c268eeb..b1ce421 100644
+--- a/crates/inkterm-app/tests/it/window_e2e.rs
++++ b/crates/inkterm-app/tests/it/window_e2e.rs
+@@ -329,3 +329,20 @@ fn hidden_return_on_an_untouched_rename_keeps_the_automatic_title() {
+     );
+     assert_eq!(ran.field("kept", "titles"), "-,-", "a title was stored");
+ }
++
++/// SK-3 (D-BF1-50): a focus change in a zoomed tab ends the zoom on screen as well as in the
++/// model. Before the fix the screen kept the zoomed pane and keys went to a hidden one.
++#[test]
++#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
++fn hidden_a_focus_change_in_a_zoomed_tab_shows_every_pane_again() {
++    let ran = start(&Run::hidden("zoom-focus"), |_| {});
++    let zoomed = ran.field("zoomed", "focused");
++    assert_eq!(ran.field("zoomed", "tab_zoomed"), "true");
++    assert_eq!(ran.field("zoomed", "shown"), zoomed, "only the zoomed pane");
++    let focused = ran.field("moved", "focused");
++    assert_ne!(focused, zoomed, "the focus did not move");
++    assert_eq!(ran.field("moved", "tab_zoomed"), "false");
++    let shown = ran.field("moved", "shown");
++    assert_eq!(shown.split(',').count(), 2, "shown={shown}");
++    assert!(shown.split(',').any(|p| p == focused), "shown={shown}");
++}

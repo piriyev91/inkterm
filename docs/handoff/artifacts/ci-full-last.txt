@@ -1,0 +1,32 @@
+ci full FAIL run=20261208T110810Z-94288 sha=3b386eb dirty=1 t=1858s pass=26 fail=1 skip=2
+stage ci-meta PASS t=0s placeholders=13
+stage ci-selftest PASS t=35s
+stage fmt-check PASS t=1s files=0
+stage clippy PASS t=3s errors=0
+stage test PASS t=78s passed=1817 failed=0 ignored=50
+stage esc PASS t=24s passed=267 failed=257 notrun=43
+stage deny PASS t=1s
+stage single-pane-guard PASS t=0s
+stage net-guard PASS t=1s
+stage fuzz-check PASS t=0s
+stage wanderer-hook-guard PASS t=9s passed=14 failed=0 ignored=0
+stage e2e-fall PASS t=22s passed=1 failed=0 ignored=0
+stage e2e-lamp PASS t=36s passed=3 failed=0 ignored=0
+stage e2e-wanderer PASS t=18s passed=1 failed=0 ignored=0
+stage e2e-mark PASS t=13s passed=1 failed=0 ignored=0
+stage e2e-sidebar PASS t=51s passed=4 failed=0 ignored=0
+stage e2e-reopen PASS t=3s passed=1 failed=0 ignored=0
+stage e2e-wake PASS t=15s passed=2 failed=0 ignored=0
+stage e2e-si PASS t=25s passed=4 failed=0 ignored=0
+stage e2e-settings PASS t=3s passed=1 failed=0 ignored=0
+stage e2e-sound PASS t=4s passed=1 failed=0 ignored=0
+stage e2e-audit PASS t=75s passed=24 failed=0 ignored=0
+stage e2e-hotkey SKIP t=0s reason=visible
+stage bench PASS t=514s pass=48 fail=0 info=28 loadavg=3.12,3.27 cores=10 mem=126.0MB peak=256.0MB gpu=68.0MB runs=5 unsettled=0 latency-p50=18.35ms latency-p99=23.59ms latency-p999=24.10ms latency-n=
+stage bench-wanderer FAIL t=165s passed=0 failed=1 ignored=0
+stage bench-mark PASS t=54s passed=1 failed=0 ignored=0
+stage bench-sidebar PASS t=698s passed=2 failed=0 ignored=0
+stage bench-stroke-gpu SKIP t=5s reason=timestamps passed=3 failed=0 ignored=0 proxy=0.200
+stage bench-session-prov PASS t=4s provisional=session-prov warn=0 discarded=0 loadavg=1.80,1.80
+fail bench-wanderer exit code=101 target/ci/20261208T110810Z-94288/bench-wanderer.log:81
+logs target/ci/20261208T110810Z-94288/

@@ -2293,8 +2293,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::ModifiersChanged(m) => {
                 r.modifiers = m;
-                r.update_pointer_icon(r.panes.active_id());
-                r.update_link_hover(r.panes.active_id());
+                // The pane under the pointer, not the focused one (SK-6, D-BF2-5).
+                let pn = r.modifier_target();
+                r.update_pointer_icon(pn);
+                r.update_link_hover(pn);
             }
             WindowEvent::ThemeChanged(t) => r.system_theme(t),
             WindowEvent::KeyboardInput { event, .. } => {

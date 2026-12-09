@@ -2,7 +2,7 @@
 //! and the carried-lamp hold. A [`crate::win::Win`] owns one per layout pane id.
 
 use crate::carry::Carry;
-use crate::keys::{self, WheelAccumulator};
+use crate::keys::WheelAccumulator;
 use crate::search::SearchUi;
 use crate::select::Clicks;
 use inkterm_input::MouseButton;
@@ -63,8 +63,6 @@ pub(crate) struct Pane {
     pub(crate) reconvert: bool,
     /// Lamp carry (SPEC 3.3 Carry, 3.3.1).
     pub(crate) carry: Carry,
-    /// Keys whose press Inkterm consumed (their releases are swallowed).
-    pub(crate) consumed: keys::Consumed,
     /// The open search overlay (FR-SEA-1); drawn as the pill of `win/banner.rs`.
     pub(crate) search: Option<SearchUi>,
     /// Link policy (SEC-4) with this machine's host name for `file://` links.
@@ -211,7 +209,6 @@ impl Pane {
             hover_link: None,
             link_policy,
             carry: Carry::default(),
-            consumed: keys::Consumed::default(),
             hold: None,
             notice: None,
             link_tip: None,

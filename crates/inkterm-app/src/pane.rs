@@ -59,6 +59,9 @@ pub(crate) struct Pane {
     pub(crate) mouse: Mouse,
     /// DECSCNM state of the rows last converted.
     pub(crate) reverse_video: bool,
+    /// Selection spans of the rows last converted. The inversion lives in the cells, so a
+    /// changed selection converts its old and new rows again.
+    pub(crate) selection_rows: Vec<(u32, u32, u32)>,
     /// Every row must be converted again on the next snapshot (colour policy changed).
     pub(crate) reconvert: bool,
     /// Lamp carry (SPEC 3.3 Carry, 3.3.1).
@@ -222,6 +225,7 @@ impl Pane {
             notice: None,
             link_tip: None,
             reverse_video: false,
+            selection_rows: Vec::new(),
             reconvert: false,
             title: None,
             fresh_layout: true,

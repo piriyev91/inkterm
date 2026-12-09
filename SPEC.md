@@ -1069,7 +1069,10 @@ Palette entries, default fg/bg, cursor and selection colours are overridable per
   settings (opens the Settings window, FR-SET-6, D160). Icons MUST be drawn by the builder (simple vector shapes), not derived from the
   reference.
 - Search overlay: pill at the top-right of the focused sheet, same styling.
-- Selection: translucent warm highlighter `#E8B45A` at 38% over paper; text keeps its ink.
+- Selection: the selected cells are drawn in **reverse video** (their own foreground and
+  background swapped), so the selection is visible on any cell colour and keeps the cell's
+  contrast ratio; `colors.selection`, when set, is a translucent wash over the paper instead
+  and no cell is reversed (`docs/specs/selection-inverse.md`).
 - Search matches: `#E8B45A` at 30%; current match at 60% with a 1 px ink outline.
 - Visual bell: whole-scene brightness pulse +25% for 120 ms through the final multiplier of
   3.3 (skipped under reduced motion).

@@ -48,7 +48,7 @@ impl Run {
 /// What a run left: its stderr, and the folder it ran in (kept until dropped).
 struct Ran {
     stderr: String,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Ran {
@@ -65,6 +65,21 @@ impl Ran {
             .unwrap_or_else(|| panic!("no {key}= in {line:?}"))
             .to_owned()
     }
+
+    /// The session file of the run's home folder.
+    fn session_file(&self) -> std::path::PathBuf {
+        session_file(self.dir.path())
+    }
+
+    /// Another run in the same folders (a relaunch).
+    fn again(self, run: &Run) -> Self {
+        launch(run, self.dir)
+    }
+}
+
+/// The session file under the home folder of the run folder `dir`.
+fn session_file(dir: &Path) -> std::path::PathBuf {
+    dir.join("home/Library/Application Support/Inkterm/session.json")
 }
 
 /// Lays out the folders of a run in a new temporary folder; `prepare` may add files to it
@@ -87,6 +102,12 @@ fn start(run: &Run, prepare: impl FnOnce(&Path)) -> Ran {
     )
     .unwrap();
     prepare(dir);
+    launch(run, tmp)
+}
+
+/// Runs the binary in the run folder `tmp`.
+fn launch(run: &Run, tmp: tempfile::TempDir) -> Ran {
+    let dir = tmp.path();
     let mut cmd = Command::new(BIN);
     cmd.current_dir(dir.join("work"))
         .env_clear()
@@ -136,7 +157,7 @@ fn start(run: &Run, prepare: impl FnOnce(&Path)) -> Ran {
         stderr.lines().any(|l| l == "window e2e: done"),
         "the script did not reach its end: the application ended early\n{stderr}"
     );
-    Ran { stderr, _dir: tmp }
+    Ran { stderr, dir: tmp }
 }
 
 /// SK-1 (D-BF1-1): a key typed into a pane that shows its exit message closes that pane only.
@@ -169,4 +190,113 @@ fn hidden_escape_during_a_sidebar_drag_only_ends_the_drag() {
     assert_eq!(ran.field("escaped", "windows"), "1", "the window is gone");
     assert_eq!(ran.field("released", "sidebar"), width, "the width changed");
     assert_eq!(ran.field("released", "tabs"), "2");
+}
+
+/// SS-1 (D-BF1-20): a tab with a zoomed pane comes back from the session file. Before the fix
+/// the whole window failed to restore and the file was overwritten by a fresh window.
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_a_zoomed_tab_comes_back_from_the_session() {
+    let ran = start(&Run::hidden("session-zoom"), |_| {});
+    assert_eq!(ran.field("saved", "panes"), "2");
+    assert_eq!(ran.field("saved", "tab_zoomed"), "true");
+    let ran = ran.again(&Run::hidden("session-report"));
+    assert!(!ran.stderr.contains("session restore:"), "{}", ran.stderr);
+    assert_eq!(ran.field("restored", "panes"), "2", "the split is gone");
+    assert_eq!(ran.field("restored", "tab_zoomed"), "true");
+}
+
+/// SS-2 (D-BF1-21): a launch that names a folder restores the session and opens its own window
+/// next to it. Before the fix it skipped the restore and wrote its one window over the file.
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_a_folder_launch_keeps_the_saved_session() {
+    let ran = start(&Run::hidden("session-tabs"), |_| {});
+    assert_eq!(ran.field("saved", "tabs"), "2");
+    let folder = Run {
+        args: &["--working-directory", "."],
+        ..Run::hidden("session-report")
+    };
+    let ran = ran.again(&folder);
+    assert_eq!(
+        ran.field("restored", "windows"),
+        "2",
+        "restored + the folder"
+    );
+    let ran = ran.again(&Run::hidden("session-report"));
+    assert_eq!(
+        ran.field("restored", "windows"),
+        "2",
+        "the file lost a window"
+    );
+}
+
+/// SS-3 (D-BF1-22): a change made just before the last window closes is in the session file.
+/// Before the fix the debounced write came after the window and was dropped.
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_a_change_just_before_the_last_window_closes_is_saved() {
+    let ran = start(&Run::hidden("session-last-close"), |_| {});
+    assert_eq!(ran.field("closed", "windows"), "0", "the window stayed");
+    let ran = ran.again(&Run::hidden("session-report"));
+    assert_eq!(
+        ran.field("restored", "tabs"),
+        "2",
+        "the second tab was lost"
+    );
+}
+
+/// SS-4 (D-BF1-23): a session file this build cannot read is kept as `session.json.bad`.
+/// Before the fix the saver replaced it one second after the start.
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_an_unreadable_session_file_is_kept_aside() {
+    let newer = br#"{"version": 99, "windows": []}"#;
+    let ran = start(&Run::hidden("session-report"), |dir| {
+        let file = session_file(dir);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, newer).unwrap();
+    });
+    assert_eq!(ran.field("restored", "tabs"), "1");
+    let kept = ran.session_file().with_file_name("session.json.bad");
+    assert_eq!(std::fs::read(kept).unwrap(), newer);
+}
+
+/// SS-1 (D-BF1-20): every restored pane starts at its own size. A restore that gave every pane
+/// the focused pane's size left the shells at a wrong size until the next window resize.
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_restored_panes_start_at_their_own_sizes() {
+    let ran = start(&Run::hidden("session-split"), |_| {});
+    assert_eq!(ran.field("saved", "panes"), "3");
+    let ran = ran.again(&Run::hidden("session-report"));
+    assert_eq!(ran.field("restored", "panes"), "3");
+    let sizes = ran.field("restored", "sizes");
+    let mut distinct = std::collections::BTreeSet::new();
+    for pane in sizes.split(',') {
+        let (_, pair) = pane.split_once(':').unwrap();
+        let (term, laid) = pair.split_once('/').unwrap();
+        assert_eq!(term, laid, "a pane's terminal has another size: {sizes}");
+        distinct.insert(term.to_owned());
+    }
+    assert!(distinct.len() >= 2, "the panes do not differ: {sizes}");
+}
+
+/// SS-9 (D-BF1-24): a session file that reads but whose window cannot be restored is kept as a
+/// copy in `session.json.bad` before the saver writes the new session over it.
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_a_session_that_is_not_fully_restored_is_kept_as_a_copy() {
+    // One window, one tab, and a split whose ratios do not match its children: the tab is
+    // skipped and nothing is left to restore.
+    let lost = br#"{"version": 1, "windows": [{"tabs": [{"focused": 0, "zoomed": false,
+        "layout": {"type": "split", "axis": "x", "ratios": [], "children": [{"type": "pane"}]}}]}]}"#;
+    let ran = start(&Run::hidden("session-report"), |dir| {
+        let file = session_file(dir);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, lost).unwrap();
+    });
+    assert_eq!(ran.field("restored", "tabs"), "1");
+    let kept = ran.session_file().with_file_name("session.json.bad");
+    assert_eq!(std::fs::read(kept).unwrap(), lost);
 }

@@ -174,6 +174,74 @@ pub(crate) fn load_restored(path: &Path) -> Option<Restored> {
     restored
 }
 
+/// Moves a session file this build cannot read (damaged, or written by a newer build) to
+/// `session.json.bad` next to it, replacing an older one, so the saver's next write does not
+/// destroy it. A missing file, a file that reads, and anything that is not a regular file are
+/// left alone. Returns the new path when the file was moved.
+pub(crate) fn keep_unreadable(path: &Path) -> Option<PathBuf> {
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) || Session::load(path).is_some()
+    {
+        return None;
+    }
+    let mut name = path.file_name()?.to_owned();
+    name.push(".bad");
+    let kept = path.with_file_name(name);
+    match std::fs::rename(path, &kept) {
+        Ok(()) => {
+            tracing::warn!(kept = %kept.display(), "session: unreadable file kept aside");
+            Some(kept)
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "session: cannot keep the unreadable file aside");
+            None
+        }
+    }
+}
+
+/// Whether a restore left a saved window behind: fewer windows opened than the file holds
+/// (bugfix-1 D-BF1-24).
+#[must_use]
+pub(crate) fn restore_incomplete(opened: usize, saved: usize) -> bool {
+    opened < saved
+}
+
+/// Keeps a copy of the session file ([`keep_copy`]) when it holds more windows than the `opened`
+/// ones the restore brought back. A file without windows has nothing to lose and is not copied
+/// (bugfix-1 D-BF1-24).
+pub(crate) fn keep_if_incomplete(path: &Path, opened: usize) -> Option<PathBuf> {
+    let saved = Session::load(path)?.windows.len();
+    if restore_incomplete(opened, saved) {
+        keep_copy(path)
+    } else {
+        None
+    }
+}
+
+/// Copies the session file to `session.json.bad` next to it, replacing an older one (the one
+/// generation of [`keep_unreadable`]), so the saver's next write does not destroy a layout the
+/// restore could not bring back in full. Only a regular file is copied. Returns the copy's path.
+pub(crate) fn keep_copy(path: &Path) -> Option<PathBuf> {
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    let mut name = path.file_name()?.to_owned();
+    name.push(".bad");
+    let kept = path.with_file_name(name);
+    let mut part = kept.clone().into_os_string();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    match std::fs::copy(path, &part).and_then(|_| std::fs::rename(&part, &kept)) {
+        Ok(()) => {
+            tracing::warn!(kept = %kept.display(), "session: not fully restored, a copy is kept");
+            Some(kept)
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "session: cannot keep a copy of the file");
+            None
+        }
+    }
+}
+
 /// The folder a restored pane starts in: the saved one when it is still a directory, else the
 /// home folder (`None` keeps the default of the pty when there is no home either).
 pub(crate) fn restore_cwd(saved: Option<&str>) -> Option<PathBuf> {
@@ -488,6 +556,63 @@ mod tests {
         assert!(!saver.poll(ms(5000), || s1.clone()));
         assert!(!saver.flush(|| s1.clone()));
         assert!(!off.exists());
+    }
+
+    #[test]
+    fn an_unreadable_session_file_is_kept_aside() {
+        let dir = scratch("bad");
+        let path = dir.path().join("session.json");
+        let kept = dir.path().join("session.json.bad");
+        // No file, and a file that reads: nothing moves.
+        assert_eq!(keep_unreadable(&path), None);
+        capture(Vec::new()).save(&path).unwrap();
+        assert_eq!(keep_unreadable(&path), None);
+        assert!(path.exists() && !kept.exists());
+        // A newer version and a damaged file move, the second over the first.
+        for bytes in [&br#"{"version": 99, "windows": []}"#[..], &b"{\"vers"[..]] {
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(keep_unreadable(&path), Some(kept.clone()));
+            assert!(!path.exists());
+            assert_eq!(std::fs::read(&kept).unwrap(), bytes);
+        }
+        // A symlink is not a regular file: left alone.
+        std::os::unix::fs::symlink(&kept, &path).unwrap();
+        assert_eq!(keep_unreadable(&path), None);
+        assert!(std::fs::symlink_metadata(&path).is_ok());
+    }
+
+    #[test]
+    fn a_session_that_is_not_fully_restored_is_kept_as_a_copy() {
+        assert!(restore_incomplete(0, 1));
+        assert!(restore_incomplete(1, 2));
+        assert!(!restore_incomplete(2, 2));
+        assert!(!restore_incomplete(0, 0));
+        let dir = scratch("copy");
+        let path = dir.path().join("session.json");
+        let kept = dir.path().join("session.json.bad");
+        // No file: nothing to copy.
+        assert_eq!(keep_copy(&path), None);
+        // The file stays and the copy has its bytes; a second copy replaces the first.
+        for bytes in [&b"first"[..], &b"second"[..]] {
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(keep_copy(&path), Some(kept.clone()));
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(std::fs::read(&kept).unwrap(), bytes);
+        }
+        assert!(!dir.path().join("session.json.bad.part").exists());
+        // The guard: a copy only when the file holds more windows than came back.
+        std::fs::remove_file(&kept).unwrap();
+        std::fs::write(&path, br#"{"version": 1, "windows": []}"#).unwrap();
+        assert_eq!(keep_if_incomplete(&path, 0), None);
+        let one = br#"{"version": 1, "windows": [{"tabs": []}]}"#;
+        std::fs::write(&path, one).unwrap();
+        assert_eq!(keep_if_incomplete(&path, 1), None);
+        assert!(!kept.exists());
+        assert_eq!(keep_if_incomplete(&path, 0), Some(kept.clone()));
+        assert_eq!(std::fs::read(&kept).unwrap(), one);
+        // A file that does not read is not this guard's: `keep_unreadable` moves it.
+        std::fs::write(&path, b"{").unwrap();
+        assert_eq!(keep_if_incomplete(&path, 0), None);
     }
 
     #[test]

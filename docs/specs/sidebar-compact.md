@@ -26,7 +26,7 @@ a new chrome text path and is out of scope of this fix).
 3. **No bare `/`**: `Space::display_name` keeps an explicit name; a folder name is used only
    when it is a real component (never `/`, never empty, never a whitespace-only string);
    otherwise `Workspace N`. So a workspace started at `/` reads `Workspace 1`, one at
-   `/Users/azer/Documents/inkterm` reads `inkterm`.
+   an absolute workspace path reads `inkterm`.
 
 ## Implementation
 

@@ -124,10 +124,9 @@ impl TabEditor {
             let _: () = msg_send![&*field, setDelegate: &*delegate];
         }
         view.addSubview(&field);
-        if let Some(w) = view.window() {
-            // SAFETY: main-thread AppKit call on the live window of the view.
-            let _: bool = unsafe { msg_send![&*w, makeFirstResponder: &*field] };
-        }
+        // `selectText:` alone starts the edit: it makes the field's editor the first responder
+        // and selects the text. A `makeFirstResponder:` before it started a first edit that
+        // `selectText:` then ended, and that end cancelled the rename (bugfix-1 D-BF1-30).
         // SAFETY: main-thread AppKit call; `nil` sender selects the whole text.
         unsafe {
             field.selectText(None);

@@ -2339,6 +2339,9 @@ impl ApplicationHandler<UserEvent> for App {
         self.key_poll(el);
         #[cfg(feature = "e2e-hooks")]
         self.window_poll(el);
+        // A probe step may have asked to close its window; no event follows a hidden window.
+        #[cfg(feature = "e2e-hooks")]
+        self.reap_closed(el);
         for w in self.wins.values_mut() {
             w.poll_title(now);
             w.scrollbar_tick(now);

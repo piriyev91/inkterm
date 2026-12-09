@@ -300,3 +300,32 @@ fn hidden_a_session_that_is_not_fully_restored_is_kept_as_a_copy() {
     let kept = ran.session_file().with_file_name("session.json.bad");
     assert_eq!(std::fs::read(kept).unwrap(), lost);
 }
+
+/// TS-2, TS-3 (D-BF1-30, D-BF1-31): Rename Tab with one tab (no tab bar) opens an editor, the
+/// editor stays open, takes a letter and commits it. Before the fix the action did nothing
+/// without a bar, and every editor cancelled itself as it opened.
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_rename_tab_works_with_one_tab_and_no_bar() {
+    let ran = start(&Run::hidden("rename-one-tab"), |_| {});
+    assert_eq!(ran.field("open", "tabs"), "1");
+    assert_eq!(ran.field("open", "rename"), "true", "no rename is open");
+    assert_eq!(ran.field("open", "editor"), "true", "the editor is gone");
+    assert_eq!(ran.field("named", "editor"), "false");
+    assert_eq!(ran.field("named", "titles"), "x", "the typed title");
+}
+
+/// TS-3, TS-8 (D-BF1-30, D-BF1-32): the editor over a tab stays open, and Return on the text it
+/// opened with keeps the automatic title. Before the fix that text became a fixed title.
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_return_on_an_untouched_rename_keeps_the_automatic_title() {
+    let ran = start(&Run::hidden("rename-untouched"), |_| {});
+    assert_eq!(ran.field("open", "editor"), "true", "the editor is gone");
+    assert_eq!(
+        ran.field("kept", "editor"),
+        "false",
+        "Return did not end it"
+    );
+    assert_eq!(ran.field("kept", "titles"), "-,-", "a title was stored");
+}

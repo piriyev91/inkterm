@@ -163,6 +163,32 @@ pub(crate) fn tab_dot(scheme: Scheme, bell: bool, activity: bool) -> Option<u32>
 /// The narrowest title editor, in points (B-008).
 const TAB_EDITOR_MIN_PT: f64 = 120.0;
 
+/// The width of the title editor when no tab cell shows the tab, in points (bugfix-1 D-BF1-31).
+const BARLESS_EDITOR_PT: f64 = 220.0;
+
+/// The left edge the editor keeps clear when no tab bar is shown: the window buttons, as the
+/// tab bar does (`BAR_LEFT_PT` of the layout).
+const BARLESS_LEFT_PT: f64 = 78.0;
+
+/// Where the title editor goes when no tab cell shows the tab (one tab under `tab_bar = "auto"`,
+/// or `"never"`): in the title strip, `strip_h` points high, centred over the content right of
+/// the sidebar and never over the window buttons (bugfix-1 D-BF1-31). `(x, y_top, w, h)` in
+/// view points.
+pub(crate) fn barless_editor(view_w: f64, sidebar_w: f64, strip_h: f64) -> (f64, f64, f64, f64) {
+    let left = sidebar_w.max(BARLESS_LEFT_PT);
+    let room = (view_w - left).max(TAB_EDITOR_MIN_PT);
+    let w = BARLESS_EDITOR_PT.min(room);
+    let centred = sidebar_w + (view_w - sidebar_w - w) / 2.0;
+    (centred.max(left), 0.0, w, strip_h)
+}
+
+/// Whether the text a rename commits is the text its editor opened with: nothing is stored then,
+/// so an automatic title stays automatic (bugfix-1 D-BF1-32; the sidebar rows' rule,
+/// `sidebar::rename::commit_unchanged`).
+pub(crate) fn rename_unchanged(opened_with: &str, text: &str) -> bool {
+    opened_with.trim() == text.trim()
+}
+
 /// Two presses on one tab label within this time are a double-click (D-FIX-15): the interval of
 /// the sidebar's rows.
 pub(crate) const DOUBLE_CLICK: std::time::Duration = inkterm_core::sidebar::rename::DOUBLE_CLICK;
@@ -212,7 +238,15 @@ impl Win {
             .into_iter()
             .find(|c| c.index == index)
         else {
-            return false;
+            // No bar: the editor sits in the title strip.
+            let scale = self.window.scale_factor();
+            let view_w = f64::from(self.window.inner_size().width) / scale;
+            let at = barless_editor(
+                view_w,
+                self.model.sidebar_width_pt(),
+                f64::from(inkterm_render::model::geometry::TITLEBAR_PT),
+            );
+            return self.open_editor_at(at, text);
         };
         let scale = self.window.scale_factor();
         let r = cell.rect;
@@ -276,6 +310,11 @@ impl Win {
         let Some(edit) = self.tab_rename.take() else {
             return false;
         };
+        if rename_unchanged(&edit.text, text) {
+            self.force_frame = true;
+            self.window.request_redraw();
+            return false;
+        }
         let renamed = self
             .model
             .rename_tab(edit.tab, crate::layout::window::rename_value(text));
@@ -374,6 +413,30 @@ impl Win {
             tabs,
         };
         chrome::tab_bar_scheme(ch, m, &spec, eff.scheme());
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::{barless_editor, rename_unchanged};
+
+    #[test]
+    fn the_editor_without_a_bar_is_centred_in_the_title_strip() {
+        // 900 pt wide, no sidebar: centred.
+        assert_eq!(barless_editor(900.0, 0.0, 28.0), (340.0, 0.0, 220.0, 28.0));
+        // The 40 pt strip of the sidebar: centred over the content right of it.
+        assert_eq!(barless_editor(900.0, 40.0, 28.0), (360.0, 0.0, 220.0, 28.0));
+        // A narrow window: never over the window buttons, never narrower than the minimum.
+        assert_eq!(barless_editor(250.0, 0.0, 28.0), (78.0, 0.0, 172.0, 28.0));
+        assert_eq!(barless_editor(150.0, 0.0, 28.0), (78.0, 0.0, 120.0, 28.0));
+    }
+
+    #[test]
+    fn a_rename_that_keeps_the_opening_text_changes_nothing() {
+        assert!(rename_unchanged("zsh", "zsh"));
+        assert!(rename_unchanged("zsh", " zsh "));
+        assert!(!rename_unchanged("zsh", "build"));
+        assert!(!rename_unchanged("zsh", ""));
     }
 }
 

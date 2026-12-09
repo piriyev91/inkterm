@@ -130,6 +130,9 @@ impl Win {
                 .is_ok(),
             None => false,
         };
+        if copied {
+            self.show_copied();
+        }
         self.show_notice(
             self.panes.active_id(),
             if copied {

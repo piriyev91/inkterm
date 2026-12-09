@@ -14,11 +14,12 @@ use inkterm_workspace::{
     Command, Dir, Event, Labels, Mark, PaneRef, RowTarget, Sidebar, Space, TabRef, ViewInput,
 };
 
-/// T-SB-LAYOUT: row height is the larger of 22 and cell + 6.
+/// T-SB-LAYOUT: row height is the larger of 20 and cell + 2.
 #[test]
-fn t_sb_layout_row_height_is_the_larger_of_22_and_cell_plus_6() {
-    assert_eq!(row_height(12.0), 22.0);
-    assert_eq!(row_height(20.0), 26.0);
+fn t_sb_layout_row_height_is_the_larger_of_20_and_cell_plus_2() {
+    assert_eq!(row_height(12.0), 20.0);
+    assert_eq!(row_height(19.0), 21.0);
+    assert_eq!(row_height(20.0), 22.0);
 }
 
 /// T-SB-LAYOUT: the pane area starts at the sidebar width; rows stay beside it.
@@ -39,18 +40,18 @@ fn t_sb_layout_pane_area_starts_at_the_sidebar_width() {
     assert!(view.header.is_some());
 }
 
-/// T-SB-LAYOUT: rows are space, tab and pane with indents 0, 12 and 24.
+/// T-SB-LAYOUT: rows are space, tab and pane with indents 0, 10 and 20.
 #[test]
-fn t_sb_layout_rows_have_indents_0_12_24() {
+fn t_sb_layout_rows_have_indents_0_10_20() {
     let (sb, s1, ..) = sample();
     let config = SidebarConfig::default();
     let view = sb.view(&input(&config, 1200.0), &Names);
     let kinds: Vec<(RowTarget, f64)> = view.rows.iter().map(|r| (r.target, r.indent)).collect();
     assert_eq!(kinds[0], (RowTarget::Space(s1), 0.0));
-    assert_eq!(kinds[1], (RowTarget::Tab(t(1)), 12.0));
-    assert_eq!(kinds[2], (RowTarget::Pane(p(1)), 24.0));
-    assert_eq!(kinds[3], (RowTarget::Pane(p(2)), 24.0));
-    assert_eq!(kinds[4], (RowTarget::Tab(t(2)), 12.0));
+    assert_eq!(kinds[1], (RowTarget::Tab(t(1)), 10.0));
+    assert_eq!(kinds[2], (RowTarget::Pane(p(1)), 20.0));
+    assert_eq!(kinds[3], (RowTarget::Pane(p(2)), 20.0));
+    assert_eq!(kinds[4], (RowTarget::Tab(t(2)), 10.0));
     assert_eq!(view.rows[2].secondary.as_deref(), Some("cwd-1"));
     assert!(view.rows[0].active, "the shown space is marked active");
     assert!(view.rows[1].active, "the shown tab is marked active");
@@ -333,10 +334,10 @@ fn t_sb_deadline_row_not_in_view_has_none() {
         now: Duration::from_secs(0),
     })
     .expect("status");
-    // Content 90 pt: the first pane row starts at y 94, below the visible area.
+    // Content 80 pt: the first pane row starts at y 88, below the visible area.
     let config = SidebarConfig::default();
     let view_input = ViewInput {
-        content_h: 90.0,
+        content_h: 80.0,
         now: Duration::from_secs(5),
         ..input(&config, 1200.0)
     };

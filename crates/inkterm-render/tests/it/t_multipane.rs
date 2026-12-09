@@ -1493,6 +1493,7 @@ fn gallery_sidebar(
             exit_text: None,
             active,
             current: false,
+            divider: false,
         }
     };
     let mut rows = vec![row(0, "api-server", false), row(1, "docs", false)];

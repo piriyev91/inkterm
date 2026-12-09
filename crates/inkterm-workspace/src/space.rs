@@ -127,13 +127,20 @@ impl Space {
         self.cwd.as_deref()
     }
 
-    /// The label: the rename, else the basename of the cwd, else `Workspace N` (D273).
+    /// The label: the rename, else the basename of the cwd when it is a real folder component,
+    /// else `Workspace N` (D273). A folder at the root (`/`), an empty or a whitespace-only name
+    /// says nothing, so the number names the space instead.
     #[must_use]
     pub fn display_name(&self) -> String {
-        if let Some(name) = &self.name {
-            return name.clone();
+        if let Some(name) = self.name.as_deref().filter(|name| !name.trim().is_empty()) {
+            return name.to_owned();
         }
-        if let Some(name) = self.cwd.as_deref().and_then(cwd_name) {
+        if let Some(name) = self
+            .cwd
+            .as_deref()
+            .and_then(cwd_name)
+            .filter(|name| is_component(name))
+        {
             return name;
         }
         format!("Workspace {}", self.number)
@@ -182,6 +189,13 @@ pub fn cwd_name(cwd: &str) -> Option<String> {
     }
     let last = base.rsplit('/').next()?;
     (!last.is_empty()).then(|| last.to_owned())
+}
+
+/// Whether a cwd basename names a real folder component: the root (`/`), an empty string and a
+/// whitespace-only string do not ([`Space::display_name`] falls back to the number for them).
+fn is_component(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.is_empty() && trimmed != "/"
 }
 
 /// A rename sanitised like a tab title: control characters removed, at most
@@ -791,6 +805,42 @@ mod tests {
         assert_eq!(cwd_name("~").as_deref(), Some("~"));
         assert_eq!(cwd_name("/").as_deref(), Some("/"));
         assert_eq!(cwd_name("  "), None);
+    }
+
+    /// A workspace at the root is named by its number: `/` is not a folder to read. A real
+    /// folder component is used, an explicit name wins, and a whitespace-only name is ignored.
+    #[test]
+    fn a_workspace_at_the_root_has_a_name_not_a_slash() {
+        let mut ws = Workspaces::new();
+        let root = ws
+            .add_space(Some("/".to_owned()), TabRef::new(1), PaneRef::new(1))
+            .expect("space at the root");
+        assert_eq!(ws.space(root).expect("space").display_name(), "Workspace 1");
+
+        let tmp = ws
+            .add_space(Some("/tmp".to_owned()), TabRef::new(2), PaneRef::new(2))
+            .expect("space under /tmp");
+        assert_eq!(ws.space(tmp).expect("space").display_name(), "tmp");
+        ws.rename_space(tmp, "infra").expect("rename");
+        assert_eq!(ws.space(tmp).expect("space").display_name(), "infra");
+        ws.rename_space(tmp, "   ").expect("whitespace rename");
+        assert_eq!(
+            ws.space(tmp).expect("space").display_name(),
+            "tmp",
+            "a whitespace name is ignored, the folder name comes back"
+        );
+
+        // A session can restore a name that the rename rule would never keep: it is ignored too.
+        let restored = Workspaces::from_parts(
+            vec![SpacePart {
+                name: Some("  ".to_owned()),
+                expanded: true,
+                tabs: vec![(TabRef::new(3), vec![PaneRef::new(3)])],
+                active_tab: 0,
+            }],
+            0,
+        );
+        assert_eq!(restored.spaces()[0].display_name(), "Workspace 1");
     }
 
     #[test]

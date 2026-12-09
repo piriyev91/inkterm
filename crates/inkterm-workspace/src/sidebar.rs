@@ -457,6 +457,7 @@ impl Sidebar {
                 elapsed: None,
                 exit_text: None,
                 active: si == shown_space,
+                divider: si > 0,
             });
             y += row_h;
             if !space.expanded() {
@@ -485,6 +486,7 @@ impl Sidebar {
                     elapsed: tab_elapsed,
                     exit_text: None,
                     active: self.spaces.is_shown(tab.id()),
+                    divider: false,
                 });
                 y += row_h;
                 if !(has_children && tab.expanded()) {
@@ -517,6 +519,7 @@ impl Sidebar {
                         elapsed,
                         exit_text,
                         active: self.focused == Some(*pane),
+                        divider: false,
                     });
                     y += row_h;
                 }

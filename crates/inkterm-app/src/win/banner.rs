@@ -1,15 +1,20 @@
 //! The banner and the search pill as chrome (SPEC 3.9): config errors and notices in a pill
 //! at the top of the sheet area (the same notice API as before: `show_notice` /
-//! `show_notice_for`), a link target tip at the bottom left while Cmd-hovering, and the
-//! per-pane search pill at the top right of the focused sheet. Layout and drawing are in
-//! [`inkterm_render::chrome`]; this file reads the window state.
+//! `show_notice_for`), a link target tip at the bottom left while Cmd-hovering, the "Copied"
+//! pill at the bottom of the focused sheet for 1.2 s after a copy (docs/specs/copied-toast.md)
+//! and the per-pane search pill at the top right of the focused sheet. Layout and drawing are
+//! in [`inkterm_render::chrome`]; this file reads the window state.
 
 use super::Win;
 use super::tabbar::px_rect;
 use inkterm_render::chrome::{self, Metrics, PillButton, PillLayout};
 use inkterm_render::model::geometry::Rect;
 use inkterm_render::window::Chrome;
+use std::time::Instant;
 use winit::dpi::PhysicalPosition;
+
+/// The text of the copied pill (docs/specs/copied-toast.md): fixed, no configuration key.
+const COPIED: &str = "Copied";
 
 impl Win {
     /// The sheet area and the first y below the title-bar strip and the tab bar.
@@ -25,7 +30,34 @@ impl Win {
         Some((px_rect(c.area), top))
     }
 
-    /// Adds the banner of the pane's notice and the link tip; both can show at once.
+    /// The focused pane's sheet.
+    fn sheet_area(&self) -> Option<Rect> {
+        let c = self.model.computed()?;
+        Some(px_rect(c.pane(self.model.focused())?.px))
+    }
+
+    /// A copy reached the clipboard: the pill shows at the bottom of the sheet for
+    /// [`super::TOAST_FOR`], and a second copy restarts it.
+    pub(crate) fn show_copied(&mut self) {
+        self.copied_at = Some(Instant::now());
+        self.force_frame = true;
+        self.window.request_redraw();
+    }
+
+    /// Ends the copied pill once its time is up. The frame that shows it gone is forced, as a
+    /// notice's: nothing else changed, so the frame would otherwise be dropped.
+    pub(super) fn update_toast(&mut self, now: Instant) {
+        if self
+            .copied_at
+            .is_some_and(|t| now.saturating_duration_since(t) >= super::TOAST_FOR)
+        {
+            self.copied_at = None;
+            self.force_frame = true;
+        }
+    }
+
+    /// Adds the banner of the pane's notice, the link tip and the copied pill; all can show at
+    /// once.
     pub(super) fn banner_chrome(&self, ch: &mut Chrome, m: &Metrics) {
         let Some((area, top)) = self.content_area() else {
             return;
@@ -37,6 +69,13 @@ impl Win {
         }
         if let Some(tip) = &self.panes.active().pane.link_tip {
             chrome::tip_scheme(ch, m, &area, tip, scheme);
+        }
+        if let (Some(at), Some(sheet)) = (self.copied_at, self.sheet_area()) {
+            let elapsed = Instant::now().saturating_duration_since(at);
+            if elapsed < super::TOAST_FOR {
+                let alpha = chrome::toast_alpha(elapsed.as_secs_f32() * 1000.0);
+                chrome::toast_scheme(ch, m, &sheet, COPIED, alpha, scheme);
+            }
         }
     }
 

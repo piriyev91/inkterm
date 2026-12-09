@@ -337,6 +337,26 @@ fn hidden_return_on_an_untouched_rename_keeps_the_automatic_title() {
     assert_eq!(ran.field("kept", "titles"), "-,-", "a title was stored");
 }
 
+/// docs/specs/copied-toast.md: a copy shows the "Copied" pill, and the pill is gone after its
+/// 1.2 s without another event: the state line reports `toast=shown` right after the copy and
+/// `toast=none` once the deadline frame ran.
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_a_copied_pill_appears_and_goes_away() {
+    let ran = start(&Run::hidden("copied-toast"), |_| {});
+    assert_eq!(
+        ran.field("start", "toast"),
+        "none",
+        "a pill before the copy"
+    );
+    assert_eq!(
+        ran.field("copied", "toast"),
+        "shown",
+        "no pill after the copy"
+    );
+    assert_eq!(ran.field("gone", "toast"), "none", "the pill stayed");
+}
+
 /// MR-4 (D-BF2-12): auto-scroll steps while the drag is held above the top and output
 /// streams, on the frame tick. The scenario presses in the pane's first row, drags above the
 /// grid top and lets the probe run 300 ms: at least two 50 ms steps must have happened.

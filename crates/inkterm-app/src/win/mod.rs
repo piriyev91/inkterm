@@ -80,6 +80,8 @@ use winit::window::{CursorIcon, Theme, UserAttentionType, Window};
 pub(crate) const DEFAULT_TITLE: &str = "Inkterm";
 /// How long a notice (refused paste) stays in the banner.
 const NOTICE_FOR: Duration = Duration::from_secs(4);
+/// How long the copied pill stays at the bottom of the sheet (docs/specs/copied-toast.md).
+const TOAST_FOR: Duration = Duration::from_millis(inkterm_render::chrome::TOAST_MS);
 /// Minimum spacing of audible bells (a burst of BELs beeps once).
 const BEEP_EVERY: Duration = Duration::from_millis(150);
 /// Length of the visual bell pulse (SPEC 3.9, D-FIX-03).
@@ -478,6 +480,9 @@ pub(crate) struct Win {
     /// System clipboard (created on first use).
     pub(crate) clipboard: Option<arboard::Clipboard>,
     pub(crate) copy_on_select: bool,
+    /// When the last copy wrote to the clipboard: the "Copied" pill shows for [`TOAST_FOR`]
+    /// from it (`win/banner.rs`, docs/specs/copied-toast.md).
+    pub(crate) copied_at: Option<Instant>,
     pub(crate) bell_audio: bool,
     pub(crate) last_beep: Option<Instant>,
     /// Start of the visual bell pulse; `None` when no pulse runs (no idle frames).
@@ -1193,6 +1198,7 @@ impl Win {
             atlas_overflow_logged: false,
             clipboard: None,
             copy_on_select: opts.copy_on_select,
+            copied_at: None,
             bell_audio: opts.bell_audio,
             last_beep: None,
             bell_pulse_start: None,

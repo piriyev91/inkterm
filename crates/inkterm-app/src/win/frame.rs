@@ -82,6 +82,8 @@ impl Win {
         };
         take(super::lamp_e2e::deadline(self));
         take(super::shell_e2e::deadline(self));
+        // The copied pill goes away on its own frame.
+        take(self.copied_at.map(|t| t + super::TOAST_FOR));
         #[cfg(feature = "e2e-hooks")]
         take(super::sidebar_e2e::deadline(self));
         for id in self.visible_panes() {
@@ -728,6 +730,7 @@ impl Win {
         #[cfg(feature = "e2e-hooks")]
         super::sidebar_e2e::tick(self);
         let now = Instant::now();
+        self.update_toast(now);
         let visible = self.visible_panes();
         for &id in &visible {
             if self.panes.has(id) {

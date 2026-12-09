@@ -969,6 +969,66 @@ pub fn tip(ch: &mut Chrome, m: &Metrics, area: &Rect, text_: &str) {
     tip_scheme(ch, m, area, text_, Scheme::Paper);
 }
 
+// ---- copied toast ------------------------------------------------------------------------
+
+/// How long the copied pill lives, in ms (docs/specs/copied-toast.md).
+pub const TOAST_MS: u64 = 1200;
+/// Its fade at the end of [`TOAST_MS`], in ms.
+const TOAST_FADE_MS: f32 = 250.0;
+
+/// Opacity of the copied pill `elapsed_ms` after the copy: 1 up to the fade, linear down to 0
+/// at [`TOAST_MS`], 0 after.
+#[must_use]
+pub fn toast_alpha(elapsed_ms: f32) -> f32 {
+    let left = TOAST_MS as f32 - elapsed_ms;
+    if left <= 0.0 {
+        0.0
+    } else if left >= TOAST_FADE_MS {
+        1.0
+    } else {
+        left / TOAST_FADE_MS
+    }
+}
+
+/// The copied pill: `chars` cells wide, centred at the bottom of `area`, 8 pt above its edge
+/// and no wider than the sheet allows. The height of a banner.
+#[must_use]
+pub fn toast_rect(area: &Rect, chars: usize, m: &Metrics) -> Rect {
+    let h = (m.cell_h + m.pt(8.0)).round();
+    let y = area.y1 - m.pt(8.0) - h;
+    banner_rect(area, y, chars, m, true).0
+}
+
+/// Adds the copied pill at the bottom of `area` (docs/specs/copied-toast.md): the banner's
+/// info pill colours of `scheme`, its text centred, `alpha` 0..1 on the fill and the text.
+pub fn toast_scheme(
+    ch: &mut Chrome,
+    m: &Metrics,
+    area: &Rect,
+    text_: &str,
+    alpha: f32,
+    scheme: Scheme,
+) {
+    if alpha <= 0.0 {
+        return;
+    }
+    let (pill_bg, _) = pill_colours(scheme);
+    let r = toast_rect(area, text_.chars().count(), m);
+    fill(
+        ch,
+        r,
+        r.h() / 2.0,
+        colour(pill_bg, 1.0, 0.97 * alpha),
+        false,
+    );
+    text_centred(ch, m, &r, text_, colour(CREAM, 1.0, alpha), false);
+}
+
+/// Adds the copied pill in the paper scheme.
+pub fn toast(ch: &mut Chrome, m: &Metrics, area: &Rect, text_: &str, alpha: f32) {
+    toast_scheme(ch, m, area, text_, alpha, Scheme::Paper);
+}
+
 /// Overlay scrollbar of one pane (SPEC 3.9, B-013): cream at 35 % opacity, scaled by `alpha`
 /// from [`crate::mark::scrollbar_alpha`]. `track` is the `[x0, y0, x1, y1]` of
 /// [`crate::mark::scrollbar_track`] in window px; the thumb is the full track width, rounded.
@@ -1053,6 +1113,29 @@ mod tests {
         let (r, cols) = banner_rect(&area, 10.0, 500, &M, true);
         assert!(r.x0 >= 0.0 && r.x1 <= 400.0, "{r:?}");
         assert!(cols < 500);
+    }
+
+    #[test]
+    fn the_copied_pill_holds_then_fades_to_nothing() {
+        assert!((toast_alpha(0.0) - 1.0).abs() < 1e-6);
+        assert!((toast_alpha(950.0) - 1.0).abs() < 1e-6, "1 up to the fade");
+        // Linear over the last 250 ms: half way down at 1075 ms, gone at 1200 ms and after.
+        assert!((toast_alpha(1_075.0) - 0.5).abs() < 1e-3);
+        assert!(toast_alpha(1_200.0).abs() < 1e-6);
+        assert!(toast_alpha(9_000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_copied_pill_sits_centred_at_the_bottom_of_the_sheet() {
+        let area = rect(0.0, 0.0, 1600.0, 900.0);
+        let r = toast_rect(&area, 6, &M);
+        assert!((f32::midpoint(r.x0, r.x1) - 800.0).abs() <= 1.0, "{r:?}");
+        assert!(((area.y1 - r.y1) - M.pt(8.0)).abs() < 0.5, "{r:?}");
+        assert!((r.h() - (M.cell_h + M.pt(8.0))).abs() < 0.5);
+        // A sheet narrower than the text: the pill stays inside it.
+        let narrow = rect(0.0, 0.0, 100.0, 300.0);
+        let r = toast_rect(&narrow, 40, &M);
+        assert!(r.x0 >= narrow.x0 && r.x1 <= narrow.x1, "{r:?}");
     }
 }
 

@@ -55,8 +55,8 @@ fn t_sb_hit_reports_the_row_part() {
     assert_eq!(view.hit_test(view.width + 50.0, 100.0), Hit::Outside);
 }
 
-/// T-SB-HIT: the scrolled-row repro. Scroll 10 moves the first row to y 40..62, under the
-/// header at y 28..50; a click at y 48 in the header never reaches that row.
+/// T-SB-HIT: the scrolled-row repro. Scroll 10 moves the first row to y 38..58, under the
+/// header at y 28..48; a click at y 40 in the header never reaches that row.
 #[test]
 fn t_sb_hit_header_wins_over_a_scrolled_row_under_it() {
     let (sb, ..) = sample();
@@ -70,17 +70,17 @@ fn t_sb_hit_header_wins_over_a_scrolled_row_under_it() {
     assert_eq!(view.scroll, 10.0);
     let first = &view.rows[0];
     assert!(
-        first.rect.y < 50.0 && first.rect.y + first.rect.h > 48.0,
+        first.rect.y < 48.0 && first.rect.y + first.rect.h > 40.0,
         "the repro row sits under the header"
     );
     assert_eq!(
-        view.hit_test(100.0, 48.0),
+        view.hit_test(100.0, 40.0),
         Hit::Empty,
         "a header click is not a row click"
     );
     let plus = view.header.as_ref().expect("header").plus.hit;
     assert_eq!(
-        view.hit_test(plus.x + 1.0, 48.0),
+        view.hit_test(plus.x + 1.0, 40.0),
         Hit::NewSpace,
         "the header + still works"
     );

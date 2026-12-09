@@ -75,7 +75,9 @@ through the audio crate `rodio`.
 
 The renderer. The headless look model (`model`), text shaping and atlases (`text`, `atlas`),
 the render-side `grid`, the `content` instance lists, the `gpu` module (the `wgpu` renderer
-with its passes), the `skin` and effect layers, the window scene and chrome. Invariant: only
+with its passes, and the process-wide device-lost latch that the device callback sets and the
+app takes once, `gpu::take_device_lost`), the `skin` and effect layers, the window scene and
+chrome. Invariant: only
 this crate reaches `wgpu`; it never reaches `winit` in its normal graph and never depends on
 `inkterm-term` (the app fills its grid from a snapshot).
 

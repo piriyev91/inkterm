@@ -2357,6 +2357,14 @@ impl ApplicationHandler<UserEvent> for App {
         if inkterm_macos::apple_events::take_quit_asked() {
             self.quit_all(el);
         }
+        // The GPU device was lost (MR-6, D-BF2-11): no recovery is attempted and the window
+        // keeps its last frame. The loss is logged once and the session goes to the file, so a
+        // relaunch restores the layout.
+        if inkterm_render::gpu::take_device_lost() {
+            tracing::error!("gpu: device lost");
+            let wins = &mut self.wins;
+            self.saver.flush(|| snapshot(wins));
+        }
         match self.next_deadline() {
             Some(t) => el.set_control_flow(ControlFlow::WaitUntil(t)),
             None => el.set_control_flow(ControlFlow::Wait),

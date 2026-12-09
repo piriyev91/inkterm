@@ -642,8 +642,9 @@ fn tab_dropped_outside_its_window_goes_to_the_window_under_the_point_or_a_new_on
     assert_eq!(pick_drop_target(&[], (1.0, 1.0)), DropTarget::NewWindow);
 }
 
-/// B-009 drop routing, the real rules (pure, no window): logical coordinates across scale
-/// factors, occluded windows never take a drop, the key window wins an overlap.
+/// B-009 drop routing, the real rules (pure, no window): the point in screen points, every
+/// frame in points at its own scale (D-BF2-13), occluded windows never take a drop, the key
+/// window wins an overlap.
 #[test]
 fn bug_b_009_drop_targets_use_logical_points_skip_occluded_and_prefer_the_key_window() {
     use crate::win::tabbar::{DropFrame, DropTarget, local_point, pick_drop_target};
@@ -653,28 +654,29 @@ fn bug_b_009_drop_targets_use_logical_points_skip_occluded_and_prefer_the_key_wi
         usable,
         key,
     };
-    // A 2x window at physical (0,0) 1600x1200 (800x600 pt) and a 1x window at physical (2000,0).
-    let retina = f((0.0, 0.0, 1600.0, 1200.0), 2.0, true, false);
+    // A 2x window at screen (0,0) 800x600 pt and a 1x window at screen (2000,0): both frames in
+    // points.
+    let retina = f((0.0, 0.0, 800.0, 600.0), 2.0, true, false);
     let plain = f((2000.0, 0.0, 800.0, 600.0), 1.0, true, false);
-    // A point 100 pt into the 2x window is physical (200, 200) there and at (200,200) on the desktop.
+    // A point 200 pt into the 2x window is inside it and outside the 1x one.
     assert_eq!(
         pick_drop_target(&[retina, plain], (200.0, 200.0)),
         DropTarget::Window(0)
     );
-    // The 1x window at physical (2100, 50): inside its frame.
+    // The 1x window at screen (2100, 50): inside its frame.
     assert_eq!(
         pick_drop_target(&[retina, plain], (2100.0, 50.0)),
         DropTarget::Window(1)
     );
     // An occluded window takes no drop: the point is then over no usable window.
-    let hidden = f((0.0, 0.0, 1600.0, 1200.0), 2.0, false, false);
+    let hidden = f((0.0, 0.0, 800.0, 600.0), 2.0, false, false);
     assert_eq!(
         pick_drop_target(&[hidden], (200.0, 200.0)),
         DropTarget::NewWindow
     );
     // Overlap: the key window wins whatever the order.
-    let under = f((0.0, 0.0, 1600.0, 1200.0), 2.0, true, false);
-    let key = f((0.0, 0.0, 1600.0, 1200.0), 2.0, true, true);
+    let under = f((0.0, 0.0, 800.0, 600.0), 2.0, true, false);
+    let key = f((0.0, 0.0, 800.0, 600.0), 2.0, true, true);
     assert_eq!(
         pick_drop_target(&[under, key], (200.0, 200.0)),
         DropTarget::Window(1)
@@ -683,9 +685,9 @@ fn bug_b_009_drop_targets_use_logical_points_skip_occluded_and_prefer_the_key_wi
         pick_drop_target(&[under, key], (200.0, 200.0)),
         DropTarget::Window(1)
     );
-    // The tab slot under a point: logical round trip, physical result.
+    // The tab slot under a point: 200x40 pt into the content is physical (400, 80) at 2x.
     assert_eq!(
         local_point((300.0, 140.0), (100.0, 100.0), 2.0),
-        (200.0, 40.0)
+        (400.0, 80.0)
     );
 }

@@ -318,6 +318,10 @@ impl Win {
                 self.panes.active().pane.term.update_selection(p, side);
                 self.panes.active_mut().pane.mouse.autoscroll_at =
                     Some(now + select::AUTOSCROLL_EVERY);
+                #[cfg(feature = "e2e-hooks")]
+                {
+                    self.autoscroll_steps += 1;
+                }
                 self.selection_changed(self.panes.active_id());
             }
             None => self.panes.active_mut().pane.mouse.autoscroll_at = None,

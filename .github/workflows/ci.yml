@@ -58,7 +58,12 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo test
-        run: cargo test --workspace
+        run: |
+          # The audio engine's integration suite measures wall-clock playback through a fake
+          # device; a shared runner starves its worker, so it runs in the local heavy block and
+          # through the e2e-sound stage, not here. Its deterministic unit tests stay.
+          cargo test --workspace --exclude inkterm-audio
+          cargo test -p inkterm-audio --lib
       - name: cargo deny
         run: cargo deny check
       - name: cargo audit

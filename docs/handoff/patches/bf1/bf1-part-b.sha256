@@ -1,0 +1,6 @@
+a3df3ec63914883e62afbf91d701e9feacedf192f04943c427ad876b52369f7f  crates/inkterm-app/src/app.rs
+5d4b4cd2b0bc18dfcaa63abb6cba7268614d7077e8f5231d7d2a0f33b95a34c4  crates/inkterm-app/src/layout/model.rs
+f5a28ea9451e316edd1aae8854cd59e22f0f7a20f6650d138264a1f1be14e4e9  crates/inkterm-app/src/session_glue.rs
+2e5951f46cda0dc6beed8c326be5827d8c47ea23f7dd600189ebb3a3071e5e59  crates/inkterm-app/src/win/panes.rs
+2c4d56e2b24eb7a66dd85deefe8b0d3ff2fb4781be5d3fc208fdda4d580d1af4  crates/inkterm-app/src/win/window_e2e.rs
+9d11187d480e4cdad06e1b775f3045dc2efda1979a242f44aac91e235b8fba86  crates/inkterm-app/tests/it/window_e2e.rs

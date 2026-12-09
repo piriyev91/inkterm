@@ -1,7 +1,10 @@
 # Bugfix 1: the crash and data-loss bugs, inline rename, zoom focus and the title-bar band, with a real-window test layer - implementation specification
 
 Status: **draft 3, 2026-12-08: written and spiked; the coordinator's rulings on O-1..O-6 and on
-the review of draft 2 recorded (D-BF1-71..D-BF1-79); draft 3 not yet reviewed.** Draft 2 failed
+the review of draft 2 recorded (D-BF1-71..D-BF1-79); draft 3 reviewed on 2026-12-08: PASS; the
+reviewer's text notes N1 and U-12 are applied (the SK-4 row of section 21, U-12 of section 15).
+Amendment A1 (section 23, 2026-12-09: history rewrite and repo-only inputs) added; not yet
+reviewed. Where A1 restates a check, A1 is the text in force.** Draft 2 failed
 its independent review with two regressions in the patches (Part B gave every restored pane the
 focused pane's size; Part E left the title strip over the expanded sidebar dead); draft 3 fixes
 both, adds the review's other rulings and regenerates every patch, manifest and count
@@ -1025,3 +1028,181 @@ D-BF1-77, D-BF1-78; D-BF1-76 records where the pre-build rulings live).
 | O-4 | Visible changes the owner should see once, on the build of commit E: (1) the window's title text is no longer shown while the tab bar is shown; (2) Rename Tab with one tab opens its field in the title strip; (3) a drag on the empty band moves the window (U-3); (4) after restoring a zoomed tab, un-zoom shows both panes at their sizes (U-8); (5) with one tab and the sidebar expanded, the strip above the sidebar moves the window by a drag and runs the title-bar action by a double-click, and the width handle still resizes (D-BF1-45); (6) quit, start with `--working-directory DIR`, quit, start plainly: the folder window comes back with the session (R-5). Also there: U-2 (a real double-click on a tab does not zoom) | A five-minute session by hand after AC-9, recorded in BF1-REC-2 | D-BF1-74 |
 | O-5 | MR-6 (GPU device loss) is deferred beyond `bugfix-2`, with only a log-and-save callback there | Accept: rare on Apple Silicon, and a real recovery is a design of its own | D-BF1-75 |
 | O-6 | MR-1 (Secure Keyboard Entry stays off in the hotkey window over another application: typed secrets can be read by other processes) and MR-2 (a quit event during a modal alert) are security and crash findings left to `bugfix-2` by this spec | Raised by the review of draft 2 | D-BF1-77 (MR-1 is the first commit of `bugfix-2`), D-BF1-78 (MR-2 in `bugfix-2`) |
+
+## 23. Amendment A1 (2026-12-09): history rewrite and repo-only inputs
+
+Status: added 2026-12-09, **not yet reviewed**. Where this section restates a check, this text is
+in force and the earlier text of that check is replaced; everything not named here is unchanged.
+
+### 23.1 Why
+
+- An author-email rewrite of the branch moved `bcd62f7` (`docs: step 9 records`) to `9a3cc82`.
+  The two commits have the same tree `87be47c349c6cf38ae6dafa391c1a862220b09a5` (verified:
+  `git rev-parse bcd62f7^{tree} 9a3cc82^{tree}`). `bcd62f7` is on no branch and does not exist
+  in a fresh clone.
+- The build must run from a fresh clone of the repository alone. The inputs that lived only
+  outside git (`target/bf1-base-keep/`, `~/.local/share/inkterm-refactor/bf1-base-keep/`,
+  `target/r9-b-artifacts/ci-full-last.txt`, `target/r2-list.sh`) are committed under
+  `docs/handoff/` and read from there.
+
+### 23.2 BASE
+
+**BASE = HEAD at build start**: the commit that adds `docs/handoff/` and this section and
+commits every change that was open in the working tree. Its tree differs from `9a3cc82` in exactly
+these 23 paths: 22 under `docs/` and `.gitignore` (the `dist/` line). Verified 2026-12-09 on a
+tree built from the working tree in a temporary index (`git write-tree`, the real index
+untouched), the same files the commit is to hold; **NOT VERIFIED on the commit itself**: P-1
+checks it.
+
+```
+.gitignore
+docs/handoff/HANDOFF.md
+docs/handoff/artifacts/ci-full-last.txt
+docs/handoff/artifacts/r2-list.sh
+docs/handoff/bughunt/ALL.md
+docs/handoff/bughunt/macos-render.md
+docs/handoff/bughunt/session-settings.md
+docs/handoff/bughunt/split-keyboard.md
+docs/handoff/bughunt/tabs-sidebar.md
+docs/handoff/bughunt/visible-progress.md
+docs/handoff/patches/bf1/bf1-part-a.patch
+docs/handoff/patches/bf1/bf1-part-a.sha256
+docs/handoff/patches/bf1/bf1-part-b.patch
+docs/handoff/patches/bf1/bf1-part-b.sha256
+docs/handoff/patches/bf1/bf1-part-c.patch
+docs/handoff/patches/bf1/bf1-part-c.sha256
+docs/handoff/patches/bf1/bf1-part-d.patch
+docs/handoff/patches/bf1/bf1-part-d.sha256
+docs/handoff/patches/bf1/bf1-part-e.patch
+docs/handoff/patches/bf1/bf1-part-e.sha256
+docs/specs/bugfix-1.md
+docs/specs/refactor-handoff.md
+docs/specs/refactor-step1-progress.md
+```
+
+**The working tree at BASE is clean: `git status --short` prints nothing.** The 3 pre-existing
+lines of section 0 are gone (all three are committed in BASE); every place of this spec that
+names them is restated in 23.4. `docs/handoff/artifacts/r2-list.sh` is committed with mode
+`100755` (verified in the same temporary tree).
+The BASE id is written once by P-0 to `target/bf1-base.txt`; every check below that needs BASE
+reads it from there as `"$(cat target/bf1-base.txt)"`. Wherever earlier sections say BASE is
+`bcd62f7` (sections 0, 17 BF1-REC-1, the `(verified)` note at the top), the BASE of the build
+is this one; `bcd62f7` there names the tree the spike and the hunt ran on (= `9a3cc82`'s tree).
+
+### 23.3 New step P-0 (runs first, before P-1)
+
+**Tool checks** (read only; each line: the expected value, else STOP). The build is specified
+for the owner's Mac; the values recorded here are that Mac's (2026-12-09). On any other Mac
+these tools must be present first, and installing them needs the owner's OK.
+
+```bash
+command -v just cargo-nextest cargo-deny python3 | wc -l | tr -d ' '   # 4
+cargo --version                                                        # cargo 1.98.1 (797e8a9bc 2026-08-05) (Homebrew)
+rustup toolchain list | grep -c nightly-2026-11-15                     # 1
+PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH" cargo +nightly-2026-11-15 fuzz --version; echo "rc=$?"   # cargo-fuzz 0.13.2, then rc=0
+launchctl managername                                                  # Aqua (a logged-in GUI session)
+```
+
+Recorded on the owner's Mac (2026-12-09): `command -v` printed `/opt/homebrew/bin/just`,
+`/opt/homebrew/bin/cargo-nextest`, `/opt/homebrew/bin/cargo-deny`, `/opt/homebrew/bin/python3`;
+the other lines printed exactly the values above. The fuzz line sets `PATH` as the recipe
+`fuzz-check` does (`justfile:140`): the `cargo` first on the default `PATH` is Homebrew's,
+which has no `+toolchain` support (`cargo +nightly-2026-11-15 fuzz --version` without that
+`PATH` printed `error: no such command: +nightly-2026-11-15` and exited 101). A logged-in GUI
+session is needed for `e2e-sound`, for P-4 and for the visible stage (AC-9).
+
+**Gate: `just setup` downloads dependencies and esctest2. It runs only after the owner's
+explicit OK for that download; without it, STOP.** `just setup` (`justfile:15-20`) runs
+`cargo fetch --locked`, clones the pinned esctest2 into the git-ignored `tools/esctest2` and
+needs the network once. Without `tools/esctest2` the recipe `esc` exits 1 (`justfile:109`) and
+AC-6 stops at stage `esc`.
+
+```bash
+just setup; echo "rc=$?"                                          # last lines: setup: esctest2 at 2798f12149a19c3295e9b4853ab2da4b2eff1b2b in tools/esctest2, then rc=0
+cargo fetch --locked --offline >/dev/null 2>&1; echo "rc=$?"     # rc=0
+git status --short | wc -l | tr -d ' '                            # 0
+mkdir -p target/bf1-base-keep && cp -p docs/handoff/patches/bf1/* target/bf1-base-keep/
+cp -p docs/handoff/artifacts/r2-list.sh target/bf1-r2-list.sh
+git rev-parse --short HEAD > target/bf1-base.txt
+ls target/bf1-base-keep | wc -l | tr -d ' '                       # 10
+cmp docs/handoff/artifacts/r2-list.sh target/bf1-r2-list.sh; echo "rc=$?"   # rc=0
+test -x target/bf1-r2-list.sh; echo "rc=$?"                       # rc=0
+```
+
+Every `rc=` above expects `0`; any other rc is a STOP. The fetch matters because `RT8` and
+`target/bf1-r2-list.sh` run cargo with `--offline`; `--locked` keeps `Cargo.lock` unchanged.
+The pinned esctest2 revision is `esctest2_rev` of `justfile:12`.
+
+P-0 is the only write to `target/bf1-base-keep/`; after it the folder is read only (19.2). The
+script is copied to `target/` and not run in place because it changes into the parent of its
+own folder (`cd "$(dirname "$0")/.."`): run from `target/` it works in the repository root, run
+from `docs/handoff/artifacts/` it would not. Both new names follow the `bf1-*` rule of 19.2.
+
+### 23.4 Restated checks (old -> new)
+
+- **P-1** (replaces the whole item):
+  ```bash
+  git rev-parse --abbrev-ref HEAD                                   # session-server
+  git status --short | wc -l | tr -d ' '                            # 0 (the tree is clean)
+  git diff --name-only 9a3cc82 "$(cat target/bf1-base.txt)" -- . ':(exclude)docs' ':(exclude).gitignore' | wc -l | tr -d ' '   # 0
+  git diff --name-only 9a3cc82 "$(cat target/bf1-base.txt)" | wc -l | tr -d ' '                                               # 23 (the list of 23.2)
+  ```
+  Old expected: `session-server`, `bcd62f7`, the 3 lines and `?? docs/specs/bugfix-1.md`.
+  New: as above. P-1 runs after P-0, whose files are all under the ignored `target/`.
+- **P-2** (replaces the whole item): `shasum -a 256 target/bf1-base-keep/*` prints exactly the
+  10 lines of section 17 "Keep files" (unchanged); `( cd docs/handoff/patches/bf1 && shasum -a
+  256 * ) | cut -c1-64` prints the same 10 hashes in the same order (replaces the
+  `~/.local/share/...` command; verified 2026-12-09: all 10 match).
+- **P-3** (replaces the whole item): `sed -n 1p docs/handoff/artifacts/ci-full-last.txt | grep -c
+  ' sha=3b386eb '` prints `1` (verified 2026-12-09). `3b386eb` is an id from before the
+  rewrite; the check reads the file's text only.
+- **P-7** (added sentence): the build also needs a review PASS of this amendment.
+- **AC-1..AC-5** status count line (replaces
+  `git status --short | grep -vc 'gitignore\|refactor-\|bugfix-1.md'` in all five ACs):
+  ```bash
+  git status --short | grep -vc '^ M docs/specs/bugfix-1.md$'
+  ```
+  Expected counts unchanged: `13` (A), `6` (B), `4` (C), `3` (D), `13` (E). Rule: the count is
+  the number of files in the part's list of section 0; BASE is clean and the earlier parts are
+  committed, so only the part's own files show, plus at most one line ` M docs/specs/bugfix-1.md`
+  after a mid-run ruling, which the filter drops. Any other line (`.gitignore`, `docs/handoff/`,
+  a `refactor-` spec) makes the count differ and is a STOP. **NOT VERIFIED** until each AC runs.
+  The sentence after AC-5 ("the three pre-existing lines and this spec are filtered out") reads:
+  "a ruling's change of this spec is filtered out".
+- **Section 0**, "The working tree at BASE has exactly these 3 pre-existing lines": replaced by
+  23.2 (the tree at BASE is clean).
+- **Section 13**, "After each commit `git status --short` prints exactly the 3 pre-existing
+  lines of section 0, or a 4th line ` M docs/specs/bugfix-1.md` ...": reads "prints nothing, or
+  the one line ` M docs/specs/bugfix-1.md` after a mid-run ruling was written into this spec
+  (19.3); that change goes into commit F".
+- **Section 20, item 1**: "`git status --short` prints nothing" (was: prints the 3
+  pre-existing lines).
+- **AC-6**: `B=docs/handoff/artifacts/ci-full-last.txt` (was
+  `B=target/r9-b-artifacts/ci-full-last.txt`); every expected value unchanged. D-BF1-63 reads
+  the same: the reference is this file.
+- **AC-7**: `target/bf1-r2-list.sh target/bf1-artifacts lib` (was `target/r2-list.sh
+  target/bf1-artifacts lib`); expected unchanged: `default tests=1871 ignored=50`,
+  `e2e tests=752 ignored=74`, `soak tests=633 ignored=2`.
+- **AC-8** lines 4 and 5 (the three `UNS` lines are unchanged: `37/317`, `22/207`, `6/76`):
+  ```bash
+  git diff "$(cat target/bf1-base.txt)" HEAD --stat -- crates/inkterm-mux crates/inkterm-mux-proto crates/inkterm-term crates/inkterm-render crates/inkterm-workspace crates/inkterm-input crates/inkterm-audio Cargo.toml Cargo.lock .github tests .gitignore | wc -l | tr -d ' '   # 0 (unchanged)
+  git diff "$(cat target/bf1-base.txt)" HEAD --name-only -- . ':(exclude)docs/specs/bugfix-1.md' | wc -l | tr -d ' '   # 23 (was 24: the spec is now in BASE and excluded)
+  ```
+- **AC-9**: unchanged (it names no BASE and no outside file).
+- **Section 17, BF1-REC-1**: `BASE <the id in target/bf1-base.txt>` replaces `BASE bcd62f7`.
+  The "Keep files" block is unchanged (the paths are those P-0 writes).
+- Other text that names `~/.local/share/inkterm-refactor/` (the top status note, section 0's
+  "The keep files exist twice") is history; the copies the build reads are
+  `docs/handoff/patches/bf1/` and `docs/handoff/bughunt/ALL.md`.
+
+### 23.5 What this amendment does not verify
+
+- That BASE has exactly the 23 paths of 23.2 and a clean tree: P-1 checks it.
+- That the patches still apply at BASE. Evidence: `git apply --check --cached` of Part A passed
+  on the temporary tree of 23.2 (verified 2026-12-09); no patch touches `.gitignore`,
+  `docs/handoff/` or the two `refactor-` specs, the only paths BASE adds or changes besides
+  this spec. AC-1's `AP a` checks it on BASE.
+- That every stage of AC-6 passes in a fresh clone without the git-ignored folders of the
+  owner's checkout (`docs/reference/`, `assets/lottie-src/`, `assets/sounds-src/`,
+  `fuzz/artifacts/`): NOT VERIFIED; AC-6 checks it, a failure is H-STOP.
+- Every count of AC-1..AC-9: unchanged by this amendment and still measured only by the build.

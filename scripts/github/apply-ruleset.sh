@@ -22,6 +22,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 payload="$root/.github/rulesets/main.json"
+tag_payload="$root/.github/rulesets/tags.json"
 dry_run=0
 [ "${1:-}" = "-n" ] && dry_run=1
 
@@ -48,6 +49,18 @@ if [ -n "$ruleset_id" ]; then
 else
     gh api --method POST "repos/$repo/rulesets" --input "$payload" >/dev/null
     echo "apply-ruleset: created ruleset '$name' on $repo"
+fi
+
+# Tag protection: v* tags are never moved or deleted.
+if [ -f "$tag_payload" ]; then
+    tag_id="$(gh api "repos/$repo/rulesets" --paginate --jq '[.[] | select(.name == "tags")][0].id // empty')"
+    if [ -n "$tag_id" ]; then
+        gh api --method PUT "repos/$repo/rulesets/$tag_id" --input "$tag_payload" >/dev/null
+        echo "apply-ruleset: updated tag ruleset 'tags' (id $tag_id)"
+    else
+        gh api --method POST "repos/$repo/rulesets" --input "$tag_payload" >/dev/null
+        echo "apply-ruleset: created tag ruleset 'tags'"
+    fi
 fi
 
 echo "apply-ruleset: rulesets on $repo now:"

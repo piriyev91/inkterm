@@ -29,8 +29,10 @@ resolved, the branch must be up to date with `main`, squash merge only, linear h
 deletion, no force push, no bypass actors. Also set squash-only merges and delete-branch-on-merge
 in the repository settings.
 
-Tag protection (`v*` tags only from the release workflow) is a separate `tag` ruleset and is not
-applied by the script; create it in Settings > Rules > Rulesets when the repository is public.
+The script also applies the separate `tags` ruleset (`.github/rulesets/tags.json`): `v*` tags are
+never deleted or moved. The `main` ruleset carries a bypass for the repository admin role so a
+release PR opened by the bot (which has no checks of its own) can be merged by the owner; the
+release workflow and the owner are the only users of it.
 
 ## Approvals
 

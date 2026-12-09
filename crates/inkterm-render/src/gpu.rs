@@ -1481,6 +1481,13 @@ impl Renderer {
         }
     }
 
+    /// `colors.selection` as last set: `None` when the selection is drawn as reverse video of
+    /// the cells instead of the highlighter wash (SPEC 3.9).
+    #[must_use]
+    pub fn selection_colour(&self) -> Option<u32> {
+        self.selection_colour
+    }
+
     /// `colors.cursor`: sRGB `0xRRGGBB` of the cursor shape in every pane (`None` = ink).
     pub fn set_cursor_colour(&mut self, srgb: Option<u32>) {
         self.cursor_colour = srgb;

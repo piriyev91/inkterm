@@ -8,7 +8,8 @@ use inkterm_render::model::palette::TermColor;
 
 use crate::cli::CursorSkin;
 use inkterm_term::{
-    Cell, CellFlags, Color, CursorShape, Damage, LineId, NamedColor, Screen, Snapshot,
+    Cell, CellFlags, Color, CursorShape, Damage, LineId, NamedColor, Screen, SelectionRange,
+    Snapshot,
 };
 use std::sync::Arc;
 
@@ -144,7 +145,17 @@ pub(crate) fn convert_cell(cell: &Cell, zw_start: u32, policy: &ColorPolicy) -> 
 }
 
 /// Copies viewport row `row` of `snap` into `out` (sized to `cols`), recoloured by `policy`.
-pub fn row_into(snap: &Snapshot, row: usize, cols: usize, out: &mut GridRow, policy: &ColorPolicy) {
+/// With `selection_invert` the cells inside the row's selection span carry `REVERSE` (the
+/// selection is the cells' own colours inverted, SPEC 3.9); the flag is set after the DECSCNM
+/// XOR, so a cell that is already reversed keeps one inversion.
+pub fn row_into(
+    snap: &Snapshot,
+    row: usize,
+    cols: usize,
+    out: &mut GridRow,
+    policy: &ColorPolicy,
+    selection_invert: bool,
+) {
     let id = snap.lines.get(row).map_or(row as u64, |l| line_id(l.id));
     out.reset(cols, id);
     if row >= snap.rows {
@@ -169,6 +180,17 @@ pub fn row_into(snap: &Snapshot, row: usize, cols: usize, out: &mut GridRow, pol
         // its paper colour, docs/DEVIATIONS.md D37).
         for cell in &mut out.cells {
             cell.flags ^= flags::REVERSE;
+        }
+    }
+    if selection_invert
+        && let Some(sel) = snap.selection
+        && let Ok(row) = i64::try_from(row)
+        && let Some((c0, c1)) = selection_row_span(snap, sel, row)
+        && let Some(cells) = out.cells.get_mut(c0..=c1)
+    {
+        // OR, never XOR: a cell that already carries SGR 7 shows one inversion, not two.
+        for cell in cells {
+            cell.flags |= flags::REVERSE;
         }
     }
 }
@@ -219,6 +241,37 @@ pub fn cursor(snap: &Snapshot, focused: bool, skin: CursorSkin) -> Option<GridCu
     })
 }
 
+/// Selected columns of viewport row `row`, first and last inclusive; `None` when the row has no
+/// selected cell. The one place a [`SelectionRange`] becomes per-row bounds, used by the
+/// highlighter spans and by the cell conversion so they cannot drift.
+fn selection_row_span(snap: &Snapshot, sel: SelectionRange, row: i64) -> Option<(usize, usize)> {
+    let rows = i64::try_from(snap.rows).unwrap_or(0);
+    if row < sel.start.row.max(0) || row > sel.end.row.min(rows - 1) {
+        return None;
+    }
+    let last_col = snap.cols.saturating_sub(1);
+    let (c0, c1) = if sel.block {
+        (
+            sel.start.col.min(sel.end.col),
+            sel.start.col.max(sel.end.col),
+        )
+    } else {
+        (
+            if row == sel.start.row {
+                sel.start.col
+            } else {
+                0
+            },
+            if row == sel.end.row {
+                sel.end.col
+            } else {
+                last_col
+            },
+        )
+    };
+    Some((c0, c1.min(last_col)))
+}
+
 /// Selected cells of the viewport as `(row, first column, last column)` spans for the
 /// highlighter (SPEC 3.9); rows of the range outside the viewport are skipped.
 #[must_use]
@@ -226,31 +279,13 @@ pub fn selection_spans(snap: &Snapshot) -> Vec<(u32, u32, u32)> {
     let Some(sel) = snap.selection else {
         return Vec::new();
     };
-    let last_col = snap.cols.saturating_sub(1);
     let rows = i64::try_from(snap.rows).unwrap_or(0);
     let mut out = Vec::new();
     for r in sel.start.row.max(0)..=sel.end.row.min(rows - 1) {
-        let (c0, c1) = if sel.block {
-            (
-                sel.start.col.min(sel.end.col),
-                sel.start.col.max(sel.end.col),
-            )
-        } else {
-            (
-                if r == sel.start.row { sel.start.col } else { 0 },
-                if r == sel.end.row {
-                    sel.end.col
-                } else {
-                    last_col
-                },
-            )
-        };
-        if let (Ok(r), Ok(c0), Ok(c1)) = (
-            u32::try_from(r),
-            u32::try_from(c0),
-            u32::try_from(c1.min(last_col)),
-        ) {
-            out.push((r, c0, c1));
+        if let (Ok(row), Some((c0, c1))) = (u32::try_from(r), selection_row_span(snap, sel, r))
+            && let (Ok(c0), Ok(c1)) = (u32::try_from(c0), u32::try_from(c1))
+        {
+            out.push((row, c0, c1));
         }
     }
     out
@@ -433,7 +468,7 @@ mod tests {
     fn sgr_wide_and_combining_reach_the_grid() {
         let snap = term("\x1b[1;4:3;7;31mA\x1b[0m\u{4e2d}e\u{301}".as_bytes());
         let mut row = GridRow::default();
-        row_into(&snap, 0, 20, &mut row, &ColorPolicy::default());
+        row_into(&snap, 0, 20, &mut row, &ColorPolicy::default(), false);
         let a = row.cells[0];
         assert_eq!(a.ch, 'A');
         assert_eq!(a.fg, TermColor::Indexed(1));
@@ -453,7 +488,7 @@ mod tests {
         let snap = term(b"\x1b[1;31mA\x1b[0mB\x1b[44mC");
         let row_of = |policy: &ColorPolicy| {
             let mut row = GridRow::default();
-            row_into(&snap, 0, 20, &mut row, policy);
+            row_into(&snap, 0, 20, &mut row, policy, false);
             row
         };
         // font.bold_is_bright: bold red is bright red; plain text is untouched.
@@ -488,7 +523,7 @@ mod tests {
         let snap = term(b"\x1b[?5ha\x1b[7mb");
         assert!(snap.modes.reverse_video);
         let mut row = GridRow::default();
-        row_into(&snap, 0, 20, &mut row, &ColorPolicy::default());
+        row_into(&snap, 0, 20, &mut row, &ColorPolicy::default(), false);
         assert_ne!(row.cells[0].flags & flags::REVERSE, 0);
         assert_eq!(row.cells[1].flags & flags::REVERSE, 0);
         assert_ne!(row.cells[5].flags & flags::REVERSE, 0);
@@ -518,6 +553,98 @@ mod tests {
         );
         t.update_selection(ViewportPoint { row: 99, col: 19 }, Side::Right);
         assert_eq!(selection_spans(&t.snapshot()).len(), 4);
+    }
+
+    /// A 4 x 20 headless terminal that printed `text` on row 0, with columns `c0..=c1` of that
+    /// row selected.
+    fn selected(text: &str, c0: usize, c1: usize) -> Snapshot {
+        use inkterm_term::{SelectionKind, Side, ViewportPoint};
+        let t = Terminal::headless(TermSize::new(4, 20), TerminalConfig::default());
+        t.feed(text.as_bytes());
+        t.start_selection(
+            SelectionKind::Simple,
+            ViewportPoint { row: 0, col: c0 },
+            Side::Left,
+        );
+        t.update_selection(ViewportPoint { row: 0, col: c1 }, Side::Right);
+        t.snapshot()
+    }
+
+    /// Whether the converted cell at `col` is drawn in reverse video.
+    fn reversed(row: &GridRow, col: usize) -> bool {
+        row.cells[col].flags & flags::REVERSE != 0
+    }
+
+    #[test]
+    fn a_selected_cell_is_reversed_and_the_neighbour_is_not() {
+        let snap = selected("hello world", 2, 5);
+        let mut row = GridRow::default();
+        row_into(&snap, 0, 20, &mut row, &ColorPolicy::default(), true);
+        assert!(!reversed(&row, 1), "the cell before the span");
+        for col in 2..=5 {
+            assert!(reversed(&row, col), "column {col} of the span");
+        }
+        assert!(!reversed(&row, 6), "the cell after the span");
+        // The cell is otherwise untouched: the renderer swaps fg and bg at draw time.
+        assert_eq!(row.cells[3].ch, 'l');
+        assert_eq!(row.cells[3].fg, TermColor::Default);
+        assert_eq!(row.cells[3].bg, TermColor::Default);
+    }
+
+    #[test]
+    fn an_sgr_7_cell_in_the_selection_keeps_one_inversion() {
+        // "a" plain, "b" reversed by SGR 7, "c" plain; all three selected.
+        let snap = selected("a\x1b[7mb\x1b[0mc", 0, 2);
+        let mut row = GridRow::default();
+        row_into(&snap, 0, 20, &mut row, &ColorPolicy::default(), false);
+        let sgr7 = row.cells[1];
+        assert!(reversed(&row, 1), "SGR 7 without a selection");
+        row_into(&snap, 0, 20, &mut row, &ColorPolicy::default(), true);
+        assert!(reversed(&row, 0), "the plain cell is inverted");
+        assert!(
+            reversed(&row, 1),
+            "the SGR 7 cell keeps its inversion, it is not cancelled"
+        );
+        assert_eq!(
+            row.cells[1], sgr7,
+            "one inversion: the same cell as the SGR 7 cell"
+        );
+        assert!(reversed(&row, 2), "the plain cell after it is inverted");
+        assert!(!reversed(&row, 3), "the cell after the span is not");
+    }
+
+    #[test]
+    fn a_selection_colour_override_keeps_the_wash() {
+        // `colors.selection` set: no cell is inverted and the spans still reach the
+        // highlighter, which paints the wash (SPEC 3.9).
+        let snap = selected("hello world", 2, 5);
+        let mut row = GridRow::default();
+        row_into(&snap, 0, 20, &mut row, &ColorPolicy::default(), false);
+        for col in 0..20 {
+            assert!(!reversed(&row, col), "column {col} is inverted");
+        }
+        assert_eq!(selection_spans(&snap), [(0, 2, 5)]);
+    }
+
+    #[test]
+    fn a_selection_on_a_reversed_screen_sets_the_flag_after_the_xor() {
+        // DECSCNM XORs every cell, so the screen is reversed except for an SGR 7 cell, which
+        // comes out upright. The selection then ORs REVERSE into its cells: the rule is "the
+        // selected cell is reversed", so the upright SGR 7 cell inside the selection is
+        // reversed and one outside the selection is left as the XOR made it.
+        let snap = selected("\x1b[?5ha\x1b[7mb\x1b[0mc", 0, 1);
+        assert!(snap.modes.reverse_video);
+        let mut row = GridRow::default();
+        row_into(&snap, 0, 20, &mut row, &ColorPolicy::default(), true);
+        assert!(reversed(&row, 0), "reversed by the screen, kept reversed");
+        assert!(
+            reversed(&row, 1),
+            "upright on the reversed screen, the selection reverses it"
+        );
+        assert!(reversed(&row, 2), "outside the span: the screen XOR only");
+        // Without the selection the SGR 7 cell stays upright on the reversed screen.
+        row_into(&snap, 0, 20, &mut row, &ColorPolicy::default(), false);
+        assert!(!reversed(&row, 1));
     }
 
     /// Window state for blink inputs: focused or not, drawable, no Reduce motion.
@@ -690,6 +817,7 @@ mod tests {
                     snap.cols,
                     &mut row,
                     &super::super::ColorPolicy::default(),
+                    false,
                 );
                 out.insert(text, (0..snap.cols).map(|c| row.seed(c)).collect());
             }

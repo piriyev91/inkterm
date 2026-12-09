@@ -257,6 +257,14 @@ impl Win {
             self.renderer.set_cursor_colour(new.cursor_colour);
             self.renderer.set_selection_colour(new.selection_colour);
             self.sync_palette();
+            if old.selection_colour != new.selection_colour {
+                // Without an override the selection is the cells' own inversion (SPEC 3.9):
+                // the rows convert again to gain or lose the reverse flag.
+                for p in self.all_panes_mut() {
+                    p.reconvert = true;
+                    p.snapshot_due = true;
+                }
+            }
             self.force_frame = true;
             self.window.request_redraw();
         }

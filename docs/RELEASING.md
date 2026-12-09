@@ -33,9 +33,9 @@ deletion, no force push, no bypass actors. Also set squash-only merges and delet
 in the repository settings.
 
 The script also applies the separate `tags` ruleset (`.github/rulesets/tags.json`): `v*` tags are
-never deleted or moved. The `main` ruleset carries a bypass for the repository admin role so a
-release PR opened by the bot (which has no checks of its own) can be merged by the owner; the
-release workflow and the owner are the only users of it.
+never deleted or moved. The `main` ruleset has no bypass actors, admins included: the release PR
+is opened by `release-plz` with the `RELEASE_PLZ_TOKEN` secret, so its checks run like any other
+PR and it merges through the same gate.
 
 ## Approvals
 
@@ -56,10 +56,12 @@ shells and are wall-clock bound, so they stay in the local heavy block.
 `contents: write` and `pull-requests: write` on the `release-plz` job only.
 
 A pull request opened with `GITHUB_TOKEN` does not start `pull_request` workflows, so the release
-PR would have no checks and could not merge under the ruleset. Create a fine-grained personal
-access token (repository `inkterm`, `Contents: read and write`, `Pull requests: read and write`),
-store it as the Actions secret `RELEASE_PLZ_TOKEN`; `release.yml` uses it for release-plz and
-falls back to `GITHUB_TOKEN` when it is absent. Rotate it at least once a year.
+PR would have no checks and could not merge under the ruleset. The fine-grained personal access
+token (repository `inkterm`, `Contents: read and write`, `Pull requests: read and write`) is
+stored as the Actions secret `RELEASE_PLZ_TOKEN`; `release.yml` uses it for release-plz and falls
+back to `GITHUB_TOKEN` when it is absent (the release PR then has no checks and only the owner can
+merge it with the ruleset bypass, which no longer exists). Rotate it at least once a year — the
+current one expires 2027-03-09.
 
 ## Failure handling
 

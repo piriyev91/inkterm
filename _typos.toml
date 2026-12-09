@@ -1,8 +1,0 @@
-# Captured terminal output is data, not prose: the upstream reference recordings contain
-# fragments such as "Applicatio" and "bck" that are correct for the bytes under test.
-[files]
-extend-exclude = [
-    "crates/inkterm-term/tests/ref/",
-    "tests/ref/",
-    "docs/handoff/artifacts/",
-]

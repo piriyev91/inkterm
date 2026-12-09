@@ -137,13 +137,14 @@ impl LampModel {
 /// light floor is derived from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BottomGates {
-    /// No floor: corners as dark as the design mock (owner decision Q17); relaxed regression
-    /// gates ([`RELAXED_GATES`]).
-    #[default]
+    /// No floor: corners as dark as the design mock; relaxed regression gates
+    /// ([`RELAXED_GATES`]).
     Mock,
     /// Floor from G1 4.5:1 / G2 3.0:1.
     Midway,
-    /// Floor from G1 7:1 / G2 4.5:1.
+    /// Floor from G1 7:1 / G2 4.5:1. The default since 2026-12-09: the owner asked for
+    /// readable text in every theme, and the mock corners left the shadow text faint.
+    #[default]
     Strict,
 }
 

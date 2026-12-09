@@ -593,16 +593,28 @@ fn tab_double_click_needs_the_same_tab_within_500_ms() {
     use crate::win::tabbar::{DOUBLE_CLICK, is_double_click};
     let t0 = std::time::Instant::now();
     assert!(
-        !is_double_click(None, 0, t0),
+        !is_double_click(None, 0, t0, DOUBLE_CLICK),
         "first press is not a double-click"
     );
-    assert!(is_double_click(Some((0, t0)), 0, t0 + DOUBLE_CLICK));
-    assert!(!is_double_click(Some((0, t0)), 1, t0), "another tab");
+    assert!(is_double_click(
+        Some((0, t0)),
+        0,
+        t0 + DOUBLE_CLICK,
+        DOUBLE_CLICK
+    ));
+    assert!(
+        !is_double_click(Some((0, t0)), 1, t0, DOUBLE_CLICK),
+        "another tab"
+    );
     assert!(!is_double_click(
         Some((0, t0)),
         0,
-        t0 + DOUBLE_CLICK + std::time::Duration::from_millis(1)
+        t0 + DOUBLE_CLICK + std::time::Duration::from_millis(1),
+        DOUBLE_CLICK
     ));
+    // The interval is the caller's (the system setting): a shorter one refuses a slow pair.
+    let short = std::time::Duration::from_millis(200);
+    assert!(!is_double_click(Some((0, t0)), 0, t0 + DOUBLE_CLICK, short));
 }
 
 #[test]

@@ -15,7 +15,7 @@ use winit::keyboard::{Key as WKey, NamedKey as WNamed, NativeKey};
 
 use crate::win::sidebar_focus::focus_route;
 use inkterm_core::sidebar::keys::commit_focus_key;
-use inkterm_core::sidebar::rename::{committed_name, is_row_double};
+use inkterm_core::sidebar::rename::{DOUBLE_CLICK, committed_name, is_row_double};
 
 /// Compares `actual` with the recorded text; on a difference writes `actual` to
 /// `target/r7-actual/<name>` (the repository's `target/`) and fails with the first differing line.
@@ -206,8 +206,12 @@ fn a_row_double_click_is_the_recorded_interval() {
     for (i, first) in rows.iter().enumerate() {
         for (j, second) in rows.iter().enumerate() {
             for ms in [0u64, 1, 499, 500, 501, 5000] {
-                let double =
-                    is_row_double(Some((*first, t0)), *second, t0 + Duration::from_millis(ms));
+                let double = is_row_double(
+                    Some((*first, t0)),
+                    *second,
+                    t0 + Duration::from_millis(ms),
+                    DOUBLE_CLICK,
+                );
                 writeln!(actual, "first={i} second={j} after_ms={ms} -> {double}")
                     .expect("writing to a String");
             }
@@ -216,13 +220,18 @@ fn a_row_double_click_is_the_recorded_interval() {
     writeln!(
         actual,
         "no earlier press -> {}",
-        is_row_double(None, rows[0], t0)
+        is_row_double(None, rows[0], t0, DOUBLE_CLICK)
     )
     .expect("writing to a String");
     writeln!(
         actual,
         "clock went back -> {}",
-        is_row_double(Some((rows[0], t0 + Duration::from_secs(1))), rows[0], t0)
+        is_row_double(
+            Some((rows[0], t0 + Duration::from_secs(1))),
+            rows[0],
+            t0,
+            DOUBLE_CLICK
+        )
     )
     .expect("writing to a String");
     check(

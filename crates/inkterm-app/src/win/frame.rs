@@ -225,6 +225,29 @@ impl Win {
                     self.panes.at(pn).pane.snap.modes.reverse_video;
                 damage = (0..self.panes.at(pn).geo.rows as usize).collect();
             }
+            // The selection is drawn as reverse video of the selected cells (SPEC 3.9), so the
+            // rows it leaves and the rows it covers are converted again; with a
+            // `colors.selection` override the wash is the whole drawing and no row changes.
+            let spans = convert::selection_spans(&self.panes.at(pn).pane.snap);
+            let invert = self.renderer.selection_colour().is_none();
+            let previous = std::mem::replace(
+                &mut self.panes.at_mut(pn).pane.selection_rows,
+                spans.clone(),
+            );
+            if invert && previous != spans {
+                // Rows of an older, taller selection are left out: they are no viewport rows
+                // of this snapshot (a converted blank row would blank the sheet).
+                let rows = self.panes.at(pn).pane.snap.rows;
+                damage.extend(
+                    previous
+                        .iter()
+                        .chain(&spans)
+                        .map(|&(row, _, _)| row as usize)
+                        .filter(|&row| row < rows),
+                );
+                damage.sort_unstable();
+                damage.dedup();
+            }
             let cur = self.panes.at(pn).pane.snap.cursor;
             let watch_row = cur
                 .row
@@ -241,6 +264,7 @@ impl Win {
                         cols,
                         out,
                         &self.color_policy,
+                        invert,
                     );
                 }
                 if let (Some((id, old)), Some(new)) = (before, content!(self, pn).row(row))
@@ -272,9 +296,10 @@ impl Win {
                 .collect();
             self.panes.at_mut(pn).skin.sync_lines(&ids);
             // The content of pane `pn`, not the renderer's primary-pane shortcut: panes carry
-            // their layout ids since M4, so the shortcut would address an unused pane.
-            let spans = convert::selection_spans(&self.panes.at(pn).pane.snap);
-            content!(self, pn).set_selection(&spans);
+            // their layout ids since M4, so the shortcut would address an unused pane. The
+            // wash is painted only with a `colors.selection` override; otherwise the rows
+            // carry the inversion and no overlay is set.
+            content!(self, pn).set_selection(if invert { &[] } else { &spans });
             self.refresh_gutter_marks(pn);
             self.refresh_images(pn);
             self.panes.at_mut(pn).pane.links = None;

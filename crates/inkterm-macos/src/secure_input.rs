@@ -4,15 +4,16 @@
 //!
 //! The system call is reference-counted per process and blocks other processes (event taps,
 //! keyloggers, also accessibility tools) from seeing keystrokes system-wide. So, like
-//! Terminal.app and iTerm2, the wanted state applies only while Inkterm is the active
-//! application: [`SecureInput::set_app_active`] enables it on activation and disables it when
-//! another application becomes active. The calls are kept balanced (at most one enable
-//! outstanding), and dropping the controller releases it.
+//! Terminal.app and iTerm2, the wanted state applies only while one of our windows is key
+//! (MR-1, D-BF2-1): [`SecureInput::set_window_key`] enables it when a window of ours becomes
+//! key and disables it when that window resigns (which also happens when another application
+//! becomes active). The calls are kept balanced (at most one enable outstanding), and dropping
+//! the controller releases it.
 //!
-//! "Active" is the application's, not a window's: [`track`] drives it from
-//! `NSApplicationDidBecomeActiveNotification` / `NSApplicationDidResignActiveNotification`,
-//! so moving between Inkterm windows (a `Focused(false)` / `Focused(true)` pair on winit's
-//! per-window events) never toggles the system switch. Do not feed it per-window focus.
+//! "Key" is a window's, not the application's: [`track`] drives it from
+//! `NSWindowDidBecomeKeyNotification` / `NSWindowDidResignKeyNotification` and reads
+//! `NSApp.keyWindow`, so every window counts, the hotkey `NSPanel` and an alert of ours
+//! included, and moving between two of our windows keeps the switch on.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -24,8 +25,7 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2_app_kit::{
-    NSApplication, NSApplicationDidBecomeActiveNotification,
-    NSApplicationDidResignActiveNotification,
+    NSApplication, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSString, NSUserDefaults};
 
@@ -104,44 +104,57 @@ pub struct SecureInput<B: Backend = Carbon> {
     backend: B,
     /// The menu's check mark (persisted).
     wanted: bool,
-    /// Inkterm is the active application.
-    active: bool,
+    /// One of our windows is key ([`SecureInput::set_window_key`]).
+    key_window: bool,
     /// Our enable is outstanding.
     applied: bool,
-    /// Reads the application's activation from the system. [`SecureInput::set_wanted`] and
-    /// [`SecureInput::toggle`] re-read it, so an activation notification that could not be
-    /// applied (see [`track`]) never leaves a stale `active`.
+    /// Reads the key window from the system. [`SecureInput::set_wanted`] and
+    /// [`SecureInput::toggle`] re-read it, so a notification that could not be applied (see
+    /// [`track`]) never leaves a stale `key_window`.
     probe: Option<fn() -> bool>,
 }
 
-/// Whether Inkterm is the active application (`NSApp.isActive`); `false` off the main thread.
-fn app_is_active() -> bool {
-    MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).isActive())
+/// Whether one of our windows is key now (`NSApp.keyWindow`); `false` while the application is
+/// inactive.
+fn key_window(mtm: MainThreadMarker) -> bool {
+    NSApplication::sharedApplication(mtm).keyWindow().is_some()
+}
+
+/// [`key_window`] read from this thread; `false` off the main thread.
+fn key_window_present() -> bool {
+    MainThreadMarker::new().is_some_and(key_window)
+}
+
+/// Whether the system switch belongs on (MR-1): the user wants it and one of our windows is
+/// key. A window that is not key sends Inkterm no keys, so it needs no protection.
+#[must_use]
+fn decide(wanted: bool, any_window_key: bool) -> bool {
+    wanted && any_window_key
 }
 
 impl SecureInput<Carbon> {
-    /// The controller with the persisted state; nothing is applied until the app is active.
+    /// The controller with the persisted state; nothing is applied until a window is key.
     #[must_use]
     pub fn from_defaults() -> Self {
-        Self::with_backend(Carbon, load_persisted()).with_active_probe(app_is_active)
+        Self::with_backend(Carbon, load_persisted()).with_key_probe(key_window_present)
     }
 }
 
 impl<B: Backend> SecureInput<B> {
-    /// A controller over `backend` with the menu state `wanted`, app inactive.
+    /// A controller over `backend` with the menu state `wanted`, no window key.
     pub fn with_backend(backend: B, wanted: bool) -> Self {
         Self {
             backend,
             wanted,
-            active: false,
+            key_window: false,
             applied: false,
             probe: None,
         }
     }
 
-    /// Makes `set_wanted` and `toggle` re-read the application's activation through `probe`.
+    /// Makes `set_wanted` and `toggle` re-read the key window through `probe`.
     #[must_use]
-    pub fn with_active_probe(mut self, probe: fn() -> bool) -> Self {
+    pub fn with_key_probe(mut self, probe: fn() -> bool) -> Self {
         self.probe = Some(probe);
         self
     }
@@ -162,7 +175,7 @@ impl<B: Backend> SecureInput<B> {
     pub fn set_wanted(&mut self, wanted: bool) {
         self.wanted = wanted;
         if let Some(probe) = self.probe {
-            self.active = probe();
+            self.key_window = probe();
         }
         self.sync();
     }
@@ -173,14 +186,14 @@ impl<B: Backend> SecureInput<B> {
         self.wanted
     }
 
-    /// Application activation changed (see [`track`]; never a single window's focus).
-    pub fn set_app_active(&mut self, active: bool) {
-        self.active = active;
+    /// A window of ours became key (`true`) or resigned it (`false`), see [`track`].
+    pub fn set_window_key(&mut self, key: bool) {
+        self.key_window = key;
         self.sync();
     }
 
     fn sync(&mut self) {
-        let want = self.wanted && self.active;
+        let want = decide(self.wanted, self.key_window);
         if want && !self.applied {
             self.backend.enable();
             self.applied = true;
@@ -200,8 +213,7 @@ impl<B: Backend> Drop for SecureInput<B> {
     }
 }
 
-/// Keeps the application-activation observers of [`track`] registered; dropping it removes
-/// them.
+/// Keeps the key-window observers of [`track`] registered; dropping it removes them.
 pub struct Tracking {
     observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
@@ -222,48 +234,45 @@ impl Drop for Tracking {
     }
 }
 
-/// Drives `secure` from the application's activation: applies the current state now and on
-/// every `NSApplicationDidBecomeActive` / `DidResignActive` notification. Main thread only;
-/// keep the returned guard as long as the controller is used. Dropping the controller (or the
-/// last `Rc`) releases an outstanding enable.
+/// Drives `secure` from the key window: applies the current state now and on every
+/// `NSWindowDidBecomeKey` / `DidResignKey` notification of any window (the hotkey `NSPanel`
+/// included). Main thread only; keep the returned guard as long as the controller is used.
+/// Dropping the controller (or the last `Rc`) releases an outstanding enable.
 #[must_use]
 pub fn track<B: Backend + 'static>(
     mtm: MainThreadMarker,
     secure: &Rc<RefCell<SecureInput<B>>>,
 ) -> Tracking {
-    secure
-        .borrow_mut()
-        .set_app_active(NSApplication::sharedApplication(mtm).isActive());
+    secure.borrow_mut().set_window_key(key_window(mtm));
     let centre = NSNotificationCenter::defaultCenter();
     // SAFETY: immutable `NSString` constants exported by AppKit.
     let names = unsafe {
         [
-            (NSApplicationDidBecomeActiveNotification, true),
-            (NSApplicationDidResignActiveNotification, false),
+            NSWindowDidBecomeKeyNotification,
+            NSWindowDidResignKeyNotification,
         ]
     };
     let observers = names
         .into_iter()
-        .map(|(name, active)| {
+        .map(|name| {
             let secure = Rc::clone(secure);
             let block = RcBlock::new(move |_note: NonNull<NSNotification>| {
                 // `try_borrow_mut`: never panic inside an Objective-C callback. A change that
                 // finds the controller borrowed is logged, and the next `set_wanted` /
-                // `toggle` re-reads the activation from the system.
+                // `toggle` re-reads the key window from the system.
                 if let Ok(mut s) = secure.try_borrow_mut() {
-                    s.set_app_active(active);
+                    s.set_window_key(key_window_present());
                 } else {
                     tracing::warn!(
                         target: "inkterm::secure_input",
-                        active,
-                        "secure keyboard entry: activation change dropped (controller busy)"
+                        "secure keyboard entry: key window change dropped (controller busy)"
                     );
                 }
             });
             // SAFETY: any sender (`None`) and no queue (`None`): the block runs synchronously
-            // on the posting thread, which for these application notifications is the main
-            // thread; it only touches the `Rc` it owns, which is main-thread state (the
-            // observers live in a `Tracking` that is not `Send`).
+            // on the posting thread, which for these window notifications is the main thread;
+            // it only touches the `Rc` it owns, which is main-thread state (the observers live
+            // in a `Tracking` that is not `Send`).
             unsafe {
                 centre.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
             }
@@ -320,34 +329,60 @@ mod tests {
     }
 
     #[test]
-    fn applies_only_while_active_and_stays_balanced() {
+    fn a_key_window_applies_the_switch_and_leaving_releases_it() {
         let fake = Fake::default();
         let mut s = SecureInput::with_backend(fake.clone(), false);
-        s.set_app_active(true);
-        assert!(!s.applied());
+        s.set_window_key(true);
+        assert!(!s.applied(), "the toggle is off");
         assert!(s.toggle());
         assert!(s.applied());
-        // Repeated activation does not stack enables.
-        s.set_app_active(true);
+        // Repeated key notifications do not stack enables.
+        s.set_window_key(true);
         s.set_wanted(true);
         assert_eq!(fake.enables.get(), 1);
-        // Another app becomes active: released, the menu state stays.
-        s.set_app_active(false);
+        // The window resigns key (also when another application activates): released, the menu
+        // state stays.
+        s.set_window_key(false);
         assert!(!s.applied() && s.wanted());
-        s.set_app_active(true);
+        s.set_window_key(true);
         assert!(s.applied());
         assert!(!s.toggle());
         assert!(!s.applied());
         assert_eq!((fake.enables.get(), fake.disables.get()), (2, 2));
     }
 
+    /// The decision of the switch: the user's toggle and a key window of ours (MR-1).
     #[test]
-    fn persisted_state_waits_for_activation_and_drop_releases() {
+    fn the_switch_needs_the_toggle_and_a_key_window() {
+        assert!(
+            decide(true, true),
+            "a key window with the toggle on enables"
+        );
+        assert!(!decide(true, false), "leaving the window disables");
+        assert!(!decide(false, true), "a manual off stays off");
+        assert!(!decide(false, false));
+    }
+
+    /// The hotkey `NSPanel` is a window of ours: its becoming key applies the switch although
+    /// no terminal window is (MR-1).
+    #[test]
+    fn the_hotkey_panel_counts_as_a_key_window() {
+        let fake = Fake::default();
+        let mut s = SecureInput::with_backend(fake.clone(), false);
+        assert!(s.toggle());
+        assert!(!s.applied(), "no window of ours is key yet");
+        s.set_window_key(true);
+        assert!(s.applied());
+        assert_eq!(fake.enables.get(), 1);
+    }
+
+    #[test]
+    fn persisted_state_waits_for_a_key_window_and_drop_releases() {
         let fake = Fake::default();
         let mut s = SecureInput::with_backend(fake.clone(), true);
         assert!(s.wanted() && !s.applied());
         assert_eq!(fake.enables.get(), 0);
-        s.set_app_active(true);
+        s.set_window_key(true);
         assert!(s.applied());
         drop(s);
         assert_eq!((fake.enables.get(), fake.disables.get()), (1, 1));
@@ -359,16 +394,16 @@ mod tests {
         PROBE.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// An activation notification that was dropped (controller busy) is made up by the next
-    /// toggle, which re-reads the system state.
+    /// A key-window notification that was dropped (controller busy) is made up by the next
+    /// toggle, which re-reads the state from the system.
     #[test]
-    fn toggle_rereads_the_activation_after_a_dropped_notification() {
+    fn toggle_rereads_the_key_window_after_a_dropped_notification() {
         let fake = Fake::default();
-        let mut s = SecureInput::with_backend(fake.clone(), false).with_active_probe(probe);
-        // The app became active, but the notification found the controller borrowed.
+        let mut s = SecureInput::with_backend(fake.clone(), false).with_key_probe(probe);
+        // A window of ours became key, but the notification found the controller borrowed.
         PROBE.store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(s.toggle());
-        assert!(s.applied(), "activation re-read, enable applied");
+        assert!(s.applied(), "key window re-read, enable applied");
         // It resigned and that notification was dropped too.
         PROBE.store(false, std::sync::atomic::Ordering::SeqCst);
         s.set_wanted(true);
@@ -394,7 +429,8 @@ mod tests {
         assert!(!load_key(KEY), "unset reads as off");
         persist_key(KEY, true);
         assert!(load_key(KEY));
-        // A new controller starts from the persisted state and applies nothing until active.
+        // A new controller starts from the persisted state and applies nothing until a window
+        // of ours is key.
         let fake = Fake::default();
         let s = SecureInput::with_backend(fake.clone(), load_key(KEY));
         assert!(s.wanted() && !s.applied());
@@ -411,9 +447,9 @@ mod tests {
     fn system_switch_round_trip() {
         let before = system_enabled();
         let mut s = SecureInput::with_backend(Carbon, true);
-        s.set_app_active(true);
+        s.set_window_key(true);
         assert!(system_enabled());
-        s.set_app_active(false);
+        s.set_window_key(false);
         assert_eq!(system_enabled(), before);
     }
 }

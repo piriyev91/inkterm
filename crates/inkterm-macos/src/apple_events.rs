@@ -191,6 +191,36 @@ pub fn quit_reply(busy: bool) -> QuitReply {
     }
 }
 
+/// What a quit event does now (MR-2, D-BF2-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuitPath {
+    /// Nothing runs modally: answer the event now ([`quit_reply`]).
+    Now,
+    /// An alert holds the main run loop in its modal session: `terminate:` inside it leaves the
+    /// session running. The request is recorded instead (see [`take_quit_asked`]) and the code
+    /// that ran the alert quits when the alert returns.
+    Defers,
+}
+
+/// The path of a quit event from whether an alert runs its modal loop (`NSApp.modalWindow`).
+/// The busy answer does not matter here: nothing can be answered from inside the session.
+#[must_use]
+fn quit_during_modal(modal_window: bool) -> QuitPath {
+    if modal_window {
+        QuitPath::Defers
+    } else {
+        QuitPath::Now
+    }
+}
+
+/// Takes the quit request that arrived while an alert ran its modal session (MR-2): `true`
+/// asks the caller to quit once, after the alert returned. The request is cleared, so a retry
+/// the user cancels does not loop.
+#[must_use]
+pub fn take_quit_asked() -> bool {
+    registry::with(|r| r.quit_asked.replace(false))
+}
+
 /// How quit events reach the app: `busy` asks now whether a program runs in some window,
 /// `ask` tells the event loop to run the quit dialog.
 pub struct QuitHook {
@@ -254,20 +284,25 @@ define_class!(
         fn handle_quit(&self, _event: &NSAppleEventDescriptor, reply: &NSAppleEventDescriptor) {
             let hook = registry::with(|r| r.quit.borrow().clone());
             let busy = hook.as_ref().is_some_and(|h| (h.busy)());
-            tracing::info!(target: "inkterm::apple_events", busy, "apple event: quit");
+            // An alert's modal session owns the main run loop, and AppKit still dispatches
+            // Apple Events inside it.
+            let modal = NSApplication::sharedApplication(self.mtm())
+                .modalWindow()
+                .is_some();
+            tracing::info!(target: "inkterm::apple_events", busy, modal, "apple event: quit");
+            if quit_during_modal(modal) == QuitPath::Defers {
+                // Recorded for the code that ran the alert; it quits when the alert returns.
+                registry::with(|r| r.quit_asked.set(true));
+                reply_canceled(reply);
+                return;
+            }
             match quit_reply(busy) {
                 QuitReply::Proceed => {
                     // AppKit's own quit handler is replaced by ours, so quit as it would.
                     NSApplication::sharedApplication(self.mtm()).terminate(None);
                 }
                 QuitReply::Ask => {
-                    let code = NSAppleEventDescriptor::descriptorWithInt32(USER_CANCELED);
-                    // SAFETY: `setParamDescriptor:forKeyword:` takes a descriptor and an
-                    // `AEKeyword` (`u32`); both are valid and the reply outlives the call.
-                    unsafe {
-                        let _: () =
-                            msg_send![reply, setParamDescriptor: &*code, forKeyword: ERROR_NUMBER];
-                    }
+                    reply_canceled(reply);
                     if let Some(h) = hook {
                         (h.ask)();
                     }
@@ -318,6 +353,17 @@ define_class!(
         }
     }
 );
+
+/// Replies `userCanceledErr` to a quit event, so a logout or shutdown aborts cleanly instead of
+/// killing the app in a modal session.
+fn reply_canceled(reply: &NSAppleEventDescriptor) {
+    let code = NSAppleEventDescriptor::descriptorWithInt32(USER_CANCELED);
+    // SAFETY: `setParamDescriptor:forKeyword:` takes a descriptor and an `AEKeyword` (`u32`);
+    // both are valid and the reply outlives the call.
+    unsafe {
+        let _: () = msg_send![reply, setParamDescriptor: &*code, forKeyword: ERROR_NUMBER];
+    }
+}
 
 /// The event's direct object (`keyDirectObject`).
 fn direct_object(event: &NSAppleEventDescriptor) -> Option<Retained<NSAppleEventDescriptor>> {
@@ -500,6 +546,24 @@ mod tests {
     fn quit_event_quits_at_once_unless_a_program_runs() {
         assert_eq!(quit_reply(false), QuitReply::Proceed);
         assert_eq!(quit_reply(true), QuitReply::Ask);
+    }
+
+    /// `terminate:` inside a modal session leaves the session running, so a quit event that
+    /// arrives while an alert runs waits for the alert's caller (MR-2, D-BF2-2).
+    #[test]
+    fn a_quit_event_waits_while_an_alert_runs_its_modal_loop() {
+        assert_eq!(quit_during_modal(false), QuitPath::Now);
+        assert_eq!(quit_during_modal(true), QuitPath::Defers);
+    }
+
+    /// The deferred request is taken once: a retry the user cancels does not loop. The registry
+    /// is per thread, so this test's flag is its own.
+    #[test]
+    fn a_deferred_quit_is_taken_once() {
+        assert!(!take_quit_asked());
+        registry::with(|r| r.quit_asked.set(true));
+        assert!(take_quit_asked(), "the caller quits after the alert");
+        assert!(!take_quit_asked(), "the request is consumed");
     }
 
     #[test]

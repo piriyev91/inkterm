@@ -1,0 +1,34 @@
+# release-plz configuration; the flow is described in docs/RELEASING.md.
+# Nothing is published to crates.io: the DMG on the GitHub Release is the artifact.
+[workspace]
+# Versions and tags come from git tags, never from a registry (every crate is publish = false).
+git_only = true
+publish = false
+# One changelog for the whole workspace, at the repository root.
+changelog_update = true
+changelog_path = "./CHANGELOG.md"
+# One tag and one release for the workspace, produced from the app crate.
+git_tag_enable = false
+git_release_enable = false
+# On a squash merge the release PR title becomes the commit message on main.
+pr_name = "chore(release){% if version %}: v{{ version }}{% endif %}"
+# The crates are macOS-only, so cargo-semver-checks cannot build them on the Linux runner.
+semver_check = false
+
+[[package]]
+name = "inkterm-app"
+git_tag_name = "v{{ version }}"
+git_tag_enable = true
+git_release_enable = true
+
+[changelog]
+# Conventional commits only: a commit that matches none of the parsers is left out.
+commit_parsers = [
+    { message = "^feat", group = "Added" },
+    { message = "^fix", group = "Fixed" },
+    { message = "^perf", group = "Performance" },
+    { message = "^refactor", group = "Changed" },
+    { message = "^docs", group = "Documentation" },
+    { message = "^revert", group = "Reverted" },
+    { message = "^.*", skip = true },
+]

@@ -1,0 +1,64 @@
+# Releasing Inkterm
+
+Status: 2026-12-09. The ruleset, CodeQL and the dependency review need a **public repository**
+(or GitHub Pro, for the ruleset only). Until the repository is public the workflows still run,
+but GitHub refuses to enforce the settings and CodeQL/dependency-review stop at the upload step.
+
+## The flow
+
+1. A branch and a pull request whose title is a Conventional Commit (`feat:`, `fix:`, `docs:`,
+   `chore:`, `refactor:`, `perf:`, `test:`, `build:`, `ci:`, `revert:`).
+2. Every required check is green: `gate`, `pr-title`, `lint`, `codeql`, `dependency-review`.
+3. Squash merge. The release workflow starts on `main`.
+4. `release-plz` opens or updates the release PR: version bump, `CHANGELOG.md`, title
+   `chore(release): v<version>`.
+5. Squash merge the release PR. The workflow tags `v<version>` and creates the GitHub Release
+   whose body is the changelog release-plz wrote.
+6. The `dist` job builds the universal ad-hoc signed DMG (`just dist`, profile `dist`, no
+   secrets) and attaches `Inkterm-<version>.dmg` and `Inkterm-<version>.dmg.sha256`.
+
+## The ruleset
+
+```
+scripts/github/apply-ruleset.sh      # create or update the ruleset, safe to re-run
+scripts/github/apply-ruleset.sh -n   # dry run: print the payload
+```
+
+The payload is `.github/rulesets/main.json`: a pull request is required, conversations must be
+resolved, the branch must be up to date with `main`, squash merge only, linear history, no
+deletion, no force push, no bypass actors. Also set squash-only merges and delete-branch-on-merge
+in the repository settings.
+
+Tag protection (`v*` tags only from the release workflow) is a separate `tag` ruleset and is not
+applied by the script; create it in Settings > Rules > Rulesets when the repository is public.
+
+## Approvals
+
+Approvals are **not** required (0). GitHub cannot accept a self-approval, and this repository has
+one developer: a required approval would block every PR including the release PR. The merge is
+still restricted to the owner because he holds the only write access; nobody else can merge.
+`.github/CODEOWNERS` is `* @piriyev91` so any future collaborator's change lands in his review.
+
+Required checks, by name: `gate`, `pr-title`, `lint`, `codeql`, `dependency-review`. The names are
+the job ids in `.github/workflows/ci.yml` and `pr.yml`; renaming a job means updating
+`.github/rulesets/main.json` and this list in the same change.
+
+## The token
+
+`GITHUB_TOKEN` is created by Actions for every run and expires with it. `release.yml` asks for
+`contents: write` and `pull-requests: write` on the `release-plz` job only.
+
+A pull request opened with `GITHUB_TOKEN` does not start `pull_request` workflows, so the release
+PR would have no checks and could not merge under the ruleset. Create a fine-grained personal
+access token (repository `inkterm`, `Contents: read and write`, `Pull requests: read and write`),
+store it as the Actions secret `RELEASE_PLZ_TOKEN`; `release.yml` uses it for release-plz and
+falls back to `GITHUB_TOKEN` when it is absent. Rotate it at least once a year.
+
+## Failure handling
+
+- A red `gate` on `main`: the merge is already done; open a `fix:` PR at once, `main` is not
+  releasable until it is green.
+- A failed `dist` after a release: re-run the failed job from the Actions tab; it builds the same
+  tag and re-attaches the files.
+- A wrong version: delete the tag and the release in GitHub, revert the release commit, let
+  release-plz compute the next version.

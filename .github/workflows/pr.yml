@@ -1,0 +1,105 @@
+# Inkterm PR checks: title convention, linting of the repo and the workflows, CodeQL and the
+# dependency review. Every `uses:` is pinned to a full commit SHA. No pull_request_target.
+# The job ids pr-title, lint, codeql and dependency-review are the required-check names in
+# .github/rulesets/main.json - keep them in sync.
+#
+# codeql and dependency-review need GitHub Advanced Security, which GitHub provides for public
+# repositories only. On the private repository both jobs stop at analysis/upload until the
+# repository is published; a ruleset that requires them blocks merges until then.
+name: pr
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-title:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          # The only types a PR title (and so the squash commit) may use.
+          types: |
+            feat
+            fix
+            docs
+            chore
+            refactor
+            perf
+            test
+            build
+            ci
+            revert
+
+  lint:
+    # security-events: write is for the zizmor SARIF upload (Security tab; needs GHAS).
+    permissions:
+      contents: read
+      security-events: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: typos
+        uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
+      - name: actionlint
+        uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
+      - name: shellcheck
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          shopt -s globstar nullglob
+          files=(scripts/**/*.sh)
+          if [ "${#files[@]}" -eq 0 ]; then echo "shellcheck: no shell scripts"; exit 0; fi
+          shellcheck -x "${files[@]}"
+      - name: zizmor
+        uses: zizmorcore/zizmor-action@7bb00a7818c4d515db0e8288a84e3d9d643647d0 # v0.10.0-rc1
+
+  codeql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Rust is not analysed on purpose: CodeQL has no stable Rust pack for this repository yet,
+      # and the Rust half is covered by clippy, cargo-deny and cargo-audit in ci.yml.
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: actions
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: "/language:actions"
+
+  dependency-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high

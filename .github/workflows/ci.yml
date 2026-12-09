@@ -1,23 +1,12 @@
-# Inkterm CI (SPEC 11 M6 release readiness; D102, D103, D104, D111, D130, D258).
-# This workflow has not been run yet. No secrets are used; the token is read-only.
-#
-# INERT UNTIL THE REPOSITORY IS PUBLISHED (D258): the only trigger is `workflow_dispatch`, so
-# nothing runs unless someone starts it by hand from the Actions tab (or the API) of the
-# published repository. Activation, each step with the owner's approval (docs/specs/ci.md 9):
-#   1. resolve each action's SHA: `git ls-remote https://github.com/<owner>/<action> refs/tags/<tag>`
-#      (needs the network) and replace every `<SHA_...>` placeholder below;
-#   2. add the `push` and `pull_request` triggers back under `on:`;
-#   3. dispatch the workflow once by hand and read its job summary (target/ci/last.txt).
-# The `gate` job runs the same driver as a developer machine (`just ci`, scripts/ci/run.sh).
-#
-# Every `uses:` is pinned to a full 40-character commit SHA. The SHAs below are PLACEHOLDERS
-# that could not be verified offline: resolve each one against the upstream tag named in its
-# comment (`git ls-remote https://github.com/<owner>/<action> refs/tags/<tag>`) before the
-# first run. See RELEASE.md, "Before the first run".
+# Inkterm CI: the quick gate on every branch and every pull request.
+# The heavy block (`just ci` with e2e and bench stages) does not run here; it stays a local and
+# nightly task. Every `uses:` is pinned to a full commit SHA; Dependabot updates the pins.
+# The job id `gate` is the required-check name in .github/rulesets/main.json - keep them in sync.
 name: ci
 
 on:
-  workflow_dispatch:
+  push:
+  pull_request:
 
 permissions:
   contents: read
@@ -29,140 +18,43 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # D103: the only nightly; used by `just fuzz-check` (type-check of fuzz/) and nowhere else.
-  FUZZ_NIGHTLY: nightly-2026-11-15
-  # D111, D135: hosted runners have no stable GPU, so pixel comparisons are skipped.
+  # The same toolchain as the owner's machine (D111).
+  RUSTUP_TOOLCHAIN: "1.98.1"
+  # Hosted runners have no stable GPU, so pixel golden comparisons are skipped (D111).
   INKTERM_SKIP_PIXEL_GOLDENS: "1"
-  # D135: tool versions equal the local ones.
-  JUST_VERSION: "1.59.0"
-  CARGO_DENY_VERSION: "0.20.2"
 
 jobs:
-  # D111, D258: pinned Rust 1.98.1, the whole `just ci` driver (every stage of `just check` plus
-  # ci-meta, ci-selftest, guards; no e2e or bench stages, no GPU or audio device on a hosted
-  # runner), pixel golden tests skipped.
   gate:
-    name: gate (Rust 1.98.1)
-    runs-on: macos-latest
-    timeout-minutes: 90
-    env:
-      RUSTUP_TOOLCHAIN: "1.98.1"
+    # checks: write and issues: write belong to the rustsec/audit-check step: it reports through
+    # a check run and opens an issue on a finding. Everything else in the job is read-only.
+    permissions:
+      contents: read
+      checks: write
+      issues: write
+    runs-on: macos-14
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@<SHA_ACTIONS_CHECKOUT> # v4.2.2 (placeholder, unverified)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@<SHA_DTOLNAY_RUST_TOOLCHAIN> # master (placeholder, unverified)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.98.1"
           components: rustfmt, clippy
-      - name: Cache cargo-installed tools
-        uses: actions/cache@<SHA_ACTIONS_CACHE> # v4.2.3 (placeholder, unverified)
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
-          path: ~/.cargo-tools
-          key: tools-${{ runner.os }}-${{ runner.arch }}-just${{ env.JUST_VERSION }}-deny${{ env.CARGO_DENY_VERSION }}
-      - name: Install just and cargo-deny (pinned, D135)
-        run: |
-          set -euo pipefail
-          cargo install --locked --root "$HOME/.cargo-tools" --version "$JUST_VERSION" just
-          cargo install --locked --root "$HOME/.cargo-tools" --version "$CARGO_DENY_VERSION" cargo-deny
-          echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
-      # D130 / D103: install the pinned nightly (minimal profile, through rustup) so that
-      # `just fuzz-check` really type-checks fuzz/ instead of printing SKIPPED.
-      - name: Install the pinned fuzz nightly
-        run: rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal
-      - name: Versions
-        run: |
-          rustc -Vv
-          cargo -V
-          just --version
-          cargo deny --version
-      # Network step: crates (root and fuzz/, its own workspace) and the pinned esctest2.
-      - name: Setup (fetch crates, pinned esctest2)
-        run: |
-          just setup
-          cargo fetch --locked --manifest-path fuzz/Cargo.toml
-      # D258: every stage runs through the driver; stages the runner cannot run are declared
-      # skips. CI_PATH puts rustup's cargo (pinned 1.98.1, D111) and the tools installed into
-      # ~/.cargo-tools on the stage PATH. INKTERM_SKIP_PIXEL_GOLDENS (workflow env, D111, D135)
-      # and RUSTUP_TOOLCHAIN (job env) are on the driver's pass-through list.
-      - name: just ci
-        env:
-          CI_SKIP: "e2e-*,bench,bench-wanderer,bench-stroke-gpu"
-          CI_SKIP_REASON: hosted-runner
-        run: |
-          set -euo pipefail
-          CI_PATH="$HOME/.cargo-tools/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-          export CI_PATH
-          just ci
-      - name: Job summary (target/ci/last.txt)
-        if: always()
-        run: |
-          if [ -f target/ci/last.txt ]; then
-            { echo '```'; cat target/ci/last.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Upload target/ci
-        if: always()
-        uses: actions/upload-artifact@<SHA_ACTIONS_UPLOAD_ARTIFACT> # v4.x (placeholder, unverified)
+          tool: cargo-deny@0.20.2
+      - name: cargo fmt
+        run: cargo fmt --all -- --check
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: cargo test
+        run: cargo test --workspace
+      - name: cargo deny
+        run: cargo deny check
+      - name: cargo audit
+        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
         with:
-          name: ci-logs
-          path: target/ci/
-          retention-days: 7
-          if-no-files-found: warn
-
-  # D111: MSRV (`rust-version` in Cargo.toml, D5): build and tests only.
-  msrv:
-    name: msrv (Rust 1.91)
-    runs-on: macos-latest
-    timeout-minutes: 60
-    env:
-      RUSTUP_TOOLCHAIN: "1.91"
-    steps:
-      - uses: actions/checkout@<SHA_ACTIONS_CHECKOUT> # v4.2.2 (placeholder, unverified)
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@<SHA_DTOLNAY_RUST_TOOLCHAIN> # master (placeholder, unverified)
-        with:
-          toolchain: "1.91"
-      - name: Versions
-        run: |
-          rustc -Vv
-          cargo -V
-      - name: Fetch crates
-        run: cargo fetch --locked
-      - name: build
-        run: cargo build --workspace --all-targets --locked --offline
-      - name: test (pixel comparisons skipped, D135)
-        run: cargo test --workspace --locked --offline
-
-  # D104: the x86_64 slice is executed only here, never on the build machine (no Rosetta).
-  # Native Intel runner: builds for x86_64-apple-darwin and runs the headless engine tests and a
-  # windowless run of the binary. No window is opened (--bench-hidden is not used on CI).
-  x86_64-smoke:
-    name: x86_64 smoke (Intel runner)
-    runs-on: macos-15-intel
-    timeout-minutes: 60
-    env:
-      RUSTUP_TOOLCHAIN: "1.98.1"
-    steps:
-      - uses: actions/checkout@<SHA_ACTIONS_CHECKOUT> # v4.2.2 (placeholder, unverified)
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@<SHA_DTOLNAY_RUST_TOOLCHAIN> # master (placeholder, unverified)
-        with:
-          toolchain: "1.98.1"
-          targets: x86_64-apple-darwin
-      - name: Check the runner architecture
-        run: |
-          test "$(uname -m)" = "x86_64"
-          rustc -Vv | grep -q 'host: x86_64-apple-darwin'
-      - name: Fetch crates
-        run: cargo fetch --locked
-      - name: Build the x86_64 binary
-        run: cargo build --locked --offline -p inkterm-app --target x86_64-apple-darwin
-      - name: Headless engine tests (terminal, input, config)
-        run: cargo test --locked --offline -p inkterm-term -p inkterm-input -p inkterm-config --target x86_64-apple-darwin
-      - name: Windowless smoke of the binary
-        run: |
-          bin=target/x86_64-apple-darwin/debug/inkterm
-          lipo -archs "$bin" | grep -qx x86_64
-          "$bin" --print-default-config | head -n 5
+          token: ${{ secrets.GITHUB_TOKEN }}

@@ -42,6 +42,15 @@ install-hooks:
     git config --local core.hooksPath scripts/hooks
     echo "install-hooks: core.hooksPath = $(git config --local --get core.hooksPath)"
 
+# Install the client-side push guard (scripts/git/pre-push) into .git/hooks/pre-push.
+setup-hooks:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    hooks="$(git rev-parse --git-path hooks)"
+    mkdir -p "$hooks"
+    install -m 0755 scripts/git/pre-push "$hooks/pre-push"
+    echo "setup-hooks: installed $hooks/pre-push"
+
 # Remove the git hooks again (only when core.hooksPath is scripts/hooks).
 uninstall-hooks:
     #!/usr/bin/env bash

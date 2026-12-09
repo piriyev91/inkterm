@@ -1,19 +1,15 @@
-# Inkterm release workflow (SPEC 11 M6 release readiness; D104, D107, D117, D124-D126).
-# This workflow has not been run yet.
-#
-# It builds the universal, ad-hoc signed DMG with `just dist` and creates a DRAFT release only
-# (D117): it never publishes. No notarization, no signing secrets; the only credential is the
-# job-scoped GITHUB_TOKEN. The owner reviews the draft and publishes it by hand (RELEASE.md).
-#
-# Every `uses:` is pinned to a full commit SHA. The SHAs are PLACEHOLDERS that could not be
-# verified offline: resolve each one before the first run (RELEASE.md, "Before the first run").
+# Inkterm release pipeline: one chain on every push to main.
+#   release-plz opens or updates the release PR (version bump + CHANGELOG.md); when that PR is
+#   merged, the same run creates the tag v<version> and the GitHub Release whose body is the
+#   changelog release-plz wrote. The `dist` job then builds the universal ad-hoc signed DMG and
+#   uploads it (plus its SHA-256) to that release.
+# No signing or notarization secrets: the only credential is the job-scoped GITHUB_TOKEN.
+# Every `uses:` is pinned to a full commit SHA.
 name: release
 
 on:
   push:
-    tags: ["v*"]
-  # Manual run: pick a tag (not a branch) in "Use workflow from"; the build job refuses any
-  # other ref.
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -23,117 +19,97 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  CARGO_TERM_COLOR: always
-  JUST_VERSION: "1.59.0"
-
 jobs:
-  build:
-    name: build universal DMG
-    runs-on: macos-latest
-    timeout-minutes: 90
+  release-plz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
-      contents: read
+      contents: write
+      pull-requests: write
     outputs:
-      tag: ${{ steps.meta.outputs.tag }}
-      version: ${{ steps.meta.outputs.version }}
-    env:
-      # `just dist` builds with `cargo +1.98.1` (dist_toolchain in the justfile, D102).
-      RUSTUP_TOOLCHAIN: "1.98.1"
-      REF_TYPE: ${{ github.ref_type }}
-      REF_NAME: ${{ github.ref_name }}
+      releases_created: ${{ steps.release.outputs.releases_created }}
+      releases: ${{ steps.release.outputs.releases }}
     steps:
-      # Builds exactly the tag ref that triggered the run.
-      - uses: actions/checkout@<SHA_ACTIONS_CHECKOUT> # v4.2.2 (placeholder, unverified)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # release-plz reads the tags and the history to compute the next version.
+          fetch-depth: 0
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@<SHA_DTOLNAY_RUST_TOOLCHAIN> # master (placeholder, unverified)
+      # No `command` input: the action runs `release-pr` (open or update the release PR) and then
+      # `release` (tag + GitHub Release) in one step, so a normal push only updates the PR and a
+      # release-PR merge produces the tag and the release.
+      # Note: a PR created with GITHUB_TOKEN does not trigger `pull_request` workflows, so the
+      # release PR arrives without runs; see docs/RELEASING.md.
+      - name: release-plz
+        id: release
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5
+        env:
+          # A pull request opened with GITHUB_TOKEN does not start `pull_request` workflows, so
+          # its required checks never appear and it could not be merged. The fine-grained PAT
+          # (contents: write, pull-requests: write) makes the release PR a normal PR whose CI
+          # runs. Without the secret the flow still works, but the owner merges the release PR
+          # from the Actions tab with the ruleset bypass.
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+
+  dist:
+    needs: release-plz
+    if: needs.release-plz.outputs.releases_created == 'true'
+    runs-on: macos-14
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - name: Resolve the release tag from the release-plz output
+        id: tag
+        env:
+          RELEASES: ${{ needs.release-plz.outputs.releases }}
+        run: |
+          set -euo pipefail
+          tag="$(printf '%s' "$RELEASES" | jq -r '.[0].tag // empty')"
+          version="$(printf '%s' "$RELEASES" | jq -r '.[0].version // empty')"
+          if [ -z "$tag" ] || [ -z "$version" ]; then
+            echo "release-plz reported no tag: $RELEASES"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Build exactly the commit release-plz tagged.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.98.1"
           targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - name: Cache cargo-installed tools
-        uses: actions/cache@<SHA_ACTIONS_CACHE> # v4.2.3 (placeholder, unverified)
+      - name: Add both macOS targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Install just
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
-          path: ~/.cargo-tools
-          key: tools-${{ runner.os }}-${{ runner.arch }}-just${{ env.JUST_VERSION }}
-      - name: Install just (pinned, D135)
-        run: |
-          set -euo pipefail
-          cargo install --locked --root "$HOME/.cargo-tools" --version "$JUST_VERSION" just
-          echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
-      - name: Resolve and check the tag (D107)
-        id: meta
-        run: |
-          set -euo pipefail
-          if [ "$REF_TYPE" != "tag" ]; then echo "release only from a tag: this run is on $REF_TYPE '$REF_NAME'"; exit 1; fi
-          tag="$REF_NAME"
-          version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
-          case "$tag" in
-            v[0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "tag '$tag' is not vMAJOR.MINOR.PATCH"; exit 1;;
-          esac
-          if [ "$tag" != "v$version" ]; then echo "tag '$tag' does not match Cargo.toml version '$version'"; exit 1; fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Fetch crates (just dist builds offline)
-        run: cargo fetch --locked
+          tool: just@1.59.0
+      # `just dist` builds offline: fetch the whole dependency graph first.
+      - run: cargo fetch --locked
+      # `just dist` builds the universal (arm64 + x86_64) DMG with the `dist` profile, signs it ad
+      # hoc with the hardened runtime and needs no secrets (D104, D110, D124-D126).
       - name: just dist
         run: just dist
-      - name: Verify the bundle
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          set -euo pipefail
-          bin=target/dist-pkg/Inkterm.app/Contents/MacOS/inkterm
-          test "$(lipo -archs "$bin" | tr ' ' '\n' | sort | tr '\n' ' ')" = "arm64 x86_64 "
-          codesign --verify --deep --strict target/dist-pkg/Inkterm.app
-          test -f "target/dist-pkg/Inkterm-$VERSION.dmg"
       - name: SHA-256 of the DMG
         env:
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          cd target/dist-pkg
-          shasum -a 256 "Inkterm-$VERSION.dmg" > "Inkterm-$VERSION.dmg.sha256"
-          cat "Inkterm-$VERSION.dmg.sha256"
-      - uses: actions/upload-artifact@<SHA_ACTIONS_UPLOAD_ARTIFACT> # v4.6.2 (placeholder, unverified)
-        with:
-          name: inkterm-dmg
-          path: |
-            target/dist-pkg/Inkterm-${{ steps.meta.outputs.version }}.dmg
-            target/dist-pkg/Inkterm-${{ steps.meta.outputs.version }}.dmg.sha256
-          if-no-files-found: error
-          retention-days: 7
-
-  # D117: a DRAFT only. The only job with a write permission; it checks out and runs no
-  # repository code, it only uploads the two files built above.
-  draft:
-    name: create draft release
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      TAG: ${{ needs.build.outputs.tag }}
-      VERSION: ${{ needs.build.outputs.version }}
-      REPO: ${{ github.repository }}
-      TARGET_SHA: ${{ github.sha }}
-    steps:
-      - uses: actions/download-artifact@<SHA_ACTIONS_DOWNLOAD_ARTIFACT> # v4.3.0 (placeholder, unverified)
-        with:
-          name: inkterm-dmg
-          path: dist
-      - name: Create the draft release
+          VERSION: ${{ steps.tag.outputs.version }}
         run: |
           set -euo pipefail
-          ls -l dist
-          gh release create "$TAG" \
-            --repo "$REPO" \
-            --draft \
-            --verify-tag \
-            --target "$TARGET_SHA" \
-            --title "Inkterm $VERSION" \
-            --notes "Draft release $TAG. Ad-hoc signed, not notarized: see the Gatekeeper steps in README.md. Verify the DMG against the attached .sha256 file." \
-            "dist/Inkterm-$VERSION.dmg" \
-            "dist/Inkterm-$VERSION.dmg.sha256"
+          cd target/dist-pkg
+          test -f "Inkterm-$VERSION.dmg"
+          shasum -a 256 "Inkterm-$VERSION.dmg" > "Inkterm-$VERSION.dmg.sha256"
+          cat "Inkterm-$VERSION.dmg.sha256"
+      # generate_release_notes: false keeps the release body release-plz wrote (the changelog);
+      # this step only attaches the two files.
+      - name: Upload the DMG to the release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          files: |
+            target/dist-pkg/Inkterm-${{ steps.tag.outputs.version }}.dmg
+            target/dist-pkg/Inkterm-${{ steps.tag.outputs.version }}.dmg.sha256
+          generate_release_notes: false

@@ -21,6 +21,12 @@ pub const SECONDARY_DENSITY: f32 = 0.92;
 /// Separator alpha on the sheet side (FR-SB-6: 1 px ink at 12%; 40% with Increase Contrast).
 const SEPARATOR_ALPHA: f32 = 0.12;
 const SEPARATOR_ALPHA_CONTRAST: f32 = 0.40;
+/// Group separator above a workspace row: ink at 12% (20% with Increase Contrast, unlit).
+const DIVIDER_ALPHA: f32 = 0.12;
+const DIVIDER_ALPHA_CONTRAST: f32 = 0.20;
+/// Thickness of the group separator and its inset from both row edges, in points.
+const DIVIDER_PT: f32 = 1.0;
+const DIVIDER_INSET_PT: f32 = 8.0;
 /// Gap between a text run and its neighbour, in points.
 const GAP_PT: f32 = 6.0;
 /// Disclosure box width, in points (FR-SB-5).
@@ -68,12 +74,17 @@ pub enum StatusMark {
 
 /// One row of the list. Button rectangles are the drawn boxes the view model gives.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent row states (unseen output, selected, current workspace, divider)"
+)]
 pub struct SidebarRow {
     /// The row rectangle, full sidebar width (points).
     pub rect: Rect,
-    /// Indent: 0, 12 or 24 points.
+    /// Indent: 0, 10 or 20 points.
     pub indent: f32,
-    /// The disclosure box (16 pt) and whether the row is expanded, for rows with children.
+    /// The disclosure box (14 pt in the view model) and whether the row is expanded, for rows
+    /// with children.
     pub disclosure: Option<(Rect, bool)>,
     /// The main label.
     pub label: String,
@@ -97,6 +108,8 @@ pub struct SidebarRow {
     pub active: bool,
     /// The active workspace (a space row): a bold label only, no pill and no accent bar.
     pub current: bool,
+    /// A group separator at the row's top (a space row after the first).
+    pub divider: bool,
 }
 
 /// The header row: the title and the `+` box.
@@ -319,6 +332,9 @@ fn list_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, row: &SidebarRow, 
             mark_floor(spec, selected_factor(spec.scheme)),
         );
     }
+    if row.divider {
+        row_divider(ch, m, spec, &r);
+    }
 
     let cy = r.y0 + r.h() / 2.0;
     let slot_x = r.x0 + m.pt(row.indent);
@@ -378,6 +394,29 @@ fn list_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, row: &SidebarRow, 
             text_centred(ch, m, &p, "+", secondary(spec), true);
         }
     }
+}
+
+/// The group separator above a row (a workspace after the first): 1 pt of ink, inset 8 pt from
+/// both row edges, unlit so it reads as a rule and not as a glow.
+fn row_divider(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, r: &Rect) {
+    let alpha = if spec.increase_contrast {
+        DIVIDER_ALPHA_CONTRAST
+    } else {
+        DIVIDER_ALPHA
+    };
+    let inset = m.pt(DIVIDER_INSET_PT);
+    chrome::fill(
+        ch,
+        chrome::rect(
+            r.x0 + inset,
+            r.y0,
+            (r.w() - 2.0 * inset).max(0.0),
+            m.pt(DIVIDER_PT),
+        ),
+        0.0,
+        ink(spec, alpha),
+        false,
+    );
 }
 
 /// Right-aligned text ending at `right`, clipped to the columns after `floor_x`. Returns the
@@ -612,6 +651,7 @@ mod tests {
             exit_text: None,
             active,
             current: false,
+            divider: false,
         }
     }
 

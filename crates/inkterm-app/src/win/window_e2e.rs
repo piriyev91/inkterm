@@ -247,6 +247,17 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
             (200, Report("released")),
             (100, Exit),
         ],
+        // docs/specs/copied-toast.md: a copy shows the "Copied" pill for 1.2 s and it then goes
+        // away on its own frame. A line is printed first so there is text to copy.
+        "copied-toast" => vec![
+            (1500, Type(b"echo copied\r")),
+            (600, Report("start")),
+            (100, Act(Action::SelectAll)),
+            (200, Act(Action::Copy)),
+            (100, Report("copied")),
+            (1300, Report("gone")),
+            (100, Exit),
+        ],
         _ => return None,
     };
     Some(steps)
@@ -587,7 +598,7 @@ impl Win {
             "frame={frame} zoomed={zoomed} mini={mini} tabs={} active={} order={} titles={} \
              rename={} editor={} panes={} shown={} focused={} tab_zoomed={} hold={} \
              sidebar={:.0} ghost={} sizes={} band={} band_actions={} dbl={} autoscroll={} \
-             scroll={scroll} sel={sel}",
+             scroll={scroll} sel={sel} toast={}",
             tabs.len(),
             self.model.active_index(),
             order.join(","),
@@ -606,6 +617,11 @@ impl Win {
             self.band_counts.1,
             inkterm_macos::titlebar::double_click_action().name(),
             self.autoscroll_steps,
+            if self.copied_at.is_some() {
+                "shown"
+            } else {
+                "none"
+            },
         )
     }
 

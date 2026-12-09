@@ -392,6 +392,7 @@ fn row(r: &RowView) -> SidebarRow {
         exit_text: r.exit_text.clone(),
         active: r.active && !is_space,
         current: r.active && is_space,
+        divider: r.divider,
     }
 }
 

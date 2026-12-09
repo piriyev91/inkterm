@@ -135,10 +135,15 @@ impl Win {
         else {
             return;
         };
-        if let Some(cb) = self.clipboard()
-            && let Err(e) = cb.set_text(text)
-        {
-            tracing::warn!("clipboard: {e}");
+        let Some(cb) = self.clipboard() else {
+            return;
+        };
+        let written = cb
+            .set_text(text)
+            .inspect_err(|e| tracing::warn!("clipboard: {e}"))
+            .is_ok();
+        if written {
+            self.show_copied();
         }
     }
 

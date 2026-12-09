@@ -8,22 +8,22 @@ use crate::config::Presentation;
 use crate::status::Mark;
 
 /// Width of the disclosure triangle's drawn area and hit area, in points.
-pub const DISCLOSURE_PT: f64 = 16.0;
+pub const DISCLOSURE_PT: f64 = 14.0;
 /// Indent of each depth (space 0, tab 1, pane 2), in points.
-pub const INDENT_PT: f64 = 12.0;
+pub const INDENT_PT: f64 = 10.0;
 /// Drawn size of `+` and close buttons, in points.
 pub const BUTTON_DRAW_PT: f64 = 18.0;
 /// Hit size of `+` and close buttons, in points.
 pub const BUTTON_HIT_PT: f64 = 22.0;
 /// Smallest row height, in points.
-pub const ROW_MIN_PT: f64 = 22.0;
+pub const ROW_MIN_PT: f64 = 20.0;
 /// Padding added to the cell height for a row, in points.
-pub const ROW_PAD_PT: f64 = 6.0;
+pub const ROW_PAD_PT: f64 = 2.0;
 /// Smallest height of a collapsed strip cell, in points: 2 pt margin, the letter (19 pt), 2 pt
 /// gap and the status mark (9 pt), so a marked cell never overlaps its letter (FR-SB-5, FR-SB-7).
 pub const STRIP_CELL_MIN_PT: f64 = 32.0;
 /// Gap above each space row after the first, in points.
-pub const ROW_GAP_PT: f64 = 4.0;
+pub const ROW_GAP_PT: f64 = 2.0;
 /// Width of the resize handle's hit area, centred on the sidebar's right edge (points).
 pub const HANDLE_HIT_PT: f64 = 10.0;
 /// Pointer travel that starts a drag, in points.
@@ -31,7 +31,7 @@ pub const DRAG_THRESHOLD_PT: f64 = 4.0;
 /// The header text.
 pub const HEADER_TITLE: &str = "Workspaces";
 
-/// Height of one row for a cell height: `max(22, cell_h + 6)` points (FR-SB-5).
+/// Height of one row for a cell height: `max(20, cell_h + 2)` points (FR-SB-5).
 #[must_use]
 pub fn row_height(cell_h: f64) -> f64 {
     (cell_h + ROW_PAD_PT).max(ROW_MIN_PT)
@@ -100,7 +100,7 @@ pub struct Header {
 pub struct RowView {
     /// What the row is.
     pub target: RowTarget,
-    /// Indent of the row: 0, 12 or 24 points.
+    /// Indent of the row: 0, 10 or 20 points.
     pub indent: f64,
     /// The row rectangle, full sidebar width.
     pub rect: Rect,
@@ -124,6 +124,9 @@ pub struct RowView {
     pub exit_text: Option<String>,
     /// Whether this row is the shown space, the shown tab or the focused pane.
     pub active: bool,
+    /// A group separator above this row: set on a space row after the first, so a workspace is
+    /// told apart from the children of the one before it.
+    pub divider: bool,
 }
 
 /// One cell of the collapsed strip.
@@ -289,4 +292,98 @@ impl SidebarView {
 #[must_use]
 pub fn drag_started(dx: f64, dy: f64) -> bool {
     dx.hypot(dy) >= DRAG_THRESHOLD_PT
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::Command;
+    use crate::config::SidebarConfig;
+    use crate::ids::{PaneRef, TabRef};
+    use crate::sidebar::{Labels, Sidebar, ViewInput};
+
+    /// `v` is `want` (the geometry values are exact).
+    fn is(v: f64, want: f64) -> bool {
+        (v - want).abs() < f64::EPSILON
+    }
+
+    /// Rows are compact: `max(20, cell + 2)`, a 10 pt indent per depth and a 2 pt space gap.
+    #[test]
+    fn the_rows_are_compact() {
+        assert!(is(row_height(19.0), 21.0), "a 19 pt cell gives a 21 pt row");
+        assert!(is(row_height(12.0), 20.0), "a short cell keeps the floor");
+        assert!(is(ROW_MIN_PT, 20.0));
+        assert!(is(INDENT_PT, 10.0), "one depth is 10 pt");
+        assert!(is(2.0 * INDENT_PT, 20.0), "two depths are 20 pt");
+        assert!(is(ROW_GAP_PT, 2.0), "the space gap is 2 pt");
+        assert!(is(DISCLOSURE_PT, 14.0));
+    }
+
+    struct Names;
+
+    impl Labels for Names {
+        fn tab_label(&self, _tab: TabRef) -> String {
+            String::new()
+        }
+        fn pane_label(&self, _pane: PaneRef) -> String {
+            String::new()
+        }
+        fn pane_detail(&self, _pane: PaneRef) -> Option<String> {
+            None
+        }
+    }
+
+    /// Two workspaces with children: the divider sits above the second space row only.
+    #[test]
+    fn only_the_space_rows_after_the_first_carry_a_divider() {
+        let mut sb = Sidebar::new();
+        sb.apply(Command::AddSpace {
+            cwd: Some("/x/api".to_owned()),
+            tab: TabRef::new(1),
+            pane: PaneRef::new(1),
+        })
+        .expect("space 1");
+        sb.apply(Command::AddPane {
+            tab: TabRef::new(1),
+            pane: PaneRef::new(2),
+        })
+        .expect("split tab 1");
+        sb.apply(Command::AddSpace {
+            cwd: Some("/x/web".to_owned()),
+            tab: TabRef::new(2),
+            pane: PaneRef::new(3),
+        })
+        .expect("space 2");
+        let config = SidebarConfig::default();
+        let input = ViewInput {
+            config: &config,
+            window_w: 1200.0,
+            content_h: 800.0,
+            cell_h: 16.0,
+            title_inset: 28.0,
+            pane_area_min_w: 300.0,
+            narrow: None,
+            scroll: 0.0,
+            now: std::time::Duration::ZERO,
+        };
+        let view = sb.view(&input, &Names);
+        let spaces: Vec<&RowView> = view
+            .rows
+            .iter()
+            .filter(|row| matches!(row.target, RowTarget::Space(_)))
+            .collect();
+        assert_eq!(spaces.len(), 2, "two space rows");
+        assert!(
+            !spaces[0].divider,
+            "the first space row has no line above it"
+        );
+        assert!(spaces[1].divider, "the second space row carries the line");
+        assert!(
+            view.rows
+                .iter()
+                .filter(|row| !matches!(row.target, RowTarget::Space(_)))
+                .all(|row| !row.divider),
+            "a tab or pane row never carries the line"
+        );
+    }
 }

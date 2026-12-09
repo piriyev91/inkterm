@@ -5,7 +5,10 @@
 name: ci
 
 on:
+  # A branch runs the gate once, through its pull request; pushes to main run it again so the
+  # merge commit is covered.
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -31,7 +34,7 @@ jobs:
       contents: read
       checks: write
       issues: write
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,12 +49,21 @@ jobs:
         uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-deny@0.20.2
+      # arch_rules reads `cargo metadata --offline` for both macOS targets; the x86_64
+      # dependency graph is not in the Linux-side cache, so fetch it before the tests.
+      - name: cargo fetch (every target)
+        run: cargo fetch --locked
       - name: cargo fmt
         run: cargo fmt --all -- --check
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo test
-        run: cargo test --workspace
+        run: |
+          # The audio engine's integration suite measures wall-clock playback through a fake
+          # device; a shared runner starves its worker, so it runs in the local heavy block and
+          # through the e2e-sound stage, not here. Its deterministic unit tests stay.
+          cargo test --workspace --exclude inkterm-audio
+          cargo test -p inkterm-audio --lib
       - name: cargo deny
         run: cargo deny check
       - name: cargo audit

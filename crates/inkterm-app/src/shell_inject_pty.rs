@@ -500,6 +500,11 @@ fn oh_my_zsh_style_rc_keeps_history_and_dump_in_zdotdir() {
 
 #[test]
 fn a_manual_source_line_adds_no_second_set_of_markers() {
+    let login = inkterm_term::login_shell_program();
+    if !login.ends_with("/zsh") {
+        eprintln!("skipped: the login shell is {login}, not zsh");
+        return;
+    }
     let scripts = ReadOnlyScripts::new();
     let zdot = temp_dir("manual");
     std::fs::write(

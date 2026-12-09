@@ -17,7 +17,17 @@ use inkterm_term::{TermSize, Terminal, TerminalConfig};
 use serde_json::{Value, json};
 
 /// Every read in a test gives up after this long instead of hanging.
-pub const PATIENCE: Duration = Duration::from_secs(40);
+/// How long a real-PTY read waits before the test calls it a hang. A shared CI runner runs the
+/// whole workspace suite at once, so the wait is longer there; locally 40 s keeps a real hang
+/// visible.
+#[must_use]
+pub fn patience() -> Duration {
+    if std::env::var_os("CI").is_some() {
+        Duration::from_secs(120)
+    } else {
+        Duration::from_secs(40)
+    }
+}
 
 /// A private directory with a short path (the socket path limit is 103 bytes).
 pub struct TestDir {
@@ -181,7 +191,7 @@ pub struct Ctl {
 impl Ctl {
     pub fn connect(sock: &Path) -> Self {
         let stream = UnixStream::connect(sock).expect("connect control");
-        stream.set_read_timeout(Some(PATIENCE)).expect("timeout");
+        stream.set_read_timeout(Some(patience())).expect("timeout");
         Self {
             stream,
             dec: Decoder::new(),
@@ -384,7 +394,7 @@ impl DataClient {
 
     pub fn subscribe(sock: &Path, key: u64, cols: u16, rows: u16) -> Self {
         let mut stream = UnixStream::connect(sock).expect("connect data");
-        stream.set_read_timeout(Some(PATIENCE)).expect("timeout");
+        stream.set_read_timeout(Some(patience())).expect("timeout");
         let frame = DataFrame::Subscribe(Subscribe { key, cols, rows })
             .to_frame()
             .expect("frame");
@@ -462,7 +472,7 @@ impl DataClient {
             }
         };
         self.stream
-            .set_read_timeout(Some(PATIENCE))
+            .set_read_timeout(Some(patience()))
             .expect("timeout");
         result
     }

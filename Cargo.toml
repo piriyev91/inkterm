@@ -63,7 +63,7 @@ parking_lot = "=0.12.5"
 polling = "=3.11.0"
 libc = "=0.2.191"
 rustix = { version = "=1.1.6", default-features = false, features = ["std", "termios", "process"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 # Lottie layer (M9 WP1d, D216, D228): velato parses and evaluates, the sink in inkterm-render draws.
 velato = { version = "=0.12.0", default-features = false }
 kurbo = "=0.13.1"

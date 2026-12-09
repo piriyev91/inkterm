@@ -27,7 +27,7 @@ use crate::menu_glue::{self, Checks, Dispatch, MenuBar, MenuPick};
 use crate::paste;
 use crate::responder::{self, Edit};
 use crate::session_glue::{self, Saver};
-use crate::win::tabbar::{DropFrame, DropTarget, local_point, pick_drop_target};
+use crate::win::tabbar::{DropFrame, DropTarget, local_point, pick_drop_target, screen_points};
 use crate::win::{Adopted, Outcome, Taken, Win};
 use inkterm_config::schema::Val;
 use inkterm_macos::dock;
@@ -483,8 +483,9 @@ impl App {
 
     /// Moves a tab released outside window `from` (B-009, D-SB-z). A point over another usable
     /// window moves the tab into it, at the tab-bar slot under the point (else the end). A point
-    /// over no usable window tears the tab off into a new window placed at the point. Targets are
-    /// the windows other than the source, in id order; the key window wins over the others.
+    /// over no usable window tears the tab off into a new window placed at the point. The point
+    /// arrives in the source window's physical px and is compared as screen points (D-BF2-13);
+    /// targets are the windows other than the source, in id order; the key window wins.
     fn tab_dropped(
         &mut self,
         el: &ActiveEventLoop,
@@ -492,6 +493,13 @@ impl App {
         tab: crate::layout::tab::TabId,
         point: (f64, f64),
     ) {
+        // The drop point arrives in the source window's physical px: taken to screen points once,
+        // so it compares with every frame in points whatever the windows' scales (D-BF2-13).
+        let source_scale = self
+            .wins
+            .get(&from)
+            .map_or(1.0, |w| w.window.scale_factor());
+        let point_pt = screen_points(point, source_scale);
         let mut ids: Vec<WindowId> = self
             .wins
             .iter()
@@ -505,22 +513,23 @@ impl App {
                 let w = &self.wins[id];
                 let at = w.window.inner_position().ok();
                 let size = w.window.inner_size();
+                let scale = w.window.scale_factor();
+                let (px, py) = screen_points(
+                    at.map_or((0.0, 0.0), |p| (f64::from(p.x), f64::from(p.y))),
+                    scale,
+                );
+                let (pw, ph) =
+                    screen_points((f64::from(size.width), f64::from(size.height)), scale);
                 DropFrame {
-                    rect: at.map_or((0.0, 0.0, 0.0, 0.0), |p| {
-                        (
-                            f64::from(p.x),
-                            f64::from(p.y),
-                            f64::from(size.width),
-                            f64::from(size.height),
-                        )
-                    }),
-                    scale: w.window.scale_factor(),
+                    // The frame in screen points, at the window's own scale (D-BF2-13).
+                    rect: (px, py, pw, ph),
+                    scale,
                     usable: at.is_some() && !w.occluded && w.window.is_minimized() != Some(true),
                     key: w.focused,
                 }
             })
             .collect();
-        let target = pick_drop_target(&frames, point);
+        let target = pick_drop_target(&frames, point_pt);
         let Some(mut src) = self.wins.remove(&from) else {
             return;
         };
@@ -531,7 +540,7 @@ impl App {
                 let to = ids[i];
                 let frame = frames[i];
                 if let Some(dst) = self.wins.get_mut(&to) {
-                    let (lx, ly) = local_point(point, (frame.rect.0, frame.rect.1), frame.scale);
+                    let (lx, ly) = local_point(point_pt, (frame.rect.0, frame.rect.1), frame.scale);
                     let index = match dst.model.tab_hit(lx, ly) {
                         Some(TabHit::Select(i) | TabHit::Close(i)) => i,
                         None => dst.model.tab_count(),

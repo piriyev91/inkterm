@@ -64,11 +64,12 @@ pub(crate) enum DropTarget {
     NewWindow,
 }
 
-/// A window as a drop target of a tab (B-009): its frame in screen physical px, its scale
-/// factor, whether it may take a tab now (not occluded, not minimised), and whether it has the
-/// keys (the topmost window of the drop, in the absence of a z-order).
+/// A window as a drop target of a tab (B-009): its frame in screen points, its scale factor,
+/// whether it may take a tab now (not occluded, not minimised), and whether it has the keys
+/// (the topmost window of the drop, in the absence of a z-order).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct DropFrame {
+    /// `(x, y, w, h)` in screen points.
     pub(crate) rect: (f64, f64, f64, f64),
     pub(crate) scale: f64,
     pub(crate) usable: bool,
@@ -84,18 +85,25 @@ fn scale_or_one(scale: f64) -> f64 {
     }
 }
 
-/// The window a tab dropped at screen physical `point` goes to (B-009). Each frame and the point
-/// are taken to logical points with the frame's own scale factor, so a drop on a window of
-/// another scale factor lands where it is drawn. Only usable frames take a drop; among those
+/// A point or a length in a window's physical px taken to screen points at that window's own
+/// scale factor (D-BF2-13): the one space a drop point and every window's frame compare in.
+#[must_use]
+pub(crate) fn screen_points(v: (f64, f64), scale: f64) -> (f64, f64) {
+    let s = scale_or_one(scale);
+    (v.0 / s, v.1 / s)
+}
+
+/// The window a tab dropped at screen `point` (points) goes to (B-009). The point is taken to
+/// screen points once and every frame is in screen points too, so a drop on a window of another
+/// scale factor lands where it is drawn (D-BF2-13). Only usable frames take a drop; among those
 /// holding the point the key window wins, else the first in `frames` (the caller sorts them, so
 /// the choice is deterministic). No such frame: a new window (a tear-off).
 #[must_use]
 pub(crate) fn pick_drop_target(frames: &[DropFrame], point: (f64, f64)) -> DropTarget {
     let holds = |f: &DropFrame| {
-        let s = scale_or_one(f.scale);
         let (x, y, w, h) = f.rect;
-        let (px, py) = (point.0 / s, point.1 / s);
-        px >= x / s && px < (x + w) / s && py >= y / s && py < (y + h) / s
+        let (px, py) = point;
+        px >= x && px < x + w && py >= y && py < y + h
     };
     let mut first = None;
     for (i, f) in frames.iter().enumerate() {
@@ -111,14 +119,11 @@ pub(crate) fn pick_drop_target(frames: &[DropFrame], point: (f64, f64)) -> DropT
 }
 
 /// The point inside a window's content, in its physical px, for a screen point `point` and the
-/// content origin `origin` (both physical, the window's scale): taken to logical points and back.
+/// content origin `origin`, both in screen points: the offset in points at the window's scale.
 #[must_use]
 pub(crate) fn local_point(point: (f64, f64), origin: (f64, f64), scale: f64) -> (f64, f64) {
     let s = scale_or_one(scale);
-    (
-        (point.0 / s - origin.0 / s) * s,
-        (point.1 / s - origin.1 / s) * s,
-    )
+    ((point.0 - origin.0) * s, (point.1 - origin.1) * s)
 }
 
 /// Whether a tab press at `press` has become a drag at `at`: 4 pt of movement (B-009), in
@@ -465,6 +470,61 @@ impl Win {
             tabs,
         };
         chrome::tab_bar_scheme(ch, m, &spec, eff.scheme());
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    //! TS-6 (D-BF2-13): the drop point is taken to screen points once and every window's frame
+    //! is compared in points.
+
+    use super::{DropFrame, DropTarget, local_point, pick_drop_target, screen_points};
+
+    /// A usable, not key window whose frame `origin` and `size` are in its own physical px.
+    fn frame(origin: (f64, f64), size: (f64, f64), scale: f64) -> DropFrame {
+        let (x, y) = screen_points(origin, scale);
+        let (w, h) = screen_points(size, scale);
+        DropFrame {
+            rect: (x, y, w, h),
+            scale,
+            usable: true,
+            key: false,
+        }
+    }
+
+    #[test]
+    fn a_drop_over_the_second_window_targets_the_second_window() {
+        // A Retina window at physical (0,0) 1600x1200 (800x600 pt) and a 1x window at physical
+        // (2000,0): in screen points the second one starts at x = 2000.
+        let retina = frame((0.0, 0.0), (1600.0, 1200.0), 2.0);
+        let plain = frame((2000.0, 0.0), (800.0, 600.0), 1.0);
+        let frames = [retina, plain];
+        // The drag ends over the 1x window's tab bar: physical (4120, 28) in the Retina source
+        // window's space, 2060x14 in screen points.
+        let drop = screen_points((4120.0, 28.0), 2.0);
+        assert_eq!(pick_drop_target(&frames, drop), DropTarget::Window(1));
+        // Over the first window instead: 100 pt from its left edge, 50 pt down.
+        let drop = screen_points((200.0, 100.0), 2.0);
+        assert_eq!(pick_drop_target(&frames, drop), DropTarget::Window(0));
+        // Past both windows and past their right edges: a tear-off.
+        let drop = screen_points((5600.0, 28.0), 2.0);
+        assert_eq!(pick_drop_target(&frames, drop), DropTarget::NewWindow);
+        // A window's own frame keeps its size in points whatever its scale.
+        assert_eq!(plain.rect, (2000.0, 0.0, 800.0, 600.0));
+        assert_eq!(retina.rect, (0.0, 0.0, 800.0, 600.0));
+    }
+
+    #[test]
+    fn the_tab_slot_under_a_drop_is_a_physical_point_inside_the_window() {
+        // The point 200x40 pt into the content at 2x is physical (400, 80) there.
+        assert_eq!(
+            local_point((300.0, 140.0), (100.0, 100.0), 2.0),
+            (400.0, 80.0)
+        );
+        assert_eq!(
+            local_point((300.0, 140.0), (100.0, 100.0), 1.0),
+            (200.0, 40.0)
+        );
     }
 }
 

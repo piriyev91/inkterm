@@ -394,6 +394,9 @@ pub(crate) struct Win {
     /// Presses the band took and double-click actions it ran, for the real-window probe.
     #[cfg(feature = "e2e-hooks")]
     pub(crate) band_counts: (u32, u32),
+    /// Auto-scroll steps of selection drags, for the real-window probe.
+    #[cfg(feature = "e2e-hooks")]
+    pub(crate) autoscroll_steps: u32,
     /// The open inline editor over the tab label (B-008).
     pub(crate) tab_editor: Option<crate::tab_editor::TabEditor>,
     /// Generation of the last editor opened (see `is_tab_editor`).
@@ -1138,6 +1141,8 @@ impl Win {
             last_band_click: None,
             #[cfg(feature = "e2e-hooks")]
             band_counts: (0, 0),
+            #[cfg(feature = "e2e-hooks")]
+            autoscroll_steps: 0,
             tab_editor: None,
             tab_editor_gen: 0,
             sidebar_rename: None,

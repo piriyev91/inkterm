@@ -1455,20 +1455,24 @@ fn drain(
 
 #[test]
 fn pool_deadline_starts_at_dequeue() {
-    // Four 200 ms jobs on two workers with a 300 ms timeout: the second pair waits 200 ms in
-    // the queue (400 ms after submit when it finishes) but only runs 200 ms.
-    let mut pool = DecodePool::with_timeout(Duration::from_millis(300));
+    // Four jobs on two workers with a timeout of 1.5 job lengths: the second pair waits one
+    // job length in the queue (2.5 job lengths after submit when it finishes) but only runs
+    // one, so the result proves the deadline starts at dequeue. A shared CI runner is slow, so
+    // the whole scale is enlarged there; the ratio, which is what the test proves, is kept.
+    let scale = if std::env::var_os("CI").is_some() { 5 } else { 1 };
+    let job = 200 * scale;
+    let mut pool = DecodePool::with_timeout(Duration::from_millis(3 * job / 2));
     for n in 0..4u64 {
         pool.submit(
             n,
-            Box::new(|| {
-                std::thread::sleep(Duration::from_millis(200));
+            Box::new(move || {
+                std::thread::sleep(Duration::from_millis(job));
                 Ok(dec_img(1, 1))
             }),
         )
         .unwrap();
     }
-    let got = drain(&mut pool, 4, 3);
+    let got = drain(&mut pool, 4, 3 * scale);
     assert_eq!(got.len(), 4);
     assert!(
         got.values().all(|o| matches!(o, DecodeOutcome::Done(_))),

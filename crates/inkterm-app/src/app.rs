@@ -2349,6 +2349,12 @@ impl ApplicationHandler<UserEvent> for App {
         }
         #[cfg(feature = "e2e-hooks")]
         self.burst_timed(t_event);
+        // A quit Apple Event that arrived while an alert held its modal session (MR-2,
+        // D-BF2-2): the alert has returned, so quit now. The request is taken, so a retry the
+        // user cancels does not loop.
+        if inkterm_macos::apple_events::take_quit_asked() {
+            self.quit_all(el);
+        }
         match self.next_deadline() {
             Some(t) => el.set_control_flow(ControlFlow::WaitUntil(t)),
             None => el.set_control_flow(ControlFlow::Wait),

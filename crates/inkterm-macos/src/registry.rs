@@ -14,7 +14,7 @@
 //! replaces, the registry is per thread: on a thread other than the main one it is simply
 //! empty.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use objc2::rc::Retained;
@@ -25,6 +25,9 @@ use crate::{apple_events, dock};
 pub(crate) struct Registry {
     /// `apple_events`: the quit hook (`set_quit_hook`).
     pub(crate) quit: RefCell<Option<Rc<apple_events::QuitHook>>>,
+    /// `apple_events`: a quit request that arrived while an alert ran its modal session
+    /// (`take_quit_asked`).
+    pub(crate) quit_asked: Cell<bool>,
     /// `apple_events`: the registration state (handler object and launch observers).
     pub(crate) launch: RefCell<Option<apple_events::State>>,
     /// `apple_events`: the app's request sink (`install`, `deliver`).
@@ -39,6 +42,7 @@ thread_local! {
     static REGISTRY: Registry = const {
         Registry {
             quit: RefCell::new(None),
+            quit_asked: Cell::new(false),
             launch: RefCell::new(None),
             sink: RefCell::new(None),
             dock_windows: RefCell::new(Vec::new()),
@@ -63,6 +67,7 @@ mod tests {
         std::thread::spawn(|| {
             with(|r| {
                 assert!(r.quit.borrow().is_none());
+                assert!(!r.quit_asked.get());
                 assert!(r.launch.borrow().is_none());
                 assert!(r.sink.borrow().is_none());
                 assert!(r.dock_windows.borrow().is_empty());

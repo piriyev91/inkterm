@@ -72,7 +72,52 @@ pub(crate) fn hold_key_closes(
     !modifier_only && !cmd && !elsewhere && !repeat
 }
 
+/// What a pointer event does to the capture (D-BF2-4): a press takes the pane under it, a
+/// context menu opening and the window resigning key end it. A capture must not outlive either,
+/// or the release of a press no pane saw reaches one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CaptureStep {
+    /// A press with the pane under the pointer, when there is one.
+    Press(Option<PaneId>),
+    /// A context menu opened over the capture.
+    Menu,
+    /// The window is no longer key.
+    ResignKey,
+}
+
+/// The pointer capture after `step`: a press keeps the capture it had and takes the pane under
+/// it, a context menu and a lost key status drop it (SK-5, D-BF2-4).
+#[must_use]
+pub(crate) fn capture_after(capture: Option<PaneId>, step: CaptureStep) -> Option<PaneId> {
+    match step {
+        CaptureStep::Press(under) => capture.or(under),
+        CaptureStep::Menu | CaptureStep::ResignKey => None,
+    }
+}
+
+/// The pane a modifier change updates (SK-6, D-BF2-5): the pane under the pointer when there is
+/// one, else the focused pane.
+#[must_use]
+pub(crate) fn modifier_target(hovered: Option<PaneId>, focused: PaneId) -> PaneId {
+    hovered.unwrap_or(focused)
+}
+
 impl Win {
+    /// The pane under the last cursor position (the capture while a press holds it), `None` when
+    /// the pointer is outside the panes.
+    #[must_use]
+    pub(crate) fn hovered_pane(&self) -> Option<PaneId> {
+        self.capture
+            .or_else(|| self.model.hit(self.ptr.x, self.ptr.y))
+            .filter(|p| self.panes.has(*p))
+    }
+
+    /// The pane a modifier change updates (SK-6, D-BF2-5): the hovered one, else the focused one.
+    #[must_use]
+    pub(crate) fn modifier_target(&self) -> PaneId {
+        modifier_target(self.hovered_pane(), self.panes.active_id())
+    }
+
     /// Cmd-hover over links (FR-LNK-1): underline and show the target; nothing opens.
     pub(crate) fn update_link_hover(&mut self, pn: PaneId) {
         let mods = keys::modifiers(self.modifiers);
@@ -348,15 +393,9 @@ impl Win {
             return false;
         }
         // The release of a key whose press Inkterm consumed is swallowed too (kitty flag 2
-        // must never see a release without its press).
-        if event.state == ElementState::Released
-            && self
-                .panes
-                .active_mut()
-                .pane
-                .consumed
-                .release(event.physical_key)
-        {
+        // must never see a release without its press). The window owns the set, so a focus
+        // change between the press and the release does not matter (D-BF2-3).
+        if event.state == ElementState::Released && self.consumed.release(event.physical_key) {
             return false;
         }
         // Esc ends a sidebar handle drag without a width change (D-SB-u). Its press is consumed,
@@ -365,11 +404,7 @@ impl Win {
             && event.logical_key == WKey::Named(WNamed::Escape)
             && self.sidebar_escape()
         {
-            self.panes
-                .active_mut()
-                .pane
-                .consumed
-                .press(event.physical_key);
+            self.consumed.press(event.physical_key);
             return false;
         }
         if event.state == ElementState::Pressed {
@@ -385,14 +420,10 @@ impl Win {
                 )
             {
                 self.close_held_pane();
-                // The key is Inkterm's: its release is swallowed in the pane that has the
-                // focus now, and never reaches that pane's program (D-BF1-4).
+                // The key is Inkterm's: its release is swallowed by the window, and never
+                // reaches the program of the pane that has the focus now (D-BF1-4, D-BF2-3).
                 if !self.close_requested {
-                    self.panes
-                        .active_mut()
-                        .pane
-                        .consumed
-                        .press(event.physical_key);
+                    self.consumed.press(event.physical_key);
                 }
                 return false;
             }
@@ -401,11 +432,7 @@ impl Win {
             if !modifier_only && self.composing(self.panes.active_id()) {
                 let enter = event.logical_key == WKey::Named(WNamed::Enter);
                 if self.ime_key(enter) {
-                    self.panes
-                        .active_mut()
-                        .pane
-                        .consumed
-                        .press(event.physical_key);
+                    self.consumed.press(event.physical_key);
                     return false;
                 }
             }
@@ -428,20 +455,12 @@ impl Win {
                     self.return_lamp(self.panes.active_id());
                 }
                 if route.consume {
-                    self.panes
-                        .active_mut()
-                        .pane
-                        .consumed
-                        .press(event.physical_key);
+                    self.consumed.press(event.physical_key);
                     return false;
                 }
             }
             if self.search_key(event, mods) {
-                self.panes
-                    .active_mut()
-                    .pane
-                    .consumed
-                    .press(event.physical_key);
+                self.consumed.press(event.physical_key);
                 return false;
             }
             // Sidebar focus mode (FR-SB-11).
@@ -464,11 +483,7 @@ impl Win {
                 );
                 if let Some(route) = route {
                     // The release of a consumed key is Inkterm's too.
-                    self.panes
-                        .active_mut()
-                        .pane
-                        .consumed
-                        .press(event.physical_key);
+                    self.consumed.press(event.physical_key);
                     if route.repeats() || !event.repeat {
                         if self
                             .panes
@@ -494,11 +509,7 @@ impl Win {
             if mods.super_key() {
                 // Every Cmd key press is Inkterm's (SPEC 6), its release too; a Cmd key
                 // without a binding may still be a line-edit key.
-                self.panes
-                    .active_mut()
-                    .pane
-                    .consumed
-                    .press(event.physical_key);
+                self.consumed.press(event.physical_key);
                 self.cmd_named_key(&event.logical_key, mods.shift());
                 return false;
             }
@@ -510,6 +521,12 @@ impl Win {
             || self.panes.active().pane.search.is_some()
             || self.sidebar_focus_active()
         {
+            return false;
+        }
+        // A repeat of a key whose press Inkterm consumed is Inkterm's too (D-BF2-3): whatever
+        // pane has the focus now, its program never sees a repeat of a key whose press it did
+        // not see. Shortcut and sidebar repeats keep their own rule above.
+        if event.repeat && self.consumed.repeat(event.physical_key) {
             return false;
         }
         let base = event.key_without_modifiers();
@@ -701,6 +718,8 @@ impl Win {
                 )
                 && self.context_menu_wanted(pn)
             {
+                // The menu ends the capture: the release after it is not a pane's (SK-5).
+                self.capture = capture_after(self.capture, CaptureStep::Menu);
                 self.show_context_menu(pn);
                 return;
             }
@@ -720,6 +739,8 @@ impl Win {
                 if context_click(false, mods.ctrl(), mods.super_key())
                     && self.context_menu_wanted(pn)
                 {
+                    // The menu ends the capture: the release after it is not a pane's (SK-5).
+                    self.capture = capture_after(self.capture, CaptureStep::Menu);
                     self.show_context_menu(pn);
                     return;
                 }
@@ -1107,9 +1128,11 @@ impl Win {
             {
                 self.focus_pane(t);
             }
-            if self.capture.is_none() {
-                self.capture = self.model.hit(pos.x, pos.y);
-            }
+            // A press takes the pane under it unless an earlier press still holds the capture.
+            self.capture = capture_after(
+                self.capture,
+                CaptureStep::Press(self.model.hit(pos.x, pos.y)),
+            );
         }
         let target = self
             .capture
@@ -1278,6 +1301,37 @@ mod tests {
         let mut spy = Spy::default();
         hide_pointer_on_typing(false, &mut spy);
         assert_eq!(spy.0, 0);
+    }
+
+    #[test]
+    fn a_context_menu_and_a_lost_key_status_end_the_pointer_capture() {
+        let a = PaneId(1);
+        // A press takes the pane under it, and an earlier capture keeps the pointer (SK-5).
+        assert_eq!(
+            capture_after(None, CaptureStep::Press(Some(a))),
+            Some(a),
+            "a press captures its pane"
+        );
+        assert_eq!(
+            capture_after(Some(a), CaptureStep::Press(Some(PaneId(2)))),
+            Some(a),
+            "a drag keeps its capture"
+        );
+        assert_eq!(capture_after(None, CaptureStep::Press(None)), None);
+        // A context menu opened over a capture ends it: the release after the menu is not the
+        // captured pane's.
+        assert_eq!(capture_after(Some(a), CaptureStep::Menu), None);
+        // The window resigning key ends it too, so no capture outlives the key status.
+        assert_eq!(capture_after(Some(a), CaptureStep::ResignKey), None);
+    }
+
+    #[test]
+    fn a_modifier_change_updates_the_hovered_pane_not_the_focused_one() {
+        let (a, b) = (PaneId(1), PaneId(2));
+        // SK-6: the pointer is over A while B has the keys.
+        assert_eq!(modifier_target(Some(a), b), a);
+        // Outside the panes (the tab bar, the desk, another window) the focused pane is updated.
+        assert_eq!(modifier_target(None, b), b);
     }
 
     #[test]

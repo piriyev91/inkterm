@@ -353,22 +353,14 @@ impl Win {
             .is_some();
         match focus_route(&event.logical_key, chord_mods(mods), bound) {
             FocusRoute::Focus(key) => {
-                self.panes
-                    .active_mut()
-                    .pane
-                    .consumed
-                    .press(event.physical_key);
+                self.consumed.press(event.physical_key);
                 if key.repeats() || !event.repeat {
                     self.sidebar_focus_key(key);
                 }
                 true
             }
             FocusRoute::Swallow => {
-                self.panes
-                    .active_mut()
-                    .pane
-                    .consumed
-                    .press(event.physical_key);
+                self.consumed.press(event.physical_key);
                 true
             }
             FocusRoute::App => false,

@@ -5,6 +5,7 @@ use inkterm_input::{
     ModifierKey, Modifiers, ModifyOtherKeysLevel, MouseEncoding, MouseMode, NamedKey,
 };
 use inkterm_term::InputModes;
+use std::collections::VecDeque;
 use winit::event::{ElementState, Modifiers as WinitModifiers};
 use winit::keyboard::{
     Key as WKey, KeyCode, KeyLocation, ModifiersKeyState, NamedKey as WNamed, PhysicalKey,
@@ -208,27 +209,41 @@ fn modifier_key(n: WNamed, location: KeyLocation) -> Option<ModifierKey> {
 }
 
 /// Physical keys whose press Inkterm consumed (Cmd shortcuts, Esc that closed the search or
-/// returned the lamp, keys typed into the search field): their releases are swallowed too, so
-/// with kitty flag 2 the application never sees a release without a press.
+/// returned the lamp, keys typed into the search field): a release, and any repeat, of one is
+/// swallowed too, so with kitty flag 2 the application never sees a release or a repeat without
+/// its press. The window owns one set, so a change of the focused pane changes nothing (D-BF2-3).
 #[derive(Debug, Default, Clone)]
-pub struct Consumed(Vec<PhysicalKey>);
+pub struct Consumed(VecDeque<PhysicalKey>);
 
 impl Consumed {
+    /// Presses held at once: the oldest is forgotten first, so a lost release cannot grow the set.
+    const CAP: usize = 16;
+
     /// The press of `key` was consumed.
     pub fn press(&mut self, key: PhysicalKey) {
-        if !self.0.contains(&key) {
-            self.0.push(key);
+        if self.0.contains(&key) {
+            return;
         }
+        if self.0.len() == Self::CAP {
+            self.0.pop_front();
+        }
+        self.0.push_back(key);
     }
 
     /// A release of `key`: `true` = swallow it (its press was consumed).
     pub fn release(&mut self, key: PhysicalKey) -> bool {
         if let Some(i) = self.0.iter().position(|k| *k == key) {
-            self.0.swap_remove(i);
+            self.0.remove(i);
             true
         } else {
             false
         }
+    }
+
+    /// A repeat of `key`: `true` = swallow it (its press was consumed).
+    #[must_use]
+    pub fn repeat(&self, key: PhysicalKey) -> bool {
+        self.0.contains(&key)
     }
 }
 
@@ -605,6 +620,59 @@ mod tests {
             !c.release(PhysicalKey::Code(K::KeyA)),
             "other releases go to the app"
         );
+    }
+
+    #[test]
+    fn a_consumed_key_is_the_windows_and_swallows_its_repeat() {
+        use winit::keyboard::KeyCode as K;
+        let esc = PhysicalKey::Code(K::Escape);
+        let a = PhysicalKey::Code(K::KeyA);
+        // The set lives on the window (D-BF2-3): the pane that has the keys may change between
+        // the press and the events of the same physical key, and the set is not touched by it.
+        let mut c = Consumed::default();
+        c.press(esc);
+        assert!(c.repeat(esc), "a repeat after the focus moved is swallowed");
+        assert!(c.release(esc), "the release after the focus moved too");
+        assert!(!c.repeat(esc) && !c.release(esc), "only once");
+        assert!(!c.repeat(a), "an unrelated repeat goes to the new pane");
+        assert!(!c.release(a), "an unrelated release too");
+    }
+
+    #[test]
+    fn the_consumed_set_holds_at_most_sixteen_presses() {
+        use winit::keyboard::KeyCode as K;
+        let letters = [
+            K::KeyA,
+            K::KeyB,
+            K::KeyC,
+            K::KeyD,
+            K::KeyE,
+            K::KeyF,
+            K::KeyG,
+            K::KeyH,
+            K::KeyI,
+            K::KeyJ,
+            K::KeyK,
+            K::KeyL,
+            K::KeyM,
+            K::KeyN,
+            K::KeyO,
+            K::KeyP,
+            K::KeyQ,
+            K::KeyR,
+        ];
+        let mut c = Consumed::default();
+        for k in letters {
+            c.press(PhysicalKey::Code(k));
+        }
+        // Eighteen presses: the two oldest fell out of the ring, the sixteen latest still swallow
+        // their releases.
+        for k in &letters[..2] {
+            assert!(!c.release(PhysicalKey::Code(*k)), "{k:?} was forgotten");
+        }
+        for k in &letters[2..] {
+            assert!(c.release(PhysicalKey::Code(*k)), "{k:?} is still held");
+        }
     }
     /// vttest 6.2: a child sets LNM (`CSI 20 h`) through a real PTY; the app's own mapping
     /// (`key_modes` from the terminal's input modes -> `encode_key`) then sends CR LF for

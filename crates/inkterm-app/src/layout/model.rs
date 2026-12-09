@@ -751,6 +751,21 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_tab_spawn_leaves_the_focus_on_the_previous_pane() {
+        // SK-7 / D-BF2-6: `Win::new_tab_at` closes the pane of a tab whose shell could not start
+        // and settles the focus; the model's focus must be back on the pane that had it, and that
+        // pane is laid out again.
+        let (mut m, prev) = Model::new(metrics(), TabBarMode::Auto);
+        m.relayout(opts());
+        let id = m.new_tab().unwrap();
+        assert_eq!(m.focused(), id, "the new tab has the keys while it spawns");
+        assert!(m.close_pane(id).is_some());
+        assert_eq!(m.focused(), prev, "the keys return to the previous pane");
+        let r = m.relayout(opts());
+        assert_eq!(r.geos.len(), 1, "only the remaining pane is laid out");
+    }
+
+    #[test]
     fn t_layout_close_last_pane_closes_tab_then_window() {
         let (mut m, a) = Model::new(metrics(), TabBarMode::Auto);
         let b = m.new_tab().unwrap();

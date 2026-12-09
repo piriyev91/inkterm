@@ -46,6 +46,10 @@ jobs:
         uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-deny@0.20.2
+      # arch_rules reads `cargo metadata --offline` for both macOS targets; the x86_64
+      # dependency graph is not in the Linux-side cache, so fetch it before the tests.
+      - name: cargo fetch (every target)
+        run: cargo fetch --locked
       - name: cargo fmt
         run: cargo fmt --all -- --check
       - name: cargo clippy

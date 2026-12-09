@@ -337,6 +337,37 @@ fn hidden_return_on_an_untouched_rename_keeps_the_automatic_title() {
     assert_eq!(ran.field("kept", "titles"), "-,-", "a title was stored");
 }
 
+/// MR-4 (D-BF2-12): auto-scroll steps while the drag is held above the top and output
+/// streams, on the frame tick. The scenario presses in the pane's first row, drags above the
+/// grid top and lets the probe run 300 ms: at least two 50 ms steps must have happened.
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_autoscroll_steps_while_output_streams() {
+    let ran = start(&Run::hidden("autoscroll-stream"), |_| {});
+    assert_eq!(ran.field("start", "autoscroll"), "0", "nothing stepped yet");
+    assert_eq!(
+        ran.field("start", "sel"),
+        "-",
+        "a selection before the press"
+    );
+    let steps: u32 = ran
+        .field("held", "autoscroll")
+        .parse()
+        .expect("a step count");
+    assert!(
+        steps >= 2,
+        "the drag above the top did not step while output streamed: {steps}\n{}",
+        ran.stderr
+    );
+    assert_ne!(ran.field("held", "scroll"), "0", "the pane did not scroll");
+    assert_ne!(ran.field("held", "sel"), "-", "the drag took no selection");
+    assert_eq!(
+        ran.field("streaming", "autoscroll"),
+        "0",
+        "a step before the press"
+    );
+}
+
 /// SK-3 (D-BF1-50): a focus change in a zoomed tab ends the zoom on screen as well as in the
 /// model. Before the fix the screen kept the zoomed pane and keys went to a hidden one.
 #[test]

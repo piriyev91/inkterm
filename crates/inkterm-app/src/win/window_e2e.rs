@@ -50,6 +50,9 @@ pub(crate) enum Spot {
     Strip,
     /// The same strip over the expanded sidebar, 30 points left of the sidebar's right edge.
     StripSide,
+    /// The focused pane's grid: this many points right of its left edge and this many points
+    /// down from its top (a negative value is above the grid, in the pane's top margin).
+    Pane(f64, f64),
 }
 
 /// A key a key step types.
@@ -230,6 +233,20 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
         ],
         // The state a launch restored (SS-1 to SS-4).
         "session-report" => vec![(1500, Report("restored")), (100, Exit)],
+        // MR-4 (D-BF2-12): a press in the pane's first row, held above the grid top while the
+        // shell streams output; the auto-scroll steps every 50 ms. Reports the pane's scroll
+        // offset, its selection and the number of steps taken.
+        "autoscroll-stream" => vec![
+            (1500, Report("start")),
+            (100, Type(b"while :; do echo line; sleep 0.02; done\r")),
+            (800, Report("streaming")),
+            (100, Press(Spot::Pane(24.0, 1.0), 1)),
+            (30, Move(Spot::Pane(24.0, -6.0))),
+            (300, Report("held")),
+            (100, Release(Spot::Pane(24.0, -6.0), 1)),
+            (200, Report("released")),
+            (100, Exit),
+        ],
         _ => return None,
     };
     Some(steps)
@@ -450,6 +467,13 @@ impl Win {
                 }
                 (side - 30.0, 14.0)
             }
+            Spot::Pane(dx, dy) => {
+                let geo = self.panes.active().geo;
+                (
+                    f64::from(geo.grid_x) / scale + dx,
+                    f64::from(geo.grid_y) / scale + dy,
+                )
+            }
         };
         Some((x, height - y_top))
     }
@@ -545,10 +569,25 @@ impl Win {
                 Some(format!("{}:{}x{}/{laid}", id.0, t.cols, t.rows))
             })
             .collect();
+        // The pane's scroll and selection state, and the auto-scroll steps of a held drag (MR-4).
+        let (scroll, sel) = {
+            let snap = &self.panes.active().pane.snap;
+            let sel = snap.selection.map_or_else(
+                || "-".to_owned(),
+                |s| {
+                    format!(
+                        "{}:{}-{}:{}",
+                        s.start.row, s.start.col, s.end.row, s.end.col
+                    )
+                },
+            );
+            (snap.display_offset, sel)
+        };
         format!(
             "frame={frame} zoomed={zoomed} mini={mini} tabs={} active={} order={} titles={} \
              rename={} editor={} panes={} shown={} focused={} tab_zoomed={} hold={} \
-             sidebar={:.0} ghost={} sizes={} band={} band_actions={} dbl={}",
+             sidebar={:.0} ghost={} sizes={} band={} band_actions={} dbl={} autoscroll={} \
+             scroll={scroll} sel={sel}",
             tabs.len(),
             self.model.active_index(),
             order.join(","),
@@ -566,6 +605,7 @@ impl Win {
             self.band_counts.0,
             self.band_counts.1,
             inkterm_macos::titlebar::double_click_action().name(),
+            self.autoscroll_steps,
         )
     }
 

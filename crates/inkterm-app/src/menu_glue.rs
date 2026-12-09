@@ -280,7 +280,7 @@ fn observe_key_window(shared: &Rc<Shared>) -> KeyObservers {
 pub(crate) struct MenuBar {
     shared: Rc<Shared>,
     secure: Rc<RefCell<SecureInput<Carbon>>>,
-    /// Keeps the activation observers alive.
+    /// Keeps the key-window observers alive.
     _tracking: Tracking,
     _key_observers: KeyObservers,
     /// The key monitor that keeps the dispatcher the only key matcher (`responder`).
@@ -301,7 +301,7 @@ pub(crate) fn install(
 ) -> Option<MenuBar> {
     let mtm = MainThreadMarker::new()?;
     PROXY.with(|p| *p.borrow_mut() = Some(proxy.clone()));
-    // Secure Keyboard Entry: the persisted state, applied while Inkterm is active (D68).
+    // Secure Keyboard Entry: the persisted state, applied while a window of ours is key (D68).
     let secure = Rc::new(RefCell::new(SecureInput::from_defaults()));
     let tracking = secure_input::track(mtm, &secure);
     let state = MenuState {
@@ -398,7 +398,7 @@ impl MenuBar {
     }
 
     /// Secure Keyboard Entry: flips the state, persists it and shows it. The system switch
-    /// follows only while Inkterm is the active application.
+    /// follows only while a window of ours is key.
     pub(crate) fn toggle_secure(&self) {
         let on = self.secure.borrow_mut().toggle();
         secure_input::persist(on);

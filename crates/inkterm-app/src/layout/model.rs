@@ -306,6 +306,12 @@ impl Model {
         self.active().focused()
     }
 
+    /// The PTY size the last layout gave `pane` (columns, rows), for the real-window probe.
+    #[cfg(feature = "e2e-hooks")]
+    pub(crate) fn laid_out_size(&self, pane: PaneId) -> Option<(u16, u16)> {
+        self.sizes.get(&pane).map(|s| (s.0, s.1))
+    }
+
     /// Every pane of every tab.
     pub(crate) fn all_panes(&self) -> Vec<PaneId> {
         self.tabs().into_iter().flat_map(Tab::panes).collect()

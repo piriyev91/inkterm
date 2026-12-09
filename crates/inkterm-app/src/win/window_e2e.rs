@@ -108,9 +108,41 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
             (500, Report("released")),
             (100, Exit),
         ],
+        // SS-1: a split tab with a zoomed pane, saved by the quit.
+        "session-zoom" => vec![
+            (1500, Act(Action::SplitRight)),
+            (800, Act(Action::ZoomPane)),
+            (800, Report("saved")),
+            (100, Exit),
+        ],
+        // SS-1: three panes of three sizes, saved by the quit.
+        "session-split" => vec![
+            (1500, Act(Action::SplitRight)),
+            (800, Act(Action::SplitDown)),
+            (800, Report("saved")),
+            (100, Exit),
+        ],
+        // SS-2: two tabs, saved by the quit.
+        "session-tabs" => vec![(1500, NewTab), (800, Report("saved")), (100, Exit)],
+        // SS-3: a second tab, then the last window closes before the debounced write.
+        "session-last-close" => vec![
+            (1500, NewTab),
+            (300, Act(Action::CloseWindow)),
+            (700, Report("closed")),
+            (100, Exit),
+        ],
+        // The state a launch restored (SS-1 to SS-4).
+        "session-report" => vec![(1500, Report("restored")), (100, Exit)],
         _ => return None,
     };
     Some(steps)
+}
+
+/// Whether this run is a session scenario (`session-*`). Such a run reads and writes the
+/// session file and stays open without a window, as a launch by hand does and an automation
+/// run otherwise does not, so the restore and save paths run under the probe.
+pub(crate) fn session_run() -> bool {
+    std::env::var(ENV).is_ok_and(|s| s.starts_with("session-"))
 }
 
 pub(crate) struct Probe {
@@ -353,10 +385,25 @@ impl Win {
             .iter()
             .map(|p| p.0.to_string())
             .collect();
+        // Per pane: the size its terminal has, and the size the layout gave it (`-`: not laid
+        // out, behind a zoomed pane).
+        let sizes: Vec<String> = self
+            .model
+            .all_panes()
+            .into_iter()
+            .filter_map(|id| {
+                let t = self.panes.get(id)?.pane.term.size();
+                let laid = self
+                    .model
+                    .laid_out_size(id)
+                    .map_or_else(|| "-".to_owned(), |(c, r)| format!("{c}x{r}"));
+                Some(format!("{}:{}x{}/{laid}", id.0, t.cols, t.rows))
+            })
+            .collect();
         format!(
             "frame={frame} zoomed={zoomed} mini={mini} tabs={} active={} order={} titles={} \
              rename={} editor={} panes={} shown={} focused={} tab_zoomed={} hold={} \
-             sidebar={:.0} ghost={}",
+             sidebar={:.0} ghost={} sizes={}",
             tabs.len(),
             self.model.active_index(),
             order.join(","),
@@ -370,6 +417,7 @@ impl Win {
             self.panes.active().pane.hold.is_some(),
             self.model.sidebar_width_pt(),
             self.sidebar_paint.ghost().is_some(),
+            sizes.join(","),
         )
     }
 

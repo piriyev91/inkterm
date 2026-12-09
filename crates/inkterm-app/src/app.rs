@@ -1072,6 +1072,10 @@ impl App {
     /// that name a command (`-e`) or are automation end with their last window, which keeps
     /// the exit code of the command.
     fn keeps_running(&self) -> bool {
+        #[cfg(feature = "e2e-hooks")]
+        if crate::win::window_e2e::session_run() {
+            return true;
+        }
         self.opts.command.is_none() && !crate::instance::is_automation(&self.opts)
     }
 
@@ -1114,6 +1118,13 @@ impl App {
 
     /// Drops window `id` and its Edit-menu responder (taken out of the chain first).
     fn remove_win(&mut self, id: WindowId) {
+        // The last regular window takes the session with it: a state without windows is never
+        // written (`session_glue::should_write`), so what changed since the last write goes to
+        // the file now, while the window is still there (bugfix-1 D-BF1-22).
+        if self.hotkey_win != Some(id) && self.regular_wins() == 1 && self.wins.contains_key(&id) {
+            let wins = &mut self.wins;
+            self.saver.flush(|| snapshot(wins));
+        }
         self.responders.remove(&id);
         self.wins.remove(&id);
         if self.hotkey_win == Some(id) {
@@ -1202,13 +1213,19 @@ impl App {
     /// Brings the saved session back (FR-WIN-2): its windows, tabs, splits and folders, no
     /// scrollback. Returns whether a window opened. A corrupt or missing file starts fresh.
     fn restore_session(&mut self, el: &ActiveEventLoop) -> bool {
-        if !session_enabled(&self.opts) || self.opts.working_directory.is_some() {
+        if !session_enabled(&self.opts) {
             return false;
         }
         let Some(path) = crate::layout::session::default_path() else {
             return false;
         };
         let Some(restored) = session_glue::load_restored(&path) else {
+            // A file this build cannot read is kept under another name before the saver writes
+            // a new one (bugfix-1 D-BF1-23).
+            // A file that reads but gives nothing to restore is kept as a copy (D-BF1-24).
+            if session_glue::keep_unreadable(&path).is_none() {
+                session_glue::keep_if_incomplete(&path, 0);
+            }
             return false;
         };
         let mut opened = 0;
@@ -1244,6 +1261,9 @@ impl App {
                 Err(e) => tracing::warn!("session restore: {e}"),
             }
         }
+        // A saved window that did not come back is gone from the next write: the file as it
+        // was is kept as a copy first (bugfix-1 D-BF1-24).
+        session_glue::keep_if_incomplete(&path, opened);
         opened > 0
     }
 
@@ -2082,10 +2102,11 @@ impl ApplicationHandler<UserEvent> for App {
                 let _ = proxy.send_event(UserEvent::Open(r));
             })
         });
-        // The saved session comes back first (FR-WIN-2); a launch that names a command or a
-        // folder, and automation runs, start as asked.
+        // The saved session comes back first (FR-WIN-2); a launch that names a command, and
+        // automation runs, start as asked. A launch that names a folder opens its window next
+        // to the restored ones (bugfix-1 D-BF1-21).
         let restored = self.restore_session(el);
-        if !restored
+        if (!restored || self.opts.working_directory.is_some())
             && !crate::instance::replaces_default_window(self.opts.command.is_some(), &queued)
         {
             let opts = self.opts.clone();
@@ -2649,6 +2670,10 @@ type RestoredWindow = (
 /// Whether this run writes the session file: `window.restore` on, and not a run that ends with
 /// its window (`-e` command, screenshot, benchmark, timed exit).
 fn session_enabled(opts: &Options) -> bool {
+    #[cfg(feature = "e2e-hooks")]
+    if crate::win::window_e2e::session_run() {
+        return opts.restore;
+    }
     opts.restore && opts.command.is_none() && !crate::instance::is_automation(opts)
 }
 

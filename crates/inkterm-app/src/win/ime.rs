@@ -253,25 +253,26 @@ impl Win {
         self.sync_ime(self.panes.active_id());
     }
 
-    /// `Ime::Commit`. Returns `true` when the app should finish (a held, exited pane).
-    pub(crate) fn ime_commit(&mut self, text: &str) -> bool {
+    /// `Ime::Commit`. Text committed in a pane that shows its exit message closes that pane,
+    /// like a key press (FR-PTY-4, D-BF1-1).
+    pub(crate) fn ime_commit(&mut self, text: &str) {
         // The sidebar has the keyboard (FR-SB-11): committed text never reaches the PTY; one
         // letter or digit is type-to-jump, anything else is dropped.
         if self.sidebar_focus_active() {
             if let Some(key) = inkterm_core::sidebar::keys::commit_focus_key(text) {
                 self.sidebar_focus_key(key);
             }
-            return false;
+            return;
         }
         if self.panes.active_mut().pane.carry.ime(text) {
             self.return_lamp(self.panes.active_id());
         }
-        if self.panes.active().pane.hold.is_some() {
-            return true;
+        if self.panes.active().pane.hold.is_some() && self.panes.active().pane.search.is_none() {
+            self.close_held_pane();
+            return;
         }
         // IME commit text is sent as UTF-8 (FR-IN-3), into the search field while it is open.
         self.ime_event(self.panes.active_id(), Ev::Commit(text));
-        false
     }
 
     /// `Ime::Enabled` / `Ime::Disabled`. Disabled (input source switch) drops the composition.

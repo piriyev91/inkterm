@@ -336,6 +336,9 @@ pub struct App {
     /// The key-mark probe (`INKTERM_KEY_E2E`, `e2e-hooks` only; `win/key_e2e.rs`).
     #[cfg(feature = "e2e-hooks")]
     key_probe: Option<crate::win::key_e2e::Probe>,
+    /// The real-window probe (`INKTERM_WINDOW_E2E`, `e2e-hooks` only; `win/window_e2e.rs`).
+    #[cfg(feature = "e2e-hooks")]
+    window_probe: Option<crate::win::window_e2e::Probe>,
     /// Slide timings collected for the self-test summary.
     slide_log: Vec<hotkey_panel::SlideStats>,
     /// A bulk output burst is running or just ended: when the PTYs have been quiet for
@@ -403,6 +406,8 @@ impl App {
             wake_probe: crate::win::wake_e2e::Probe::from_env(Instant::now()),
             #[cfg(feature = "e2e-hooks")]
             key_probe: crate::win::key_e2e::Probe::from_env(Instant::now()),
+            #[cfg(feature = "e2e-hooks")]
+            window_probe: crate::win::window_e2e::Probe::from_env(Instant::now()),
             slide_log: Vec::new(),
             #[cfg(feature = "soak")]
             soak: crate::soak::Soak::from_env(),
@@ -1085,8 +1090,8 @@ impl App {
         }
     }
 
-    /// Quit (Cmd+Q, menu, IME commit of a held pane): one dialog for the programs running in
-    /// every window (FR-PTY-5), then the application ends.
+    /// Quit (Cmd+Q, menu): one dialog for the programs running in every window (FR-PTY-5), then
+    /// the application ends.
     fn quit_all(&mut self, el: &ActiveEventLoop) {
         let enabled = self.opts.confirm_close_running;
         let programs = if enabled {
@@ -1854,6 +1859,13 @@ impl App {
             .and_then(crate::win::key_e2e::Probe::next_due);
         #[cfg(not(feature = "e2e-hooks"))]
         let key = None;
+        #[cfg(feature = "e2e-hooks")]
+        let window = self
+            .window_probe
+            .as_ref()
+            .and_then(crate::win::window_e2e::Probe::next_due);
+        #[cfg(not(feature = "e2e-hooks"))]
+        let window = None;
         let scroll = self
             .wins
             .values()
@@ -1861,7 +1873,7 @@ impl App {
             .min();
         [
             shot, exit, paced, skin, session, relief, prewarm, selftest, soak, wanderer, mark,
-            title, scroll, preview, burst, sidebar, wake, key,
+            title, scroll, preview, burst, sidebar, wake, key, window,
         ]
         .into_iter()
         .flatten()
@@ -2280,11 +2292,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Ime(Ime::Preedit(text, cursor)) => r.ime_preedit_sel(&text, cursor),
             WindowEvent::Ime(Ime::Enabled) => r.ime_enabled(true),
             WindowEvent::Ime(Ime::Disabled) => r.ime_enabled(false),
-            WindowEvent::Ime(Ime::Commit(text)) => {
-                if r.ime_commit(&text) {
-                    self.quit_all(el);
-                }
-            }
+            WindowEvent::Ime(Ime::Commit(text)) => r.ime_commit(&text),
             WindowEvent::MouseWheel { delta, .. } => r.wheel(delta),
             WindowEvent::MouseInput { state, button, .. } => self.mouse_input(id, state, button),
             WindowEvent::CursorMoved { position, .. } => r.mouse_moved(position),
@@ -2308,6 +2316,8 @@ impl ApplicationHandler<UserEvent> for App {
         self.wake_poll(el);
         #[cfg(feature = "e2e-hooks")]
         self.key_poll(el);
+        #[cfg(feature = "e2e-hooks")]
+        self.window_poll(el);
         for w in self.wins.values_mut() {
             w.poll_title(now);
             w.scrollbar_tick(now);
@@ -2444,6 +2454,56 @@ impl App {
             None => {}
         }
         self.key_probe = Some(probe);
+    }
+
+    /// The real-window probe's step due now (`INKTERM_WINDOW_E2E`): runs it on the first
+    /// window, prints a report line, or leaves. Only with `e2e-hooks`.
+    #[cfg(feature = "e2e-hooks")]
+    fn window_poll(&mut self, el: &ActiveEventLoop) {
+        use crate::win::window_e2e::Step;
+        let Some(mut probe) = self.window_probe.take() else {
+            return;
+        };
+        let first = self.window_probe_first();
+        let windows = self.wins.len();
+        if probe.at_start()
+            && let Some(w) = first.and_then(|id| self.wins.get(&id))
+        {
+            w.window_e2e_front();
+        }
+        match probe.poll(Instant::now()) {
+            Some(Step::Exit) => {
+                eprintln!("window e2e: done");
+                el.exit();
+            }
+            Some(Step::Report(label)) => {
+                let state = first
+                    .and_then(|id| self.wins.get(&id))
+                    .map_or_else(String::new, Win::window_e2e_state);
+                eprintln!("window e2e: {label} windows={windows} {state}");
+            }
+            Some(step) => {
+                let ran = first
+                    .and_then(|id| self.wins.get_mut(&id))
+                    .is_some_and(|w| w.window_e2e_step(step));
+                if !ran {
+                    eprintln!("window e2e: error=step");
+                    el.exit();
+                }
+            }
+            None => {}
+        }
+        self.window_probe = Some(probe);
+    }
+
+    /// The window the real-window probe drives: the oldest regular window.
+    #[cfg(feature = "e2e-hooks")]
+    fn window_probe_first(&self) -> Option<WindowId> {
+        self.wins
+            .iter()
+            .filter(|(_, w)| !w.is_hotkey())
+            .min_by_key(|(_, w)| w.model.window_id())
+            .map(|(id, _)| *id)
     }
 
     /// The wake probe's step due now (`INKTERM_WAKE_E2E`): opens the second window, starts the

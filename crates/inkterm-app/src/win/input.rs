@@ -53,6 +53,25 @@ fn hide_pointer_on_typing(enabled: bool, hider: &mut dyn PointerHider) {
     }
 }
 
+/// Whether a key press in a pane that shows its exit message (FR-PTY-4) closes that pane
+/// (D-BF1-1): every key does, except a bare modifier, a Cmd key (it stays a shortcut or a menu
+/// key), a key that belongs `elsewhere` (typed into the pane's open search field, or taken by
+/// the sidebar while it has the keyboard), and a key `repeat`: a held key closes one pane, never
+/// the next ones in a row (D-BF1-4).
+#[must_use]
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "four independent facts of one key event, named at the one call site"
+)]
+pub(crate) fn hold_key_closes(
+    modifier_only: bool,
+    cmd: bool,
+    elsewhere: bool,
+    repeat: bool,
+) -> bool {
+    !modifier_only && !cmd && !elsewhere && !repeat
+}
+
 impl Win {
     /// Cmd-hover over links (FR-LNK-1): underline and show the target; nothing opens.
     pub(crate) fn update_link_hover(&mut self, pn: PaneId) {
@@ -299,7 +318,7 @@ impl Win {
         queued
     }
 
-    /// Key press. Returns `true` if the app should quit.
+    /// Key press. Returns `true` only for the Quit shortcut: the app then asks to quit.
     #[allow(
         clippy::too_many_lines,
         reason = "one routing order: consumed releases, carry, search, Cmd shortcuts, PTY"
@@ -351,11 +370,31 @@ impl Win {
                 .pane
                 .consumed
                 .press(event.physical_key);
-            return true;
+            return false;
         }
         if event.state == ElementState::Pressed {
-            if self.panes.active().pane.hold.is_some() && !modifier_only {
-                return true;
+            // A key press ends the hold of an exited pane: that pane closes, nothing else
+            // (FR-PTY-4, D-BF1-1). A window whose last pane this was closes through
+            // `close_requested`, like any other close of its last pane.
+            if self.panes.active().pane.hold.is_some()
+                && hold_key_closes(
+                    modifier_only,
+                    mods.super_key(),
+                    self.panes.active().pane.search.is_some() || self.sidebar_focus_active(),
+                    event.repeat,
+                )
+            {
+                self.close_held_pane();
+                // The key is Inkterm's: its release is swallowed in the pane that has the
+                // focus now, and never reaches that pane's program (D-BF1-4).
+                if !self.close_requested {
+                    self.panes
+                        .active_mut()
+                        .pane
+                        .consumed
+                        .press(event.physical_key);
+                }
+                return false;
             }
             // A key the input method did not take while a composition is shown commits it
             // first (the last syllable is kept); Enter only confirms, it sends no CR (FR-IN-3).
@@ -1189,6 +1228,17 @@ mod tests {
         let mut spy = Spy::default();
         hide_pointer_on_typing(false, &mut spy);
         assert_eq!(spy.0, 0);
+    }
+
+    #[test]
+    fn a_key_closes_an_exited_pane_unless_it_belongs_elsewhere() {
+        // D-BF1-1: (modifier only, Cmd, belongs elsewhere: search field or sidebar).
+        assert!(hold_key_closes(false, false, false, false));
+        assert!(!hold_key_closes(true, false, false, false), "a modifier");
+        assert!(!hold_key_closes(false, true, false, false), "a Cmd key");
+        assert!(!hold_key_closes(false, false, true, false), "elsewhere");
+        // D-BF1-4: a held key closes one pane, not the next ones.
+        assert!(!hold_key_closes(false, false, false, true), "a key repeat");
     }
 
     #[test]

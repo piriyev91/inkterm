@@ -21,7 +21,7 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
 # Profiles and stages (the single list; ci-meta reads it through --list / --excluded).
 # ---------------------------------------------------------------------------------------------
 
-FULL_STAGES="ci-meta ci-selftest fmt-check clippy test esc deny single-pane-guard net-guard fuzz-check wanderer-hook-guard e2e-fall e2e-lamp e2e-wanderer e2e-mark e2e-sidebar e2e-reopen e2e-wake e2e-si e2e-settings e2e-sound e2e-audit e2e-hotkey bench bench-wanderer bench-mark bench-sidebar bench-stroke-gpu bench-session-prov"
+FULL_STAGES="ci-meta ci-selftest fmt-check clippy test esc deny single-pane-guard net-guard fuzz-check wanderer-hook-guard e2e-fall e2e-lamp e2e-wanderer e2e-mark e2e-sidebar e2e-reopen e2e-wake e2e-window e2e-si e2e-settings e2e-sound e2e-audit e2e-hotkey bench bench-wanderer bench-mark bench-sidebar bench-stroke-gpu bench-session-prov"
 FAST_STAGES="fmt-check clippy-fast test-unit"
 FIXTURE_STAGES="fixture-pass fixture-fail fixture-skip fixture-skip-unlisted fixture-silent fixture-silent-tsq fixture-timestamps fixture-crash fixture-declared fixture-timeout fixture-leak fixture-env fixture-many fixture-many-b fixture-many-c fixture-notests fixture-silent-bare fixture-timestamps-bare fixture-bench-high fixture-bench-low fixture-bench-mem fixture-bench-peak fixture-bench-nogpu fixture-bench-fewruns fixture-bench-latency fixture-bench-latency-na fixture-silent-zdotdir fixture-silent-login fixture-nx-pass fixture-nx-fail fixture-nx-crash fixture-nx-silent fixture-nx-notests fixture-nx-mismatch fixture-nx-fallback fixture-nx-notes"
 
@@ -51,7 +51,7 @@ stage_timeout() {
         deny | net-guard) echo 300 ;;
         single-pane-guard | fuzz-check) echo 900 ;;
         wanderer-hook-guard) echo 1800 ;;
-        e2e-fall | e2e-lamp | e2e-wanderer | e2e-mark | e2e-sidebar | e2e-reopen | e2e-wake | e2e-si | e2e-settings | e2e-hotkey) echo 600 ;;
+        e2e-fall | e2e-lamp | e2e-wanderer | e2e-mark | e2e-sidebar | e2e-reopen | e2e-wake | e2e-window | e2e-si | e2e-settings | e2e-hotkey) echo 600 ;;
         e2e-sound) echo 300 ;;
         e2e-audit) echo 900 ;;
         bench) echo 1800 ;;
@@ -68,7 +68,7 @@ stage_timeout() {
 # Stages that need a window-server (Aqua) session.
 stage_needs_gui() {
     case "$1" in
-        e2e-fall | e2e-lamp | e2e-wanderer | e2e-mark | e2e-sidebar | e2e-reopen | e2e-wake | e2e-si | e2e-settings | e2e-audit | e2e-hotkey | bench | bench-wanderer | bench-mark | bench-sidebar) return 0 ;;
+        e2e-fall | e2e-lamp | e2e-wanderer | e2e-mark | e2e-sidebar | e2e-reopen | e2e-wake | e2e-window | e2e-si | e2e-settings | e2e-audit | e2e-hotkey | bench | bench-wanderer | bench-mark | bench-sidebar) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -451,6 +451,8 @@ execute() {
     )
     [ -n "${INKTERM_SKIP_PIXEL_GOLDENS+x}" ] && envv+=("INKTERM_SKIP_PIXEL_GOLDENS=$INKTERM_SKIP_PIXEL_GOLDENS")
     [ -n "${RUSTUP_TOOLCHAIN+x}" ] && envv+=("RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN")
+    # e2e-window runs its on-screen tests only when the caller asked for visible windows (D252).
+    [ "$name" = e2e-window ] && [ "${CI_VISIBLE:-}" = 1 ] && envv+=("CI_VISIBLE=1")
     if [ "$FIXTURES_OK" = 1 ] && [ "${PROFILE}" = fixtures ]; then
         # The self-test reads these back in fixture-env / fixture-skip; nothing else is added.
         envv+=("CI_FIXTURE_PATH=$CI_PATH" "CI_FIXTURE_OUT=$CI_OUT")

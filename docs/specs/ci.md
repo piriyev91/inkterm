@@ -120,6 +120,7 @@ mostly in the first stage that builds each profile; the timeouts allow for it.
 | 27 | `bench-session-prov` | PROVISIONAL T-BENCH `session_provisional` (`docs/specs/session-server.md` D-SS-73): replay serialise + apply and a flood-resize step, in-process; a miss is WARN, never FAIL; the summary line carries `provisional=session-prov warn= discarded= loadavg=` | - | 900 s | 5 s |
 | 28 | `e2e-reopen` | T-APP-REOPEN `reopen_e2e` (D-APP-REOPEN-1): the real binary, hidden, `e2e-hooks`, closes its last window the way the red X does and the Dock reopen request must open one again | gui | 600 s | ~27 s (measured once) |
 | 29 | `e2e-wake` | T-WAKE `wake_e2e` (`docs/specs/refactor-step3.md`): the real binary, hidden, `e2e-hooks`, two windows; an `echo` loop in one window's real `/bin/sh`; a pane wakeup must serve only the window that holds the pane; from refactor step 3 Part B also T-KEY: a real key in a two-pane window marks only the focused pane | gui | 600 s | 15 s (unverified) |
+| 30 | `e2e-window` | T-WIN `window_e2e` (`docs/specs/bugfix-1.md` section 4): the real binary, `e2e-hooks`, the hook `INKTERM_WINDOW_E2E=<scenario>` runs a script of actions and AppKit events against the first window. Always the `hidden_*` tests (hidden window, D133). With `CI_VISIBLE=1` (passed through to this stage only) also the `visible_*` tests: a window on screen, in front and key for a few seconds per test, events through the application's queue; the recipe fails on a locked screen (`IOConsoleLocked`). Never touches the pointer or the keyboard of the machine | gui | 600 s | ~70 s hidden (measured once), visible part unverified |
 
 Estimated total, warm: about 34-46 minutes with `e2e-mark`, `bench-mark`, `e2e-sidebar` and `bench-sidebar` (unverified; the sidebar stages add about 13 minutes, `docs/specs/sidebar.md` section 7).
 
@@ -164,7 +165,7 @@ A new recipe running `scripts/ci/meta.sh`; it fails (with one `fail` line per fi
    `e2e-audit`, `e2e-lamp`, `e2e-settings`, `e2e-sound`, `e2e-wanderer`, `bench`, `bench-cat`, `bench-proto`,
    `bench-stroke-gpu`, `bench-wanderer` (verified: `just --summary`); `e2e-mark` and `bench-mark`
    (`docs/specs/result-mark.md` D208) are `full` stages since M9 WP1e, `e2e-sidebar` and
-   `bench-sidebar` (`docs/specs/sidebar.md` WP-SB10) and `e2e-reopen` (D-APP-REOPEN-1) since M10, `e2e-wake` (`docs/specs/refactor-step3.md`) since refactor step 3 (verified: `scripts/ci/run.sh`
+   `bench-sidebar` (`docs/specs/sidebar.md` WP-SB10) and `e2e-reopen` (D-APP-REOPEN-1) since M10, `e2e-wake` (`docs/specs/refactor-step3.md`) since refactor step 3, `e2e-window` (`docs/specs/bugfix-1.md`) since bugfix-1 (verified: `scripts/ci/run.sh`
    `FULL_STAGES`).
 2. **Workflow pins.** A `uses:` in `.github/workflows/*.yml` is neither `<owner>/<repo>@<40 hex>`
    nor a `<SHA_...>` placeholder (a tag or branch ref such as `@v4` or `@master`). Placeholders are
@@ -393,7 +394,7 @@ A stage is SKIP for exactly one of these reasons; everything else that does not 
 | `reason=` | When | Stages |
 |---|---|---|
 | `declared` | the stage name matches `CI_SKIP` (comma-separated, `*` globs); `CI_SKIP_REASON` is printed in the stage log | any |
-| `gui` | `launchctl managername` does not print `Aqua` (no logged-in GUI session, e.g. an ssh login). Verified: prints `Aqua` in this session; the value in an ssh session is unverified - builder must check | `e2e-fall`, `e2e-lamp`, `e2e-wanderer`, `e2e-mark`, `e2e-settings`, `e2e-hotkey`, `bench`, `bench-wanderer`, `bench-mark`, `e2e-sidebar`, `e2e-reopen`, `e2e-wake`, `bench-sidebar` |
+| `gui` | `launchctl managername` does not print `Aqua` (no logged-in GUI session, e.g. an ssh login). Verified: prints `Aqua` in this session; the value in an ssh session is unverified - builder must check | `e2e-fall`, `e2e-lamp`, `e2e-wanderer`, `e2e-mark`, `e2e-settings`, `e2e-hotkey`, `bench`, `bench-wanderer`, `bench-mark`, `e2e-sidebar`, `e2e-reopen`, `e2e-wake`, `e2e-window`, `bench-sidebar` |
 | `visible` | `CI_VISIBLE` is not `1` | `e2e-hotkey` |
 | `recipe` | the stage is on the driver's recipe-skip list (today only `fuzz-check`), exits 0, and its log has a line matching `^fuzz-check: SKIPPED - ` | `fuzz-check` |
 | `timestamps` | the stage exits 0, libtest reports no failure, and its log has a line matching `^(test [^ ]+ \.\.\. )?stroke_gpu: skipped, unusable timestamps` (`t_stroke.rs:1773-1793`, verified: Apple GPUs often return begin and end stamps out of order, the test then prints a wall-clock proxy); the stage line carries `proxy=<ms>`, the `+<ms>` value of that line | `bench-stroke-gpu` |

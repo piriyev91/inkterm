@@ -5,7 +5,10 @@
 name: ci
 
 on:
+  # A branch runs the gate once, through its pull request; pushes to main run it again so the
+  # merge commit is covered.
   push:
+    branches: [main]
   pull_request:
 
 permissions:

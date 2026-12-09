@@ -83,7 +83,7 @@ List B: `crates/inkterm-app/src/app.rs`, `crates/inkterm-app/src/layout/model.rs
 `crates/inkterm-app/src/session_glue.rs`, `crates/inkterm-app/src/win/panes.rs`, `crates/inkterm-app/src/win/window_e2e.rs`,
 `crates/inkterm-app/tests/it/window_e2e.rs`.
 
-List C: `crates/inkterm-app/src/tab_editor.rs`, `crates/inkterm-app/src/win/tabbar.rs`,
+List C: `crates/inkterm-app/src/app.rs`, `crates/inkterm-app/src/tab_editor.rs`, `crates/inkterm-app/src/win/tabbar.rs`,
 `crates/inkterm-app/src/win/window_e2e.rs`, `crates/inkterm-app/tests/it/window_e2e.rs`.
 
 List D: `crates/inkterm-app/src/win/panes.rs`, `crates/inkterm-app/src/win/window_e2e.rs`,
@@ -720,10 +720,10 @@ Spec: docs/specs/bugfix-1.md (section 6, D-BF1-20..D-BF1-24).
 EOF
 ```
 
-### 13.3 Commit C (numstat `4 118 5`)
+### 13.3 Commit C (numstat `5 123 7`)
 
 ```bash
-git add -- crates/inkterm-app/src/tab_editor.rs crates/inkterm-app/src/win/tabbar.rs crates/inkterm-app/src/win/window_e2e.rs crates/inkterm-app/tests/it/window_e2e.rs
+git add -- crates/inkterm-app/src/app.rs crates/inkterm-app/src/tab_editor.rs crates/inkterm-app/src/win/tabbar.rs crates/inkterm-app/src/win/window_e2e.rs crates/inkterm-app/tests/it/window_e2e.rs
 git commit -F - <<'EOF'
 fix: inline rename stays open, works without a tab bar and keeps an untouched title automatic
 
@@ -833,6 +833,9 @@ EOF
 | D-BF1-80 | The build uses the rustup toolchain 1.98.1: every build command and every ci stage runs with `/opt/homebrew/opt/rustup/bin` first in the `PATH`, `CI_PATH=/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin` and `RUSTUP_TOOLCHAIN=1.98.1`; `rustup default` is not changed. Homebrew's `rust` formula now ships 1.100.1; it stays installed and is not used. P-0's `cargo --version` therefore reads `cargo 1.98.1 (797e8a9bc 2026-08-05)` without the ` (Homebrew)` suffix; every other P-0 value is unchanged | owner's ruling, 2026-12-09 (a Homebrew upgrade since the spec was recorded) |
 | D-BF1-81 | The review of amendment A1 (2026-12-09) found three items; their corrections are written into this spec under this ruling instead of a new BASE commit: the P-0 cargo line (D-BF1-80), the A1 review note in the status header and section 23, and the two `target/r9-b-artifacts/` references (section 1.3, D-BF1-63). The corrected text is staged with commit A (13.1); the tree at BASE stays `db5f49f`. D-BF1-82 adjusts the two clean-tree lines of P-0 and P-1 to tolerate exactly this one modified file | review of A1, 2026-12-09 |
 | D-BF1-82 | The clean-tree lines of P-0 (23.3) and P-1 (23.4) read `git status --short | grep -vc '^ M docs/specs/bugfix-1.md$'` and expect `0`: the A1 review corrections (D-BF1-81) are the one line allowed before commit A, as in section 13 and the AC-1..AC-5 status filter. Every other line is a STOP | review of A1, second round, 2026-12-09 |
+| D-BF1-83 | AC-3 stopped at `stage e2e-window FAIL passed=9 failed=1`: `hidden_a_change_just_before_the_last_window_closes_is_saved` failed with `the window stayed; left "1", right "0"` (the `closed` report saw the window still up; the other 9 tests passed, the same tree passed the stage in AC-2). The scenario's fixed waits of U-9 were too short under the build's load: in `session-last-close` the wait before `Act(CloseWindow)` goes 300 -> 1000 ms and the wait before `Report("closed")` goes 700 -> 1500 ms (`crates/inkterm-app/src/win/window_e2e.rs`). The stage is rerun as AC-3 states; the Part C manifest (`bf1-part-c.sha256`) is a spike artifact and is not re-checked after this ruling; no other part changes | owner's ruling, 2026-12-09 (AC-3 H-STOP; the fix is the timing, not the code path) |
+| D-BF1-84 | The second AC-3 stop: the test failed again with the same `the window stayed` after the timing change of D-BF1-83, so the waits are not the cause. `Act(CloseWindow)` sets `Win::close_requested`, but `App::reap_closed` runs only at the end of `user_event` and `window_event`; the probe runs in `about_to_wait`, and a hidden window that emits no further event never reaps the close. Fix: after `self.window_poll(el)` in `about_to_wait`, the e2e build calls `self.reap_closed(el)` (two gated lines in `crates/inkterm-app/src/app.rs`; the production build is unchanged). Part C gains that file (list C, 5 files), and the AC-3 status count in 23.4 becomes 5; the numstat is the one measured at 13.3. The D-BF1-83 waits stay | owner's ruling, 2026-12-09 (do what the builder recommends) |
+| D-BF1-85 | The manifests of Parts D and E (`bf1-part-d.sha256`, `bf1-part-e.sha256`) list the post-apply hash of `crates/inkterm-app/src/win/window_e2e.rs` from the spike; after D-BF1-83 that file holds the longer `session-last-close` waits, so its manifest line fails on every later part while the patch itself applies cleanly and every other line is OK. Those two lines are not gates after this ruling: `git apply --check` rc=0 and `git apply -R --check` rc=0 on the applied tree are the checks, and the timing lines are the only difference | owner's ruling, 2026-12-09 (the manifest is a spike artifact; the diff is the recorded D-BF1-83 change) |
 
 ## 15. Unverified statements (collected)
 
@@ -899,7 +902,7 @@ ce73975155ecdd429581421ff628e9e8b1edaa8545c3d463d34504f58e22907f  target/bf1-bas
 
 ### BF1-REC-1 Commits and counts
 
-BASE `bcd62f7`; commit A `<sha>`; B `<sha>`; C `<sha>`; D `<sha>`; E `<sha>`; G `<sha or none>`.
+BASE `db5f49f`; commit A `2bff9dd`; B `3ea1e63`; C `a24415d`; D `17f5d6e`; E `64ddfcb`; G none.
 
 | | BASE | A | B | C | D | E |
 |---|---|---|---|---|---|---|
@@ -907,19 +910,31 @@ BASE `bcd62f7`; commit A `<sha>`; B `<sha>`; C `<sha>`; D `<sha>`; E `<sha>`; G 
 | stage `test-unit` passed | 1177 | 1178 | 1180 | 1182 | 1182 | 1185 |
 | stage `e2e-window` passed (hidden) | - | 2 | 8 | 10 | 11 | 15 |
 
-Listings at commit E (default, e2e, soak): `<AC-7 output>`. Unsafe counts at commit E:
-`<AC-8 output>`. Heavy block header: `<line 1 of target/bf1-artifacts/ci-full-last.txt>`;
-loadavg and cores `<loadavg-ci-full.txt>`. `BF1-S:` line: `<the e2e-sound record line>`.
+Listings at commit E (default, e2e, soak): `default tests=1871 ignored=50`, `e2e tests=752
+ignored=74`, `soak tests=633 ignored=2`. Unsafe counts at commit E: `37/317` (crates),
+`22/207` (crates/inkterm-app/src), `6/76` (crates/inkterm-macos); the untouched-path diff is
+0 lines and the changed-path count is 23. Heavy block header: `ci full FAIL
+run=20261209T072237Z-40027 sha=64ddfcb dirty=1 t=446s pass=22 fail=1 skip=1 subset=1` (the
+single FAIL is `e2e-sound`, handled by the D-R8-27 rule below); loadavg and cores
+`{ 3.50 4.16 4.07 }` / `10`. `BF1-S:` `e2e-sound rerun 2026-12-09T07:30:23Z
+run=20261209T073011Z-53794`, `stage e2e-sound PASS`, `mech key path latency (down, up; first
+then second stroke): [(Down, 15.035ms), (Up, 633µs), (Down, 258µs), (Up, 1.882ms)]`.
 
 ### BF1-REC-2 The visible stage
 
-`<line 1 of ci-visible-last.txt>`; the two `test result` lines; `dbl=<value>`; the by-hand checks
-of D-BF1-74, each `done <date>` or `open` (a note, not a gate).
+`ci full PASS run=20261209T073351Z-58087 sha=64ddfcb dirty=1 t=97s pass=1 fail=0 skip=0
+subset=1`; `stage e2e-window PASS t=97s passed=18 failed=0 ignored=0`; the two `test result`
+lines `ok. 15 passed; 0 failed` and `ok. 3 passed; 0 failed`; `dbl=zoom`; the by-hand checks of
+D-BF1-74 are `open` (the owner has not run the five-minute session yet; a note, not a gate).
 
 ### BF1-REC-3 Rulings of the run
 
-`<none, or one line per ruling made during the run with its D-BF1 id>` (the pre-build rulings
-D-BF1-71..D-BF1-75 and D-BF1-77..D-BF1-79 are not repeated here: D-BF1-76)
+- D-BF1-83: the AC-3 stop (the `session-last-close` waits raised; the cause was not the waits).
+- D-BF1-84: the second AC-3 stop and its fix (the e2e build reaps a window closed by a probe
+  step; Part C gains `app.rs`).
+- D-BF1-85: the `window_e2e.rs` manifest lines of Parts D and E are not gates after D-BF1-83.
+
+(The pre-build rulings D-BF1-71..D-BF1-82 are not repeated here: D-BF1-76.)
 
 ## 18. Rollback
 
@@ -1172,7 +1187,7 @@ from `docs/handoff/artifacts/` it would not. Both new names follow the `bf1-*` r
   ```bash
   git status --short | grep -vc '^ M docs/specs/bugfix-1.md$'
   ```
-  Expected counts unchanged: `13` (A), `6` (B), `4` (C), `3` (D), `13` (E). Rule: the count is
+  Expected counts unchanged: `13` (A), `6` (B), `5` (C, D-BF1-84 adds `app.rs`), `3` (D), `13` (E). Rule: the count is
   the number of files in the part's list of section 0; BASE is clean and the earlier parts are
   committed, so only the part's own files show, plus at most one line ` M docs/specs/bugfix-1.md`
   after a mid-run ruling, which the filter drops. Any other line (`.gitignore`, `docs/handoff/`,

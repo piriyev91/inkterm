@@ -65,8 +65,9 @@ jobs:
           RELEASES: ${{ needs.release-plz.outputs.releases }}
         run: |
           set -euo pipefail
-          tag="$(printf '%s' "$RELEASES" | jq -r '.[0].tag // empty')"
-          version="$(printf '%s' "$RELEASES" | jq -r '.[0].version // empty')"
+          # The output lists every released package; the app's own entry is the one to build.
+          tag="$(printf '%s' "$RELEASES" | jq -r 'map(select(.package_name == "inkterm-app"))[0].tag // empty')"
+          version="$(printf '%s' "$RELEASES" | jq -r 'map(select(.package_name == "inkterm-app"))[0].version // empty')"
           if [ -z "$tag" ] || [ -z "$version" ]; then
             echo "release-plz reported no tag: $RELEASES"
             exit 1

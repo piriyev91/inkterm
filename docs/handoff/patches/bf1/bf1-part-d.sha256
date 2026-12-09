@@ -1,0 +1,3 @@
+2f5aa019ea6bbd29297253ba8ea2d7c3bd3a1071a3e6ed9d9d270687db2b485e  crates/inkterm-app/src/win/panes.rs
+4585107d8675782ab238f1b22a7b34e5371c2517200d83b7b84c7b136de57338  crates/inkterm-app/src/win/window_e2e.rs
+501bb9720290e3bd431c4f6839d301b324254ab3074d52e48a7a79e2dbf0e8c0  crates/inkterm-app/tests/it/window_e2e.rs

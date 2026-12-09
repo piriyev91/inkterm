@@ -1,0 +1,1000 @@
+diff --git a/crates/inkterm-app/src/audit_b_tests.rs b/crates/inkterm-app/src/audit_b_tests.rs
+index ec4b295..acc3b89 100644
+--- a/crates/inkterm-app/src/audit_b_tests.rs
++++ b/crates/inkterm-app/src/audit_b_tests.rs
+@@ -593,16 +593,28 @@ fn tab_double_click_needs_the_same_tab_within_500_ms() {
+     use crate::win::tabbar::{DOUBLE_CLICK, is_double_click};
+     let t0 = std::time::Instant::now();
+     assert!(
+-        !is_double_click(None, 0, t0),
++        !is_double_click(None, 0, t0, DOUBLE_CLICK),
+         "first press is not a double-click"
+     );
+-    assert!(is_double_click(Some((0, t0)), 0, t0 + DOUBLE_CLICK));
+-    assert!(!is_double_click(Some((0, t0)), 1, t0), "another tab");
++    assert!(is_double_click(
++        Some((0, t0)),
++        0,
++        t0 + DOUBLE_CLICK,
++        DOUBLE_CLICK
++    ));
++    assert!(
++        !is_double_click(Some((0, t0)), 1, t0, DOUBLE_CLICK),
++        "another tab"
++    );
+     assert!(!is_double_click(
+         Some((0, t0)),
+         0,
+-        t0 + DOUBLE_CLICK + std::time::Duration::from_millis(1)
++        t0 + DOUBLE_CLICK + std::time::Duration::from_millis(1),
++        DOUBLE_CLICK
+     ));
++    // The interval is the caller's (the system setting): a shorter one refuses a slow pair.
++    let short = std::time::Duration::from_millis(200);
++    assert!(!is_double_click(Some((0, t0)), 0, t0 + DOUBLE_CLICK, short));
+ }
+ 
+ #[test]
+diff --git a/crates/inkterm-app/src/sidebar_record_tests.rs b/crates/inkterm-app/src/sidebar_record_tests.rs
+index a58057c..18507d2 100644
+--- a/crates/inkterm-app/src/sidebar_record_tests.rs
++++ b/crates/inkterm-app/src/sidebar_record_tests.rs
+@@ -15,7 +15,7 @@ use winit::keyboard::{Key as WKey, NamedKey as WNamed, NativeKey};
+ 
+ use crate::win::sidebar_focus::focus_route;
+ use inkterm_core::sidebar::keys::commit_focus_key;
+-use inkterm_core::sidebar::rename::{committed_name, is_row_double};
++use inkterm_core::sidebar::rename::{DOUBLE_CLICK, committed_name, is_row_double};
+ 
+ /// Compares `actual` with the recorded text; on a difference writes `actual` to
+ /// `target/r7-actual/<name>` (the repository's `target/`) and fails with the first differing line.
+@@ -206,8 +206,12 @@ fn a_row_double_click_is_the_recorded_interval() {
+     for (i, first) in rows.iter().enumerate() {
+         for (j, second) in rows.iter().enumerate() {
+             for ms in [0u64, 1, 499, 500, 501, 5000] {
+-                let double =
+-                    is_row_double(Some((*first, t0)), *second, t0 + Duration::from_millis(ms));
++                let double = is_row_double(
++                    Some((*first, t0)),
++                    *second,
++                    t0 + Duration::from_millis(ms),
++                    DOUBLE_CLICK,
++                );
+                 writeln!(actual, "first={i} second={j} after_ms={ms} -> {double}")
+                     .expect("writing to a String");
+             }
+@@ -216,13 +220,18 @@ fn a_row_double_click_is_the_recorded_interval() {
+     writeln!(
+         actual,
+         "no earlier press -> {}",
+-        is_row_double(None, rows[0], t0)
++        is_row_double(None, rows[0], t0, DOUBLE_CLICK)
+     )
+     .expect("writing to a String");
+     writeln!(
+         actual,
+         "clock went back -> {}",
+-        is_row_double(Some((rows[0], t0 + Duration::from_secs(1))), rows[0], t0)
++        is_row_double(
++            Some((rows[0], t0 + Duration::from_secs(1))),
++            rows[0],
++            t0,
++            DOUBLE_CLICK
++        )
+     )
+     .expect("writing to a String");
+     check(
+diff --git a/crates/inkterm-app/src/win/input.rs b/crates/inkterm-app/src/win/input.rs
+index c31deeb..009ddf9 100644
+--- a/crates/inkterm-app/src/win/input.rs
++++ b/crates/inkterm-app/src/win/input.rs
+@@ -1069,6 +1069,16 @@ impl Win {
+         {
+             self.sidebar_leave_focus(self.panes.active_id());
+         }
++        // Without a tab bar the title strip is the window's title bar over the sidebar too: the
++        // sidebar has no control there, and only its width handle keeps the press (bugfix-1
++        // D-BF1-45).
++        if state == ElementState::Pressed && self.strip_over_sidebar(pos) {
++            if button == winit::event::MouseButton::Left {
++                self.band_press(Instant::now());
++            }
++            self.swallow_release = true;
++            return;
++        }
+         // The sidebar's presses and their releases never reach a pane (FR-SB-8).
+         if self.sidebar_pointer_button(state, button, pos) {
+             return;
+@@ -1114,7 +1124,26 @@ impl Win {
+         }
+     }
+ 
+-    /// A press on the tab bar or a divider. Returns `true` when it was consumed.
++    /// Whether this window has a title bar now: not the hotkey window, not in full screen.
++    fn plain_window(&self) -> bool {
++        !self.is_hotkey() && self.window.fullscreen().is_none()
++    }
++
++    /// Whether `pos` is in the title strip of a window without a tab bar and over the sidebar,
++    /// its width handle left out (bugfix-1 D-BF1-45).
++    fn strip_over_sidebar(&self, pos: PhysicalPosition<f64>) -> bool {
++        use inkterm_workspace::Hit;
++        self.capture.is_none()
++            && !matches!(self.sidebar_hit(pos), Hit::Outside | Hit::Handle)
++            && super::tabbar::in_title_strip(
++                pos.y / self.window.scale_factor(),
++                f64::from(inkterm_render::model::geometry::TITLEBAR_PT),
++                self.model.tab_bar_visible(),
++                self.plain_window(),
++            )
++    }
++
++    /// A press on the tab bar, the title strip or a divider. Returns `true` when it was consumed.
+     fn press_chrome(
+         &mut self,
+         button: winit::event::MouseButton,
+@@ -1135,7 +1164,12 @@ impl Win {
+             match (button, self.model.tab_hit(pos.x, pos.y)) {
+                 (B::Left, Some(TabHit::Select(i))) => {
+                     let now = Instant::now();
+-                    let double = super::tabbar::is_double_click(self.last_tab_click, i, now);
++                    let double = super::tabbar::is_double_click(
++                        self.last_tab_click,
++                        i,
++                        now,
++                        inkterm_macos::titlebar::double_click_interval(),
++                    );
+                     self.last_tab_click = Some((i, now));
+                     self.select_tab(TabNav::Index(i));
+                     self.tab_drag = Some(i);
+@@ -1148,10 +1182,26 @@ impl Win {
+                 | (B::Middle, Some(TabHit::Select(i) | TabHit::Close(i))) => {
+                     self.close_tab_at(i);
+                 }
++                // The empty part of the bar is the window's title bar.
++                (B::Left, None) if self.plain_window() => self.band_press(Instant::now()),
+                 _ => {}
+             }
+             return true;
+         }
++        // Without a tab bar the title strip is the window's title bar, for every button.
++        if self.capture.is_none()
++            && super::tabbar::in_title_strip(
++                pos.y / self.window.scale_factor(),
++                f64::from(inkterm_render::model::geometry::TITLEBAR_PT),
++                self.model.tab_bar_visible(),
++                self.plain_window(),
++            )
++        {
++            if button == B::Left {
++                self.band_press(Instant::now());
++            }
++            return true;
++        }
+         if button == B::Left && self.capture.is_none() {
+             let vp = self.model.viewport();
+             if let Some(d) = self.model.active().begin_drag(x, y, &vp) {
+diff --git a/crates/inkterm-app/src/win/mod.rs b/crates/inkterm-app/src/win/mod.rs
+index cf5d8b1..8d470f8 100644
+--- a/crates/inkterm-app/src/win/mod.rs
++++ b/crates/inkterm-app/src/win/mod.rs
+@@ -389,6 +389,11 @@ pub(crate) struct Win {
+     pub(crate) tab_rename: Option<crate::layout::window::TabRename>,
+     /// The last press on a tab label: its index and time (double-click, D-FIX-15).
+     pub(crate) last_tab_click: Option<(usize, Instant)>,
++    /// The last press on the empty part of the title-bar band (double-click, bugfix-1 D-BF1-42).
++    pub(crate) last_band_click: Option<Instant>,
++    /// Presses the band took and double-click actions it ran, for the real-window probe.
++    #[cfg(feature = "e2e-hooks")]
++    pub(crate) band_counts: (u32, u32),
+     /// The open inline editor over the tab label (B-008).
+     pub(crate) tab_editor: Option<crate::tab_editor::TabEditor>,
+     /// Generation of the last editor opened (see `is_tab_editor`).
+@@ -880,6 +885,16 @@ impl Win {
+         }
+         let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
+         window.set_ime_allowed(true);
++        // The tab bar lies in the title-bar band: its presses are the view's, not the title
++        // bar's (bugfix-1 D-BF1-40).
++        if let Some(view) = crate::responder::ns_view(&window) {
++            // SAFETY: winit's AppKit content view of the window just made, alive with it; this
++            // is the main thread's event loop.
++            let view: &objc2_app_kit::NSView = unsafe { view.cast().as_ref() };
++            if !inkterm_macos::titlebar::claim_presses(view) {
++                tracing::warn!("title bar: the content view does not keep its presses");
++            }
++        }
+         // I-beam over the sheet (KEY-6); key repeat instead of the accent chooser (KEY-4).
+         window.set_cursor(CursorIcon::Text);
+         macos::disable_press_and_hold();
+@@ -1117,6 +1132,9 @@ impl Win {
+             tab_press: None,
+             tab_rename: None,
+             last_tab_click: None,
++            last_band_click: None,
++            #[cfg(feature = "e2e-hooks")]
++            band_counts: (0, 0),
+             tab_editor: None,
+             tab_editor_gen: 0,
+             sidebar_rename: None,
+diff --git a/crates/inkterm-app/src/win/panes.rs b/crates/inkterm-app/src/win/panes.rs
+index 04df3a9..721ea6f 100644
+--- a/crates/inkterm-app/src/win/panes.rs
++++ b/crates/inkterm-app/src/win/panes.rs
+@@ -487,6 +487,7 @@ impl Win {
+ 
+     /// Applies a relayout: geometry and skin of every visible pane, PTY sizes.
+     fn apply_relayout(&mut self, r: &Relayout) {
++        self.sync_title_text();
+         let eff = self.eff();
+         for pg in &r.geos {
+             let geo = pg.geo;
+diff --git a/crates/inkterm-app/src/win/sidebar_input.rs b/crates/inkterm-app/src/win/sidebar_input.rs
+index 0da039f..3883dac 100644
+--- a/crates/inkterm-app/src/win/sidebar_input.rs
++++ b/crates/inkterm-app/src/win/sidebar_input.rs
+@@ -296,6 +296,17 @@ impl Win {
+         }
+     }
+ 
++    /// Whether a press on the label of row `target` at `now` completes a double-click: the same
++    /// row within the system's double-click time (bugfix-1 D-BF1-44).
++    fn row_double(&self, target: RowTarget, now: Instant) -> bool {
++        is_row_double(
++            self.sidebar_paint.last_row_click(),
++            target,
++            now,
++            inkterm_macos::titlebar::double_click_interval(),
++        )
++    }
++
+     /// A button press or release (FR-SB-5, FR-SB-8). Returns `true` when the sidebar takes it:
+     /// the pane under the pointer then sees neither the press nor its release.
+     pub(crate) fn sidebar_pointer_button(
+@@ -392,8 +403,7 @@ impl Win {
+                         inkterm_workspace::RowPart::Label => {
+                             let (x, y) = self.sidebar_point(pos);
+                             let now = Instant::now();
+-                            let double =
+-                                is_row_double(self.sidebar_paint.last_row_click(), target, now);
++                            let double = self.row_double(target, now);
+                             self.sidebar_paint
+                                 .set_last_row_click((!double).then_some((target, now)));
+                             // Selecting may switch the space (which ends drags): the press
+diff --git a/crates/inkterm-app/src/win/tabbar.rs b/crates/inkterm-app/src/win/tabbar.rs
+index 712f14e..d0db0d9 100644
+--- a/crates/inkterm-app/src/win/tabbar.rs
++++ b/crates/inkterm-app/src/win/tabbar.rs
+@@ -189,20 +189,72 @@ pub(crate) fn rename_unchanged(opened_with: &str, text: &str) -> bool {
+     opened_with.trim() == text.trim()
+ }
+ 
+-/// Two presses on one tab label within this time are a double-click (D-FIX-15): the interval of
+-/// the sidebar's rows.
++/// The double-click time of the tests (the macOS default); the window uses the system's
++/// (`NSEvent.doubleClickInterval`, bugfix-1 D-BF1-44).
++#[cfg(test)]
+ pub(crate) const DOUBLE_CLICK: std::time::Duration = inkterm_core::sidebar::rename::DOUBLE_CLICK;
+ 
+-/// Whether a press on tab `index` at `now` completes a double-click after `last` (D-FIX-15).
++/// Whether a press on tab `index` at `now` completes a double-click after `last` (D-FIX-15): the
++/// same tab within `interval`.
+ pub(crate) fn is_double_click(
+     last: Option<(usize, std::time::Instant)>,
+     index: usize,
+     now: std::time::Instant,
++    interval: std::time::Duration,
+ ) -> bool {
+-    last.is_some_and(|(i, t)| i == index && now.saturating_duration_since(t) <= DOUBLE_CLICK)
++    last.is_some_and(|(i, t)| i == index && now.saturating_duration_since(t) <= interval)
++}
++
++/// Whether a press on the empty part of the title-bar band at `now` completes a double-click
++/// after the press at `last` (bugfix-1 D-BF1-42).
++pub(crate) fn is_band_double(
++    last: Option<std::time::Instant>,
++    now: std::time::Instant,
++    interval: std::time::Duration,
++) -> bool {
++    last.is_some_and(|t| now.saturating_duration_since(t) <= interval)
++}
++
++/// Whether a press at `y_pt` points from the top of the window is in the title strip of a window
++/// that shows no tab bar: the top `strip_pt` points. Never in full screen, where there is no
++/// title bar, and never in the hotkey window (bugfix-1 D-BF1-41).
++pub(crate) fn in_title_strip(y_pt: f64, strip_pt: f64, bar: bool, plain_window: bool) -> bool {
++    plain_window && !bar && y_pt >= 0.0 && y_pt < strip_pt
+ }
+ 
+ impl Win {
++    /// Shows the window's title text only while no tab bar is shown: AppKit draws it in a text
++    /// field over the band, which took the presses meant for the tabs under it (bugfix-1
++    /// D-BF1-43).
++    pub(crate) fn sync_title_text(&self) {
++        if let Some(window) = crate::hotkey_panel::ns_window(&self.window) {
++            inkterm_macos::titlebar::set_title_shown(&window, !self.model.tab_bar_visible());
++        }
++    }
++
++    /// A left press on the empty part of the title-bar band: the second press of a double-click
++    /// runs the user's title-bar action, any other press starts the system's window drag
++    /// (bugfix-1 D-BF1-41, D-BF1-42).
++    pub(crate) fn band_press(&mut self, now: std::time::Instant) {
++        use inkterm_macos::titlebar;
++        let Some(window) = crate::hotkey_panel::ns_window(&self.window) else {
++            return;
++        };
++        let double = is_band_double(self.last_band_click, now, titlebar::double_click_interval());
++        #[cfg(feature = "e2e-hooks")]
++        {
++            self.band_counts.0 += 1;
++            self.band_counts.1 += u32::from(double);
++        }
++        if double {
++            self.last_band_click = None;
++            titlebar::run(&window, titlebar::double_click_action());
++        } else {
++            self.last_band_click = Some(now);
++            let _ = titlebar::drag(&window);
++        }
++    }
++
+     /// Opens the inline rename of tab `index`, its text starting at the current label, in an
+     /// editor over the label (D-FIX-15). `false` when there is no such tab or no editor view.
+     pub(crate) fn begin_tab_rename(&mut self, index: usize) -> bool {
+@@ -418,7 +470,36 @@ impl Win {
+ 
+ #[cfg(test)]
+ mod rename_tests {
+-    use super::{barless_editor, rename_unchanged};
++    use super::{barless_editor, in_title_strip, is_band_double, rename_unchanged};
++    use std::time::{Duration, Instant};
++
++    #[test]
++    fn the_title_strip_is_the_top_of_a_plain_window_without_a_bar() {
++        assert!(in_title_strip(0.0, 28.0, false, true));
++        assert!(in_title_strip(27.9, 28.0, false, true));
++        assert!(!in_title_strip(28.0, 28.0, false, true), "below the strip");
++        assert!(
++            !in_title_strip(5.0, 28.0, true, true),
++            "the tab bar owns it"
++        );
++        assert!(
++            !in_title_strip(5.0, 28.0, false, false),
++            "full screen, hotkey"
++        );
++    }
++
++    #[test]
++    fn a_band_double_click_is_two_presses_within_the_interval() {
++        let t0 = Instant::now();
++        let i = Duration::from_millis(300);
++        assert!(!is_band_double(None, t0, i));
++        assert!(is_band_double(Some(t0), t0 + i, i));
++        assert!(!is_band_double(
++            Some(t0),
++            t0 + i + Duration::from_millis(1),
++            i
++        ));
++    }
+ 
+     #[test]
+     fn the_editor_without_a_bar_is_centred_in_the_title_strip() {
+diff --git a/crates/inkterm-app/src/win/window_e2e.rs b/crates/inkterm-app/src/win/window_e2e.rs
+index 8900c29..6f6bebf 100644
+--- a/crates/inkterm-app/src/win/window_e2e.rs
++++ b/crates/inkterm-app/src/win/window_e2e.rs
+@@ -42,6 +42,14 @@ const EVENT_DELAY_S: f64 = 0.02;
+ pub(crate) enum Spot {
+     /// The sidebar's width handle at half the window's height, moved right by this many points.
+     Handle(f64),
++    /// The middle of the label of the tab cell with this index.
++    Tab(usize),
++    /// The empty part of the tab bar, 30 points right of the last tab cell.
++    BarEmpty,
++    /// The title strip of a window without a tab bar, 60 points from its right edge.
++    Strip,
++    /// The same strip over the expanded sidebar, 30 points left of the sidebar's right edge.
++    StripSide,
+ }
+ 
+ /// A key a key step types.
+@@ -129,6 +137,65 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
+             (800, Report("kept")),
+             (100, Exit),
+         ],
++        // TS-1, VS-1: a click on the first tab (under the place of the window's title text)
++        // selects it, a second click renames it; the window is never zoomed.
++        "tab-double" => vec![
++            (1500, NewTab),
++            (800, Report("start")),
++            (100, Press(Spot::Tab(0), 1)),
++            (30, Release(Spot::Tab(0), 1)),
++            (600, Report("clicked")),
++            (700, Press(Spot::Tab(0), 1)),
++            (30, Release(Spot::Tab(0), 1)),
++            (40, Press(Spot::Tab(0), 2)),
++            (30, Release(Spot::Tab(0), 2)),
++            (800, Report("double")),
++            (100, Exit),
++        ],
++        // TS-4: a drag from the first tab to the second reorders the tabs; the window stays.
++        "tab-drag" => vec![
++            (1500, NewTab),
++            (800, Report("start")),
++            (100, Press(Spot::Tab(0), 1)),
++            (50, Move(Spot::Tab(0))),
++            (50, Move(Spot::Tab(1))),
++            (50, Move(Spot::Tab(1))),
++            (50, Release(Spot::Tab(1), 1)),
++            (800, Report("dragged")),
++            (100, Exit),
++        ],
++        // D-BF1-41, D-BF1-42: the empty part of the tab bar is the title bar: a press is taken
++        // by the band, a double-click runs the user's title-bar action.
++        "band-double" => vec![
++            (1500, NewTab),
++            (800, Report("start")),
++            (100, Press(Spot::BarEmpty, 1)),
++            (30, Release(Spot::BarEmpty, 1)),
++            (40, Press(Spot::BarEmpty, 2)),
++            (30, Release(Spot::BarEmpty, 2)),
++            (1500, Report("double")),
++            (100, Exit),
++        ],
++        // The same in the title strip of a window with one tab and no tab bar.
++        "strip-double" => vec![
++            (1500, Report("start")),
++            (100, Press(Spot::Strip, 1)),
++            (30, Release(Spot::Strip, 1)),
++            (40, Press(Spot::Strip, 2)),
++            (30, Release(Spot::Strip, 2)),
++            (1500, Report("double")),
++            (100, Exit),
++        ],
++        // D-BF1-45: the same over the expanded sidebar.
++        "strip-side" => vec![
++            (1500, Report("start")),
++            (100, Press(Spot::StripSide, 1)),
++            (30, Release(Spot::StripSide, 1)),
++            (40, Press(Spot::StripSide, 2)),
++            (30, Release(Spot::StripSide, 2)),
++            (1500, Report("double")),
++            (100, Exit),
++        ],
+         // SK-3: a focus change by keyboard in a zoomed tab ends the zoom on screen too.
+         "zoom-focus" => vec![
+             (1500, Act(Action::SplitRight)),
+@@ -341,8 +408,48 @@ impl Win {
+     /// Where `spot` is, in window points with y from the bottom of the content view.
+     fn window_e2e_spot(&self, window: &NSWindow, spot: Spot) -> Option<(f64, f64)> {
+         let height = window.contentView()?.frame().size.height;
++        let scale = self.window.scale_factor();
+         let (x, y_top) = match spot {
+             Spot::Handle(dx) => (self.model.sidebar_width_pt() - 1.0 + dx, height / 2.0),
++            Spot::Tab(index) => {
++                let cell = self
++                    .model
++                    .tab_cells()
++                    .into_iter()
++                    .find(|c| c.index == index)?;
++                // Left of the close button, which sits at the cell's right end.
++                let x = f64::from(cell.rect.x) + f64::from(cell.close.x - cell.rect.x) / 2.0;
++                (x / scale, f64::from(cell.rect.y + cell.rect.h / 2) / scale)
++            }
++            Spot::BarEmpty => {
++                let bar = self.model.computed().and_then(|c| c.tab_bar)?;
++                let last = self
++                    .model
++                    .tab_cells()
++                    .into_iter()
++                    .map(|c| c.rect)
++                    .next_back()?;
++                let x = f64::from(last.x + last.w) / scale + 30.0;
++                if x * scale >= f64::from(bar.x + bar.w) {
++                    return None;
++                }
++                (x, f64::from(bar.y + bar.h / 2) / scale)
++            }
++            Spot::Strip => {
++                if self.model.tab_bar_visible() {
++                    return None;
++                }
++                let width = window.contentView()?.frame().size.width;
++                (width - 60.0, 14.0)
++            }
++            Spot::StripSide => {
++                // Right of the window's buttons, left of the width handle.
++                let side = self.model.sidebar_width_pt();
++                if self.model.tab_bar_visible() || side < 110.0 {
++                    return None;
++                }
++                (side - 30.0, 14.0)
++            }
+         };
+         Some((x, height - y_top))
+     }
+@@ -395,11 +502,18 @@ impl Win {
+     /// The state of this window for a report line.
+     pub(crate) fn window_e2e_state(&self) -> String {
+         let (frame, zoomed, mini) = crate::hotkey_panel::ns_window(&self.window).map_or(
+-            ("0x0".to_owned(), false, false),
++            ("0x0@0,0 title_text=false".to_owned(), false, false),
+             |w| {
+                 let f = w.frame();
+                 (
+-                    format!("{:.0}x{:.0}", f.size.width, f.size.height),
++                    format!(
++                        "{:.0}x{:.0} origin={:.0},{:.0} title_text={}",
++                        f.size.width,
++                        f.size.height,
++                        f.origin.x,
++                        f.origin.y,
++                        inkterm_macos::titlebar::title_shown(&w)
++                    ),
+                     w.isZoomed(),
+                     w.isMiniaturized(),
+                 )
+@@ -434,7 +548,7 @@ impl Win {
+         format!(
+             "frame={frame} zoomed={zoomed} mini={mini} tabs={} active={} order={} titles={} \
+              rename={} editor={} panes={} shown={} focused={} tab_zoomed={} hold={} \
+-             sidebar={:.0} ghost={} sizes={}",
++             sidebar={:.0} ghost={} sizes={} band={} band_actions={} dbl={}",
+             tabs.len(),
+             self.model.active_index(),
+             order.join(","),
+@@ -449,6 +563,9 @@ impl Win {
+             self.model.sidebar_width_pt(),
+             self.sidebar_paint.ghost().is_some(),
+             sizes.join(","),
++            self.band_counts.0,
++            self.band_counts.1,
++            inkterm_macos::titlebar::double_click_action().name(),
+         )
+     }
+ 
+diff --git a/crates/inkterm-app/tests/it/window_e2e.rs b/crates/inkterm-app/tests/it/window_e2e.rs
+index b1ce421..ab4ed88 100644
+--- a/crates/inkterm-app/tests/it/window_e2e.rs
++++ b/crates/inkterm-app/tests/it/window_e2e.rs
+@@ -43,6 +43,13 @@ impl Run {
+             args: &[],
+         }
+     }
++
++    fn visible(scenario: &'static str) -> Self {
++        Self {
++            visible: true,
++            ..Self::hidden(scenario)
++        }
++    }
+ }
+ 
+ /// What a run left: its stderr, and the folder it ran in (kept until dropped).
+@@ -346,3 +353,131 @@ fn hidden_a_focus_change_in_a_zoomed_tab_shows_every_pane_again() {
+     assert_eq!(shown.split(',').count(), 2, "shown={shown}");
+     assert!(shown.split(',').any(|p| p == focused), "shown={shown}");
+ }
++
++/// The title-bar band, hidden part (D-BF1-41 to D-BF1-43): the window logic. The same scripts
++/// run on a visible window in the `visible_*` tests below, where AppKit's title bar takes part.
++fn band_double(run: &Run) {
++    let ran = start(run, |_| {});
++    assert_eq!(ran.field("start", "band"), "0");
++    assert_eq!(ran.field("double", "band"), "2", "the band took no press");
++    assert_eq!(ran.field("double", "band_actions"), "1", "no double-click");
++    assert_eq!(ran.field("double", "tabs"), ran.field("start", "tabs"));
++    assert_eq!(ran.field("double", "active"), ran.field("start", "active"));
++    assert_eq!(ran.field("double", "rename"), "false");
++    if run.visible {
++        // What the user's setting asks for happened to the window.
++        let action = ran.field("double", "dbl");
++        assert_eq!(ran.field("double", "zoomed") == "true", action == "zoom");
++        assert_eq!(ran.field("double", "mini") == "true", action == "minimize");
++    }
++}
++
++/// A click on a tab selects it, a double-click renames it, and neither zooms the window.
++fn tab_double(run: &Run) {
++    let ran = start(run, |_| {});
++    assert_eq!(ran.field("start", "active"), "1");
++    assert_eq!(
++        ran.field("start", "title_text"),
++        "false",
++        "VS-1: the title text"
++    );
++    assert_eq!(
++        ran.field("clicked", "active"),
++        "0",
++        "the click did not select"
++    );
++    assert_eq!(ran.field("double", "rename"), "true", "no rename opened");
++    assert_eq!(ran.field("double", "editor"), "true");
++    for label in ["clicked", "double"] {
++        assert_eq!(ran.field(label, "zoomed"), "false", "the window zoomed");
++        assert_eq!(ran.field(label, "mini"), "false");
++        assert_eq!(ran.field(label, "frame"), ran.field("start", "frame"));
++        assert_eq!(
++            ran.field(label, "band"),
++            "0",
++            "a tab press went to the band"
++        );
++    }
++}
++
++/// A drag from one tab to the next reorders them and leaves the window where it is.
++fn tab_drag(run: &Run) {
++    let ran = start(run, |_| {});
++    let order = ran.field("start", "order");
++    let (a, b) = order.split_once(',').unwrap();
++    assert_eq!(
++        ran.field("dragged", "order"),
++        format!("{b},{a}"),
++        "no reorder"
++    );
++    assert_eq!(ran.field("dragged", "origin"), ran.field("start", "origin"));
++    assert_eq!(ran.field("dragged", "frame"), ran.field("start", "frame"));
++    assert_eq!(ran.field("dragged", "band"), "0");
++}
++
++#[test]
++#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
++fn hidden_the_empty_tab_bar_is_the_title_bar() {
++    band_double(&Run::hidden("band-double"));
++}
++
++#[test]
++#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
++fn hidden_the_title_strip_without_a_bar_is_the_title_bar() {
++    let ran = start(&Run::hidden("strip-double"), |_| {});
++    assert_eq!(
++        ran.field("start", "title_text"),
++        "true",
++        "no bar: the title"
++    );
++    band_double(&Run::hidden("strip-double"));
++}
++
++/// The run of `strip-side`: one tab, the sidebar expanded.
++fn strip_side(visible: bool) -> Run {
++    Run {
++        sidebar: "always",
++        visible,
++        ..Run::hidden("strip-side")
++    }
++}
++
++/// D-BF1-45: the title strip over the expanded sidebar is the title bar too. Before the fix the
++/// sidebar took the press and nothing happened.
++#[test]
++#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
++fn hidden_the_title_strip_over_the_sidebar_is_the_title_bar() {
++    band_double(&strip_side(false));
++}
++
++#[test]
++#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
++fn hidden_a_tab_takes_its_click_double_click_and_drag() {
++    tab_double(&Run::hidden("tab-double"));
++    tab_drag(&Run::hidden("tab-drag"));
++}
++
++/// TS-1, VS-1 on a real title bar: before the fix the double-click zoomed the window and the
++/// click on the first tab went to the window's title text.
++#[test]
++#[ignore = "a window on an unlocked screen; run with `CI_VISIBLE=1 just ci full e2e-window`"]
++fn visible_a_tab_takes_its_click_and_double_click_from_the_title_bar() {
++    tab_double(&Run::visible("tab-double"));
++}
++
++/// TS-4 on a real title bar: before the fix a drag that started on a tab was the title bar's.
++#[test]
++#[ignore = "a window on an unlocked screen; run with `CI_VISIBLE=1 just ci full e2e-window`"]
++fn visible_a_tab_drag_reorders_and_never_moves_the_window() {
++    tab_drag(&Run::visible("tab-drag"));
++}
++
++/// D-BF1-42 on a real title bar: a double-click on the empty bar and on the title strip runs
++/// the action of System Settings.
++#[test]
++#[ignore = "a window on an unlocked screen; run with `CI_VISIBLE=1 just ci full e2e-window`"]
++fn visible_a_double_click_on_the_empty_band_runs_the_system_action() {
++    band_double(&Run::visible("band-double"));
++    band_double(&Run::visible("strip-double"));
++    band_double(&strip_side(true));
++}
+diff --git a/crates/inkterm-core/src/sidebar/rename.rs b/crates/inkterm-core/src/sidebar/rename.rs
+index a7de9ac..aacf832 100644
+--- a/crates/inkterm-core/src/sidebar/rename.rs
++++ b/crates/inkterm-core/src/sidebar/rename.rs
+@@ -9,8 +9,8 @@ use inkterm_workspace::RowTarget;
+ use inkterm_workspace::space::sanitise_name;
+ use inkterm_workspace::view::Rect;
+ 
+-/// Two presses on one row label (or on one tab label of the tab bar, D-FIX-15) within this time
+-/// are a double-click.
++/// The double-click time when the system's is not known (tests; the macOS default): the
++/// application passes `NSEvent.doubleClickInterval` to [`is_row_double`] (bugfix-1 D-BF1-44).
+ pub const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+ 
+ /// Where a row's label starts after its indent, in points: the disclosure box (16), the mark
+@@ -157,10 +157,16 @@ pub fn commit_applies(open: &Open, exists: bool, structure: u64) -> bool {
+     exists && structure == open.structure
+ }
+ 
+-/// Whether a press on `row` at `now` completes a double-click after `last` (FR-SB-9).
++/// Whether a press on `row` at `now` completes a double-click after `last` (FR-SB-9): the same
++/// row within `interval`.
+ #[must_use]
+-pub fn is_row_double(last: Option<(RowTarget, Instant)>, row: RowTarget, now: Instant) -> bool {
+-    last.is_some_and(|(r, t)| r == row && now.saturating_duration_since(t) <= DOUBLE_CLICK)
++pub fn is_row_double(
++    last: Option<(RowTarget, Instant)>,
++    row: RowTarget,
++    now: Instant,
++    interval: Duration,
++) -> bool {
++    last.is_some_and(|(r, t)| r == row && now.saturating_duration_since(t) <= interval)
+ }
+ 
+ #[cfg(test)]
+@@ -344,21 +350,24 @@ mod tests {
+         let t0 = Instant::now();
+         let row = RowTarget::Space(SpaceId::new(1));
+         let other = RowTarget::Pane(PaneRef::new(1));
+-        assert!(!is_row_double(None, row, t0));
++        assert!(!is_row_double(None, row, t0, DOUBLE_CLICK));
+         assert!(is_row_double(
+             Some((row, t0)),
+             row,
+-            t0 + Duration::from_millis(100)
++            t0 + Duration::from_millis(100),
++            DOUBLE_CLICK
+         ));
+         assert!(!is_row_double(
+             Some((row, t0)),
+             other,
+-            t0 + Duration::from_millis(100)
++            t0 + Duration::from_millis(100),
++            DOUBLE_CLICK
+         ));
+         assert!(!is_row_double(
+             Some((row, t0)),
+             row,
+-            t0 + Duration::from_millis(900)
++            t0 + Duration::from_millis(900),
++            DOUBLE_CLICK
+         ));
+     }
+ }
+diff --git a/crates/inkterm-macos/src/lib.rs b/crates/inkterm-macos/src/lib.rs
+index 6a2de58..d883e9e 100644
+--- a/crates/inkterm-macos/src/lib.rs
++++ b/crates/inkterm-macos/src/lib.rs
+@@ -21,3 +21,4 @@ pub mod dock;
+ pub mod macos;
+ mod registry;
+ pub mod secure_input;
++pub mod titlebar;
+diff --git a/crates/inkterm-macos/src/titlebar.rs b/crates/inkterm-macos/src/titlebar.rs
+new file mode 100644
+index 0000000..c254cd6
+--- /dev/null
++++ b/crates/inkterm-macos/src/titlebar.rs
+@@ -0,0 +1,203 @@
++//! The title-bar band of a window whose content lies under a transparent title bar
++//! (`docs/specs/bugfix-1.md` section 8).
++//!
++//! AppKit treats a press on a view inside the title-bar band as a press on the title bar (a
++//! drag moves the window, a double click zooms it) for as long as the view answers YES to
++//! `mouseDownCanMoveWindow`, which a view that is not opaque does by default. winit's content
++//! view does not override it, so the tab bar drawn in the band lost its presses to the window.
++//! [`claim_presses`] adds the override (NO) to the view's class; the app then moves the window
++//! itself on a press on the empty part of the band and runs the user's double-click action
++//! there ([`double_click_action`], [`run`]). While the tab bar is shown the window's own title
++//! text is hidden ([`set_title_shown`]): AppKit draws it in a text field over the band, and
++//! that field took the presses meant for the tabs under it.
++
++use std::ffi::CStr;
++use std::time::Duration;
++
++use objc2::rc::Retained;
++use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
++use objc2::{Encode as _, class, msg_send, sel};
++use objc2_app_kit::{NSApplication, NSView, NSWindow, NSWindowTitleVisibility};
++use objc2_foundation::MainThreadMarker;
++use objc2_foundation::{NSString, NSUserDefaults};
++
++/// What a double click on the empty part of the title-bar band does: the user's setting
++/// "Double-click a window's title bar to" of System Settings.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum DoubleClickAction {
++    /// Zoom (the default; the setting calls it "Zoom", older systems "Maximize").
++    Zoom,
++    /// Minimise.
++    Minimize,
++    /// Do nothing.
++    Nothing,
++}
++
++impl DoubleClickAction {
++    /// A short name for logs and reports.
++    #[must_use]
++    pub fn name(self) -> &'static str {
++        match self {
++            Self::Zoom => "zoom",
++            Self::Minimize => "minimize",
++            Self::Nothing => "none",
++        }
++    }
++}
++
++/// The action for the two global preference values: `AppleActionOnDoubleClick` (macOS 10.11
++/// and later: `Maximize`, `Minimize` or `None`) and, when that key is not set, the older
++/// boolean `AppleMiniaturizeOnDoubleClick`. Neither set: zoom, the system default.
++#[must_use]
++pub fn action_from(action: Option<&str>, miniaturize: Option<bool>) -> DoubleClickAction {
++    match (action, miniaturize) {
++        (Some("Minimize"), _) | (None, Some(true)) => DoubleClickAction::Minimize,
++        (Some("None"), _) => DoubleClickAction::Nothing,
++        _ => DoubleClickAction::Zoom,
++    }
++}
++
++/// The user's double-click action, read from the global preferences now.
++#[must_use]
++pub fn double_click_action() -> DoubleClickAction {
++    let defaults = NSUserDefaults::standardUserDefaults();
++    let action = defaults
++        .stringForKey(&NSString::from_str("AppleActionOnDoubleClick"))
++        .map(|s| s.to_string());
++    let key = NSString::from_str("AppleMiniaturizeOnDoubleClick");
++    let miniaturize = defaults
++        .objectForKey(&key)
++        .is_some()
++        .then(|| defaults.boolForKey(&key));
++    action_from(action.as_deref(), miniaturize)
++}
++
++/// Runs `action` on `window`, as a double click on its title bar would.
++pub fn run(window: &NSWindow, action: DoubleClickAction) {
++    match action {
++        DoubleClickAction::Zoom => window.performZoom(None),
++        DoubleClickAction::Minimize => window.performMiniaturize(None),
++        DoubleClickAction::Nothing => {}
++    }
++}
++
++/// `NSEventTypeLeftMouseDown`.
++const LEFT_MOUSE_DOWN: usize = 1;
++
++/// Starts the system's window drag of `window` from the press being handled now, as a press on
++/// its title bar does. Only while the application's current event is a left press in this
++/// window (AppKit needs that event); otherwise nothing happens. Returns whether a drag started.
++pub fn drag(window: &NSWindow) -> bool {
++    let Some(mtm) = MainThreadMarker::new() else {
++        return false;
++    };
++    let app = NSApplication::sharedApplication(mtm);
++    // SAFETY: `currentEvent` returns the event being handled (an `NSEvent`) or nil.
++    let event: Option<Retained<AnyObject>> = unsafe { msg_send![&*app, currentEvent] };
++    let Some(event) = event else {
++        return false;
++    };
++    // SAFETY: plain queries of a live `NSEvent`: its type (an `NSUInteger` enum) and window.
++    let kind: usize = unsafe { msg_send![&*event, type] };
++    // SAFETY: as above.
++    let of: Option<Retained<NSWindow>> = unsafe { msg_send![&*event, window] };
++    let here = of.is_some_and(|w| std::ptr::eq(Retained::as_ptr(&w), std::ptr::from_ref(window)));
++    if kind != LEFT_MOUSE_DOWN || !here {
++        return false;
++    }
++    // SAFETY: a left press of this window, the event `performWindowDragWithEvent:` asks for.
++    let _: () = unsafe { msg_send![window, performWindowDragWithEvent: &*event] };
++    true
++}
++
++/// The longest time between the two presses of a double click: the system setting
++/// (`NSEvent.doubleClickInterval`).
++#[must_use]
++pub fn double_click_interval() -> Duration {
++    // SAFETY: a class property of `NSEvent` that returns a plain `NSTimeInterval` (a double).
++    let seconds: f64 = unsafe { msg_send![class!(NSEvent), doubleClickInterval] };
++    Duration::try_from_secs_f64(seconds).unwrap_or(Duration::from_millis(500))
++}
++
++/// Shows or hides the title text AppKit draws in the title bar of `window`. The title itself
++/// (Window menu, Mission Control, accessibility) is not changed.
++pub fn set_title_shown(window: &NSWindow, shown: bool) {
++    let want = if shown {
++        NSWindowTitleVisibility::Visible
++    } else {
++        NSWindowTitleVisibility::Hidden
++    };
++    if window.titleVisibility() != want {
++        window.setTitleVisibility(want);
++    }
++}
++
++/// Whether the title text of `window` is shown.
++#[must_use]
++pub fn title_shown(window: &NSWindow) -> bool {
++    window.titleVisibility() == NSWindowTitleVisibility::Visible
++}
++
++/// `mouseDownCanMoveWindow` of a view that keeps its presses.
++unsafe extern "C-unwind" fn keeps_presses(_this: *mut AnyObject, _cmd: Sel) -> Bool {
++    Bool::NO
++}
++
++/// Makes the class of `view` answer NO to `mouseDownCanMoveWindow`, so a press on the view
++/// inside the title-bar band is the view's and not the title bar's. Returns whether the class
++/// answers NO afterwards. The class of the view itself gets the method (winit's view class, which
++/// does not define it); a class that already defines it is left alone.
++pub fn claim_presses(view: &NSView) -> bool {
++    let object: &AnyObject = view.as_ref();
++    let class: &AnyClass = object.class();
++    let Ok(encoding) = std::ffi::CString::new(format!("{}@:", Bool::ENCODING)) else {
++        return false;
++    };
++    let encoding: &CStr = &encoding;
++    // SAFETY: `Imp` is the untyped form of a method implementation; `keeps_presses` has the
++    // argument and return types of the encoding registered with it below (BOOL, object,
++    // selector) and is only called through the Objective-C runtime.
++    let imp: Imp = unsafe {
++        std::mem::transmute::<unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool, Imp>(
++            keeps_presses,
++        )
++    };
++    // SAFETY: `class` is the live class of `view`; `class_addMethod` copies the encoding string
++    // and does not replace a method the class itself already has.
++    let _added = unsafe {
++        objc2::ffi::class_addMethod(
++            std::ptr::from_ref(class).cast_mut(),
++            sel!(mouseDownCanMoveWindow),
++            imp,
++            encoding.as_ptr(),
++        )
++    };
++    // SAFETY: a plain query of a live view.
++    let can_move: bool = unsafe { msg_send![view, mouseDownCanMoveWindow] };
++    !can_move
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{DoubleClickAction, action_from};
++
++    #[test]
++    fn the_double_click_action_follows_the_two_preference_keys() {
++        assert_eq!(action_from(None, None), DoubleClickAction::Zoom);
++        assert_eq!(action_from(Some("Maximize"), None), DoubleClickAction::Zoom);
++        assert_eq!(
++            action_from(Some("Minimize"), None),
++            DoubleClickAction::Minimize
++        );
++        assert_eq!(action_from(Some("None"), None), DoubleClickAction::Nothing);
++        // The newer key wins over the older boolean.
++        assert_eq!(
++            action_from(Some("Maximize"), Some(true)),
++            DoubleClickAction::Zoom
++        );
++        assert_eq!(action_from(None, Some(true)), DoubleClickAction::Minimize);
++        assert_eq!(action_from(None, Some(false)), DoubleClickAction::Zoom);
++        // An unknown value is the system default.
++        assert_eq!(action_from(Some("Fill"), None), DoubleClickAction::Zoom);
++    }
++}
+diff --git a/docs/MAP.md b/docs/MAP.md
+index d1ffd02..2d24697 100644
+--- a/docs/MAP.md
++++ b/docs/MAP.md
+@@ -135,6 +135,7 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
+ - crates/inkterm-macos/src/macos.rs - small AppKit and process calls: beep, press-and-hold, confirm dialogs, the Dock badge, process name and cwd; `beep`, `confirm_paste`, `paste_sheet`, `process_name` (was `inkterm-app/src/macos.rs`)
+ - crates/inkterm-macos/src/registry.rs - private: the one main-thread registry, the state AppKit callbacks reach, one slot per former `thread_local!` static of `apple_events.rs` and `dock.rs`; `Registry`, `with` (was `inkterm-app/src/registry.rs`)
+ - crates/inkterm-macos/src/secure_input.rs - Secure Keyboard Entry (FR-IN-7, SEC-9); `Backend`, `Carbon`, `SecureInput`, `track`, `system_enabled` (was `inkterm-app/src/secure_input.rs`)
++- crates/inkterm-macos/src/titlebar.rs - the title-bar band of a window with content under a transparent title bar (bugfix-1 section 8): `claim_presses` (the content view answers NO to `mouseDownCanMoveWindow`), `drag` (the system window drag from the current left press), `DoubleClickAction`, `action_from`, `double_click_action` (`AppleActionOnDoubleClick`), `run`, `double_click_interval`, `set_title_shown`, `title_shown`
+ 
+ ### inkterm-config (schema, parse, keys, live reload)
+ 

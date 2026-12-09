@@ -1,0 +1,520 @@
+diff --git a/crates/inkterm-app/src/app.rs b/crates/inkterm-app/src/app.rs
+index e130aac..29e9944 100644
+--- a/crates/inkterm-app/src/app.rs
++++ b/crates/inkterm-app/src/app.rs
+@@ -1072,6 +1072,10 @@ impl App {
+     /// that name a command (`-e`) or are automation end with their last window, which keeps
+     /// the exit code of the command.
+     fn keeps_running(&self) -> bool {
++        #[cfg(feature = "e2e-hooks")]
++        if crate::win::window_e2e::session_run() {
++            return true;
++        }
+         self.opts.command.is_none() && !crate::instance::is_automation(&self.opts)
+     }
+ 
+@@ -1114,6 +1118,13 @@ impl App {
+ 
+     /// Drops window `id` and its Edit-menu responder (taken out of the chain first).
+     fn remove_win(&mut self, id: WindowId) {
++        // The last regular window takes the session with it: a state without windows is never
++        // written (`session_glue::should_write`), so what changed since the last write goes to
++        // the file now, while the window is still there (bugfix-1 D-BF1-22).
++        if self.hotkey_win != Some(id) && self.regular_wins() == 1 && self.wins.contains_key(&id) {
++            let wins = &mut self.wins;
++            self.saver.flush(|| snapshot(wins));
++        }
+         self.responders.remove(&id);
+         self.wins.remove(&id);
+         if self.hotkey_win == Some(id) {
+@@ -1202,13 +1213,19 @@ impl App {
+     /// Brings the saved session back (FR-WIN-2): its windows, tabs, splits and folders, no
+     /// scrollback. Returns whether a window opened. A corrupt or missing file starts fresh.
+     fn restore_session(&mut self, el: &ActiveEventLoop) -> bool {
+-        if !session_enabled(&self.opts) || self.opts.working_directory.is_some() {
++        if !session_enabled(&self.opts) {
+             return false;
+         }
+         let Some(path) = crate::layout::session::default_path() else {
+             return false;
+         };
+         let Some(restored) = session_glue::load_restored(&path) else {
++            // A file this build cannot read is kept under another name before the saver writes
++            // a new one (bugfix-1 D-BF1-23).
++            // A file that reads but gives nothing to restore is kept as a copy (D-BF1-24).
++            if session_glue::keep_unreadable(&path).is_none() {
++                session_glue::keep_if_incomplete(&path, 0);
++            }
+             return false;
+         };
+         let mut opened = 0;
+@@ -1244,6 +1261,9 @@ impl App {
+                 Err(e) => tracing::warn!("session restore: {e}"),
+             }
+         }
++        // A saved window that did not come back is gone from the next write: the file as it
++        // was is kept as a copy first (bugfix-1 D-BF1-24).
++        session_glue::keep_if_incomplete(&path, opened);
+         opened > 0
+     }
+ 
+@@ -2082,10 +2102,11 @@ impl ApplicationHandler<UserEvent> for App {
+                 let _ = proxy.send_event(UserEvent::Open(r));
+             })
+         });
+-        // The saved session comes back first (FR-WIN-2); a launch that names a command or a
+-        // folder, and automation runs, start as asked.
++        // The saved session comes back first (FR-WIN-2); a launch that names a command, and
++        // automation runs, start as asked. A launch that names a folder opens its window next
++        // to the restored ones (bugfix-1 D-BF1-21).
+         let restored = self.restore_session(el);
+-        if !restored
++        if (!restored || self.opts.working_directory.is_some())
+             && !crate::instance::replaces_default_window(self.opts.command.is_some(), &queued)
+         {
+             let opts = self.opts.clone();
+@@ -2649,6 +2670,10 @@ type RestoredWindow = (
+ /// Whether this run writes the session file: `window.restore` on, and not a run that ends with
+ /// its window (`-e` command, screenshot, benchmark, timed exit).
+ fn session_enabled(opts: &Options) -> bool {
++    #[cfg(feature = "e2e-hooks")]
++    if crate::win::window_e2e::session_run() {
++        return opts.restore;
++    }
+     opts.restore && opts.command.is_none() && !crate::instance::is_automation(opts)
+ }
+ 
+diff --git a/crates/inkterm-app/src/layout/model.rs b/crates/inkterm-app/src/layout/model.rs
+index 56d8ea9..615a60e 100644
+--- a/crates/inkterm-app/src/layout/model.rs
++++ b/crates/inkterm-app/src/layout/model.rs
+@@ -306,6 +306,12 @@ impl Model {
+         self.active().focused()
+     }
+ 
++    /// The PTY size the last layout gave `pane` (columns, rows), for the real-window probe.
++    #[cfg(feature = "e2e-hooks")]
++    pub(crate) fn laid_out_size(&self, pane: PaneId) -> Option<(u16, u16)> {
++        self.sizes.get(&pane).map(|s| (s.0, s.1))
++    }
++
+     /// Every pane of every tab.
+     pub(crate) fn all_panes(&self) -> Vec<PaneId> {
+         self.tabs().into_iter().flat_map(Tab::panes).collect()
+diff --git a/crates/inkterm-app/src/session_glue.rs b/crates/inkterm-app/src/session_glue.rs
+index f94a86f..9b8c19a 100644
+--- a/crates/inkterm-app/src/session_glue.rs
++++ b/crates/inkterm-app/src/session_glue.rs
+@@ -174,6 +174,74 @@ pub(crate) fn load_restored(path: &Path) -> Option<Restored> {
+     restored
+ }
+ 
++/// Moves a session file this build cannot read (damaged, or written by a newer build) to
++/// `session.json.bad` next to it, replacing an older one, so the saver's next write does not
++/// destroy it. A missing file, a file that reads, and anything that is not a regular file are
++/// left alone. Returns the new path when the file was moved.
++pub(crate) fn keep_unreadable(path: &Path) -> Option<PathBuf> {
++    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) || Session::load(path).is_some()
++    {
++        return None;
++    }
++    let mut name = path.file_name()?.to_owned();
++    name.push(".bad");
++    let kept = path.with_file_name(name);
++    match std::fs::rename(path, &kept) {
++        Ok(()) => {
++            tracing::warn!(kept = %kept.display(), "session: unreadable file kept aside");
++            Some(kept)
++        }
++        Err(e) => {
++            tracing::warn!(error = %e, "session: cannot keep the unreadable file aside");
++            None
++        }
++    }
++}
++
++/// Whether a restore left a saved window behind: fewer windows opened than the file holds
++/// (bugfix-1 D-BF1-24).
++#[must_use]
++pub(crate) fn restore_incomplete(opened: usize, saved: usize) -> bool {
++    opened < saved
++}
++
++/// Keeps a copy of the session file ([`keep_copy`]) when it holds more windows than the `opened`
++/// ones the restore brought back. A file without windows has nothing to lose and is not copied
++/// (bugfix-1 D-BF1-24).
++pub(crate) fn keep_if_incomplete(path: &Path, opened: usize) -> Option<PathBuf> {
++    let saved = Session::load(path)?.windows.len();
++    if restore_incomplete(opened, saved) {
++        keep_copy(path)
++    } else {
++        None
++    }
++}
++
++/// Copies the session file to `session.json.bad` next to it, replacing an older one (the one
++/// generation of [`keep_unreadable`]), so the saver's next write does not destroy a layout the
++/// restore could not bring back in full. Only a regular file is copied. Returns the copy's path.
++pub(crate) fn keep_copy(path: &Path) -> Option<PathBuf> {
++    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
++        return None;
++    }
++    let mut name = path.file_name()?.to_owned();
++    name.push(".bad");
++    let kept = path.with_file_name(name);
++    let mut part = kept.clone().into_os_string();
++    part.push(".part");
++    let part = PathBuf::from(part);
++    match std::fs::copy(path, &part).and_then(|_| std::fs::rename(&part, &kept)) {
++        Ok(()) => {
++            tracing::warn!(kept = %kept.display(), "session: not fully restored, a copy is kept");
++            Some(kept)
++        }
++        Err(e) => {
++            tracing::warn!(error = %e, "session: cannot keep a copy of the file");
++            None
++        }
++    }
++}
++
+ /// The folder a restored pane starts in: the saved one when it is still a directory, else the
+ /// home folder (`None` keeps the default of the pty when there is no home either).
+ pub(crate) fn restore_cwd(saved: Option<&str>) -> Option<PathBuf> {
+@@ -490,6 +558,63 @@ mod tests {
+         assert!(!off.exists());
+     }
+ 
++    #[test]
++    fn an_unreadable_session_file_is_kept_aside() {
++        let dir = scratch("bad");
++        let path = dir.path().join("session.json");
++        let kept = dir.path().join("session.json.bad");
++        // No file, and a file that reads: nothing moves.
++        assert_eq!(keep_unreadable(&path), None);
++        capture(Vec::new()).save(&path).unwrap();
++        assert_eq!(keep_unreadable(&path), None);
++        assert!(path.exists() && !kept.exists());
++        // A newer version and a damaged file move, the second over the first.
++        for bytes in [&br#"{"version": 99, "windows": []}"#[..], &b"{\"vers"[..]] {
++            std::fs::write(&path, bytes).unwrap();
++            assert_eq!(keep_unreadable(&path), Some(kept.clone()));
++            assert!(!path.exists());
++            assert_eq!(std::fs::read(&kept).unwrap(), bytes);
++        }
++        // A symlink is not a regular file: left alone.
++        std::os::unix::fs::symlink(&kept, &path).unwrap();
++        assert_eq!(keep_unreadable(&path), None);
++        assert!(std::fs::symlink_metadata(&path).is_ok());
++    }
++
++    #[test]
++    fn a_session_that_is_not_fully_restored_is_kept_as_a_copy() {
++        assert!(restore_incomplete(0, 1));
++        assert!(restore_incomplete(1, 2));
++        assert!(!restore_incomplete(2, 2));
++        assert!(!restore_incomplete(0, 0));
++        let dir = scratch("copy");
++        let path = dir.path().join("session.json");
++        let kept = dir.path().join("session.json.bad");
++        // No file: nothing to copy.
++        assert_eq!(keep_copy(&path), None);
++        // The file stays and the copy has its bytes; a second copy replaces the first.
++        for bytes in [&b"first"[..], &b"second"[..]] {
++            std::fs::write(&path, bytes).unwrap();
++            assert_eq!(keep_copy(&path), Some(kept.clone()));
++            assert_eq!(std::fs::read(&path).unwrap(), bytes);
++            assert_eq!(std::fs::read(&kept).unwrap(), bytes);
++        }
++        assert!(!dir.path().join("session.json.bad.part").exists());
++        // The guard: a copy only when the file holds more windows than came back.
++        std::fs::remove_file(&kept).unwrap();
++        std::fs::write(&path, br#"{"version": 1, "windows": []}"#).unwrap();
++        assert_eq!(keep_if_incomplete(&path, 0), None);
++        let one = br#"{"version": 1, "windows": [{"tabs": []}]}"#;
++        std::fs::write(&path, one).unwrap();
++        assert_eq!(keep_if_incomplete(&path, 1), None);
++        assert!(!kept.exists());
++        assert_eq!(keep_if_incomplete(&path, 0), Some(kept.clone()));
++        assert_eq!(std::fs::read(&kept).unwrap(), one);
++        // A file that does not read is not this guard's: `keep_unreadable` moves it.
++        std::fs::write(&path, b"{").unwrap();
++        assert_eq!(keep_if_incomplete(&path, 0), None);
++    }
++
+     #[test]
+     fn t_session_should_write_decision() {
+         let full = capture_stored(&two_windows(), info, |_| None);
+diff --git a/crates/inkterm-app/src/win/panes.rs b/crates/inkterm-app/src/win/panes.rs
+index 29ff84c..7fac2a7 100644
+--- a/crates/inkterm-app/src/win/panes.rs
++++ b/crates/inkterm-app/src/win/panes.rs
+@@ -1309,7 +1309,15 @@ impl Win {
+         let mut slots = Vec::with_capacity(panes.len());
+         let mut failed = None;
+         for (id, state) in panes {
+-            let Some((_, (cols, rows, cw, ch))) = r.resize.iter().find(|(p, _)| p == id) else {
++            // A pane starts at its own size. A pane behind the zoomed pane of its tab is not laid
++            // out: it starts at the zoomed pane's size and gets its own with the layout that ends
++            // the zoom (bugfix-1 D-BF1-20).
++            let own = r.resize.iter().find(|(p, _)| p == id);
++            let found = own.or_else(|| {
++                let tab = self.model.tab_of(*id).filter(|t| t.is_zoomed())?;
++                r.resize.iter().find(|(p, _)| *p == tab.focused())
++            });
++            let Some((_, (cols, rows, cw, ch))) = found else {
+                 failed = Some("a restored pane has no room".to_owned());
+                 break;
+             };
+diff --git a/crates/inkterm-app/src/win/window_e2e.rs b/crates/inkterm-app/src/win/window_e2e.rs
+index 1e99c39..e7d77dc 100644
+--- a/crates/inkterm-app/src/win/window_e2e.rs
++++ b/crates/inkterm-app/src/win/window_e2e.rs
+@@ -108,11 +108,43 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
+             (500, Report("released")),
+             (100, Exit),
+         ],
++        // SS-1: a split tab with a zoomed pane, saved by the quit.
++        "session-zoom" => vec![
++            (1500, Act(Action::SplitRight)),
++            (800, Act(Action::ZoomPane)),
++            (800, Report("saved")),
++            (100, Exit),
++        ],
++        // SS-1: three panes of three sizes, saved by the quit.
++        "session-split" => vec![
++            (1500, Act(Action::SplitRight)),
++            (800, Act(Action::SplitDown)),
++            (800, Report("saved")),
++            (100, Exit),
++        ],
++        // SS-2: two tabs, saved by the quit.
++        "session-tabs" => vec![(1500, NewTab), (800, Report("saved")), (100, Exit)],
++        // SS-3: a second tab, then the last window closes before the debounced write.
++        "session-last-close" => vec![
++            (1500, NewTab),
++            (300, Act(Action::CloseWindow)),
++            (700, Report("closed")),
++            (100, Exit),
++        ],
++        // The state a launch restored (SS-1 to SS-4).
++        "session-report" => vec![(1500, Report("restored")), (100, Exit)],
+         _ => return None,
+     };
+     Some(steps)
+ }
+ 
++/// Whether this run is a session scenario (`session-*`). Such a run reads and writes the
++/// session file and stays open without a window, as a launch by hand does and an automation
++/// run otherwise does not, so the restore and save paths run under the probe.
++pub(crate) fn session_run() -> bool {
++    std::env::var(ENV).is_ok_and(|s| s.starts_with("session-"))
++}
++
+ pub(crate) struct Probe {
+     steps: Vec<(u64, Step)>,
+     next: usize,
+@@ -353,10 +385,25 @@ impl Win {
+             .iter()
+             .map(|p| p.0.to_string())
+             .collect();
++        // Per pane: the size its terminal has, and the size the layout gave it (`-`: not laid
++        // out, behind a zoomed pane).
++        let sizes: Vec<String> = self
++            .model
++            .all_panes()
++            .into_iter()
++            .filter_map(|id| {
++                let t = self.panes.get(id)?.pane.term.size();
++                let laid = self
++                    .model
++                    .laid_out_size(id)
++                    .map_or_else(|| "-".to_owned(), |(c, r)| format!("{c}x{r}"));
++                Some(format!("{}:{}x{}/{laid}", id.0, t.cols, t.rows))
++            })
++            .collect();
+         format!(
+             "frame={frame} zoomed={zoomed} mini={mini} tabs={} active={} order={} titles={} \
+              rename={} editor={} panes={} shown={} focused={} tab_zoomed={} hold={} \
+-             sidebar={:.0} ghost={}",
++             sidebar={:.0} ghost={} sizes={}",
+             tabs.len(),
+             self.model.active_index(),
+             order.join(","),
+@@ -370,6 +417,7 @@ impl Win {
+             self.panes.active().pane.hold.is_some(),
+             self.model.sidebar_width_pt(),
+             self.sidebar_paint.ghost().is_some(),
++            sizes.join(","),
+         )
+     }
+ 
+diff --git a/crates/inkterm-app/tests/it/window_e2e.rs b/crates/inkterm-app/tests/it/window_e2e.rs
+index f738bcf..63c8e65 100644
+--- a/crates/inkterm-app/tests/it/window_e2e.rs
++++ b/crates/inkterm-app/tests/it/window_e2e.rs
+@@ -48,7 +48,7 @@ impl Run {
+ /// What a run left: its stderr, and the folder it ran in (kept until dropped).
+ struct Ran {
+     stderr: String,
+-    _dir: tempfile::TempDir,
++    dir: tempfile::TempDir,
+ }
+ 
+ impl Ran {
+@@ -65,6 +65,21 @@ impl Ran {
+             .unwrap_or_else(|| panic!("no {key}= in {line:?}"))
+             .to_owned()
+     }
++
++    /// The session file of the run's home folder.
++    fn session_file(&self) -> std::path::PathBuf {
++        session_file(self.dir.path())
++    }
++
++    /// Another run in the same folders (a relaunch).
++    fn again(self, run: &Run) -> Self {
++        launch(run, self.dir)
++    }
++}
++
++/// The session file under the home folder of the run folder `dir`.
++fn session_file(dir: &Path) -> std::path::PathBuf {
++    dir.join("home/Library/Application Support/Inkterm/session.json")
+ }
+ 
+ /// Lays out the folders of a run in a new temporary folder; `prepare` may add files to it
+@@ -87,6 +102,12 @@ fn start(run: &Run, prepare: impl FnOnce(&Path)) -> Ran {
+     )
+     .unwrap();
+     prepare(dir);
++    launch(run, tmp)
++}
++
++/// Runs the binary in the run folder `tmp`.
++fn launch(run: &Run, tmp: tempfile::TempDir) -> Ran {
++    let dir = tmp.path();
+     let mut cmd = Command::new(BIN);
+     cmd.current_dir(dir.join("work"))
+         .env_clear()
+@@ -136,7 +157,7 @@ fn start(run: &Run, prepare: impl FnOnce(&Path)) -> Ran {
+         stderr.lines().any(|l| l == "window e2e: done"),
+         "the script did not reach its end: the application ended early\n{stderr}"
+     );
+-    Ran { stderr, _dir: tmp }
++    Ran { stderr, dir: tmp }
+ }
+ 
+ /// SK-1 (D-BF1-1): a key typed into a pane that shows its exit message closes that pane only.
+@@ -170,3 +191,112 @@ fn hidden_escape_during_a_sidebar_drag_only_ends_the_drag() {
+     assert_eq!(ran.field("released", "sidebar"), width, "the width changed");
+     assert_eq!(ran.field("released", "tabs"), "2");
+ }
++
++/// SS-1 (D-BF1-20): a tab with a zoomed pane comes back from the session file. Before the fix
++/// the whole window failed to restore and the file was overwritten by a fresh window.
++#[test]
++#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
++fn hidden_a_zoomed_tab_comes_back_from_the_session() {
++    let ran = start(&Run::hidden("session-zoom"), |_| {});
++    assert_eq!(ran.field("saved", "panes"), "2");
++    assert_eq!(ran.field("saved", "tab_zoomed"), "true");
++    let ran = ran.again(&Run::hidden("session-report"));
++    assert!(!ran.stderr.contains("session restore:"), "{}", ran.stderr);
++    assert_eq!(ran.field("restored", "panes"), "2", "the split is gone");
++    assert_eq!(ran.field("restored", "tab_zoomed"), "true");
++}
++
++/// SS-2 (D-BF1-21): a launch that names a folder restores the session and opens its own window
++/// next to it. Before the fix it skipped the restore and wrote its one window over the file.
++#[test]
++#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
++fn hidden_a_folder_launch_keeps_the_saved_session() {
++    let ran = start(&Run::hidden("session-tabs"), |_| {});
++    assert_eq!(ran.field("saved", "tabs"), "2");
++    let folder = Run {
++        args: &["--working-directory", "."],
++        ..Run::hidden("session-report")
++    };
++    let ran = ran.again(&folder);
++    assert_eq!(
++        ran.field("restored", "windows"),
++        "2",
++        "restored + the folder"
++    );
++    let ran = ran.again(&Run::hidden("session-report"));
++    assert_eq!(
++        ran.field("restored", "windows"),
++        "2",
++        "the file lost a window"
++    );
++}
++
++/// SS-3 (D-BF1-22): a change made just before the last window closes is in the session file.
++/// Before the fix the debounced write came after the window and was dropped.
++#[test]
++#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
++fn hidden_a_change_just_before_the_last_window_closes_is_saved() {
++    let ran = start(&Run::hidden("session-last-close"), |_| {});
++    assert_eq!(ran.field("closed", "windows"), "0", "the window stayed");
++    let ran = ran.again(&Run::hidden("session-report"));
++    assert_eq!(
++        ran.field("restored", "tabs"),
++        "2",
++        "the second tab was lost"
++    );
++}
++
++/// SS-4 (D-BF1-23): a session file this build cannot read is kept as `session.json.bad`.
++/// Before the fix the saver replaced it one second after the start.
++#[test]
++#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
++fn hidden_an_unreadable_session_file_is_kept_aside() {
++    let newer = br#"{"version": 99, "windows": []}"#;
++    let ran = start(&Run::hidden("session-report"), |dir| {
++        let file = session_file(dir);
++        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
++        std::fs::write(file, newer).unwrap();
++    });
++    assert_eq!(ran.field("restored", "tabs"), "1");
++    let kept = ran.session_file().with_file_name("session.json.bad");
++    assert_eq!(std::fs::read(kept).unwrap(), newer);
++}
++
++/// SS-1 (D-BF1-20): every restored pane starts at its own size. A restore that gave every pane
++/// the focused pane's size left the shells at a wrong size until the next window resize.
++#[test]
++#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
++fn hidden_restored_panes_start_at_their_own_sizes() {
++    let ran = start(&Run::hidden("session-split"), |_| {});
++    assert_eq!(ran.field("saved", "panes"), "3");
++    let ran = ran.again(&Run::hidden("session-report"));
++    assert_eq!(ran.field("restored", "panes"), "3");
++    let sizes = ran.field("restored", "sizes");
++    let mut distinct = std::collections::BTreeSet::new();
++    for pane in sizes.split(',') {
++        let (_, pair) = pane.split_once(':').unwrap();
++        let (term, laid) = pair.split_once('/').unwrap();
++        assert_eq!(term, laid, "a pane's terminal has another size: {sizes}");
++        distinct.insert(term.to_owned());
++    }
++    assert!(distinct.len() >= 2, "the panes do not differ: {sizes}");
++}
++
++/// SS-9 (D-BF1-24): a session file that reads but whose window cannot be restored is kept as a
++/// copy in `session.json.bad` before the saver writes the new session over it.
++#[test]
++#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
++fn hidden_a_session_that_is_not_fully_restored_is_kept_as_a_copy() {
++    // One window, one tab, and a split whose ratios do not match its children: the tab is
++    // skipped and nothing is left to restore.
++    let lost = br#"{"version": 1, "windows": [{"tabs": [{"focused": 0, "zoomed": false,
++        "layout": {"type": "split", "axis": "x", "ratios": [], "children": [{"type": "pane"}]}}]}]}"#;
++    let ran = start(&Run::hidden("session-report"), |dir| {
++        let file = session_file(dir);
++        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
++        std::fs::write(file, lost).unwrap();
++    });
++    assert_eq!(ran.field("restored", "tabs"), "1");
++    let kept = ran.session_file().with_file_name("session.json.bad");
++    assert_eq!(std::fs::read(kept).unwrap(), lost);
++}

@@ -1,0 +1,4 @@
+d87dfc8b053f31cae6b0bd029c5fa133ef8a176a7e24a53ec30ea80011bf2285  crates/inkterm-app/src/tab_editor.rs
+e8083da7f43cc9daadbd8b93c6b159f4ecec236d5e14d9c8cf49cb6c4a41d861  crates/inkterm-app/src/win/tabbar.rs
+eaa90482937c239fb0b64eaccae3936f7d62bf9b60747f3712735147d98dc33f  crates/inkterm-app/src/win/window_e2e.rs
+f6aa9f87f59d705760feb1468359c57a860eee479cc7e3dd111b231a1305be48  crates/inkterm-app/tests/it/window_e2e.rs

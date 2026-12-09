@@ -31,6 +31,8 @@ use std::time::{Duration, Instant};
 
 /// How often the fallback title of a focused pane without OSC 133 marks is looked at again.
 const TITLE_POLL: Duration = Duration::from_secs(1);
+/// How long after its shell started a new pane's label is read even without output (TS-5).
+const TITLE_FIRST: Duration = Duration::from_millis(300);
 /// Step of the overlay scrollbar fade (B-013): about 60 frames per second.
 const SCROLLBAR_FRAME: Duration = Duration::from_millis(16);
 
@@ -83,6 +85,34 @@ fn tombstone_pane() -> Pane {
 pub(crate) fn take_slot(slots: &mut Vec<(PaneId, Slot)>, id: PaneId) -> Option<Slot> {
     let at = slots.iter().position(|(p, _)| *p == id)?;
     Some(slots.remove(at).1)
+}
+
+/// When a new pane's label is read early (TS-5): its first output, else [`TITLE_FIRST`] after
+/// its shell started, whichever comes first.
+fn title_at(started: Instant, first_output: Option<Instant>) -> Instant {
+    first_output.unwrap_or(started + TITLE_FIRST)
+}
+
+/// Whether a new pane's label is read at `now` (TS-5).
+fn title_due(started: Instant, first_output: Option<Instant>, now: Instant) -> bool {
+    now >= title_at(started, first_output)
+}
+
+/// Gives every pane of a moved tab the profile of the window it came from (SS-5): the pane
+/// keeps the profile it was created with, and the target window's other panes keep theirs.
+fn carry_profile(slots: &mut [(PaneId, Slot)], profile: Option<&str>) {
+    for (_, slot) in slots.iter_mut() {
+        slot.pane.profile = profile.map(str::to_owned);
+    }
+}
+
+/// What a pane is saved as (SS-5): the profile it was created with, its folder and its name.
+fn pane_state(p: &Pane, hosts: &[String]) -> PaneState {
+    PaneState {
+        profile: p.profile.clone(),
+        cwd: crate::session_glue::pane_cwd(&p.term, hosts),
+        name: p.name.clone(),
+    }
 }
 
 /// The panes of one window, each with its geometry and skin, keyed by [`PaneId`] (refactor
@@ -284,7 +314,7 @@ impl Win {
         };
         let term = Terminal::spawn(size, terminal_config(o), &pty, wakeup)
             .map_err(|e| format!("cannot start the child process: {e}"))?;
-        let pane = Pane::new(
+        let mut pane = Pane::new(
             term,
             CursorBlink::new(
                 BlinkConfig {
@@ -301,6 +331,8 @@ impl Win {
                 detect_urls: o.detect_urls,
             },
         );
+        // The pane's own profile (SS-5): it keeps this one if its tab moves to another window.
+        pane.profile.clone_from(&self.profile);
         let mut skin = Skin::new();
         skin.set_focused(self.focused);
         Ok(Slot {
@@ -364,13 +396,45 @@ impl Win {
     /// title and has no OSC 133 mark, the fallback title is recomputed once a second. A changed
     /// title asks for one frame; an unchanged one draws nothing.
     pub(crate) fn poll_title(&mut self, now: Instant) {
-        if self.title_poll_due().is_none_or(|due| now < due) {
+        self.poll_new_titles(now);
+        let Some(due) = self.focused_title_due() else {
+            return;
+        };
+        if now < due {
             return;
         }
         self.title_poll_at = now + TITLE_POLL;
         let before = self.panes.active().pane.auto_title.clone();
         self.refresh_title(self.panes.active_id());
         if self.panes.active().pane.auto_title != before {
+            self.sidebar_paint.mark_dirty();
+            self.force_frame = true;
+            self.window.request_redraw();
+        }
+    }
+
+    /// TS-5: a pane whose shell has just started reads its label once more, on its first output
+    /// or [`TITLE_FIRST`] after the spawn, whichever comes first, in a tab behind too.
+    fn poll_new_titles(&mut self, now: Instant) {
+        let due: Vec<PaneId> = self
+            .panes
+            .each()
+            .filter(|(_, s)| {
+                let p = &s.pane;
+                !p.title_read && title_due(p.started, p.first_output, now)
+            })
+            .map(|(id, _)| id)
+            .collect();
+        let mut changed = false;
+        for id in due {
+            let p = &mut self.panes.at_mut(id).pane;
+            p.title_read = true;
+            p.first_output = None;
+            let before = p.auto_title.clone();
+            self.refresh_title(id);
+            changed |= self.panes.at(id).pane.auto_title != before;
+        }
+        if changed {
             self.sidebar_paint.mark_dirty();
             self.force_frame = true;
             self.window.request_redraw();
@@ -454,8 +518,23 @@ impl Win {
         }
     }
 
-    /// When the next title poll is due, if this window needs one (for the event loop wait).
+    /// When the next title poll is due, if this window needs one (for the event loop wait): the
+    /// early read of a new pane (TS-5) or the focused pane's one-second poll.
     pub(crate) fn title_poll_due(&self) -> Option<Instant> {
+        let early = self
+            .panes
+            .each()
+            .filter(|(_, s)| !s.pane.title_read)
+            .map(|(_, s)| title_at(s.pane.started, s.pane.first_output))
+            .min();
+        match (early, self.focused_title_due()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// When the focused pane's one-second title poll is next due, if this window needs one.
+    fn focused_title_due(&self) -> Option<Instant> {
         (self.focused
             && self.panes.active().pane.title.is_none()
             && !self.panes.active().pane.shell_marks_seen)
@@ -748,9 +827,10 @@ impl Win {
     }
 
     /// Moves tab `tab` of this window into `to` at window index `index` (B-009, D-SB-z). The
-    /// tab's panes keep their processes: slots, PTYs, scrollback, names and statuses move. The
-    /// target's shown tab stays shown. Refused, with nothing changed, when `to` has no room (a
-    /// notice in this window); the other refusals are those of [`Self::take_tab`].
+    /// tab's panes keep their processes: slots, PTYs, scrollback, names, statuses and the
+    /// profile they were created with move (SS-5). The target's shown tab stays shown. Refused,
+    /// with nothing changed, when `to` has no room (a notice in this window); the other refusals
+    /// are those of [`Self::take_tab`].
     pub(crate) fn move_tab(
         &mut self,
         tab: TabId,
@@ -762,7 +842,8 @@ impl Win {
             self.show_notice(self.panes.active_id(), &Self::too_many_notice(e));
             return Err(e);
         }
-        let taken = self.take_tab(tab)?;
+        let mut taken = self.take_tab(tab)?;
+        carry_profile(&mut taken.slots, self.profile.as_deref());
         match to.receive_tab(taken, index) {
             Ok(()) => Ok(()),
             Err((e, taken)) => {
@@ -1278,6 +1359,15 @@ impl ProcTable for Win {
 }
 
 impl Win {
+    /// Gives the window `profile` and every pane of it the same saved profile (SS-5): a pane
+    /// that later moves to another window keeps this one.
+    pub(crate) fn set_profile(&mut self, profile: Option<String>) {
+        for p in self.all_panes_mut() {
+            p.profile.clone_from(&profile);
+        }
+        self.profile = profile;
+    }
+
     /// This window as the session file keeps it (FR-WIN-2): its id in the session order, and
     /// its layout with the current frame and full screen state, its spaces and each pane's
     /// profile, folder and name. While the window is full screen the last windowed frame stays.
@@ -1291,14 +1381,7 @@ impl Win {
         let mut info = HashMap::new();
         for id in self.model.all_panes() {
             if let Some(p) = self.pane_ref(id) {
-                info.insert(
-                    id,
-                    PaneState {
-                        profile: self.profile.clone(),
-                        cwd: crate::session_glue::pane_cwd(&p.term, &hosts),
-                        name: p.name.clone(),
-                    },
-                );
+                info.insert(id, pane_state(p, &hosts));
             }
         }
         let state = self
@@ -1350,8 +1433,10 @@ impl Win {
                 size,
             ) {
                 Ok(mut slot) => {
-                    // The saved pane name (FR-SB-2) goes back onto the pane it names.
+                    // The saved pane name (FR-SB-2) and profile (SS-5) go back onto the pane
+                    // they belong to.
                     slot.pane.name.clone_from(&state.name);
+                    slot.pane.profile.clone_from(&state.profile);
                     slots.push((*id, slot));
                 }
                 Err(e) => {
@@ -1406,6 +1491,69 @@ mod tombstone_tests {
         let pane = super::tombstone_pane();
         assert_eq!(pane.term.child_pid(), None);
         assert_eq!(pane.term.pty_fd(), None);
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::{TITLE_FIRST, title_due};
+    use std::time::{Duration, Instant};
+
+    /// TS-5: a new pane's label is read on its first output, else 300 ms after its shell
+    /// started, whichever comes first.
+    #[test]
+    fn a_new_pane_reads_its_label_early() {
+        let started = Instant::now();
+        let early = started + Duration::from_millis(20);
+        // No output yet: the read waits for the 300 ms.
+        assert!(!title_due(started, None, early));
+        assert!(title_due(started, None, started + TITLE_FIRST));
+        // The first output reads it at once, before the 300 ms is over.
+        assert!(title_due(started, Some(early), early));
+        assert!(!title_due(started, Some(early), started));
+        // Output after the 300 ms does not move the read back.
+        assert!(title_due(
+            started,
+            Some(started + TITLE_FIRST),
+            started + TITLE_FIRST
+        ));
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::{Slot, carry_profile, pane_state, tombstone_pane};
+    use crate::layout::tree::PaneId;
+    use inkterm_render::model::geometry::Geometry;
+    use inkterm_render::skin::Skin;
+
+    /// A slot of a pane created in a window with `profile`.
+    fn slot(profile: &str) -> Slot {
+        let mut pane = tombstone_pane();
+        pane.profile = Some(profile.to_owned());
+        Slot {
+            pane,
+            geo: Geometry::fit(800, 600, 1.0, 8, 16),
+            skin: Skin::new(),
+        }
+    }
+
+    /// SS-5: the panes of a moved tab take the profile of the window they came from, and the
+    /// target window's other panes keep theirs.
+    #[test]
+    fn a_moved_tab_keeps_the_profile_of_its_window() {
+        let mut moved = vec![(PaneId(1), slot("source"))];
+        let other = slot("target");
+        carry_profile(&mut moved, Some("source"));
+        assert_eq!(moved[0].1.pane.profile.as_deref(), Some("source"));
+        assert_eq!(other.pane.profile.as_deref(), Some("target"));
+    }
+
+    /// SS-5: the session saves the profile the pane was created with, not the window's.
+    #[test]
+    fn a_pane_is_saved_with_its_own_profile() {
+        let state = pane_state(&slot("api").pane, &[]);
+        assert_eq!(state.profile.as_deref(), Some("api"));
     }
 }
 

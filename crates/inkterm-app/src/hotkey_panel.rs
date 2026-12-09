@@ -44,6 +44,23 @@ pub(crate) const PREWARM: Duration = Duration::from_millis(800);
 /// A frame longer than this many refresh intervals counts as a failure.
 const FAIL_FACTOR: f64 = 1.5;
 
+/// Whether the slide's measurements go to the log (MR-7): the per-frame lines, the slow-frame
+/// line, the sheet offsets and the stats line are for the self-test only, so a normal run
+/// writes none of them. The failure lines are always logged.
+fn slide_log_enabled(env: Option<&std::ffi::OsStr>) -> bool {
+    env.is_some()
+}
+
+/// [`slide_log_enabled`] for this process: `INKTERM_HOTKEY_SELFTEST` asks for the slide log,
+/// and a release build has no such hook (its name is not compiled in).
+fn slide_log() -> bool {
+    #[cfg(debug_assertions)]
+    let env = std::env::var_os(crate::hotkey::selftest::ENV);
+    #[cfg(not(debug_assertions))]
+    let env: Option<std::ffi::OsString> = None;
+    slide_log_enabled(env.as_deref())
+}
+
 /// A rectangle in AppKit screen coordinates (origin bottom left, points).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Rect {
@@ -313,11 +330,13 @@ impl SlideStats {
         if let Some(i) = interval {
             self.max_interval_ms = self.max_interval_ms.max(i * 1e3);
             if i > refresh * FAIL_FACTOR {
-                tracing::debug!(
-                    frame = self.frames,
-                    interval_ms = i * 1e3,
-                    "slow slide frame"
-                );
+                if slide_log() {
+                    tracing::debug!(
+                        frame = self.frames,
+                        interval_ms = i * 1e3,
+                        "slow slide frame"
+                    );
+                }
                 self.failures += 1;
             }
         }
@@ -670,7 +689,9 @@ fn apply(slide: &mut Slide, t: f64) {
 }
 
 fn on_tick(link: &AnyObject) {
-    tracing::trace!("slide tick");
+    if slide_log() {
+        tracing::trace!("slide tick");
+    }
     // SAFETY: plain property reads of the CADisplayLink the callback came from.
     let (ts, target, refresh): (f64, f64, f64) = unsafe {
         (
@@ -719,12 +740,19 @@ fn on_tick(link: &AnyObject) {
                 start_hidden,
                 &slide.offsets,
             ));
-            tracing::debug!(offsets = ?slide.offsets, "sheet offsets above the window top (points)");
+            if slide_log() {
+                tracing::debug!(
+                    offsets = ?slide.offsets,
+                    "sheet offsets above the window top (points)"
+                );
+            }
             if slide.dir == Dir::Show && FIRST_SHOW.with(|f| f.borrow().is_none()) {
                 FIRST_SHOW.with(|f| *f.borrow_mut() = Some((slide.height, slide.offsets.clone())));
             }
         }
-        tracing::info!("{}", stats.line());
+        if slide_log() {
+            tracing::info!("{}", stats.line());
+        }
         DONE.with(|d| d.borrow_mut().push(stats));
     }
 }
@@ -1125,6 +1153,14 @@ mod tests {
         w: 1920.0,
         h: 1080.0,
     };
+
+    #[test]
+    fn the_slide_log_waits_for_the_self_test() {
+        // MR-7: a normal run (no INKTERM_HOTKEY_SELFTEST) writes no per-frame, offset or
+        // stats lines; the self-test sets the variable and gets them.
+        assert!(!slide_log_enabled(None));
+        assert!(slide_log_enabled(Some(std::ffi::OsStr::new("/tmp/frames"))));
+    }
 
     #[test]
     fn frames_are_full_width_and_hang_from_the_top() {

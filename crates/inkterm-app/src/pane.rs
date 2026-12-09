@@ -109,6 +109,15 @@ pub(crate) struct Pane {
     /// The pane's name override (herdr `rename_pane`, FR-SB-2). Restored from the session and
     /// saved back by `Win::session_state`.
     pub(crate) name: Option<String>,
+    /// The profile this pane was created with, `None` for the application's (SS-5). Saved with
+    /// the pane, so a tab that moves to another window keeps it.
+    pub(crate) profile: Option<String>,
+    /// When the pane's shell started: the early label read counts from it (TS-5).
+    pub(crate) started: Instant,
+    /// The pane's first output; `None` until the reader wakes with it (TS-5).
+    pub(crate) first_output: Option<Instant>,
+    /// The early label read (TS-5) happened: the pane follows the one-second poll again.
+    pub(crate) title_read: bool,
     /// Start of the running command, on the app-wide clock origin (D-SB-k, D-SB-l). Written by
     /// `Win::sidebar_status` (P5); no reader yet, the command-running consumers (D270) will read it.
     #[allow(
@@ -228,6 +237,10 @@ impl Pane {
             lamp_track: None,
             lamp_reset: false,
             name: None,
+            profile: None,
+            started: Instant::now(),
+            first_output: None,
+            title_read: false,
             running_since: None,
         }
     }

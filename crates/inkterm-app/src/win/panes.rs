@@ -1309,7 +1309,15 @@ impl Win {
         let mut slots = Vec::with_capacity(panes.len());
         let mut failed = None;
         for (id, state) in panes {
-            let Some((_, (cols, rows, cw, ch))) = r.resize.iter().find(|(p, _)| p == id) else {
+            // A pane starts at its own size. A pane behind the zoomed pane of its tab is not laid
+            // out: it starts at the zoomed pane's size and gets its own with the layout that ends
+            // the zoom (bugfix-1 D-BF1-20).
+            let own = r.resize.iter().find(|(p, _)| p == id);
+            let found = own.or_else(|| {
+                let tab = self.model.tab_of(*id).filter(|t| t.is_zoomed())?;
+                r.resize.iter().find(|(p, _)| *p == tab.focused())
+            });
+            let Some((_, (cols, rows, cw, ch))) = found else {
                 failed = Some("a restored pane has no room".to_owned());
                 break;
             };

@@ -189,20 +189,72 @@ pub(crate) fn rename_unchanged(opened_with: &str, text: &str) -> bool {
     opened_with.trim() == text.trim()
 }
 
-/// Two presses on one tab label within this time are a double-click (D-FIX-15): the interval of
-/// the sidebar's rows.
+/// The double-click time of the tests (the macOS default); the window uses the system's
+/// (`NSEvent.doubleClickInterval`, bugfix-1 D-BF1-44).
+#[cfg(test)]
 pub(crate) const DOUBLE_CLICK: std::time::Duration = inkterm_core::sidebar::rename::DOUBLE_CLICK;
 
-/// Whether a press on tab `index` at `now` completes a double-click after `last` (D-FIX-15).
+/// Whether a press on tab `index` at `now` completes a double-click after `last` (D-FIX-15): the
+/// same tab within `interval`.
 pub(crate) fn is_double_click(
     last: Option<(usize, std::time::Instant)>,
     index: usize,
     now: std::time::Instant,
+    interval: std::time::Duration,
 ) -> bool {
-    last.is_some_and(|(i, t)| i == index && now.saturating_duration_since(t) <= DOUBLE_CLICK)
+    last.is_some_and(|(i, t)| i == index && now.saturating_duration_since(t) <= interval)
+}
+
+/// Whether a press on the empty part of the title-bar band at `now` completes a double-click
+/// after the press at `last` (bugfix-1 D-BF1-42).
+pub(crate) fn is_band_double(
+    last: Option<std::time::Instant>,
+    now: std::time::Instant,
+    interval: std::time::Duration,
+) -> bool {
+    last.is_some_and(|t| now.saturating_duration_since(t) <= interval)
+}
+
+/// Whether a press at `y_pt` points from the top of the window is in the title strip of a window
+/// that shows no tab bar: the top `strip_pt` points. Never in full screen, where there is no
+/// title bar, and never in the hotkey window (bugfix-1 D-BF1-41).
+pub(crate) fn in_title_strip(y_pt: f64, strip_pt: f64, bar: bool, plain_window: bool) -> bool {
+    plain_window && !bar && y_pt >= 0.0 && y_pt < strip_pt
 }
 
 impl Win {
+    /// Shows the window's title text only while no tab bar is shown: AppKit draws it in a text
+    /// field over the band, which took the presses meant for the tabs under it (bugfix-1
+    /// D-BF1-43).
+    pub(crate) fn sync_title_text(&self) {
+        if let Some(window) = crate::hotkey_panel::ns_window(&self.window) {
+            inkterm_macos::titlebar::set_title_shown(&window, !self.model.tab_bar_visible());
+        }
+    }
+
+    /// A left press on the empty part of the title-bar band: the second press of a double-click
+    /// runs the user's title-bar action, any other press starts the system's window drag
+    /// (bugfix-1 D-BF1-41, D-BF1-42).
+    pub(crate) fn band_press(&mut self, now: std::time::Instant) {
+        use inkterm_macos::titlebar;
+        let Some(window) = crate::hotkey_panel::ns_window(&self.window) else {
+            return;
+        };
+        let double = is_band_double(self.last_band_click, now, titlebar::double_click_interval());
+        #[cfg(feature = "e2e-hooks")]
+        {
+            self.band_counts.0 += 1;
+            self.band_counts.1 += u32::from(double);
+        }
+        if double {
+            self.last_band_click = None;
+            titlebar::run(&window, titlebar::double_click_action());
+        } else {
+            self.last_band_click = Some(now);
+            let _ = titlebar::drag(&window);
+        }
+    }
+
     /// Opens the inline rename of tab `index`, its text starting at the current label, in an
     /// editor over the label (D-FIX-15). `false` when there is no such tab or no editor view.
     pub(crate) fn begin_tab_rename(&mut self, index: usize) -> bool {
@@ -418,7 +470,36 @@ impl Win {
 
 #[cfg(test)]
 mod rename_tests {
-    use super::{barless_editor, rename_unchanged};
+    use super::{barless_editor, in_title_strip, is_band_double, rename_unchanged};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_title_strip_is_the_top_of_a_plain_window_without_a_bar() {
+        assert!(in_title_strip(0.0, 28.0, false, true));
+        assert!(in_title_strip(27.9, 28.0, false, true));
+        assert!(!in_title_strip(28.0, 28.0, false, true), "below the strip");
+        assert!(
+            !in_title_strip(5.0, 28.0, true, true),
+            "the tab bar owns it"
+        );
+        assert!(
+            !in_title_strip(5.0, 28.0, false, false),
+            "full screen, hotkey"
+        );
+    }
+
+    #[test]
+    fn a_band_double_click_is_two_presses_within_the_interval() {
+        let t0 = Instant::now();
+        let i = Duration::from_millis(300);
+        assert!(!is_band_double(None, t0, i));
+        assert!(is_band_double(Some(t0), t0 + i, i));
+        assert!(!is_band_double(
+            Some(t0),
+            t0 + i + Duration::from_millis(1),
+            i
+        ));
+    }
 
     #[test]
     fn the_editor_without_a_bar_is_centred_in_the_title_strip() {

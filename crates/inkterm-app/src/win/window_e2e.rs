@@ -42,6 +42,14 @@ const EVENT_DELAY_S: f64 = 0.02;
 pub(crate) enum Spot {
     /// The sidebar's width handle at half the window's height, moved right by this many points.
     Handle(f64),
+    /// The middle of the label of the tab cell with this index.
+    Tab(usize),
+    /// The empty part of the tab bar, 30 points right of the last tab cell.
+    BarEmpty,
+    /// The title strip of a window without a tab bar, 60 points from its right edge.
+    Strip,
+    /// The same strip over the expanded sidebar, 30 points left of the sidebar's right edge.
+    StripSide,
 }
 
 /// A key a key step types.
@@ -127,6 +135,65 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
             (1500, Report("open")),
             (100, Step::Key(Key::Return)),
             (800, Report("kept")),
+            (100, Exit),
+        ],
+        // TS-1, VS-1: a click on the first tab (under the place of the window's title text)
+        // selects it, a second click renames it; the window is never zoomed.
+        "tab-double" => vec![
+            (1500, NewTab),
+            (800, Report("start")),
+            (100, Press(Spot::Tab(0), 1)),
+            (30, Release(Spot::Tab(0), 1)),
+            (600, Report("clicked")),
+            (700, Press(Spot::Tab(0), 1)),
+            (30, Release(Spot::Tab(0), 1)),
+            (40, Press(Spot::Tab(0), 2)),
+            (30, Release(Spot::Tab(0), 2)),
+            (800, Report("double")),
+            (100, Exit),
+        ],
+        // TS-4: a drag from the first tab to the second reorders the tabs; the window stays.
+        "tab-drag" => vec![
+            (1500, NewTab),
+            (800, Report("start")),
+            (100, Press(Spot::Tab(0), 1)),
+            (50, Move(Spot::Tab(0))),
+            (50, Move(Spot::Tab(1))),
+            (50, Move(Spot::Tab(1))),
+            (50, Release(Spot::Tab(1), 1)),
+            (800, Report("dragged")),
+            (100, Exit),
+        ],
+        // D-BF1-41, D-BF1-42: the empty part of the tab bar is the title bar: a press is taken
+        // by the band, a double-click runs the user's title-bar action.
+        "band-double" => vec![
+            (1500, NewTab),
+            (800, Report("start")),
+            (100, Press(Spot::BarEmpty, 1)),
+            (30, Release(Spot::BarEmpty, 1)),
+            (40, Press(Spot::BarEmpty, 2)),
+            (30, Release(Spot::BarEmpty, 2)),
+            (1500, Report("double")),
+            (100, Exit),
+        ],
+        // The same in the title strip of a window with one tab and no tab bar.
+        "strip-double" => vec![
+            (1500, Report("start")),
+            (100, Press(Spot::Strip, 1)),
+            (30, Release(Spot::Strip, 1)),
+            (40, Press(Spot::Strip, 2)),
+            (30, Release(Spot::Strip, 2)),
+            (1500, Report("double")),
+            (100, Exit),
+        ],
+        // D-BF1-45: the same over the expanded sidebar.
+        "strip-side" => vec![
+            (1500, Report("start")),
+            (100, Press(Spot::StripSide, 1)),
+            (30, Release(Spot::StripSide, 1)),
+            (40, Press(Spot::StripSide, 2)),
+            (30, Release(Spot::StripSide, 2)),
+            (1500, Report("double")),
             (100, Exit),
         ],
         // SK-3: a focus change by keyboard in a zoomed tab ends the zoom on screen too.
@@ -341,8 +408,48 @@ impl Win {
     /// Where `spot` is, in window points with y from the bottom of the content view.
     fn window_e2e_spot(&self, window: &NSWindow, spot: Spot) -> Option<(f64, f64)> {
         let height = window.contentView()?.frame().size.height;
+        let scale = self.window.scale_factor();
         let (x, y_top) = match spot {
             Spot::Handle(dx) => (self.model.sidebar_width_pt() - 1.0 + dx, height / 2.0),
+            Spot::Tab(index) => {
+                let cell = self
+                    .model
+                    .tab_cells()
+                    .into_iter()
+                    .find(|c| c.index == index)?;
+                // Left of the close button, which sits at the cell's right end.
+                let x = f64::from(cell.rect.x) + f64::from(cell.close.x - cell.rect.x) / 2.0;
+                (x / scale, f64::from(cell.rect.y + cell.rect.h / 2) / scale)
+            }
+            Spot::BarEmpty => {
+                let bar = self.model.computed().and_then(|c| c.tab_bar)?;
+                let last = self
+                    .model
+                    .tab_cells()
+                    .into_iter()
+                    .map(|c| c.rect)
+                    .next_back()?;
+                let x = f64::from(last.x + last.w) / scale + 30.0;
+                if x * scale >= f64::from(bar.x + bar.w) {
+                    return None;
+                }
+                (x, f64::from(bar.y + bar.h / 2) / scale)
+            }
+            Spot::Strip => {
+                if self.model.tab_bar_visible() {
+                    return None;
+                }
+                let width = window.contentView()?.frame().size.width;
+                (width - 60.0, 14.0)
+            }
+            Spot::StripSide => {
+                // Right of the window's buttons, left of the width handle.
+                let side = self.model.sidebar_width_pt();
+                if self.model.tab_bar_visible() || side < 110.0 {
+                    return None;
+                }
+                (side - 30.0, 14.0)
+            }
         };
         Some((x, height - y_top))
     }
@@ -395,11 +502,18 @@ impl Win {
     /// The state of this window for a report line.
     pub(crate) fn window_e2e_state(&self) -> String {
         let (frame, zoomed, mini) = crate::hotkey_panel::ns_window(&self.window).map_or(
-            ("0x0".to_owned(), false, false),
+            ("0x0@0,0 title_text=false".to_owned(), false, false),
             |w| {
                 let f = w.frame();
                 (
-                    format!("{:.0}x{:.0}", f.size.width, f.size.height),
+                    format!(
+                        "{:.0}x{:.0} origin={:.0},{:.0} title_text={}",
+                        f.size.width,
+                        f.size.height,
+                        f.origin.x,
+                        f.origin.y,
+                        inkterm_macos::titlebar::title_shown(&w)
+                    ),
                     w.isZoomed(),
                     w.isMiniaturized(),
                 )
@@ -434,7 +548,7 @@ impl Win {
         format!(
             "frame={frame} zoomed={zoomed} mini={mini} tabs={} active={} order={} titles={} \
              rename={} editor={} panes={} shown={} focused={} tab_zoomed={} hold={} \
-             sidebar={:.0} ghost={} sizes={}",
+             sidebar={:.0} ghost={} sizes={} band={} band_actions={} dbl={}",
             tabs.len(),
             self.model.active_index(),
             order.join(","),
@@ -449,6 +563,9 @@ impl Win {
             self.model.sidebar_width_pt(),
             self.sidebar_paint.ghost().is_some(),
             sizes.join(","),
+            self.band_counts.0,
+            self.band_counts.1,
+            inkterm_macos::titlebar::double_click_action().name(),
         )
     }
 

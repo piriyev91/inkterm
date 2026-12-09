@@ -487,6 +487,7 @@ impl Win {
 
     /// Applies a relayout: geometry and skin of every visible pane, PTY sizes.
     fn apply_relayout(&mut self, r: &Relayout) {
+        self.sync_title_text();
         let eff = self.eff();
         for pg in &r.geos {
             let geo = pg.geo;

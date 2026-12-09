@@ -43,6 +43,13 @@ impl Run {
             args: &[],
         }
     }
+
+    fn visible(scenario: &'static str) -> Self {
+        Self {
+            visible: true,
+            ..Self::hidden(scenario)
+        }
+    }
 }
 
 /// What a run left: its stderr, and the folder it ran in (kept until dropped).
@@ -345,4 +352,132 @@ fn hidden_a_focus_change_in_a_zoomed_tab_shows_every_pane_again() {
     let shown = ran.field("moved", "shown");
     assert_eq!(shown.split(',').count(), 2, "shown={shown}");
     assert!(shown.split(',').any(|p| p == focused), "shown={shown}");
+}
+
+/// The title-bar band, hidden part (D-BF1-41 to D-BF1-43): the window logic. The same scripts
+/// run on a visible window in the `visible_*` tests below, where AppKit's title bar takes part.
+fn band_double(run: &Run) {
+    let ran = start(run, |_| {});
+    assert_eq!(ran.field("start", "band"), "0");
+    assert_eq!(ran.field("double", "band"), "2", "the band took no press");
+    assert_eq!(ran.field("double", "band_actions"), "1", "no double-click");
+    assert_eq!(ran.field("double", "tabs"), ran.field("start", "tabs"));
+    assert_eq!(ran.field("double", "active"), ran.field("start", "active"));
+    assert_eq!(ran.field("double", "rename"), "false");
+    if run.visible {
+        // What the user's setting asks for happened to the window.
+        let action = ran.field("double", "dbl");
+        assert_eq!(ran.field("double", "zoomed") == "true", action == "zoom");
+        assert_eq!(ran.field("double", "mini") == "true", action == "minimize");
+    }
+}
+
+/// A click on a tab selects it, a double-click renames it, and neither zooms the window.
+fn tab_double(run: &Run) {
+    let ran = start(run, |_| {});
+    assert_eq!(ran.field("start", "active"), "1");
+    assert_eq!(
+        ran.field("start", "title_text"),
+        "false",
+        "VS-1: the title text"
+    );
+    assert_eq!(
+        ran.field("clicked", "active"),
+        "0",
+        "the click did not select"
+    );
+    assert_eq!(ran.field("double", "rename"), "true", "no rename opened");
+    assert_eq!(ran.field("double", "editor"), "true");
+    for label in ["clicked", "double"] {
+        assert_eq!(ran.field(label, "zoomed"), "false", "the window zoomed");
+        assert_eq!(ran.field(label, "mini"), "false");
+        assert_eq!(ran.field(label, "frame"), ran.field("start", "frame"));
+        assert_eq!(
+            ran.field(label, "band"),
+            "0",
+            "a tab press went to the band"
+        );
+    }
+}
+
+/// A drag from one tab to the next reorders them and leaves the window where it is.
+fn tab_drag(run: &Run) {
+    let ran = start(run, |_| {});
+    let order = ran.field("start", "order");
+    let (a, b) = order.split_once(',').unwrap();
+    assert_eq!(
+        ran.field("dragged", "order"),
+        format!("{b},{a}"),
+        "no reorder"
+    );
+    assert_eq!(ran.field("dragged", "origin"), ran.field("start", "origin"));
+    assert_eq!(ran.field("dragged", "frame"), ran.field("start", "frame"));
+    assert_eq!(ran.field("dragged", "band"), "0");
+}
+
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_the_empty_tab_bar_is_the_title_bar() {
+    band_double(&Run::hidden("band-double"));
+}
+
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_the_title_strip_without_a_bar_is_the_title_bar() {
+    let ran = start(&Run::hidden("strip-double"), |_| {});
+    assert_eq!(
+        ran.field("start", "title_text"),
+        "true",
+        "no bar: the title"
+    );
+    band_double(&Run::hidden("strip-double"));
+}
+
+/// The run of `strip-side`: one tab, the sidebar expanded.
+fn strip_side(visible: bool) -> Run {
+    Run {
+        sidebar: "always",
+        visible,
+        ..Run::hidden("strip-side")
+    }
+}
+
+/// D-BF1-45: the title strip over the expanded sidebar is the title bar too. Before the fix the
+/// sidebar took the press and nothing happened.
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_the_title_strip_over_the_sidebar_is_the_title_bar() {
+    band_double(&strip_side(false));
+}
+
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_a_tab_takes_its_click_double_click_and_drag() {
+    tab_double(&Run::hidden("tab-double"));
+    tab_drag(&Run::hidden("tab-drag"));
+}
+
+/// TS-1, VS-1 on a real title bar: before the fix the double-click zoomed the window and the
+/// click on the first tab went to the window's title text.
+#[test]
+#[ignore = "a window on an unlocked screen; run with `CI_VISIBLE=1 just ci full e2e-window`"]
+fn visible_a_tab_takes_its_click_and_double_click_from_the_title_bar() {
+    tab_double(&Run::visible("tab-double"));
+}
+
+/// TS-4 on a real title bar: before the fix a drag that started on a tab was the title bar's.
+#[test]
+#[ignore = "a window on an unlocked screen; run with `CI_VISIBLE=1 just ci full e2e-window`"]
+fn visible_a_tab_drag_reorders_and_never_moves_the_window() {
+    tab_drag(&Run::visible("tab-drag"));
+}
+
+/// D-BF1-42 on a real title bar: a double-click on the empty bar and on the title strip runs
+/// the action of System Settings.
+#[test]
+#[ignore = "a window on an unlocked screen; run with `CI_VISIBLE=1 just ci full e2e-window`"]
+fn visible_a_double_click_on_the_empty_band_runs_the_system_action() {
+    band_double(&Run::visible("band-double"));
+    band_double(&Run::visible("strip-double"));
+    band_double(&strip_side(true));
 }

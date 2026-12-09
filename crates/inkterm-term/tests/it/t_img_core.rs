@@ -1459,7 +1459,11 @@ fn pool_deadline_starts_at_dequeue() {
     // job length in the queue (2.5 job lengths after submit when it finishes) but only runs
     // one, so the result proves the deadline starts at dequeue. A shared CI runner is slow, so
     // the whole scale is enlarged there; the ratio, which is what the test proves, is kept.
-    let scale = if std::env::var_os("CI").is_some() { 5 } else { 1 };
+    let scale = if std::env::var_os("CI").is_some() {
+        5
+    } else {
+        1
+    };
     let job = 200 * scale;
     let mut pool = DecodePool::with_timeout(Duration::from_millis(3 * job / 2));
     for n in 0..4u64 {

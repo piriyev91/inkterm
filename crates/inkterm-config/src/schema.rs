@@ -939,6 +939,8 @@ pub struct Effects {
     pub wanderer: bool,
     /// A small mark at the top-right of a pane when a command finishes (FR-MARK-7); needs OSC 133.
     pub result_mark: bool,
+    /// Small themed flakes drift down the sheet (docs/specs/snow.md).
+    pub snow: bool,
 }
 
 impl Default for Effects {
@@ -956,6 +958,7 @@ impl Default for Effects {
             sound: true,
             wanderer: true,
             result_mark: true,
+            snow: false,
         }
     }
 }
@@ -1272,9 +1275,9 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("sound", "Typewriter sounds (FR-SND)."),
     (
         "effects",
-        "Letter fall (FR-FX), wanderer (FR-WAN) and result mark (FR-MARK). Global only, not in\n\
-         profiles. `enabled`, `sound`, `wanderer` and `result_mark` apply at once; the physics\n\
-         keys apply to the next clear.",
+        "Letter fall (FR-FX), wanderer (FR-WAN), result mark (FR-MARK) and snow. Global only,\n\
+         not in profiles. `enabled`, `sound`, `wanderer`, `result_mark` and `snow` apply at once;\n\
+         the physics keys apply to the next clear.",
     ),
     ("shell_integration", "Shell integration (FR-SH)."),
     ("images", "Inline images (FR-IMG, SEC-5)."),
@@ -1518,6 +1521,8 @@ pub static FIELDS: &[Field] = &[
         "A figure sometimes walks into the dark corner; off while macOS Reduce Motion is on, in plain mode and in the daylight theme."),
     field!("effects"."result_mark" => effects.result_mark: Kind::Bool,
         "A small mark at the top-right of a pane when a command finishes (OSC 133 shell integration); off in plain mode."),
+    field!("effects"."snow" => effects.snow: Kind::Bool,
+        "Small flakes of the theme's tints drift down the sheet; off while macOS Reduce Motion is on."),
     field!("shell_integration"."inject" => shell_integration.inject: Kind::Bool,
         "Inject the OSC 133 shell integration into new zsh and bare interactive bash shells, so no rc file needs a line (login bash and fish are not injected); new shells only."),
     field!("shell_integration"."notify_after_s" => shell_integration.notify_after_s:

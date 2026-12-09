@@ -425,7 +425,7 @@ impl Win {
     }
 
     /// The chrome layer of this frame, back to front: the tab bar while it is shown, the quick
-    /// bar, the search pill of the focused pane, the banner.
+    /// bar, the search pill of the focused pane, the banner, the snow.
     pub(crate) fn chrome(&self) -> Chrome {
         let mut ch = Chrome::new();
         let m = self.chrome_metrics();
@@ -435,6 +435,12 @@ impl Win {
         self.quick_chrome(&mut ch, &m);
         self.pill_chrome(&mut ch, &m);
         self.banner_chrome(&mut ch, &m);
+        if self.snow_running()
+            && let Some((area, _)) = self.content_area()
+        {
+            let t = self.snow_start.elapsed().as_secs_f32();
+            super::snow::snow_chrome(&mut ch, &m, &area, t, self.eff().scheme());
+        }
         ch
     }
 

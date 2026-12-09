@@ -76,7 +76,13 @@ impl Win {
         reason = "one arm per terminal event; each arm is a single call into the window"
     )]
     fn pane_events(&mut self, id: PaneId, on_exit: OnExit, in_active_tab: bool) -> Flow {
-        self.panes.at_mut(id).pane.snapshot_due = true;
+        let pane = &mut self.panes.at_mut(id).pane;
+        pane.snapshot_due = true;
+        // TS-5: the first wakeup of a pane is its child's first output (the reader wakes when
+        // it has bytes), and the pane's label is read again on it.
+        if pane.first_output.is_none() {
+            pane.first_output = Some(Instant::now());
+        }
         let focused = self.model.focused() == id;
         let mut flow = Flow::Keep;
         for ev in self.panes.at(id).pane.term.take_events() {

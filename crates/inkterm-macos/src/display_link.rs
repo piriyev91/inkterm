@@ -1,19 +1,23 @@
 //! Display-link shim (refactor step 9, `docs/specs/refactor-step9.md` section 5): the
 //! `CADisplayLink` of a window (macOS 14). While it runs it calls a closure on the main thread
 //! once per refresh of the display the window is on; it is created stopped, so a window that
-//! asks for no frame costs no wakeup.
+//! asks for no frame costs no wakeup. A running link asks the new rate when the window moves to
+//! another display (MR-5).
 
 use std::cell::Cell;
+use std::ptr::NonNull;
+use std::rc::Rc;
 use std::time::Duration;
 
+use block2::RcBlock;
 use objc2::encode::{Encode, Encoding, RefEncode};
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{
     DefinedClass as _, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send, sel,
 };
-use objc2_app_kit::NSWindow;
-use objc2_foundation::{NSObject, NSString};
+use objc2_app_kit::{NSWindow, NSWindowDidChangeScreenNotification};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSString};
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -87,20 +91,67 @@ pub fn interval_of(fps: isize) -> Duration {
     }
 }
 
+/// Frames per second of the screen `window` is on (0 while it is on none).
+fn screen_fps(window: &NSWindow) -> isize {
+    // SAFETY: plain property reads of live objects on the main thread
+    // (`maximumFramesPerSecond` is macOS 12).
+    unsafe {
+        let screen: Option<Retained<AnyObject>> = msg_send![window, screen];
+        match screen {
+            Some(s) => msg_send![&*s, maximumFramesPerSecond],
+            None => 0,
+        }
+    }
+}
+
+/// Asks the link to follow a display that shows `fps` frames per second.
+///
+/// # Safety
+/// `link` must be this process's live display link, called on the main thread; the range setter
+/// is macOS 14 and checked for.
+unsafe fn set_range(link: &AnyObject, fps: isize) {
+    // SAFETY: the caller's; a plain property write of the live link.
+    unsafe {
+        let can: bool = msg_send![link, respondsToSelector: sel!(setPreferredFrameRateRange:)];
+        if can {
+            let _: () = msg_send![link, setPreferredFrameRateRange: range_of(fps)];
+        }
+    }
+}
+
+/// What the link follows and whether it runs, kept apart from AppKit so that a screen change
+/// can be tested (MR-5).
+#[derive(Debug, Default)]
+struct Rate {
+    /// The screen rate the link was last asked to follow (0: not asked yet).
+    asked: Cell<isize>,
+    /// The callbacks run.
+    running: Cell<bool>,
+}
+
+impl Rate {
+    /// The rate to ask of the link on a screen that shows `fps`: `Some` when it differs from the
+    /// rate asked last (the window moved to another screen, or the link follows its screen for
+    /// the first time), `None` when the link already follows that screen.
+    fn to_ask(&self, fps: isize) -> Option<isize> {
+        (self.asked.replace(fps) != fps).then_some(fps)
+    }
+}
+
 /// A window's display link. Dropping it invalidates the link (which releases the closure).
 pub struct DisplayLink {
     link: Retained<AnyObject>,
     _target: Retained<Target>,
     window: Retained<NSWindow>,
-    running: Cell<bool>,
-    /// The display rate the link was last asked to follow (0: not asked yet).
-    asked_fps: Cell<isize>,
+    rate: Rc<Rate>,
+    /// The `NSWindowDidChangeScreenNotification` observer of the window (MR-5).
+    screen: Retained<ProtocolObject<dyn NSObjectProtocol>>,
 }
 
 impl std::fmt::Debug for DisplayLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DisplayLink")
-            .field("running", &self.running.get())
+            .field("running", &self.rate.running.get())
             .finish_non_exhaustive()
     }
 }
@@ -135,26 +186,42 @@ impl DisplayLink {
             }
             link
         };
+        let link = link?;
+        let rate = Rc::new(Rate::default());
+        // A window that moves to another screen re-asks that screen's rate (MR-5): only a link
+        // that runs follows its screen; a stopped one asks when it starts.
+        let block = {
+            let rate = Rc::clone(&rate);
+            let link = link.clone();
+            let window = window.retain();
+            RcBlock::new(move |_note: NonNull<NSNotification>| {
+                if !rate.running.get() {
+                    return;
+                }
+                if let Some(fps) = rate.to_ask(screen_fps(&window)) {
+                    // SAFETY: the live link; the notification is posted on the main thread the
+                    // block runs on, with the state it owns (not `Send`).
+                    unsafe { set_range(&link, fps) };
+                }
+            })
+        };
+        // SAFETY: `window` posts the notification on the main thread; the block runs there
+        // synchronously and removes itself with the observer in `Drop`.
+        let screen = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(NSWindowDidChangeScreenNotification),
+                Some(window),
+                None,
+                &block,
+            )
+        };
         Some(Self {
-            link: link?,
+            link,
             _target: target,
             window: window.retain(),
-            running: Cell::new(false),
-            asked_fps: Cell::new(0),
+            rate,
+            screen,
         })
-    }
-
-    /// Frames per second of the screen the window is on (0 while it is on none).
-    fn screen_fps(&self) -> isize {
-        // SAFETY: plain property reads of live objects on the main thread
-        // (`maximumFramesPerSecond` is macOS 12).
-        unsafe {
-            let screen: Option<Retained<AnyObject>> = msg_send![&*self.window, screen];
-            match screen {
-                Some(s) => msg_send![&*s, maximumFramesPerSecond],
-                None => 0,
-            }
-        }
     }
 
     /// Whether the user is resizing the window with the mouse.
@@ -167,25 +234,21 @@ impl DisplayLink {
     /// on none).
     #[must_use]
     pub fn interval(&self) -> Duration {
-        interval_of(self.screen_fps())
+        interval_of(screen_fps(&self.window))
     }
 
     /// Starts or stops the callbacks; a call that changes nothing does nothing.
     pub fn set_running(&self, on: bool) {
-        if self.running.replace(on) == on {
+        if self.rate.running.replace(on) == on {
             return;
         }
-        let fps = self.screen_fps();
-        // SAFETY: plain property writes of the live link, on the main thread (the type is not
-        // `Send`: it holds main-thread-only objects); the range setter is macOS 14 and checked.
+        if on && let Some(fps) = self.rate.to_ask(screen_fps(&self.window)) {
+            // SAFETY: the live link of this object, on the main thread.
+            unsafe { set_range(&self.link, fps) };
+        }
+        // SAFETY: plain property write of the live link, on the main thread (the type is not
+        // `Send`: it holds main-thread-only objects).
         unsafe {
-            if on && self.asked_fps.replace(fps) != fps {
-                let can: bool =
-                    msg_send![&*self.link, respondsToSelector: sel!(setPreferredFrameRateRange:)];
-                if can {
-                    let _: () = msg_send![&*self.link, setPreferredFrameRateRange: range_of(fps)];
-                }
-            }
             let _: () = msg_send![&*self.link, setPaused: !on];
         }
     }
@@ -193,12 +256,17 @@ impl DisplayLink {
     /// Whether the callbacks run.
     #[must_use]
     pub fn running(&self) -> bool {
-        self.running.get()
+        self.rate.running.get()
     }
 }
 
 impl Drop for DisplayLink {
     fn drop(&mut self) {
+        // SAFETY: the token `addObserverForName:...` returned on this centre.
+        unsafe {
+            NSNotificationCenter::defaultCenter()
+                .removeObserver(AsRef::<AnyObject>::as_ref(&*self.screen));
+        }
         // SAFETY: `invalidate` of the live link: it leaves the run loop and releases its
         // target.
         let _: () = unsafe { msg_send![&*self.link, invalidate] };
@@ -230,5 +298,16 @@ mod tests {
     fn no_rate_means_sixty_hertz() {
         assert_eq!(interval_of(0), FALLBACK_INTERVAL);
         assert_eq!(interval_of(-1), FALLBACK_INTERVAL);
+    }
+
+    #[test]
+    fn a_window_that_moves_to_another_screen_asks_the_new_rate() {
+        // MR-5: the link starts on a 60 Hz screen, then NSWindowDidChangeScreenNotification
+        // carries it to a 120 Hz one: the new rate is asked, and a screen already followed is
+        // not asked again.
+        let rate = Rate::default();
+        assert_eq!(rate.to_ask(60), Some(60));
+        assert_eq!(rate.to_ask(60), None);
+        assert_eq!(rate.to_ask(120), Some(120));
     }
 }

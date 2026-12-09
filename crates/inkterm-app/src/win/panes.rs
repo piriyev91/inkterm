@@ -1215,8 +1215,19 @@ impl Win {
     pub(crate) fn focus_pane(&mut self, id: PaneId) {
         let shown = self.window_light();
         let prev = self.model.focused();
+        let zoomed = self.model.active().is_zoomed();
         if self.model.active_tab_mut().is_some_and(|t| t.focus(id)) {
             self.settle_focus(prev, shown);
+            self.relayout_after_zoom(zoomed);
+        }
+    }
+
+    /// Lays out again when a focus change ended the zoom of the active tab (`Tab::focus`): the
+    /// panes the zoom hid are back on screen (bugfix-1 D-BF1-50). `zoomed` is the state before
+    /// the change.
+    fn relayout_after_zoom(&mut self, zoomed: bool) {
+        if zoomed && !self.model.active().is_zoomed() {
+            self.relayout_panes();
         }
     }
 
@@ -1228,8 +1239,10 @@ impl Win {
         let vp = self.model.viewport();
         let shown = self.window_light();
         let prev = self.model.focused();
+        let zoomed = self.model.active().is_zoomed();
         if self.model.active_tab_mut().is_some_and(|t| f(t, &vp)) {
             self.settle_focus(prev, shown);
+            self.relayout_after_zoom(zoomed);
         }
     }
 

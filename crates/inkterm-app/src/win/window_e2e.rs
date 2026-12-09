@@ -129,6 +129,15 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
             (800, Report("kept")),
             (100, Exit),
         ],
+        // SK-3: a focus change by keyboard in a zoomed tab ends the zoom on screen too.
+        "zoom-focus" => vec![
+            (1500, Act(Action::SplitRight)),
+            (800, Act(Action::ZoomPane)),
+            (800, Report("zoomed")),
+            (100, Act(Action::FocusPaneLeft)),
+            (800, Report("moved")),
+            (100, Exit),
+        ],
         // SS-1: a split tab with a zoomed pane, saved by the quit.
         "session-zoom" => vec![
             (1500, Act(Action::SplitRight)),

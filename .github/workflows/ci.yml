@@ -1,7 +1,12 @@
 # Inkterm CI: the quick gate on every branch and every pull request.
 # The heavy block (`just ci` with e2e and bench stages) does not run here; it stays a local and
 # nightly task. Every `uses:` is pinned to a full commit SHA; Dependabot updates the pins.
-# The job id `gate` is the required-check name in .github/rulesets/main.json - keep them in sync.
+# The job names `gate`, `test` and `security` are required-check names in
+# .github/rulesets/main.json - keep them in sync.
+#
+# Three jobs instead of one: a cold runner compiles the workspace once for clippy and once for
+# the test harness, and in one job that added up past the timeout. Split, they run at the same
+# time and each has its own budget.
 name: ci
 
 on:
@@ -28,12 +33,6 @@ env:
 
 jobs:
   gate:
-    # checks: write and issues: write belong to the rustsec/audit-check step: it reports through
-    # a check run and opens an issue on a finding. Everything else in the job is read-only.
-    permissions:
-      contents: read
-      checks: write
-      issues: write
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
@@ -41,14 +40,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # A separate cache per job: clippy and the test harness write different artefacts.
+          key: clippy
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.98.1"
           components: rustfmt, clippy
-      - name: Install cargo-deny
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
-        with:
-          tool: cargo-deny@0.20.2
       # arch_rules reads `cargo metadata --offline` for both macOS targets; the x86_64
       # dependency graph is not in the Linux-side cache, so fetch it before the tests.
       - name: cargo fetch (every target)
@@ -57,12 +55,47 @@ jobs:
         run: cargo fmt --all -- --check
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: test
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.98.1"
+      - name: cargo fetch (every target)
+        run: cargo fetch --locked
       - name: cargo test (unit tests)
         run: |
           # The unit suites are the deterministic half and run everywhere. The tests that drive a
           # real shell through a PTY (`*_pty_real`) are wall-clock bound and flake on a 4-core
           # shared runner; they stay in the local heavy block and the e2e stages.
           cargo test --workspace --lib -- --skip pty_real
+
+  security:
+    # No compilation: manifest and lockfile checks only, so a Linux runner is enough.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # checks: write and issues: write belong to the rustsec/audit-check step: it reports through
+    # a check run and opens an issue on a finding. Everything else in the job is read-only.
+    permissions:
+      contents: read
+      checks: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-deny@0.20.2
       - name: cargo deny
         run: cargo deny check
       - name: cargo audit

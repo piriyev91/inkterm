@@ -29,6 +29,12 @@
             "context": "gate"
           },
           {
+            "context": "test"
+          },
+          {
+            "context": "security"
+          },
+          {
             "context": "pr-title"
           },
           {

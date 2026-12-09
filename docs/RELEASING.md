@@ -44,11 +44,12 @@ one developer: a required approval would block every PR including the release PR
 still restricted to the owner because he holds the only write access; nobody else can merge.
 `.github/CODEOWNERS` is `* @piriyev91` so any future collaborator's change lands in his review.
 
-Required checks, by name: `gate`, `pr-title`, `lint`, `codeql`, `dependency-review`. The names are
-the job ids in `.github/workflows/ci.yml` and `pr.yml`; renaming a job means updating
-`.github/rulesets/main.json` and this list in the same change. `gate` runs fmt, clippy, the
-deterministic unit suites, `cargo deny` and `cargo audit`; the `*_pty_real` tests drive real
-shells and are wall-clock bound, so they stay in the local heavy block.
+Required checks, by name: `gate`, `test`, `security`, `pr-title`, `lint`, `codeql`,
+`dependency-review`. The names are the job ids in `.github/workflows/ci.yml` and `pr.yml`;
+renaming a job means updating `.github/rulesets/main.json` and this list in the same change.
+`gate` runs fmt and clippy, `test` the deterministic unit suites (the `*_pty_real` tests drive
+real shells and are wall-clock bound, so they stay in the local heavy block), and `security`
+runs `cargo deny` and `cargo audit` on a Linux runner. The three run at the same time.
 
 ## The token
 

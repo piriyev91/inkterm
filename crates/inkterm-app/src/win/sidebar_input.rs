@@ -296,6 +296,17 @@ impl Win {
         }
     }
 
+    /// Whether a press on the label of row `target` at `now` completes a double-click: the same
+    /// row within the system's double-click time (bugfix-1 D-BF1-44).
+    fn row_double(&self, target: RowTarget, now: Instant) -> bool {
+        is_row_double(
+            self.sidebar_paint.last_row_click(),
+            target,
+            now,
+            inkterm_macos::titlebar::double_click_interval(),
+        )
+    }
+
     /// A button press or release (FR-SB-5, FR-SB-8). Returns `true` when the sidebar takes it:
     /// the pane under the pointer then sees neither the press nor its release.
     pub(crate) fn sidebar_pointer_button(
@@ -392,8 +403,7 @@ impl Win {
                         inkterm_workspace::RowPart::Label => {
                             let (x, y) = self.sidebar_point(pos);
                             let now = Instant::now();
-                            let double =
-                                is_row_double(self.sidebar_paint.last_row_click(), target, now);
+                            let double = self.row_double(target, now);
                             self.sidebar_paint
                                 .set_last_row_click((!double).then_some((target, now)));
                             // Selecting may switch the space (which ends drags): the press

@@ -135,6 +135,7 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-macos/src/macos.rs - small AppKit and process calls: beep, press-and-hold, confirm dialogs, the Dock badge, process name and cwd; `beep`, `confirm_paste`, `paste_sheet`, `process_name` (was `inkterm-app/src/macos.rs`)
 - crates/inkterm-macos/src/registry.rs - private: the one main-thread registry, the state AppKit callbacks reach, one slot per former `thread_local!` static of `apple_events.rs` and `dock.rs`; `Registry`, `with` (was `inkterm-app/src/registry.rs`)
 - crates/inkterm-macos/src/secure_input.rs - Secure Keyboard Entry (FR-IN-7, SEC-9); `Backend`, `Carbon`, `SecureInput`, `track`, `system_enabled` (was `inkterm-app/src/secure_input.rs`)
+- crates/inkterm-macos/src/titlebar.rs - the title-bar band of a window with content under a transparent title bar (bugfix-1 section 8): `claim_presses` (the content view answers NO to `mouseDownCanMoveWindow`), `drag` (the system window drag from the current left press), `DoubleClickAction`, `action_from`, `double_click_action` (`AppleActionOnDoubleClick`), `run`, `double_click_interval`, `set_title_shown`, `title_shown`
 
 ### inkterm-config (schema, parse, keys, live reload)
 

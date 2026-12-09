@@ -21,3 +21,4 @@ pub mod dock;
 pub mod macos;
 mod registry;
 pub mod secure_input;
+pub mod titlebar;

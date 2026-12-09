@@ -9,8 +9,8 @@ use inkterm_workspace::RowTarget;
 use inkterm_workspace::space::sanitise_name;
 use inkterm_workspace::view::Rect;
 
-/// Two presses on one row label (or on one tab label of the tab bar, D-FIX-15) within this time
-/// are a double-click.
+/// The double-click time when the system's is not known (tests; the macOS default): the
+/// application passes `NSEvent.doubleClickInterval` to [`is_row_double`] (bugfix-1 D-BF1-44).
 pub const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
 /// Where a row's label starts after its indent, in points: the disclosure box (16), the mark
@@ -157,10 +157,16 @@ pub fn commit_applies(open: &Open, exists: bool, structure: u64) -> bool {
     exists && structure == open.structure
 }
 
-/// Whether a press on `row` at `now` completes a double-click after `last` (FR-SB-9).
+/// Whether a press on `row` at `now` completes a double-click after `last` (FR-SB-9): the same
+/// row within `interval`.
 #[must_use]
-pub fn is_row_double(last: Option<(RowTarget, Instant)>, row: RowTarget, now: Instant) -> bool {
-    last.is_some_and(|(r, t)| r == row && now.saturating_duration_since(t) <= DOUBLE_CLICK)
+pub fn is_row_double(
+    last: Option<(RowTarget, Instant)>,
+    row: RowTarget,
+    now: Instant,
+    interval: Duration,
+) -> bool {
+    last.is_some_and(|(r, t)| r == row && now.saturating_duration_since(t) <= interval)
 }
 
 #[cfg(test)]
@@ -344,21 +350,24 @@ mod tests {
         let t0 = Instant::now();
         let row = RowTarget::Space(SpaceId::new(1));
         let other = RowTarget::Pane(PaneRef::new(1));
-        assert!(!is_row_double(None, row, t0));
+        assert!(!is_row_double(None, row, t0, DOUBLE_CLICK));
         assert!(is_row_double(
             Some((row, t0)),
             row,
-            t0 + Duration::from_millis(100)
+            t0 + Duration::from_millis(100),
+            DOUBLE_CLICK
         ));
         assert!(!is_row_double(
             Some((row, t0)),
             other,
-            t0 + Duration::from_millis(100)
+            t0 + Duration::from_millis(100),
+            DOUBLE_CLICK
         ));
         assert!(!is_row_double(
             Some((row, t0)),
             row,
-            t0 + Duration::from_millis(900)
+            t0 + Duration::from_millis(900),
+            DOUBLE_CLICK
         ));
     }
 }

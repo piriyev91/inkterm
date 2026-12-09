@@ -1069,6 +1069,16 @@ impl Win {
         {
             self.sidebar_leave_focus(self.panes.active_id());
         }
+        // Without a tab bar the title strip is the window's title bar over the sidebar too: the
+        // sidebar has no control there, and only its width handle keeps the press (bugfix-1
+        // D-BF1-45).
+        if state == ElementState::Pressed && self.strip_over_sidebar(pos) {
+            if button == winit::event::MouseButton::Left {
+                self.band_press(Instant::now());
+            }
+            self.swallow_release = true;
+            return;
+        }
         // The sidebar's presses and their releases never reach a pane (FR-SB-8).
         if self.sidebar_pointer_button(state, button, pos) {
             return;
@@ -1114,7 +1124,26 @@ impl Win {
         }
     }
 
-    /// A press on the tab bar or a divider. Returns `true` when it was consumed.
+    /// Whether this window has a title bar now: not the hotkey window, not in full screen.
+    fn plain_window(&self) -> bool {
+        !self.is_hotkey() && self.window.fullscreen().is_none()
+    }
+
+    /// Whether `pos` is in the title strip of a window without a tab bar and over the sidebar,
+    /// its width handle left out (bugfix-1 D-BF1-45).
+    fn strip_over_sidebar(&self, pos: PhysicalPosition<f64>) -> bool {
+        use inkterm_workspace::Hit;
+        self.capture.is_none()
+            && !matches!(self.sidebar_hit(pos), Hit::Outside | Hit::Handle)
+            && super::tabbar::in_title_strip(
+                pos.y / self.window.scale_factor(),
+                f64::from(inkterm_render::model::geometry::TITLEBAR_PT),
+                self.model.tab_bar_visible(),
+                self.plain_window(),
+            )
+    }
+
+    /// A press on the tab bar, the title strip or a divider. Returns `true` when it was consumed.
     fn press_chrome(
         &mut self,
         button: winit::event::MouseButton,
@@ -1135,7 +1164,12 @@ impl Win {
             match (button, self.model.tab_hit(pos.x, pos.y)) {
                 (B::Left, Some(TabHit::Select(i))) => {
                     let now = Instant::now();
-                    let double = super::tabbar::is_double_click(self.last_tab_click, i, now);
+                    let double = super::tabbar::is_double_click(
+                        self.last_tab_click,
+                        i,
+                        now,
+                        inkterm_macos::titlebar::double_click_interval(),
+                    );
                     self.last_tab_click = Some((i, now));
                     self.select_tab(TabNav::Index(i));
                     self.tab_drag = Some(i);
@@ -1148,7 +1182,23 @@ impl Win {
                 | (B::Middle, Some(TabHit::Select(i) | TabHit::Close(i))) => {
                     self.close_tab_at(i);
                 }
+                // The empty part of the bar is the window's title bar.
+                (B::Left, None) if self.plain_window() => self.band_press(Instant::now()),
                 _ => {}
+            }
+            return true;
+        }
+        // Without a tab bar the title strip is the window's title bar, for every button.
+        if self.capture.is_none()
+            && super::tabbar::in_title_strip(
+                pos.y / self.window.scale_factor(),
+                f64::from(inkterm_render::model::geometry::TITLEBAR_PT),
+                self.model.tab_bar_visible(),
+                self.plain_window(),
+            )
+        {
+            if button == B::Left {
+                self.band_press(Instant::now());
             }
             return true;
         }

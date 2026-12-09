@@ -15,7 +15,9 @@ but GitHub refuses to enforce the settings and CodeQL/dependency-review stop at 
 5. Squash merge the release PR. The workflow tags `v<version>` and creates the GitHub Release
    whose body is the changelog release-plz wrote.
 6. The `dist` job builds the universal ad-hoc signed DMG (`just dist`, profile `dist`, no
-   secrets) and attaches `Inkterm-<version>.dmg` and `Inkterm-<version>.dmg.sha256`.
+   secrets) and attaches `Inkterm-<version>.dmg` and `Inkterm-<version>.dmg.sha256`. A push that
+   released nothing skips the job: release-plz lists every workspace crate, and the app's entry
+   is the only one that means a real release.
 
 ## The ruleset
 

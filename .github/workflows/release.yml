@@ -2,7 +2,7 @@
 #   release-plz opens or updates the release PR (version bump + CHANGELOG.md); when that PR is
 #   merged, the same run creates the tag v<version> and the GitHub Release whose body is the
 #   changelog release-plz wrote. The `dist` job then builds the universal ad-hoc signed DMG and
-#   uploads it (plus its SHA-256) to that release.
+#   uploads it (plus its SHA-256) to that release; a push that released nothing skips it.
 # No signing or notarization secrets: the only credential is the job-scoped GITHUB_TOKEN.
 # Every `uses:` is pinned to a full commit SHA.
 name: release
@@ -51,15 +51,20 @@ jobs:
           # from the Actions tab with the ruleset bypass.
           GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
 
-  dist:
+  # release-plz lists every workspace crate in its output and only inkterm-app has tags and
+  # releases enabled, so an ordinary push still reports releases_created=true. This job picks the
+  # app's entry and leaves the tag empty when there is none, so a push that released nothing skips
+  # the DMG build instead of failing it.
+  plan:
     needs: release-plz
     if: needs.release-plz.outputs.releases_created == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 45
-    permissions:
-      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
     steps:
-      - name: Resolve the release tag from the release-plz output
+      - name: Resolve the app's release tag
         id: tag
         env:
           RELEASES: ${{ needs.release-plz.outputs.releases }}
@@ -69,15 +74,24 @@ jobs:
           tag="$(printf '%s' "$RELEASES" | jq -r 'map(select(.package_name == "inkterm-app"))[0].tag // empty')"
           version="$(printf '%s' "$RELEASES" | jq -r 'map(select(.package_name == "inkterm-app"))[0].version // empty')"
           if [ -z "$tag" ] || [ -z "$version" ]; then
-            echo "release-plz reported no tag: $RELEASES"
-            exit 1
+            echo "No app release in this run; the DMG build is skipped."
+            exit 0
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  dist:
+    needs: plan
+    if: needs.plan.outputs.tag != ''
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
       # Build exactly the commit release-plz tagged.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.tag.outputs.tag }}
+          ref: ${{ needs.plan.outputs.tag }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
@@ -97,7 +111,7 @@ jobs:
         run: just dist
       - name: SHA-256 of the DMG
         env:
-          VERSION: ${{ steps.tag.outputs.version }}
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
           cd target/dist-pkg
@@ -109,8 +123,8 @@ jobs:
       - name: Upload the DMG to the release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
-          tag_name: ${{ steps.tag.outputs.tag }}
+          tag_name: ${{ needs.plan.outputs.tag }}
           files: |
-            target/dist-pkg/Inkterm-${{ steps.tag.outputs.version }}.dmg
-            target/dist-pkg/Inkterm-${{ steps.tag.outputs.version }}.dmg.sha256
+            target/dist-pkg/Inkterm-${{ needs.plan.outputs.version }}.dmg
+            target/dist-pkg/Inkterm-${{ needs.plan.outputs.version }}.dmg.sha256
           generate_release_notes: false

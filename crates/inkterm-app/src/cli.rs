@@ -376,7 +376,7 @@ impl Default for Options {
             lamp_set: Vec::new(),
             lamp_candidate: LampCandidate::Default,
             lamp_model: None,
-            lamp_gates: None,
+            lamp_gates: Some(BottomGates::default()),
             lamp_floor: None,
             desk_margin: 0.0,
             lamp_soft: None,

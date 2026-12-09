@@ -297,7 +297,7 @@ const CASES: &[Case] = &[
         &["--lamp-gates", "off"],
         "[lamp.bottom]\ngates = \"strict\"\n",
         "lamp_gates",
-        "None",
+        "Some(Strict)",
         "Some(Strict)",
         "Some(Mock)",
         "Some(Mock)",

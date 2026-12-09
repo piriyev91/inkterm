@@ -535,7 +535,7 @@ impl Default for LampBottom {
         Self {
             half_angle: 56.0,
             edge: 8.0,
-            gates: BottomGates::Mock,
+            gates: BottomGates::Strict,
             floor: None,
             colour: Color(0xF9_E3_DD),
             tilt: 0.0,

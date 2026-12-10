@@ -1122,21 +1122,7 @@ impl Look {
             bottom,
             gates: bottom_gates,
             floor: if bottom {
-                match (lamp.bottom.floor, lamp.bottom.gates) {
-                    (Some(v), _) => v,
-                    (None, BottomGates::Strict) if night => {
-                        night_floor(theme.paper, light_colour, STRICT_GATES)
-                    }
-                    (None, BottomGates::Midway) if night => {
-                        night_floor(theme.paper, light_colour, MIDWAY_GATES)
-                    }
-                    (None, BottomGates::Strict) => gates_floor(theme.paper, light_colour),
-                    (None, BottomGates::Midway) => {
-                        gates_floor_for(theme.paper, light_colour, MIDWAY_GATES)
-                    }
-                    (None, BottomGates::Mock) => 0.0,
-                }
-                .min(MAX_LIGHT_FLOOR)
+                bottom_floor(&lamp, night, theme.paper, light_colour)
             } else {
                 0.0
             },
@@ -1170,6 +1156,20 @@ pub fn lift_night_paper(colour: Rgb) -> Rgb {
 /// corners almost like the pool, so the cone disappears; a sheet whose gates need more light
 /// than this (a mid-grey paper) keeps the lamp's shape instead of reaching the gates.
 pub const MAX_LIGHT_FLOOR: f32 = 0.70;
+
+/// Light floor of the bottom model (SPEC 3.3.2): `lamp.bottom.floor`, else the one the gates
+/// need on `paper` under `light`, at most [`MAX_LIGHT_FLOOR`].
+fn bottom_floor(lamp: &LampParams, night: bool, paper: Rgb, light: Rgb) -> f32 {
+    match (lamp.bottom.floor, lamp.bottom.gates) {
+        (Some(v), _) => v,
+        (None, BottomGates::Strict) if night => night_floor(paper, light, STRICT_GATES),
+        (None, BottomGates::Midway) if night => night_floor(paper, light, MIDWAY_GATES),
+        (None, BottomGates::Strict) => gates_floor(paper, light),
+        (None, BottomGates::Midway) => gates_floor_for(paper, light, MIDWAY_GATES),
+        (None, BottomGates::Mock) => 0.0,
+    }
+    .min(MAX_LIGHT_FLOOR)
+}
 
 /// Default `paper.night_color` (SPEC 1.2, D302): the lit-centre grey of the night scheme.
 pub const NIGHT_PAPER: u32 = 0x3A_3A_3A;

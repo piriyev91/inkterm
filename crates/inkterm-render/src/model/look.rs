@@ -1018,13 +1018,17 @@ impl Look {
     /// floor for it only flattens the lamp's cone.
     fn night_and_paper(&self, kind: ThemeKind) -> (bool, Rgb) {
         let lamp = kind == ThemeKind::Lamp;
-        match (self.scheme, self.paper_colour) {
-            (Scheme::Paper, Some(c)) if lamp && is_dark_paper(c) => (true, hex(c & 0x00FF_FFFF)),
+        let (night, colour) = match (self.scheme, self.paper_colour) {
+            // A dark sheet in either theme: dark ink would be unreadable on it.
+            (scheme, Some(c)) if (!lamp || scheme == Scheme::Paper) && is_dark_paper(c) => {
+                (true, hex(c & 0x00FF_FFFF))
+            }
             (scheme, _) => (
                 lamp && scheme == Scheme::Night,
                 hex(self.night_paper.unwrap_or(NIGHT_PAPER) & 0x00FF_FFFF),
             ),
-        }
+        };
+        (night, lift_night_paper(colour))
     }
 
     /// Resolves overrides.
@@ -1132,6 +1136,7 @@ impl Look {
                     }
                     (None, BottomGates::Mock) => 0.0,
                 }
+                .min(MAX_LIGHT_FLOOR)
             } else {
                 0.0
             },
@@ -1141,14 +1146,30 @@ impl Look {
     }
 }
 
-/// OKLab lightness below which a `paper.color` counts as a dark sheet.
-pub const DARK_PAPER_L: f32 = 0.5;
-
-/// Whether an sRGB `0xRRGGBB` paper colour is dark ([`DARK_PAPER_L`]).
+/// Whether an sRGB `0xRRGGBB` paper colour is dark: the light night ink ([`NIGHT_INK`]) reads
+/// better on it than the dark default ink ([`INK_BLACK`]), so it is drawn as the night scheme.
 #[must_use]
 pub fn is_dark_paper(c: u32) -> bool {
-    linear_to_oklab(hex(c & 0x00FF_FFFF))[0] < DARK_PAPER_L
+    let y = luminance(hex(c & 0x00FF_FFFF));
+    contrast(y, luminance(hex(NIGHT_INK))) > contrast(y, luminance(hex(INK_BLACK)))
 }
+
+/// Lowest luminance of the night paper's lit centre. Below it the lamp has nothing to light
+/// (a black sheet stays black under any light), so the cone vanishes; a darker colour is
+/// lifted to it with a neutral grey, keeping its hue.
+pub const NIGHT_PAPER_MIN_Y: f32 = 0.010;
+
+/// `colour` (linear RGB) lifted to [`NIGHT_PAPER_MIN_Y`] by adding a neutral grey.
+#[must_use]
+pub fn lift_night_paper(colour: Rgb) -> Rgb {
+    let add = (NIGHT_PAPER_MIN_Y - luminance(colour)).max(0.0);
+    colour.map(|c| c + add)
+}
+
+/// Highest light floor of the bottom model (SPEC 3.3.2). A floor above it would light the
+/// corners almost like the pool, so the cone disappears; a sheet whose gates need more light
+/// than this (a mid-grey paper) keeps the lamp's shape instead of reaching the gates.
+pub const MAX_LIGHT_FLOOR: f32 = 0.70;
 
 /// Default `paper.night_color` (SPEC 1.2, D302): the lit-centre grey of the night scheme.
 pub const NIGHT_PAPER: u32 = 0x3A_3A_3A;

@@ -641,6 +641,13 @@ pub static ROWS: &[Row] = &[
     ),
     Row::new(
         Appearance,
+        "Paper and ink",
+        "Clean ink in the lamp light",
+        "ink.lit_clean",
+        Toggle,
+    ),
+    Row::new(
+        Appearance,
         "Colours",
         "Colour mode",
         "colors.mode",

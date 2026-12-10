@@ -165,6 +165,9 @@ pub struct Preedit {
     pub selected: Option<(usize, usize)>,
 }
 
+/// Glyph key bit of the sharp, padded rasters of `ink.lit_clean` (no baked bleed).
+const LIT_CLEAN_KEY: u32 = 0x100;
+
 /// What every pane of a window shares: the text system and the glyph atlases (SPEC 5.6: one
 /// atlas per window).
 #[derive(Debug)]
@@ -896,19 +899,21 @@ impl Content {
             eff.style
         };
         let bleed = style.params().bleed_px;
+        // `ink.lit_clean`: sharp glyphs with the blur's border; pass A blurs by the light.
+        let pad_only = eff.lit_clean;
         for pg in shaped.iter() {
             let (ix, sub) = TextSystem::subpixel(pg.x);
             let raster = g.text.raster_key(pg, sub);
             let key = GlyphKey::Font {
                 raster,
-                style: style.index(),
+                style: style.index() | if pad_only { LIT_CLEAN_KEY } else { 0 },
             };
             let (entry, color) = if let Some(e) = g.mask.get(&key) {
                 (e, false)
             } else if let Some(e) = g.color.get(&key) {
                 (e, true)
             } else {
-                match g.text.rasterize(&raster, bleed) {
+                match g.text.rasterize(&raster, bleed, pad_only) {
                     Some(img) if img.color => {
                         // Colour glyphs carry no bleed; one copy per raster key.
                         (g.color.insert(key, img.bitmap), true)

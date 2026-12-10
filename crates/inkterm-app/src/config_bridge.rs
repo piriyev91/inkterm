@@ -67,6 +67,7 @@ impl Tuning {
         look.scheme = self.scheme;
         look.night_paper = self.night_paper;
         look.strike_animation = self.strike_animation;
+        look.lit_clean = self.lit_clean;
     }
 }
 
@@ -148,6 +149,7 @@ fn tuning(c: &Config) -> Tuning {
         scheme: Scheme::parse(c.appearance.scheme.name()).unwrap_or_default(),
         night_paper: c.paper.night_color.map(|colour| colour.0),
         strike_animation: c.ink.strike_animation,
+        lit_clean: c.ink.lit_clean,
     }
 }
 

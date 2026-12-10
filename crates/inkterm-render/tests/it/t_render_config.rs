@@ -543,3 +543,72 @@ fn renderer_paper_per_scheme() {
         "paper.color stays out of night"
     );
 }
+
+// ---- ink.lit_clean ---------------------------------------------------------------------
+
+/// Mean absolute difference of two images over one cell.
+fn cell_diff(a: &RgbaImage, b: &RgbaImage, geo: &Geometry, col: u32, row: u32) -> f32 {
+    let c = geo.cell_centre(col, row);
+    let (hw, hh) = (geo.cell_w * 0.5, geo.cell_h * 0.5);
+    let (x0, y0) = ((c[0] - hw).max(0.0) as u32, (c[1] - hh).max(0.0) as u32);
+    let (x1, y1) = (
+        ((c[0] + hw) as u32).min(a.width()),
+        ((c[1] + hh) as u32).min(a.height()),
+    );
+    let (mut sum, mut n) = (0.0f32, 0u32);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let (p, q) = (a.get_pixel(x, y), b.get_pixel(x, y));
+            for k in 0..3 {
+                sum += (f32::from(p[k]) - f32::from(q[k])).abs();
+            }
+            n += 3;
+        }
+    }
+    sum / n.max(1) as f32
+}
+
+#[test]
+fn lit_clean_draws_the_lit_glyphs_clean_and_keeps_the_shadow_perturbed() {
+    use inkterm_render::model::look::InkStyle;
+    let Some(gpu) = gpu() else { return };
+    let fill = |r: &mut Renderer| {
+        for row in 0..4 {
+            for col in 0..20 {
+                r.row_mut(row).expect("row").cells[col] = GridCell {
+                    ch: 'H',
+                    ..GridCell::default()
+                };
+            }
+        }
+    };
+    let lamp = |style, lit_clean| Look {
+        style,
+        lit_clean,
+        ..Look::default()
+    };
+    let (mixed, geo) = render(&gpu, lamp(InkStyle::Worn, true), fill, None);
+    let (worn, _) = render(&gpu, lamp(InkStyle::Worn, false), fill, None);
+    let (clean, _) = render(&gpu, lamp(InkStyle::Clean, false), fill, None);
+    let (mut lit, mut shadow) = (0, 0);
+    for row in 0..geo.rows {
+        for col in 0..geo.cols {
+            let to_clean = cell_diff(&mixed, &clean, &geo, col, row);
+            let to_worn = cell_diff(&mixed, &worn, &geo, col, row);
+            if to_clean < 0.5 && to_worn > 0.5 {
+                lit += 1;
+            }
+            if to_worn < 0.5 && to_clean > 0.5 {
+                shadow += 1;
+            }
+        }
+    }
+    assert!(
+        lit > 0,
+        "no glyph in the light is drawn clean (shadow {shadow})"
+    );
+    assert!(
+        shadow > 0,
+        "no glyph in the shadow keeps the style (lit {lit})"
+    );
+}

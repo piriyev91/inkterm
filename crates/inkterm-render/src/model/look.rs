@@ -675,6 +675,9 @@ pub struct Look {
     pub plain: bool,
     /// `ink.strike_animation`: the strike animation of struck-through text (SPEC 3.9).
     pub strike_animation: bool,
+    /// `ink.lit_clean`: ink in the lamp's light is drawn clean; the style's perturbation
+    /// stays in the shadow.
+    pub lit_clean: bool,
     /// `appearance.vignette` override.
     pub vignette: Option<f32>,
     /// `ink.style`.
@@ -894,6 +897,7 @@ impl Default for Look {
             increase_contrast: false,
             emissive_y: None,
             strike_animation: true,
+            lit_clean: false,
         }
     }
 }
@@ -930,6 +934,10 @@ pub struct EffectiveLook {
     /// Strike animation of freshly printed cells (SPEC 3.5; off in plain mode and under
     /// reduced motion).
     pub strike: bool,
+    /// Ink in the lamp's light is drawn clean (`ink.lit_clean`, lamp on, a perturbed style):
+    /// pass A fades the style's perturbation out by the light at each glyph, and the glyphs
+    /// are rasterised without baked bleed (pass A blurs the shadowed ones).
+    pub lit_clean: bool,
     /// Lamp moves crossfade instead of easing (reduced motion, SPEC 3.11).
     pub crossfade_follow: bool,
     /// Emissive ink luminance override (0.30..0.95), `None` = default cream.
@@ -1100,6 +1108,11 @@ impl Look {
                 0.0
             },
             strike: self.strike_animation && !self.plain && !self.reduce_motion,
+            lit_clean: self.lit_clean
+                && lamp_on
+                && !self.plain
+                && !self.increase_contrast
+                && self.style != InkStyle::Clean,
             crossfade_follow: self.reduce_motion,
             emissive_y: self.emissive_y.map(|y| y.clamp(0.30, 0.95)),
             bottom,

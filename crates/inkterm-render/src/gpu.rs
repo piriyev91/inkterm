@@ -30,6 +30,8 @@ const INK_COMMON_WGSL: &str = include_str!("../../../shaders/ink_common.wgsl");
 const PASS_A_WGSL: &str = include_str!("../../../shaders/pass_a.wgsl");
 const FALL_WGSL: &str = include_str!("../../../shaders/fall.wgsl");
 const PASS_B_WGSL: &str = include_str!("../../../shaders/pass_b.wgsl");
+/// The `Post` uniform and the lamp field, prepended to pass B and pass A.
+const LAMP_COMMON_WGSL: &str = include_str!("../../../shaders/lamp_common.wgsl");
 const CHROME_WGSL: &str = include_str!("../../../shaders/chrome.wgsl");
 const IMAGE_WGSL: &str = include_str!("../../../shaders/image.wgsl");
 
@@ -608,6 +610,8 @@ pub struct Renderer {
     post_buf: wgpu::Buffer,
     /// Pass B uniforms and chrome instances as last uploaded (unchanged blocks are skipped).
     last_post: Vec<u8>,
+    /// The light pass A was last drawn under with `ink.lit_clean` (`None`: off).
+    lit_light: Option<LightState>,
     last_chrome: Vec<u8>,
     /// Persistent upload memory: instance and uniform writes are copies out of recycled
     /// chunks (D132 note; `queue.write_buffer` allocates a staging buffer on every call).
@@ -704,21 +708,25 @@ impl Renderer {
 
         let shader_a = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pass_a"),
-            source: wgpu::ShaderSource::Wgsl(format!("{INK_COMMON_WGSL}\n{PASS_A_WGSL}").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                format!("{INK_COMMON_WGSL}\n{LAMP_COMMON_WGSL}\n{PASS_A_WGSL}").into(),
+            ),
         });
         let shader_b = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pass_b"),
-            source: wgpu::ShaderSource::Wgsl(PASS_B_WGSL.into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{LAMP_COMMON_WGSL}\n{PASS_B_WGSL}").into()),
         });
         let shader_c = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("chrome"),
-            source: wgpu::ShaderSource::Wgsl(format!("{PASS_B_WGSL}\n{CHROME_WGSL}").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                format!("{LAMP_COMMON_WGSL}\n{PASS_B_WGSL}\n{CHROME_WGSL}").into(),
+            ),
         });
 
         let shader_f = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fall"),
             source: wgpu::ShaderSource::Wgsl(
-                format!("{INK_COMMON_WGSL}\n{PASS_B_WGSL}\n{FALL_WGSL}").into(),
+                format!("{INK_COMMON_WGSL}\n{LAMP_COMMON_WGSL}\n{PASS_B_WGSL}\n{FALL_WGSL}").into(),
             ),
         });
 
@@ -779,6 +787,17 @@ impl Renderer {
                     count: None,
                 },
                 array_entry(3),
+                // The pass B uniform: the lamp field for `ink.lit_clean`.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let bgl_chrome = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1147,6 +1166,7 @@ impl Renderer {
             last_globals: [u32::MAX; 16],
             post_buf,
             last_post: Vec::new(),
+            lit_light: None,
             last_chrome: Vec::new(),
             belt: wgpu::util::StagingBelt::new(gpu.device.clone(), BELT_CHUNK),
             patched: 0,
@@ -1743,6 +1763,10 @@ impl Renderer {
                         binding: 3,
                         resource: wgpu::BindingResource::TextureView(&self.color_tex.view),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: self.post_buf.as_entire_binding(),
+                    },
                 ],
             }));
             self.bind_chrome = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1816,7 +1840,8 @@ impl Renderer {
             window.0 as f32,
             window.1 as f32,
             1.0 / ATLAS_SIZE as f32,
-            0.0,
+            // `ink.lit_clean`: the bleed pass A blurs the shadowed glyphs by (px).
+            if eff.lit_clean { p.bleed_px } else { 0.0 },
             p.density_min,
             p.density_max,
             p.offset_x,
@@ -1828,7 +1853,7 @@ impl Renderer {
             1.06,
             0.6,
             1.4 * scale,
-            0.0,
+            f32::from(u8::from(eff.lit_clean)),
         ];
         let bits = globals.map(f32::to_bits);
         if bits != self.last_globals {
@@ -1910,7 +1935,11 @@ impl Renderer {
                             let entry = if let Some(e) = self.glyphs.mask.get(&key) {
                                 e
                             } else {
-                                match self.glyphs.text.rasterize(&raster, style.params().bleed_px) {
+                                match self.glyphs.text.rasterize(
+                                    &raster,
+                                    style.params().bleed_px,
+                                    false,
+                                ) {
                                     Some(img) if !img.color => {
                                         self.glyphs.mask.insert(key, img.bitmap)
                                     }
@@ -2533,6 +2562,23 @@ impl Renderer {
                 ],
             }));
         }
+        // The pass B uniform goes up before pass A: `ink.lit_clean` reads the lamp from it.
+        let mut uniforms = self.post_uniforms(scene, panes, &ink_off, n_fall);
+        // Only the strike cells in use are uploaded (parameter rows, pane table, n cells).
+        uniforms.truncate((POST_PARAM_VEC4S + POST_PANE_VEC4S + scene.strikes.len()) * 4);
+        let post_bytes = f32s_to_bytes(&uniforms);
+        if post_bytes != self.last_post {
+            belt_bytes(&mut self.belt, &mut encoder, &self.post_buf, &post_bytes);
+            self.last_post = post_bytes;
+        }
+        // `ink.lit_clean`: the ink depends on the light, so a moved lamp repaints pass A.
+        let lit_light = scene.eff.lit_clean.then_some(scene.light);
+        if lit_light.is_some() && lit_light != self.lit_light {
+            for p in self.panes.iter_mut().filter(|p| ids.contains(&p.id)) {
+                p.a_dirty = true;
+            }
+        }
+        self.lit_light = lit_light;
         let ts = self.timestamps.as_ref();
         let mut timing = FrameTiming {
             panes_dropped,
@@ -2710,14 +2756,6 @@ impl Renderer {
             self.panes[pi].patch = None;
         }
         let t1 = Instant::now();
-        let mut uniforms = self.post_uniforms(scene, panes, &ink_off, n_fall);
-        // Only the strike cells in use are uploaded (parameter rows, pane table, n cells).
-        uniforms.truncate((POST_PARAM_VEC4S + POST_PANE_VEC4S + scene.strikes.len()) * 4);
-        let post_bytes = f32s_to_bytes(&uniforms);
-        if post_bytes != self.last_post {
-            belt_bytes(&mut self.belt, &mut encoder, &self.post_buf, &post_bytes);
-            self.last_post = post_bytes;
-        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("pass_b"),

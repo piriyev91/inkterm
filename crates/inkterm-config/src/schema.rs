@@ -652,6 +652,9 @@ pub struct Ink {
     pub glow_hysteresis: f32,
     /// Strike animation on typing.
     pub strike_animation: bool,
+    /// Ink in the lamp's light is drawn clean (no jitter, bleed, ribbon or density noise);
+    /// the style's perturbation stays in the shadow.
+    pub lit_clean: bool,
 }
 
 impl Default for Ink {
@@ -662,6 +665,7 @@ impl Default for Ink {
             glow_in_shadow: true,
             glow_hysteresis: 1.10,
             strike_animation: true,
+            lit_clean: true,
         }
     }
 }
@@ -1433,6 +1437,8 @@ pub static FIELDS: &[Field] = &[
         "Hysteresis of the dark / glowing ink switch."),
     field!("ink"."strike_animation" => ink.strike_animation: Kind::Bool,
         "Typewriter strike animation."),
+    field!("ink"."lit_clean" => ink.lit_clean: Kind::Bool,
+        "Ink in the lamp's light is drawn clean; the ink style's texture stays in the shadow."),
     field!("colors"."mode" => colors.mode: Kind::Enum(ColorMode::NAMES),
         "ink: ink palette and tone mapping; exact: colours as sent."),
     field!("colors"."foreground" => colors.foreground: Kind::Color, "Default foreground.",

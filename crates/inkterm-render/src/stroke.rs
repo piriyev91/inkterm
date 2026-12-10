@@ -2030,8 +2030,10 @@ mod tests {
     #[test]
     #[allow(clippy::float_cmp, reason = "exact small integers")]
     fn figbox_matches_wgsl() {
-        let src = include_str!("../../../shaders/pass_b.wgsl");
-        let start = src.find("struct FigBox").expect("FigBox in pass_b.wgsl");
+        let src = include_str!("../../../shaders/lamp_common.wgsl");
+        let start = src
+            .find("struct FigBox")
+            .expect("FigBox in lamp_common.wgsl");
         let body = &src[start..start + src[start..].find("};").expect("end")];
         let fields: Vec<&str> = body
             .lines()

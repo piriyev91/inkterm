@@ -153,6 +153,8 @@ glow_in_shadow = true
 glow_hysteresis = 1.1
 # Typewriter strike animation.
 strike_animation = true
+# Ink in the lamp's light is drawn clean; the ink style's texture stays in the shadow.
+lit_clean = true
 
 # Colour mapping (SPEC 3.6). Optional: foreground, background, cursor, selection
 # ("#RRGGBB") and palette (16 colours, ANSI 0..15).

@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.8](https://github.com/piriyev91/inkterm/compare/v0.1.7...v0.1.8) - 2026-12-10
+
+### Added
+
+- weather on the sheet, rain and snow outside the lamp's light ([#32](https://github.com/piriyev91/inkterm/pull/32))
+
 ## [0.1.7](https://github.com/piriyev91/inkterm/compare/v0.1.6...v0.1.7) - 2026-12-10
 
 ### Added

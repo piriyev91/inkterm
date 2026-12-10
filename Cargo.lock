@@ -1109,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "inkterm-app"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -1142,7 +1142,7 @@ dependencies = [
 
 [[package]]
 name = "inkterm-audio"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "rodio",
  "toml",
@@ -1151,7 +1151,7 @@ dependencies = [
 
 [[package]]
 name = "inkterm-config"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "insta",
  "libc",
@@ -1163,7 +1163,7 @@ dependencies = [
 
 [[package]]
 name = "inkterm-core"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "inkterm-config",
  "inkterm-workspace",
@@ -1171,11 +1171,11 @@ dependencies = [
 
 [[package]]
 name = "inkterm-input"
-version = "0.1.7"
+version = "0.1.8"
 
 [[package]]
 name = "inkterm-macos"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "block2 0.6.2",
  "libc",
@@ -1188,7 +1188,7 @@ dependencies = [
 
 [[package]]
 name = "inkterm-mux"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "inkterm-mux-proto",
  "inkterm-term",
@@ -1200,7 +1200,7 @@ dependencies = [
 
 [[package]]
 name = "inkterm-mux-proto"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -1208,7 +1208,7 @@ dependencies = [
 
 [[package]]
 name = "inkterm-render"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "cosmic-text",
  "image",
@@ -1229,7 +1229,7 @@ dependencies = [
 
 [[package]]
 name = "inkterm-term"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "alacritty_terminal",
  "criterion",
@@ -1249,7 +1249,7 @@ dependencies = [
 
 [[package]]
 name = "inkterm-workspace"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "proptest",
  "serde",

@@ -1906,7 +1906,13 @@ impl Renderer {
                         r.colour[2],
                         r.colour[3],
                         0.0,
-                        if r.lit { 1.0 } else { 0.0 },
+                        if r.lit {
+                            1.0
+                        } else if r.shade {
+                            2.0
+                        } else {
+                            0.0
+                        },
                         r.radius,
                         0.0,
                     ]);

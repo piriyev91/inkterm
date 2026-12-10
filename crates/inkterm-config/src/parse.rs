@@ -335,6 +335,18 @@ impl Cx<'_> {
                 if let Some(value) = self.value(f, &format!("{path}.{key}"), v) {
                     out.push(Override { field: f, value });
                 }
+            } else if section == "effects" && key == "snow" {
+                // Before `effects.weather` (docs/specs/weather.md) the snow was a switch: an old
+                // `snow = true` still means snow unless the file names the weather itself.
+                if matches!(v.get_ref(), DeValue::Boolean(true))
+                    && !t.iter().any(|(k, _)| k.get_ref() == "weather")
+                    && let Some(f) = field("effects", "weather")
+                {
+                    out.push(Override {
+                        field: f,
+                        value: Val::Str("snow".to_owned()),
+                    });
+                }
             } else {
                 self.warn(&k.span(), format!("unknown key `{path}.{key}` (ignored)"));
             }
@@ -745,6 +757,26 @@ key = "Cmd+Shift+Space"
         let l = ok("[clipboard]\nosc52_max_bytes = 1048576\n");
         assert_eq!(l.config.clipboard.osc52_max_bytes, 786_432);
         assert_eq!(l.warnings.len(), 1);
+    }
+
+    #[test]
+    fn the_old_snow_switch_still_means_snow() {
+        use crate::schema::Weather;
+        let w = |text: &str| {
+            let loaded = parse(text, None).expect("loads");
+            assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+            loaded.config.effects.weather
+        };
+        assert_eq!(w("[effects]\nsnow = true\n"), Weather::Snow);
+        assert_eq!(w("[effects]\nsnow = false\n"), Weather::Clear);
+        assert_eq!(
+            w("[effects]\nsnow = true\nweather = \"rain\"\n"),
+            Weather::Rain
+        );
+        assert_eq!(
+            w("[effects]\nweather = \"clear\"\nsnow = true\n"),
+            Weather::Clear
+        );
     }
 
     #[test]

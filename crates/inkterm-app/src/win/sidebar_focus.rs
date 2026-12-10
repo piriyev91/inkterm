@@ -74,6 +74,7 @@ pub(crate) fn focus_ring(row: PtRect, scale: f64, ink: u32) -> [ChromeRect; 4] {
         colour,
         lit: true,
         floor: None,
+        shade: false,
     };
     let (x, y, w, h) = (row.x, row.y, row.w, row.h);
     [

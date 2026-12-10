@@ -104,8 +104,8 @@ pub struct Effects {
     pub wanderer: bool,
     /// `effects.result_mark`: the command-result mark (FR-MARK-7).
     pub result_mark: bool,
-    /// `effects.snow`: small themed flakes drift down the sheet (docs/specs/snow.md).
-    pub snow: bool,
+    /// `effects.weather`: rain or snow in the dark part of the sheet (docs/specs/weather.md).
+    pub weather: inkterm_config::schema::Weather,
     /// Physics, glyph cap and timing of the next trigger.
     pub params: inkterm_render::fall::Params,
 }
@@ -117,7 +117,7 @@ impl Default for Effects {
             sound: true,
             wanderer: true,
             result_mark: true,
-            snow: false,
+            weather: inkterm_config::schema::Weather::Clear,
             params: inkterm_render::fall::Params::default(),
         }
     }

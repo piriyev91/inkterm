@@ -84,6 +84,7 @@ impl Win {
         let (x, y) = (pos.x as f32, pos.y as f32);
         (self.overlays.quick && self.quick_contains(x, y))
             || self.pill_layout().is_some_and(|l| l.contains(x, y))
+            || self.weather_contains(x, y)
     }
 
     /// The pill's layout while the focused pane's search is open.

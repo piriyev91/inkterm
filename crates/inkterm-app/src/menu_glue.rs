@@ -85,6 +85,8 @@ pub(crate) enum Dispatch {
     Guide,
     /// Check for Updates: Sparkle's explicit check (needs no terminal window).
     CheckUpdates,
+    /// Change Weather: every window's weather, written to the config file.
+    Weather,
     /// Open Config File: the file in the default editor (needs no window).
     ConfigFile,
     /// Secure Keyboard Entry: the application-wide toggle.
@@ -108,6 +110,7 @@ pub(crate) fn dispatch(cmd: &Command) -> Dispatch {
         Command::Action(Action::OpenSettings) => Dispatch::Settings,
         Command::Action(Action::Help) => Dispatch::Guide,
         Command::Action(Action::CheckForUpdates) => Dispatch::CheckUpdates,
+        Command::Action(Action::CycleWeather) => Dispatch::Weather,
         Command::Action(Action::OpenConfigFile) => Dispatch::ConfigFile,
         Command::Action(Action::SecureKeyboardEntry) => Dispatch::SecureKeyboardEntry,
         // Every other configured action runs in the target window, whose `run_shortcut` is the
@@ -591,6 +594,7 @@ mod tests {
                 Dispatch::CheckUpdates => {
                     assert_eq!(cmd, Command::Action(Action::CheckForUpdates));
                 }
+                Dispatch::Weather => assert_eq!(cmd, Command::Action(Action::CycleWeather)),
                 Dispatch::ConfigFile => assert_eq!(cmd, Command::Action(Action::OpenConfigFile)),
                 Dispatch::SecureKeyboardEntry => {
                     assert_eq!(cmd, Command::Action(Action::SecureKeyboardEntry));

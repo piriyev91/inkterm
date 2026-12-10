@@ -368,6 +368,7 @@ actions! {
     TiltLightRight = "tilt_light_right", "Tilt the lamp fan to the right (bottom model)";
     TogglePlain = "toggle_plain", "Plain mode on / off";
     ToggleQuickBar = "toggle_quick_bar", "Quick bar on / off";
+    CycleWeather = "cycle_weather", "Weather: clear, rain, snow (no default chord)";
     ToggleHotkeyWindow = "toggle_hotkey_window", "Show / hide the hotkey window (global key: `hotkey_window.key`)";
     CheckForUpdates = "check_for_updates", "Check for a new Inkterm version (no default chord)";
     Help = "help", "Open the Inkterm guide";
@@ -599,6 +600,7 @@ mod tests {
                     | Action::CloseWorkspace
                     | Action::RenameWorkspace
                     | Action::CheckForUpdates
+                    | Action::CycleWeather
             );
             assert_eq!(bound, !unbound, "{}", a.name());
             assert_eq!(Action::parse(a.name()), Some(*a));

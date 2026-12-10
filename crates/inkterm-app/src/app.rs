@@ -1324,6 +1324,7 @@ impl App {
             Dispatch::Quit => self.quit_all(el),
             Dispatch::Settings => self.open_settings_window(),
             Dispatch::Guide => self.open_guide_window(),
+            Dispatch::Weather => self.cycle_weather(),
             Dispatch::CheckUpdates => {
                 if let Some(u) = &self.updater {
                     u.check();
@@ -1420,6 +1421,47 @@ impl App {
     /// hotkey panel, a non-activating panel above normal windows, is hidden first (and the
     /// app activated, as D121 does before its alert) so the window is not behind it.
     /// Help > Inkterm Guide (Cmd+Shift+/), and the very first launch: the guide window.
+    /// Change Weather (the windows' button, View > Change Weather; `docs/specs/weather.md`): the
+    /// next weather goes to every window at once and is written to `effects.weather` on a
+    /// worker thread (the reload that follows carries the same value).
+    fn cycle_weather(&mut self) {
+        let next = crate::win::weather::next(self.opts.effects.weather);
+        tracing::info!(from = ?self.opts.effects.weather, to = ?next, "weather: changed");
+        self.opts.effects.weather = next;
+        let focused = self.focused_win();
+        for (id, w) in &mut self.wins {
+            w.set_weather(next, Some(*id) == focused);
+        }
+        let Some(path) = self
+            .config
+            .as_ref()
+            .and_then(ConfigState::path)
+            .map(std::path::Path::to_path_buf)
+        else {
+            return;
+        };
+        let policy = inkterm_config::store::Policy {
+            uid: inkterm_macos::macos::effective_uid(),
+        };
+        let spawned = std::thread::Builder::new()
+            .name("weather-write".into())
+            .spawn(move || {
+                let change = inkterm_config::store::Change::Set {
+                    section: "effects".to_owned(),
+                    key: "weather".to_owned(),
+                    value: inkterm_config::schema::Val::Str(next.name().to_owned()),
+                };
+                let mut real = inkterm_config::store::Real;
+                if let Err(e) = inkterm_config::store::save(&path, &change, None, policy, &mut real)
+                {
+                    tracing::warn!("weather: not written to {}: {e:?}", path.display());
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("weather: no writer thread: {e}");
+        }
+    }
+
     fn open_guide_window(&mut self) {
         let Some(mtm) = objc2::MainThreadMarker::new() else {
             return;

@@ -37,11 +37,11 @@ pub(crate) mod sidebar_glue;
 mod sidebar_input;
 mod sidebar_menu;
 mod sidebar_rename;
-mod snow;
 pub(crate) mod tabbar;
 #[cfg(feature = "e2e-hooks")]
 pub(crate) mod wake_e2e;
 mod wanderer;
+pub(crate) mod weather;
 #[cfg(feature = "e2e-hooks")]
 pub(crate) mod window_e2e;
 
@@ -441,8 +441,14 @@ pub(crate) struct Win {
     map_worker: MapWorker,
     /// Flicker clock origin.
     pub(crate) clock0: Instant,
-    /// When the snow started falling in this window (`effects.snow`, `docs/specs/snow.md`).
-    pub(crate) snow_start: Instant,
+    /// The weather of this window (`effects.weather`, `docs/specs/weather.md`).
+    pub(crate) sky: weather::Sky,
+    /// When the weather was last stepped (the next step's time step).
+    pub(crate) sky_at: Option<Instant>,
+    /// The origin of the weather's 1/60 s tick grid.
+    pub(crate) sky_epoch: Instant,
+    /// The pointer is on the weather button.
+    pub(crate) weather_hover: bool,
     /// Time of the last skin step.
     pub(crate) last_step: Instant,
     /// The skin was animating after the last rendered frame.
@@ -1177,7 +1183,10 @@ impl Win {
             pinned_focus: opts.focus,
             map_worker: MapWorker::spawn(proxy.clone())?,
             clock0,
-            snow_start: Instant::now(),
+            sky: weather::Sky::new(weather::seed_of_now()),
+            sky_at: None,
+            sky_epoch: Instant::now(),
+            weather_hover: false,
             last_step: Instant::now(),
             was_animating: false,
             last_flicker: 1.0,

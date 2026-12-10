@@ -367,17 +367,17 @@ fn exercise(dir: &Path) -> Result<Vec<Check>, String> {
         read,
     );
 
-    // Snow (docs/specs/snow.md): the Appearance switch writes `effects.snow` at once.
+    // Weather (docs/specs/weather.md): the Appearance segments write `effects.weather` at once.
     let before = read();
-    if let Some(Controls::Toggle(c)) = inner.row_ui_for("effects.snow").map(|r| &r.controls) {
-        c.set_state(NSControlStateValueOn);
+    if let Some(Controls::Segmented(c)) = inner.row_ui_for("effects.weather").map(|r| &r.controls) {
+        c.set_selected_segment(1);
         fire(c);
     }
     let (_, added) = changed(&before, &read());
     expect(
         &mut out,
-        "snow_row_toggles_effects_snow",
-        added.iter().any(|l| l == "snow = true"),
+        "weather_row_writes_effects_weather",
+        added.iter().any(|l| l == "weather = \"rain\""),
         || format!("added {added:?}"),
     );
 

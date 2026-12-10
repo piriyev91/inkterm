@@ -95,6 +95,7 @@ pub(crate) fn drop_preview_rect(
         colour: [colour[0], colour[1], colour[2], alpha],
         lit: false,
         floor: None,
+        shade: false,
     }
 }
 
@@ -193,6 +194,7 @@ pub(crate) fn ghost_line(area: PtRect, width_pt: f64, scale: f64, ink: u32) -> C
         colour: [channel(16), channel(8), channel(0), 1.0],
         lit: false,
         floor: None,
+        shade: false,
     }
 }
 

@@ -1526,11 +1526,17 @@ mod notice_tests {
             answer_colours(&look.effective(), Some(0x00_FF_00)).0,
             0x00_FF_00
         );
-        // Daylight ignores the scheme; paper.color is its sheet (D302).
+        // Daylight ignores the scheme; paper.color is its sheet (D302), and a dark one takes
+        // the light ink.
         look.theme = ThemeKind::Daylight;
         assert_eq!(
             answer_colours(&look.effective(), None),
-            (INK_BLACK, 0x10_20_30, INK_BLACK)
+            (NIGHT_INK, 0x10_20_30, NIGHT_INK)
+        );
+        look.paper_colour = Some(0xF0_E8_D8);
+        assert_eq!(
+            answer_colours(&look.effective(), None),
+            (INK_BLACK, 0xF0_E8_D8, INK_BLACK)
         );
     }
 

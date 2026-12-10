@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.6](https://github.com/piriyev91/inkterm/compare/v0.1.5...v0.1.6) - 2026-12-10
+
+### Fixed
+
+- the lamp's cone stays visible on every sheet ([#28](https://github.com/piriyev91/inkterm/pull/28))
+
 ## [0.1.5](https://github.com/piriyev91/inkterm/compare/v0.1.4...v0.1.5) - 2026-12-10
 
 ### Added

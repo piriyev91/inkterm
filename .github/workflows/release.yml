@@ -103,10 +103,13 @@ jobs:
         uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: just@1.59.0
-      # `just dist` builds offline: fetch the whole dependency graph first.
+      # `just dist` builds offline: fetch the whole dependency graph and Sparkle first.
       - run: cargo fetch --locked
+      - name: Fetch Sparkle (pinned by SHA-256)
+        run: just sparkle
       # `just dist` builds the universal (arm64 + x86_64) DMG with the `dist` profile, signs it ad
-      # hoc with the hardened runtime and needs no secrets (D104, D110, D124-D126).
+      # hoc with the hardened runtime and needs no secrets (D104, D110, D124-D126); the update
+      # signature is the next step's.
       - name: just dist
         run: just dist
       - name: SHA-256 of the DMG
@@ -118,8 +121,38 @@ jobs:
           test -f "Inkterm-$VERSION.dmg"
           shasum -a 256 "Inkterm-$VERSION.dmg" > "Inkterm-$VERSION.dmg.sha256"
           cat "Inkterm-$VERSION.dmg.sha256"
+      # Sparkle (src/update.rs) reads releases/latest/download/appcast.xml: one item, this DMG,
+      # signed with the EdDSA key whose public half is SUPublicEDKey in Info.plist.
+      - name: Sign the update and write the appcast
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$SPARKLE_ED_PRIVATE_KEY" || { echo "SPARKLE_ED_PRIVATE_KEY is not set"; exit 1; }
+          cd target/dist-pkg
+          dmg="Inkterm-$VERSION.dmg"
+          attrs="$(printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | ../sparkle/bin/sign_update --ed-key-file - "$dmg")"
+          case "$attrs" in sparkle:edSignature=*length=*) ;; *) echo "sign_update: unexpected output"; exit 1;; esac
+          url="https://github.com/piriyev91/inkterm/releases/download/$TAG/$dmg"
+          {
+            echo '<?xml version="1.0" encoding="utf-8"?>'
+            echo '<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">'
+            echo '<channel><title>Inkterm</title>'
+            echo "<item><title>$VERSION</title>"
+            echo "<pubDate>$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')</pubDate>"
+            echo "<sparkle:version>$VERSION</sparkle:version>"
+            echo "<sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>"
+            echo '<sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>'
+            echo "<link>https://github.com/piriyev91/inkterm/releases/tag/$TAG</link>"
+            echo "<enclosure url=\"$url\" $attrs type=\"application/octet-stream\"/>"
+            echo '</item></channel></rss>'
+          } > appcast.xml
+          xmllint --noout appcast.xml
+          cat appcast.xml
       # generate_release_notes: false keeps the release body release-plz wrote (the changelog);
-      # this step only attaches the two files.
+      # this step only attaches the files.
       - name: Upload the DMG to the release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
@@ -127,4 +160,5 @@ jobs:
           files: |
             target/dist-pkg/Inkterm-${{ needs.plan.outputs.version }}.dmg
             target/dist-pkg/Inkterm-${{ needs.plan.outputs.version }}.dmg.sha256
+            target/dist-pkg/appcast.xml
           generate_release_notes: false

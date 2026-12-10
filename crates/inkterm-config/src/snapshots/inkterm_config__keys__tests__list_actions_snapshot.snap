@@ -84,6 +84,7 @@ tilt_light_right       Tilt the lamp fan to the right (bottom model)  (cmd+opt+.
 toggle_plain           Plain mode on / off  (cmd+shift+p)
 toggle_quick_bar       Quick bar on / off  (cmd+shift+b)
 toggle_hotkey_window   Show / hide the hotkey window (global key: `hotkey_window.key`)  (-)
-help                   Open the Inkterm help  (cmd+shift+/)
+check_for_updates      Check for a new Inkterm version (no default chord)  (-)
+help                   Open the Inkterm guide  (cmd+shift+/)
 quit                   Quit Inkterm  (cmd+q)
 none                   Remove the default binding of the chord

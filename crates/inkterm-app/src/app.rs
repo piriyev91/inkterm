@@ -323,6 +323,10 @@ pub struct App {
     hotkey_selftest: Option<selftest::SelfTest>,
     /// The Settings window: created on the first Cmd+, and kept (FR-SET-1).
     settings: Option<crate::settings::SettingsWindow>,
+    /// The guide window, built the first time it opens.
+    guide: Option<crate::guide::GuideWindow>,
+    /// Sparkle's updater; `None` in a build without the framework and in automation runs.
+    updater: Option<crate::update::Updater>,
     /// A preview of a Settings drag waits for the next frame (`apply_preview`).
     preview_pending: bool,
     /// When the windows last applied a preview.
@@ -397,6 +401,8 @@ impl App {
             dock_sig: std::cell::Cell::new(None),
             hotkey_selftest: selftest::SelfTest::from_env(started),
             settings: None,
+            guide: None,
+            updater: None,
             preview_pending: false,
             preview_last: None,
             #[cfg(feature = "e2e-hooks")]
@@ -1317,6 +1323,14 @@ impl App {
             }
             Dispatch::Quit => self.quit_all(el),
             Dispatch::Settings => self.open_settings_window(),
+            Dispatch::Guide => self.open_guide_window(),
+            Dispatch::CheckUpdates => {
+                if let Some(u) = &self.updater {
+                    u.check();
+                } else {
+                    tracing::info!("update: no updater in this build");
+                }
+            }
             Dispatch::ConfigFile => self.open_config_file(),
             Dispatch::SecureKeyboardEntry => {
                 if let Some(menu) = &self.menu {
@@ -1405,6 +1419,39 @@ impl App {
     /// Cmd+, : brings the one Settings window to the front and makes it key (FR-SET-1). The
     /// hotkey panel, a non-activating panel above normal windows, is hidden first (and the
     /// app activated, as D121 does before its alert) so the window is not behind it.
+    /// Help > Inkterm Guide (Cmd+Shift+/), and the very first launch: the guide window.
+    fn open_guide_window(&mut self) {
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return;
+        };
+        if self.opts.bench_hidden {
+            return;
+        }
+        inkterm_macos::macos::activate_app();
+        self.guide
+            .get_or_insert_with(|| crate::guide::GuideWindow::new(mtm))
+            .show();
+    }
+
+    /// The guide on the very first launch of an interactive start (no automation flags, no
+    /// command): once, recorded next to the session file.
+    fn guide_on_first_launch(&mut self) {
+        let automated = self.opts.bench_hidden
+            || self.opts.shot.is_some()
+            || self.opts.exit_after.is_some()
+            || self.opts.command.is_some();
+        let Some(dir) = crate::layout::session::default_path()
+            .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+        else {
+            return;
+        };
+        if automated || !crate::guide::first_launch(&dir) {
+            return;
+        }
+        crate::guide::mark_seen(&dir);
+        self.open_guide_window();
+    }
+
     fn open_settings_window(&mut self) {
         let Some(mtm) = objc2::MainThreadMarker::new() else {
             return;
@@ -2102,6 +2149,11 @@ impl ApplicationHandler<UserEvent> for App {
         if !self.wins.is_empty() {
             return;
         }
+        // Before the session is restored, which writes the session file.
+        let first = !self.opts.bench_hidden
+            && crate::layout::session::default_path()
+                .and_then(|p| p.parent().map(crate::guide::first_launch))
+                .unwrap_or(false);
         // Requests that arrived before the loop was ready (the launch `odoc` of
         // `open -a Inkterm DIR`): they open the windows, so no default window is added
         // unless they only ask to reopen.
@@ -2136,6 +2188,15 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // The hotkey and its pre-warmed window come after the first window (FR-HK-1).
         self.apply_hotkey(el);
+        if first {
+            self.guide_on_first_launch();
+        }
+        // Updates: interactive starts of the bundled app only (never automation runs).
+        let automated =
+            self.opts.bench_hidden || self.opts.shot.is_some() || self.opts.exit_after.is_some();
+        if !automated && self.updater.is_none() {
+            self.updater = crate::update::Updater::start();
+        }
         #[cfg(feature = "e2e-hooks")]
         self.reopen_e2e_start();
     }

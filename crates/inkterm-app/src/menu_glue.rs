@@ -81,6 +81,10 @@ pub(crate) enum Dispatch {
     Quit,
     /// Settings: the Settings window (needs no terminal window).
     Settings,
+    /// Help: the guide window (needs no terminal window).
+    Guide,
+    /// Check for Updates: Sparkle's explicit check (needs no terminal window).
+    CheckUpdates,
     /// Open Config File: the file in the default editor (needs no window).
     ConfigFile,
     /// Secure Keyboard Entry: the application-wide toggle.
@@ -102,6 +106,8 @@ pub(crate) fn dispatch(cmd: &Command) -> Dispatch {
         Command::Action(Action::NewTab) => Dispatch::NewTab,
         Command::Action(Action::Quit) => Dispatch::Quit,
         Command::Action(Action::OpenSettings) => Dispatch::Settings,
+        Command::Action(Action::Help) => Dispatch::Guide,
+        Command::Action(Action::CheckForUpdates) => Dispatch::CheckUpdates,
         Command::Action(Action::OpenConfigFile) => Dispatch::ConfigFile,
         Command::Action(Action::SecureKeyboardEntry) => Dispatch::SecureKeyboardEntry,
         // Every other configured action runs in the target window, whose `run_shortcut` is the
@@ -581,6 +587,10 @@ mod tests {
                 Dispatch::NewTab => assert_eq!(cmd, Command::Action(Action::NewTab)),
                 Dispatch::Quit => assert_eq!(cmd, Command::Action(Action::Quit)),
                 Dispatch::Settings => assert_eq!(cmd, Command::Action(Action::OpenSettings)),
+                Dispatch::Guide => assert_eq!(cmd, Command::Action(Action::Help)),
+                Dispatch::CheckUpdates => {
+                    assert_eq!(cmd, Command::Action(Action::CheckForUpdates));
+                }
                 Dispatch::ConfigFile => assert_eq!(cmd, Command::Action(Action::OpenConfigFile)),
                 Dispatch::SecureKeyboardEntry => {
                     assert_eq!(cmd, Command::Action(Action::SecureKeyboardEntry));

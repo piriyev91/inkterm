@@ -203,3 +203,16 @@ Regenerate (the script verifies the source hash and self-checks the result):
 ```
 env -i PATH=/opt/homebrew/bin:/usr/bin:/bin node scripts/lottie-bake-fail.mjs "assets/lottie-src/Bouncy Fail.json" assets/lottie/mark-fail.json
 ```
+
+## Guide clips
+
+`assets/guide/*.mp4` are screen recordings of Inkterm itself, made by the owner on 2026-12-10
+and cut with ffmpeg (H.264, 960 px wide, 30 fps, no audio). They show only Inkterm's own
+window and sample text, and are under the project licence (MIT OR Apache-2.0).
+
+| File | Shows |
+|---|---|
+| `follow.mp4` | The lamp follows the cursor while typing (daylight sheet). |
+| `fall.mp4` | Ctrl+L: the letters fall off the page (lamp theme). |
+| `carry.mp4` | Option + click: the lamp carried with the mouse. |
+| `daylight.mp4` | Ctrl+L on the daylight sheet. |

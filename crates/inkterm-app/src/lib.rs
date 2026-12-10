@@ -20,6 +20,7 @@ mod config_bridge;
 mod convert;
 mod export;
 mod fall;
+mod guide;
 mod hotkey;
 mod hotkey_panel;
 #[cfg(test)]
@@ -65,6 +66,7 @@ mod t_sec_app;
 mod tab_editor;
 #[cfg(debug_assertions)]
 mod ui_selftest;
+mod update;
 mod wanderer;
 mod win;
 

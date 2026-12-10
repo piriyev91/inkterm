@@ -26,6 +26,62 @@ truecolor, scrollback, tabs and splits, search, image protocols and a global hot
 - **Extras**: a global hotkey drop-down window, typewriter key sounds (off by default), IME,
   Secure Keyboard Entry.
 
+## Using Inkterm
+
+The gestures that make Inkterm different from other terminals. On the first launch a short
+guide window shows the main ones with clips; it opens again from **Help > Inkterm Guide**
+(Cmd+Shift+/). Every keyboard shortcut can be rebound in `[keybindings]`;
+`inkterm --list-actions` prints the full list.
+
+### The lamp and the page
+
+| Gesture | What it does |
+|---|---|
+| **Ctrl+L** (or `clear`) | Clears the screen: the letters fall off the page. |
+| **Option + click** on the lit area | Picks the lamp up: it follows the mouse until you type or press Esc, then goes back to the cursor. |
+| **Option + Shift + click** | The same in programs that use the mouse (tmux, herdr, vim, htop), where a plain Option-click goes to the program. |
+| **Option + drag** | Rectangular (block) selection. |
+| **Cmd+L** | Lamp on / off. |
+| **Cmd+Shift+L** | Lamp theme / daylight theme. |
+| **Cmd+Option+[ / ]** | Narrows / widens the light. |
+| **Cmd+Option+, / .** | Tilts the light left / right. |
+| **Cmd+Shift+P** | Plain mode: every effect that affects legibility off, one switch. |
+
+### Mouse
+
+| Gesture | What it does |
+|---|---|
+| Drag / double click / triple click | Selects characters / a word / a line (copied on select). |
+| **Shift + drag** | Selects text in programs that use the mouse. |
+| **Cmd + click** | Opens a link (OSC 8 or a detected URL). |
+
+### Commands and output
+
+These need the [shell integration](#shell-integration).
+
+| Shortcut | What it does |
+|---|---|
+| **Cmd+Up / Cmd+Down** | Jumps to the previous / next prompt. |
+| **Cmd+Shift+A** | Selects the last command's output. |
+| **Cmd+F**, **Cmd+G / Cmd+Shift+G** | Search, next / previous match (Cmd+Option+R regex, Cmd+Option+C case). |
+| **Cmd+K** / **Cmd+Option+K** | Clears the buffer / the scrollback. |
+| **Cmd+S** / **Cmd+P** | Saves / prints the text. |
+
+### Tabs, splits and workspaces
+
+| Shortcut | What it does |
+|---|---|
+| **Cmd+T** / **Cmd+N** | New tab / new window. |
+| **Cmd+D** / **Cmd+Shift+D** | Splits right / down. |
+| **Cmd+Option+Arrows**, **Cmd+[ / ]** | Moves between panes. |
+| **Cmd+Ctrl+Arrows** | Resizes the pane. |
+| **Cmd+Shift+Enter** | Zooms the pane. |
+| **Cmd+1..9**, **Cmd+Shift+[ / ]** | Goes to a tab. |
+| **Cmd+B** / **Cmd+Shift+E** | Shows / focuses the session sidebar. |
+| **Cmd+Shift+N**, **Cmd+Ctrl+1..9** | New workspace, goes to a workspace. |
+| **Cmd+,** | Settings. |
+| **Cmd+Shift+/** | Opens the guide window (Help > Inkterm Guide). |
+
 ## Requirements
 
 - macOS 14 or later; Apple Silicon or Intel.
@@ -45,6 +101,13 @@ just setup
 just bundle          # target/release/Inkterm.app
 cp -R target/release/Inkterm.app /Applications/
 ```
+
+## Updates
+
+Inkterm updates itself with [Sparkle](https://sparkle-project.org). Once a day it checks the
+newest GitHub release; when there is a new version it shows what changed and installs it only
+when you click **Install Update**. **Inkterm > Check for Updates…** checks at once. Every
+update is verified against the project's EdDSA signing key before it is installed.
 
 ## Configuration
 

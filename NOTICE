@@ -50,6 +50,17 @@ its own licence, and `cargo deny check licenses` enforces the allow-list in deny
     are in assets/ASSETS.md.
 
 
+1.4 Sparkle (update framework)
+
+    Files:    Contents/Frameworks/Sparkle.framework (fetched by `just sparkle`, Sparkle 2.10.1,
+              SHA-256 pinned in the justfile; not kept in the repository)
+    Use:      loaded at run time by crates/inkterm-app/src/update.rs for automatic updates.
+              Bundled unmodified, with the Sparkle project's own code signature.
+    Source:   github.com/sparkle-project/Sparkle, release 2.10.1
+    Licence:  MIT (Copyright (c) 2006-2013 Andy Matuschak and the Sparkle contributors); the
+              framework's LICENSE also lists the licences of its bundled code (bsdiff, sais,
+              ed25519), all permissive. The full text ships as Contents/Resources/Sparkle-LICENSE.
+
 ==========================================================================================
 2. In the repository only (development and test fixtures, not shipped)
 ==========================================================================================

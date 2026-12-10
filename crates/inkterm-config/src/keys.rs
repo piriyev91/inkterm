@@ -369,7 +369,8 @@ actions! {
     TogglePlain = "toggle_plain", "Plain mode on / off";
     ToggleQuickBar = "toggle_quick_bar", "Quick bar on / off";
     ToggleHotkeyWindow = "toggle_hotkey_window", "Show / hide the hotkey window (global key: `hotkey_window.key`)";
-    Help = "help", "Open the Inkterm help";
+    CheckForUpdates = "check_for_updates", "Check for a new Inkterm version (no default chord)";
+    Help = "help", "Open the Inkterm guide";
     Quit = "quit", "Quit Inkterm";
 }
 
@@ -597,6 +598,7 @@ mod tests {
                     | Action::RenameTab
                     | Action::CloseWorkspace
                     | Action::RenameWorkspace
+                    | Action::CheckForUpdates
             );
             assert_eq!(bound, !unbound, "{}", a.name());
             assert_eq!(Action::parse(a.name()), Some(*a));

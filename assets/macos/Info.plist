@@ -33,6 +33,16 @@
 	<string>NSApplication</string>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
+	<!-- Sparkle 2 (src/update.rs): the appcast of the newest GitHub release, the EdDSA key that
+	     every update archive must be signed with, and a daily check that asks before installing. -->
+	<key>SUFeedURL</key>
+	<string>https://github.com/piriyev91/inkterm/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>QqKFoIfsLpBQc0B81k1QnbFDjMhBeCbpIGIvsy8mxQA=</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUScheduledCheckInterval</key>
+	<integer>86400</integer>
 	<!-- FR-CFG-7: folders dropped on the Dock icon or opened with `open -a Inkterm DIR`.
 	     Rank Alternate: Inkterm never becomes the default opener of folders. -->
 	<key>CFBundleDocumentTypes</key>

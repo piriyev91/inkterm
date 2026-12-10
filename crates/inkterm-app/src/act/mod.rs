@@ -126,8 +126,10 @@ impl Win {
                 });
             }
             Action::SelectLastOutput => self.select_output_at(None),
-            // Escaped paste, Secure Keyboard Entry and the help window: the menu work (P9).
-            Action::PasteEscaped | Action::SecureKeyboardEntry | Action::Help => {
+            Action::Help => self.open_guide(),
+            Action::CheckForUpdates => self.check_for_updates(),
+            // Escaped paste and Secure Keyboard Entry: the menu work (P9).
+            Action::PasteEscaped | Action::SecureKeyboardEntry => {
                 self.not_available(action, "menus (P9)");
             }
         }

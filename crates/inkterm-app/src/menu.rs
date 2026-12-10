@@ -296,7 +296,8 @@ pub const fn title(action: Action) -> &'static str {
         Action::TogglePlain => "Plain Mode",
         Action::ToggleQuickBar => "Quick Bar",
         Action::ToggleHotkeyWindow => "Hotkey Window",
-        Action::Help => "Inkterm Help",
+        Action::CheckForUpdates => "Check for Updates…",
+        Action::Help => "Inkterm Guide",
         Action::Quit => "Quit Inkterm",
     }
 }
@@ -319,6 +320,8 @@ pub const WINDOWLESS: &[Action] = &[
     Action::NewTab,
     Action::OpenSettings,
     Action::SecureKeyboardEntry,
+    Action::CheckForUpdates,
+    Action::Help,
     Action::Quit,
 ];
 
@@ -638,6 +641,7 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
             "Inkterm",
             vec![
                 Sys(System::About),
+                item(A::CheckForUpdates),
                 Separator,
                 item(A::OpenSettings),
                 Check(A::SecureKeyboardEntry),

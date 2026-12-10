@@ -360,6 +360,7 @@ bundle:
     #!/usr/bin/env bash
     set -euo pipefail
     cargo build --release --locked -p inkterm-app
+    just sparkle
     version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
     app=target/release/Inkterm.app
     rm -rf "$app"
@@ -386,6 +387,14 @@ bundle:
     mkdir -p "$app/Contents/Resources/shell-integration/vim/colors"
     install -m 0644 assets/shell-integration/vim/vimrc "$app/Contents/Resources/shell-integration/vim/vimrc"
     install -m 0644 assets/shell-integration/vim/colors/inkterm.vim "$app/Contents/Resources/shell-integration/vim/colors/inkterm.vim"
+    # The guide window's clips (src/guide.rs).
+    mkdir -p "$app/Contents/Resources/guide"
+    install -m 0644 assets/guide/*.mp4 "$app/Contents/Resources/guide/"
+    # Sparkle 2 for updates (src/update.rs), fetched and verified by `just sparkle`.
+    test -d target/sparkle/Sparkle.framework || { echo "run just sparkle first"; exit 1; }
+    mkdir -p "$app/Contents/Frameworks"
+    ditto target/sparkle/Sparkle.framework "$app/Contents/Frameworks/Sparkle.framework"
+    install -m 0644 target/sparkle/LICENSE "$app/Contents/Resources/Sparkle-LICENSE"
     codesign --force --sign - --timestamp=none "$app"
     codesign --verify --strict "$app"
     echo "bundle: $app $version ($(lipo -archs "$app/Contents/MacOS/inkterm"))"
@@ -394,11 +403,30 @@ bundle:
 # Builds both targets with the `dist` profile through the pinned rustup toolchain (D102; the
 # Homebrew rustc on PATH is not used) with home and workspace paths remapped (D124), joins the
 # slices with `lipo`, assembles the bundle like `just bundle`, signs it ad hoc with the hardened
-# runtime and no entitlements (D125; no notarization, no network) and runs `hdiutil create` on
+# runtime and one entitlement, library validation off for Sparkle (D125; no notarization, no network) and runs `hdiutil create` on
 # Inkterm.app plus an /Applications symlink (D126; `hdiutil create` is deprecated in favour of
 # `diskutil image` and is kept on purpose). The x86_64 slice is only inspected locally (no
 # Rosetta, D104); its smoke run is a CI job.
 dist_toolchain := "1.98.1"
+
+sparkle_version := "2.10.1"
+sparkle_sha256 := "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"
+
+# `just bundle` runs it; CI runs it before the offline `just dist`.
+# Fetch Sparkle 2 (updater framework and signing tools) into target/sparkle/, pinned by SHA-256.
+sparkle:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=target/sparkle
+    if [ -f "$dir/.version" ] && [ "$(cat "$dir/.version")" = "{{sparkle_version}}" ]; then exit 0; fi
+    rm -rf "$dir" && mkdir -p "$dir"
+    archive="$dir/Sparkle-{{sparkle_version}}.tar.xz"
+    curl -fsSL -o "$archive" "https://github.com/sparkle-project/Sparkle/releases/download/{{sparkle_version}}/Sparkle-{{sparkle_version}}.tar.xz"
+    echo "{{sparkle_sha256}}  $archive" | shasum -a 256 -c - >/dev/null
+    tar -xJf "$archive" -C "$dir" Sparkle.framework bin LICENSE
+    rm "$archive"
+    echo "{{sparkle_version}}" > "$dir/.version"
+    echo "sparkle: {{sparkle_version}} in $dir"
 
 # Build target/dist-pkg/Inkterm.app (universal, ad-hoc signed) and target/dist-pkg/Inkterm-<version>.dmg.
 dist:
@@ -440,7 +468,15 @@ dist:
     mkdir -p "$app/Contents/Resources/shell-integration/vim/colors"
     install -m 0644 assets/shell-integration/vim/vimrc "$app/Contents/Resources/shell-integration/vim/vimrc"
     install -m 0644 assets/shell-integration/vim/colors/inkterm.vim "$app/Contents/Resources/shell-integration/vim/colors/inkterm.vim"
-    codesign --force --sign - --options runtime --timestamp=none "$app"
+    # The guide window's clips (src/guide.rs).
+    mkdir -p "$app/Contents/Resources/guide"
+    install -m 0644 assets/guide/*.mp4 "$app/Contents/Resources/guide/"
+    # Sparkle 2 for updates (src/update.rs), fetched and verified by `just sparkle`.
+    test -d target/sparkle/Sparkle.framework || { echo "run just sparkle first"; exit 1; }
+    mkdir -p "$app/Contents/Frameworks"
+    ditto target/sparkle/Sparkle.framework "$app/Contents/Frameworks/Sparkle.framework"
+    install -m 0644 target/sparkle/LICENSE "$app/Contents/Resources/Sparkle-LICENSE"
+    codesign --force --sign - --options runtime --entitlements assets/macos/Inkterm.entitlements --timestamp=none "$app"
     codesign --verify --deep --strict "$app"
     # D162 / SEC-7: the Settings window is native controls, no web view: WebKit is not linked.
     if otool -L "$app/Contents/MacOS/inkterm" | grep -q "WebKit"; then echo "dist: the binary links WebKit (SEC-7, D162)"; exit 1; fi

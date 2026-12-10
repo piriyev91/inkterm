@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- `just dist` signs the app ad hoc with the hardened runtime. Library validation only lets a
+     process load code of its own Team ID; an ad-hoc app has none, so the hardened runtime would
+     refuse Sparkle.framework (signed by the Sparkle project). This one exception lets the app
+     load it; the rest of the hardened runtime stays on. -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>

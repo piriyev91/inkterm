@@ -21,6 +21,22 @@ impl Win {
         }
     }
 
+    /// Help (Cmd+Shift+/): the guide window, which the application owns.
+    #[allow(clippy::unused_self, reason = "one arm of the exhaustive action table")]
+    pub(crate) fn open_guide(&mut self) {
+        if !menu_glue::post_app_action(Action::Help) {
+            tracing::warn!("guide: no event loop to open the window");
+        }
+    }
+
+    /// Check for Updates (bindable, no default chord): the updater belongs to the application.
+    #[allow(clippy::unused_self, reason = "one arm of the exhaustive action table")]
+    pub(crate) fn check_for_updates(&mut self) {
+        if !menu_glue::post_app_action(Action::CheckForUpdates) {
+            tracing::warn!("update: no event loop to check");
+        }
+    }
+
     /// `open_config_file` (FR-CFG-3): creates the commented default file when there is none,
     /// then opens it in the default text editor (`open -t`; the path is an argument, never
     /// parsed).

@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.7](https://github.com/piriyev91/inkterm/compare/v0.1.6...v0.1.7) - 2026-12-10
+
+### Added
+
+- a first-launch guide and automatic updates with Sparkle ([#30](https://github.com/piriyev91/inkterm/pull/30))
+
 ## [0.1.6](https://github.com/piriyev91/inkterm/compare/v0.1.5...v0.1.6) - 2026-12-10
 
 ### Fixed

@@ -68,6 +68,8 @@ pub struct Tuning {
     pub night_paper: Option<u32>,
     /// `ink.strike_animation`: the struck-through text animates (off under Reduce Motion).
     pub strike_animation: bool,
+    /// `ink.lit_clean`: ink in the lamp's light is drawn clean.
+    pub lit_clean: bool,
 }
 
 impl Default for Tuning {
@@ -84,6 +86,8 @@ impl Default for Tuning {
             night_paper: None,
             // The schema default (`ink.strike_animation = true`).
             strike_animation: true,
+            // The schema default (`ink.lit_clean = true`).
+            lit_clean: true,
         }
     }
 }

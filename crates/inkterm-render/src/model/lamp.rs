@@ -1,4 +1,4 @@
-//! The lamp light field of SPEC 3.3, evaluated on the CPU. `shaders/pass_b.wgsl` contains
+//! The lamp light field of SPEC 3.3, evaluated on the CPU. `shaders/lamp_common.wgsl` contains
 //! the same formula (`lamp_light`); `tests/model_vs_render.rs` checks that both agree.
 //!
 //! All lengths are device pixels; the formula is scale invariant, so lengths given in points

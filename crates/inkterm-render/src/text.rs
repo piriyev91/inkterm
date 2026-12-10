@@ -758,8 +758,14 @@ impl TextSystem {
 
     /// Rasterises a glyph with the style's edge bleed baked in (coverage masks only).
     /// The bitmap's anchor is the integer pen position on the baseline. `None` for blank
-    /// glyphs.
-    pub fn rasterize(&mut self, key: &RasterKey, bleed_px: f32) -> Option<GlyphImage> {
+    /// glyphs. With `pad_only` the glyph stays sharp and only gets the blur's border, so
+    /// pass A can blur it by the light (`ink.lit_clean`).
+    pub fn rasterize(
+        &mut self,
+        key: &RasterKey,
+        bleed_px: f32,
+        pad_only: bool,
+    ) -> Option<GlyphImage> {
         let font: Arc<Font> = self.fs.get_font(key.font_id, Weight(key.weight))?;
         let sw = font.as_swash();
         let size = self.metrics.size_px;
@@ -815,7 +821,9 @@ impl TextSystem {
             return None;
         }
         Some(GlyphImage {
-            bitmap: if bleed_px > 0.0 {
+            bitmap: if bleed_px > 0.0 && pad_only {
+                pad(&bmp, blur_radius(bleed_px))
+            } else if bleed_px > 0.0 {
                 blur(&bmp, bleed_px)
             } else {
                 bmp
@@ -879,10 +887,35 @@ fn fit_color(bmp: GlyphBitmap, m: CellMetrics) -> GlyphBitmap {
     }
 }
 
+/// Border in px that [`blur`] adds on each side for `radius`.
+fn blur_radius(radius: f32) -> i32 {
+    (radius * 3.0).ceil().max(1.0) as i32
+}
+
+/// `src` with `k` empty px added on each side (the anchor moves with it), as [`blur`] grows it.
+#[must_use]
+pub fn pad(src: &GlyphBitmap, k: i32) -> GlyphBitmap {
+    let (w, h) = (src.width as usize, src.height as usize);
+    let k_u = k.max(0) as usize;
+    let nw = w + 2 * k_u;
+    let mut data = vec![0u8; nw * (h + 2 * k_u)];
+    for y in 0..h {
+        let dst = (y + k_u) * nw + k_u;
+        data[dst..dst + w].copy_from_slice(&src.data[y * w..(y + 1) * w]);
+    }
+    GlyphBitmap {
+        width: nw as u32,
+        height: (h + 2 * k_u) as u32,
+        left: src.left - k,
+        top: src.top - k,
+        data,
+    }
+}
+
 /// Separable Gaussian blur with sigma = `radius` px; grows the bitmap by the kernel radius.
 #[must_use]
 pub fn blur(src: &GlyphBitmap, radius: f32) -> GlyphBitmap {
-    let k = (radius * 3.0).ceil().max(1.0) as i32;
+    let k = blur_radius(radius);
     let weights: Vec<f32> = (-k..=k)
         .map(|i| (-(i * i) as f32 / (2.0 * radius * radius)).exp())
         .collect();
@@ -1021,7 +1054,7 @@ mod tests {
         let emoji = ts.shape_cell('\u{1F600}', &[], false, false, true);
         assert!(!emoji.is_empty());
         let key = ts.raster_key(&emoji[0], 0);
-        let img = ts.rasterize(&key, 0.0).unwrap();
+        let img = ts.rasterize(&key, 0.0, false).unwrap();
         assert!(img.color, "emoji must rasterise as a colour image");
         assert!(img.bitmap.height <= ts.metrics().cell_h + 2);
     }

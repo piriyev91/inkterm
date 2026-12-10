@@ -46,6 +46,23 @@ guide window shows the main ones with clips; it opens again from **Help > Inkter
 | **Cmd+Option+[ / ]** | Narrows / widens the light. |
 | **Cmd+Option+, / .** | Tilts the light left / right. |
 | **Cmd+Shift+P** | Plain mode: every effect that affects legibility off, one switch. |
+| **Round button** on the right edge (or View > Change Weather) | Weather: clear, rain, snow. Rain and snow fall only where the lamp does not light the page (everywhere in daylight); drops splash, snow piles up and melts. Off while Reduce Motion is on. |
+
+### Weather
+
+![The weather button: rain splashing, then snow, outside the lamp's light and on daylight paper](docs/readme/weather.gif)
+
+The small round button in the middle of the window's right edge (or **View > Change Weather**)
+cycles the weather: clear, rain, snow.
+
+- Rain and snow fall only where the lamp does not light the page; in daylight, and with the
+  lamp off, they fall over the whole sheet.
+- Drops splash when they hit the bottom. Snow piles up along the bottom and now and then melts
+  away; switching back to clear melts what is left.
+- Their colours are picked per sheet (light rain and white snow on dark sheets, deep blue rain and
+  outlined snow on paper), so both stay visible with any theme.
+- The choice is saved as `effects.weather` (`clear`, `rain` or `snow`) and is also in
+  Settings > Appearance. It is off while macOS Reduce Motion or plain mode is on.
 
 ### Mouse
 

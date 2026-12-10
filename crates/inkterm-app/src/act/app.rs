@@ -29,6 +29,15 @@ impl Win {
         }
     }
 
+    /// Weather (the window's button, View > Change Weather; bindable, no default chord): the
+    /// application cycles it for every window and writes `effects.weather`.
+    #[allow(clippy::unused_self, reason = "one arm of the exhaustive action table")]
+    pub(crate) fn cycle_weather(&mut self) {
+        if !menu_glue::post_app_action(Action::CycleWeather) {
+            tracing::warn!("weather: no event loop");
+        }
+    }
+
     /// Check for Updates (bindable, no default chord): the updater belongs to the application.
     #[allow(clippy::unused_self, reason = "one arm of the exhaustive action table")]
     pub(crate) fn check_for_updates(&mut self) {

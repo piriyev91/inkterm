@@ -4,6 +4,7 @@ use super::{Win, pace};
 use crate::convert;
 use crate::pane::LampPlan;
 use crate::search::{self};
+use inkterm_config::schema::Weather;
 use inkterm_render::gpu::{Offscreen, Strikes};
 use inkterm_render::grid::{CursorStyle, GridCell, flags};
 use inkterm_render::model::blink::BlinkInputs;
@@ -50,8 +51,8 @@ fn flicker_interval() -> Duration {
     Duration::from_secs_f32(1.0 / FLICKER_FPS)
 }
 
-/// Ticks per second while the snow falls (`docs/specs/snow.md`): a slow drift needs no more.
-const SNOW_FPS: f32 = 30.0;
+/// Ticks per second while the weather moves (`docs/specs/weather.md`): rain falls fast.
+const WEATHER_FPS: f32 = 60.0;
 
 /// Whether the lamp reads (SPEC 3.3): the reading-mode setting is on, no carry is in progress
 /// and the viewport is scrolled back past the cursor or a search is open. The snapshot's
@@ -67,7 +68,7 @@ fn reading_decision(
 }
 
 impl Win {
-    /// When the skin needs a frame without other input: flicker (30 fps), the snow (30 fps),
+    /// When the skin needs a frame without other input: flicker (30 fps), the weather (60 fps),
     /// the end of the next blink phase (none while steady, so an idle window with
     /// a steady cursor renders no frames).
     pub(crate) fn skin_deadline(&self) -> Option<Instant> {
@@ -83,7 +84,7 @@ impl Win {
         let mut take = |t: Option<Instant>| {
             best = [best, t].into_iter().flatten().min();
         };
-        take(self.snow_deadline());
+        take(self.weather_deadline());
         take(super::lamp_e2e::deadline(self));
         take(super::shell_e2e::deadline(self));
         // The copied pill goes away on its own frame.
@@ -174,19 +175,51 @@ impl Win {
             && (self.render_occluded || !(self.occluded || self.no_drawable))
     }
 
-    /// Whether the snow falls in this window: `effects.snow` on and macOS Reduce Motion off,
-    /// as for the other effects (`docs/specs/snow.md`).
-    pub(crate) fn snow_running(&self) -> bool {
-        self.opts_layout.effects.snow && !self.look.reduce_motion
+    /// The weather that falls in this window (`docs/specs/weather.md`): `effects.weather`, clear
+    /// while macOS Reduce Motion or plain mode is on.
+    pub(crate) fn weather_now(&self) -> Weather {
+        if self.look.reduce_motion || self.look.plain {
+            Weather::Clear
+        } else {
+            self.opts_layout.effects.weather
+        }
     }
 
-    /// The next 1/30 s tick of the snow: the frame that keeps it moving without other events.
-    fn snow_deadline(&self) -> Option<Instant> {
-        if !self.snow_running() {
+    /// Whether the weather needs frames: something falls, or the last of it is still on screen.
+    pub(crate) fn weather_running(&self) -> bool {
+        self.weather_now() != Weather::Clear || self.sky.busy()
+    }
+
+    /// The next 1/60 s tick of the weather: the frame that keeps it moving without other events.
+    fn weather_deadline(&self) -> Option<Instant> {
+        if !self.weather_running() {
             return None;
         }
-        let ticks = self.snow_start.elapsed().as_secs_f32() * SNOW_FPS;
-        Some(self.snow_start + Duration::from_secs_f32((ticks.floor() + 1.0) / SNOW_FPS))
+        // Ticks on a fixed grid from the window's start (like the flicker): always ahead of now,
+        // so the loop sleeps until it instead of spinning on a time already past.
+        let ticks = self.sky_epoch.elapsed().as_secs_f32() * WEATHER_FPS;
+        Some(self.sky_epoch + Duration::from_secs_f32((ticks.floor() + 1.0) / WEATHER_FPS))
+    }
+
+    /// Moves the weather on to `now` before the frame's chrome is built; with Reduce Motion or
+    /// plain mode the sky empties at once.
+    fn step_weather(&mut self, now: Instant) {
+        let weather = self.weather_now();
+        if weather == Weather::Clear && (self.look.reduce_motion || self.look.plain) {
+            self.sky.clear();
+        }
+        if !self.weather_running() {
+            self.sky_at = None;
+            return;
+        }
+        let dt = self
+            .sky_at
+            .map_or(1.0 / WEATHER_FPS, |t| now.duration_since(t).as_secs_f32());
+        self.sky_at = Some(now);
+        if let Some(area) = self.weather_area() {
+            let scale = self.panes.active().geo.scale;
+            self.sky.step(weather, &area, scale, dt);
+        }
     }
 
     /// Bookkeeping of the measurement hooks for a snapshot just taken: the cold-start log
@@ -819,8 +852,8 @@ impl Win {
                 >= FLICKER_MIN_STEP;
         }
         let drawn: Vec<_> = visible.iter().map(|&id| super::rid(id)).collect();
-        // The snow moves on every frame of its own ticks, so its frames are never dropped.
-        let snow = self.snow_running();
+        // The weather moves on every frame of its own ticks, so its frames are never dropped.
+        let weather = self.weather_running();
         if !self.renderer.needs_frame_in(Some(&drawn))
             && !self.force_frame
             && !map_changed
@@ -830,7 +863,7 @@ impl Win {
             && !fall.draw
             && !wan.draw
             && !mark_draw
-            && !snow
+            && !weather
         {
             // Nothing to draw: a dropped (stale) map result is recomputed now rather than at
             // the next input.
@@ -839,6 +872,7 @@ impl Win {
         }
         self.was_animating = animating;
         let (scene, panes) = self.scene_params(&visible, &eff);
+        self.step_weather(now);
         let chrome = self.chrome();
         self.last_flicker = scene.flicker;
         // While occluded (`--render-occluded` only) there is no drawable: skip the attempt.

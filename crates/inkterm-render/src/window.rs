@@ -87,6 +87,10 @@ pub struct ChromeRect {
     /// lowest value at which the colour reaches the required ratio against the lit background
     /// behind it, so the element is not darkened by the falloff below that ratio.
     pub floor: Option<ContrastFloor>,
+    /// Shown only in the dark: the alpha falls to 0 where the lamp lights the sheet, so the
+    /// element appears outside the cone and with the lamp off; everywhere in daylight. For the
+    /// weather (docs/specs/weather.md); ignored on lit rectangles.
+    pub shade: bool,
 }
 
 /// A light floor of a lit rectangle (`ChromeRect::floor`): the element's light is raised to

@@ -47,7 +47,7 @@ const EXPECTED: &[&str] = &[
     "dimmed_row_is_disabled",
     "focus_ring_follows_the_section",
     "play_sample_uses_the_shown_pack_and_volume",
-    "snow_row_toggles_effects_snow",
+    "weather_row_writes_effects_weather",
     "kitty_cancel_writes_nothing",
     "kitty_turn_on_writes",
     "kitty_off_needs_no_confirmation",

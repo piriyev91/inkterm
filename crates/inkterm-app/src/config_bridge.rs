@@ -814,7 +814,7 @@ fn effects_of(e: &schema::Effects) -> crate::cli::Effects {
         sound: e.sound,
         wanderer: e.wanderer,
         result_mark: e.result_mark,
-        snow: e.snow,
+        weather: e.weather,
         params: inkterm_render::fall::Params {
             gravity: dec(e.gravity),
             restitution: dec(e.restitution),

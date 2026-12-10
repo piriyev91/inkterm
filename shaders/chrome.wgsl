@@ -14,7 +14,7 @@ struct ChromeIn {
     @location(0) rect: vec4<f32>,  // x, y, w, h px
     @location(1) uv: vec4<f32>,    // u0, v0, u1, v1 in atlas texels (glyphs)
     @location(2) col: vec4<f32>,   // linear rgb, straight alpha
-    @location(3) misc: vec4<f32>,  // kind (0 rect, 1 glyph), lit (0/1), corner radius px, atlas layer
+    @location(3) misc: vec4<f32>,  // kind (0 rect, 1 glyph), lit (0 no, 1 lit, 2 shade), corner radius px, atlas layer
 };
 
 struct ChromeVs {
@@ -40,6 +40,17 @@ fn contrast_floor_light(lb: f32, bg_y: f32, mark: vec3<f32>, ratio: f32) -> f32 
     let ym = dot(mark, CHROME_LUMA) * lc;
     let need = (ratio * (lb * bg_y * lc + 0.05) - 0.05) / max(ym, 1e-6);
     return clamp(max(lb, need), 0.0, 1.0);
+}
+
+// Share of the sheet that is dark at `px` (shade rectangles, the weather): 1 outside the
+// lamp's cone and with the lamp off, 0 inside it, a soft edge between; 1 everywhere in
+// daylight (no lamp, `light_col.w` 0). Only the lamp's own term counts, not the ambient light.
+fn chrome_shade(px: vec2<f32>) -> f32 {
+    if (u.light_col.w < 0.5) {
+        return 1.0;
+    }
+    let share = (lamp_light(px, 1.0) - u.lamp1.x) / max(u.lamp1.y, 1e-4);
+    return 1.0 - smoothstep(0.08, 0.35, share);
 }
 
 @vertex
@@ -74,7 +85,10 @@ fn fs_chrome(in: ChromeVs) -> @location(0) vec4<f32> {
         cov = textureSampleLevel(chrome_atlas, chrome_sampler, in.uv, i32(in.misc.w), 0.0).r;
     }
     var colour = in.col.rgb;
-    if (in.misc.y > 0.5) {
+    var shade = 1.0;
+    if (in.misc.y > 1.5) {
+        shade = chrome_shade(px);
+    } else if (in.misc.y > 0.5) {
         // Lit chrome (the tab bar paper) is lit with dim 1.0: over an unfocused (dimmed) sheet
         // the bar stays at full light on purpose, it is window chrome, not pane content.
         let l = floored(lamp_light(px, 1.0) * vignette(px));
@@ -91,6 +105,6 @@ fn fs_chrome(in: ChromeVs) -> @location(0) vec4<f32> {
         }
         colour = colour * u.light_col.rgb * mm;
     }
-    let a = in.col.a * cov;
+    let a = in.col.a * cov * shade;
     return vec4<f32>(finish(colour, px) * a, a);
 }

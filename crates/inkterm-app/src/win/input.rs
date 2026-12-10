@@ -1045,7 +1045,8 @@ impl Win {
             }
             return;
         }
-        let over_overlay = self.capture.is_none() && (self.quick_hover(pos) | self.pill_hover(pos));
+        let over_overlay = self.capture.is_none()
+            && (self.quick_hover(pos) | self.pill_hover(pos) | self.weather_hover_at(pos));
         if over_overlay || self.model.in_tab_bar(pos.x, pos.y) {
             self.set_region_icon(Some(CursorIcon::Default));
             return;
@@ -1183,7 +1184,7 @@ impl Win {
         // the left one runs an action.
         if self.capture.is_none() && self.over_overlay(pos) {
             if button == B::Left {
-                let _ = self.quick_press(pos) || self.pill_press(pos);
+                let _ = self.quick_press(pos) || self.pill_press(pos) || self.weather_press(pos);
             }
             return true;
         }

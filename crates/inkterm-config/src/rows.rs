@@ -708,7 +708,14 @@ pub static ROWS: &[Row] = &[
         Toggle,
     )
     .hint("Off while Reduce Motion is on"),
-    Row::new(Appearance, "Motion", "Snow", "effects.snow", Toggle),
+    Row::new(
+        Appearance,
+        "Motion",
+        "Weather",
+        "effects.weather",
+        Segmented(&[("Clear", "clear"), ("Rain", "rain"), ("Snow", "snow")]),
+    )
+    .hint("Off while Reduce Motion is on"),
     // ---- Lamp ----
     Row::new(LampSection, "", "Lamp", "lamp.enabled", Toggle).default(),
     Row::new(

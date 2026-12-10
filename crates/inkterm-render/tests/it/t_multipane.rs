@@ -443,6 +443,7 @@ fn chrome_rects_and_text_are_drawn_after_the_sheets() {
         colour: [0.013, 0.0091, 0.0075, 1.0],
         lit: false,
         floor: None,
+        shade: false,
     });
     chrome.rect(ChromeRect {
         rect: Rect {
@@ -455,6 +456,7 @@ fn chrome_rects_and_text_are_drawn_after_the_sheets() {
         colour: [0.5, 0.4, 0.3, 0.8],
         lit: true,
         floor: None,
+        shade: false,
     });
     chrome.text(ChromeText {
         x: 120.0,

@@ -126,6 +126,7 @@ pub(crate) fn fill(ch: &mut Chrome, r: Rect, radius: f32, colour: [f32; 4], lit:
         colour,
         lit,
         floor: None,
+        shade: false,
     });
 }
 
@@ -143,10 +144,28 @@ pub(crate) fn fill_floored(
         colour,
         lit: true,
         floor: Some(floor),
+        shade: false,
     });
 }
 
-/// A floating dot (quick bar icons, unlit; also the app's snow flakes).
+/// A rectangle shown only in the dark (the weather): see [`ChromeRect::shade`].
+pub fn fill_shaded(ch: &mut Chrome, r: Rect, radius: f32, colour: [f32; 4]) {
+    ch.rect(ChromeRect {
+        rect: r,
+        radius,
+        colour,
+        lit: false,
+        floor: None,
+        shade: true,
+    });
+}
+
+/// A floating bar (unlit, like [`disc`]): the weather button's icon strokes.
+pub fn bar(ch: &mut Chrome, r: Rect, radius: f32, colour: [f32; 4]) {
+    fill(ch, r, radius, colour, false);
+}
+
+/// A floating dot (quick bar icons, unlit).
 pub fn disc(ch: &mut Chrome, cx: f32, cy: f32, d: f32, colour: [f32; 4]) {
     fill(
         ch,
@@ -1044,6 +1063,7 @@ pub fn scrollbar(ch: &mut Chrome, track: [f32; 4], alpha: f32) {
         colour: [c[0], c[1], c[2], 0.35 * alpha],
         lit: false,
         floor: None,
+        shade: false,
     });
 }
 

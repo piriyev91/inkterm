@@ -283,6 +283,18 @@ config_enum! {
 }
 
 config_enum! {
+    /// `effects.weather` (docs/specs/weather.md): what falls in the dark part of the sheet.
+    Weather default Clear {
+        /// Nothing falls.
+        Clear = "clear",
+        /// Rain: drops splash on the bottom edge.
+        Rain = "rain",
+        /// Snow: flakes settle on the bottom edge and now and then melt away.
+        Snow = "snow",
+    }
+}
+
+config_enum! {
     /// `window.tab_bar`.
     TabBar default Auto {
         /// Shown with two or more tabs.
@@ -943,8 +955,9 @@ pub struct Effects {
     pub wanderer: bool,
     /// A small mark at the top-right of a pane when a command finishes (FR-MARK-7); needs OSC 133.
     pub result_mark: bool,
-    /// Small themed flakes drift down the sheet (docs/specs/snow.md).
-    pub snow: bool,
+    /// Rain or snow in the dark part of the sheet (docs/specs/weather.md); the window's weather
+    /// button cycles it.
+    pub weather: Weather,
 }
 
 impl Default for Effects {
@@ -962,7 +975,7 @@ impl Default for Effects {
             sound: true,
             wanderer: true,
             result_mark: true,
-            snow: false,
+            weather: Weather::Clear,
         }
     }
 }
@@ -1279,8 +1292,8 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("sound", "Typewriter sounds (FR-SND)."),
     (
         "effects",
-        "Letter fall (FR-FX), wanderer (FR-WAN), result mark (FR-MARK) and snow. Global only,\n\
-         not in profiles. `enabled`, `sound`, `wanderer`, `result_mark` and `snow` apply at once;\n\
+        "Letter fall (FR-FX), wanderer (FR-WAN), result mark (FR-MARK) and weather. Global only,\n\
+         not in profiles. `enabled`, `sound`, `wanderer`, `result_mark` and `weather` apply at once;\n\
          the physics keys apply to the next clear.",
     ),
     ("shell_integration", "Shell integration (FR-SH)."),
@@ -1527,8 +1540,8 @@ pub static FIELDS: &[Field] = &[
         "A figure sometimes walks into the dark corner; off while macOS Reduce Motion is on, in plain mode and in the daylight theme."),
     field!("effects"."result_mark" => effects.result_mark: Kind::Bool,
         "A small mark at the top-right of a pane when a command finishes (OSC 133 shell integration); off in plain mode."),
-    field!("effects"."snow" => effects.snow: Kind::Bool,
-        "Small flakes of the theme's tints drift down the sheet; off while macOS Reduce Motion is on."),
+    field!("effects"."weather" => effects.weather: Kind::Enum(Weather::NAMES),
+        "Rain or snow where the lamp does not light the sheet (everywhere in daylight); the round button on the right of the window cycles it; off while macOS Reduce Motion is on."),
     field!("shell_integration"."inject" => shell_integration.inject: Kind::Bool,
         "Inject the OSC 133 shell integration into new zsh and bare interactive bash shells, so no rc file needs a line (login bash and fish are not injected); new shells only."),
     field!("shell_integration"."notify_after_s" => shell_integration.notify_after_s:

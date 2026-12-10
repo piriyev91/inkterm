@@ -1081,7 +1081,7 @@ impl Win {
                 pane_id: first.0,
                 locale: None,
                 inject: shell_injection(opts),
-                night_scheme: opts.tuning.scheme == inkterm_render::model::look::Scheme::Night,
+                night_scheme: opts.tuning.night_in_effect(),
                 editor_defaults: opts.editor_defaults,
             };
             let term = Terminal::spawn(term_size, terminal_config(opts), &pty, wakeup)

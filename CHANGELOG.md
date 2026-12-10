@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.4](https://github.com/piriyev91/inkterm/compare/v0.1.3...v0.1.4) - 2026-12-10
+
+### Fixed
+
+- a dark paper colour draws as the night scheme and keeps the lamp cone ([#24](https://github.com/piriyev91/inkterm/pull/24))
+
 ## [0.1.3](https://github.com/piriyev91/inkterm/compare/v0.1.2...v0.1.3) - 2026-12-09
 
 ### Changed

@@ -115,12 +115,13 @@ fn cell_px(geo: &Geometry, col: u32, row: u32) -> (u32, u32) {
 fn paper_colour_replaces_the_theme_paper() {
     let base = Look::default().effective();
     assert_eq!(base.theme.paper, hex(0xEA_DB_D0));
+    // A light colour: a dark one is drawn as the night scheme (`dark_paper_colour_draws_as_night`).
     let look = Look {
-        paper_colour: Some(0x20_30_40),
+        paper_colour: Some(0xD8_D0_C0),
         ..Look::default()
     };
     let eff = look.effective();
-    assert_eq!(eff.theme.paper, hex(0x20_30_40));
+    assert_eq!(eff.theme.paper, hex(0xD8_D0_C0));
     // The desk, the lamp and everything else stay.
     assert_eq!(eff.theme.desk, base.theme.desk);
     assert_eq!(eff.light_colour, base.light_colour);
@@ -516,11 +517,11 @@ fn renderer_paper_per_scheme() {
 
     // `paper.color` reaches the paper scheme only; `paper.night_color` the night scheme only.
     let paper_key = Look {
-        paper_colour: Some(0x20_30_40),
+        paper_colour: Some(0xD8_D0_C0),
         ..Look::default()
     }
     .effective();
-    assert_eq!(paper_key.theme.paper, hex(0x20_30_40));
+    assert_eq!(paper_key.theme.paper, hex(0xD8_D0_C0));
     let night_key = Look {
         scheme: Scheme::Night,
         night_paper: Some(0x20_30_40),

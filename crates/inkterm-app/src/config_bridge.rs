@@ -37,6 +37,15 @@ pub(crate) const BANNER_FOR: Duration = Duration::from_secs(12);
 const BANNER_MAX: usize = 400;
 
 impl Tuning {
+    /// Whether the sheet is drawn in the night scheme: `appearance.scheme = "night"`, or a dark
+    /// `paper.color` / `colors.background` (drawn as night, `Look::effective`). The shell's
+    /// `INKTERM_SCHEME` follows it.
+    #[must_use]
+    pub fn night_in_effect(&self) -> bool {
+        use inkterm_render::model::look::{Scheme, is_dark_paper};
+        self.scheme == Scheme::Night || self.paper_colour.is_some_and(is_dark_paper)
+    }
+
     /// Applies the lamp parameters that only the file sets over `lamp` (a preset's lamp).
     pub(crate) fn apply_lamp(&self, lamp: &mut LampParams) {
         if let Some(v) = self.reading_mode {
@@ -927,16 +936,16 @@ mod tests {
         // Exact comparison of the stored floats (the value is set, not computed).
         let bits = |c: [f32; 3]| c.map(f32::to_bits);
         let dir = TempDir::new("paper");
-        let file = dir.file("[paper]\ncolor = \"#102030\"\n");
+        let file = dir.file("[paper]\ncolor = \"#D8D0C0\"\n");
         let (_, o) = ConfigState::load(&with_config(&[], &file)).unwrap();
-        assert_eq!(o.tuning.paper_colour, Some(0x10_20_30));
+        assert_eq!(o.tuning.paper_colour, Some(0xD8_D0_C0));
         for theme in [ThemeKind::Lamp, ThemeKind::Daylight] {
             let mut look = Look::preset(o.preset);
             look.theme = theme;
             o.tuning.apply_look(&mut look, &Look::preset(o.preset));
             assert_eq!(
                 bits(look.effective().theme.paper),
-                bits(hex(0x10_20_30)),
+                bits(hex(0xD8_D0_C0)),
                 "{theme:?}"
             );
         }
@@ -965,7 +974,7 @@ mod tests {
         let bits = |c: [f32; 3]| c.map(f32::to_bits);
         let dir = TempDir::new("night");
         let file = dir.file(
-            "[appearance]\nscheme = \"night\"\n[paper]\ncolor = \"#102030\"\n\
+            "[appearance]\nscheme = \"night\"\n[paper]\ncolor = \"#D8D0C0\"\n\
              night_color = \"#445566\"\n",
         );
         let (_, o) = ConfigState::load(&with_config(&[], &file)).unwrap();
@@ -978,16 +987,16 @@ mod tests {
         assert!(eff.night, "lamp + night");
         assert_eq!(bits(eff.night_paper), bits(hex(0x44_55_66)));
         // paper.color never reaches the night scheme (D302).
-        assert_ne!(bits(eff.theme.paper), bits(hex(0x10_20_30)));
+        assert_ne!(bits(eff.theme.paper), bits(hex(0xD8_D0_C0)));
         // Daylight ignores the scheme (D313): paper.color is its paper.
         look.theme = ThemeKind::Daylight;
         let eff = look.effective();
         assert!(!eff.night, "daylight ignores the scheme");
-        assert_eq!(bits(eff.theme.paper), bits(hex(0x10_20_30)));
+        assert_eq!(bits(eff.theme.paper), bits(hex(0xD8_D0_C0)));
         // The scheme switch on reload: a paper tuning turns the night off again.
         let (_, p) = ConfigState::load(&with_config(
             &[],
-            &dir.file("[paper]\ncolor = \"#102030\"\n"),
+            &dir.file("[paper]\ncolor = \"#D8D0C0\"\n"),
         ))
         .unwrap();
         look.theme = ThemeKind::Lamp;

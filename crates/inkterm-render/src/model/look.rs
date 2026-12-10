@@ -1004,17 +1004,32 @@ pub const NIGHT_RELAXED_GATES: (f32, f32, f32) = (1.74, 1.74, 1.69);
 pub const INCREASE_CONTRAST_MIN_LIGHT: f32 = 0.40;
 
 impl Look {
+    /// Whether the night scheme is drawn, and its paper colour. A dark `paper.color` in the
+    /// paper scheme is drawn as the night scheme with that colour as its night paper: light ink,
+    /// the night floor and `L^2` paper light. Dark ink on a dark sheet cannot be read, and a
+    /// floor for it only flattens the lamp's cone.
+    fn night_and_paper(&self, kind: ThemeKind) -> (bool, Rgb) {
+        let lamp = kind == ThemeKind::Lamp;
+        match (self.scheme, self.paper_colour) {
+            (Scheme::Paper, Some(c)) if lamp && is_dark_paper(c) => (true, hex(c & 0x00FF_FFFF)),
+            (scheme, _) => (
+                lamp && scheme == Scheme::Night,
+                hex(self.night_paper.unwrap_or(NIGHT_PAPER) & 0x00FF_FFFF),
+            ),
+        }
+    }
+
     /// Resolves overrides.
     #[must_use]
     pub fn effective(&self) -> EffectiveLook {
         let mut theme = self.theme.theme();
         // The night scheme exists only in the lamp theme (D313); its paper is set below, once
-        // the light colour is known. `paper.color` never reaches it (D302).
-        let night = theme.kind == ThemeKind::Lamp && self.scheme == Scheme::Night;
+        // the light colour is known. `paper.color` reaches it only as a dark sheet
+        // (`night_and_paper`); otherwise the night paper is `paper.night_color` (D302).
+        let (night, night_paper) = self.night_and_paper(theme.kind);
         if let (false, Some(c)) = (night, self.paper_colour) {
             theme.paper = hex(c & 0x00FF_FFFF);
         }
-        let night_paper = hex(self.night_paper.unwrap_or(NIGHT_PAPER) & 0x00FF_FFFF);
         let mut lamp = self.lamp;
         lamp.clamp();
         let enabled = self.lamp_enabled.unwrap_or(theme.lamp_enabled_default);
@@ -1113,6 +1128,15 @@ impl Look {
     }
 }
 
+/// OKLab lightness below which a `paper.color` counts as a dark sheet.
+pub const DARK_PAPER_L: f32 = 0.5;
+
+/// Whether an sRGB `0xRRGGBB` paper colour is dark ([`DARK_PAPER_L`]).
+#[must_use]
+pub fn is_dark_paper(c: u32) -> bool {
+    linear_to_oklab(hex(c & 0x00FF_FFFF))[0] < DARK_PAPER_L
+}
+
 /// Default `paper.night_color` (SPEC 1.2, D302): the lit-centre grey of the night scheme.
 pub const NIGHT_PAPER: u32 = 0x3A_3A_3A;
 /// Night default ink (SPEC 1.1): light ink for the dark sheet; separate from palette index 0.
@@ -1202,10 +1226,12 @@ pub fn gates_floor_for(paper: Rgb, lamp_colour: Rgb, gates: (f32, f32)) -> f32 {
     // (yp L + 0.05) / (y L + 0.05) = c  =>  L = 0.05 (c - 1) / (yp - c y).
     let solve = |y: f32, c: f32| {
         let den = yp - c * y;
+        // No light reaches the gate (paper too dark for dark ink): no floor, since raising the
+        // light would only wash out the cone without making the text readable.
         if den > 0.0 {
             0.05 * (c - 1.0) / den
         } else {
-            1.0
+            0.0
         }
     };
     let g1 = solve(yi, gates.0);
@@ -1283,6 +1309,34 @@ mod tests {
         assert_eq!(day.effective(), day_night.effective());
         assert!(!day_night.effective().night);
         assert_eq!(day_night.effective().default_ink(), hex(INK_BLACK));
+    }
+
+    #[test]
+    fn dark_paper_colour_draws_as_night() {
+        // The owner's sheet: paper scheme, `paper.color = "#0E1C21"`.
+        let eff = Look {
+            paper_colour: Some(0x0E_1C_21),
+            ..lamp_look(Scheme::Paper)
+        }
+        .effective();
+        assert!(eff.night);
+        assert_eq!(eff.scheme(), Scheme::Night);
+        assert_eq!(eff.night_paper, hex(0x0E_1C_21));
+        assert_eq!(eff.default_ink(), hex(NIGHT_INK));
+        // A light paper colour stays in the paper scheme.
+        let light = Look {
+            paper_colour: Some(0xF0_E8_D8),
+            ..lamp_look(Scheme::Paper)
+        }
+        .effective();
+        assert!(!light.night);
+        assert!(is_dark_paper(0x0E_1C_21) && !is_dark_paper(0xF0_E8_D8));
+    }
+
+    #[test]
+    fn unsolvable_paper_gates_give_no_floor() {
+        // Dark ink can never reach 7:1 on a dark sheet: no floor instead of full light.
+        assert_eq!(gates_floor(hex(0x1E_2A_44), [1.0; 3]), 0.0);
     }
 
     #[test]

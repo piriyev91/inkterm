@@ -309,7 +309,7 @@ impl Win {
             pane_id: id.0,
             locale: None,
             inject: super::shell_injection(o),
-            night_scheme: o.tuning.scheme == inkterm_render::model::look::Scheme::Night,
+            night_scheme: o.tuning.night_in_effect(),
             editor_defaults: o.editor_defaults,
         };
         let term = Terminal::spawn(size, terminal_config(o), &pty, wakeup)

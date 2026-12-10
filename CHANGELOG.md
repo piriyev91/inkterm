@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.5](https://github.com/piriyev91/inkterm/compare/v0.1.4...v0.1.5) - 2026-12-10
+
+### Added
+
+- ink in the lamp's light is drawn clean ([#26](https://github.com/piriyev91/inkterm/pull/26))
+
 ## [0.1.4](https://github.com/piriyev91/inkterm/compare/v0.1.3...v0.1.4) - 2026-12-10
 
 ### Fixed

@@ -462,6 +462,14 @@ pub static ROWS: &[Row] = &[
         Toggle,
     )
     .hint("Shells keep running in the session server. Applies at the next launch."),
+    Row::new(
+        General,
+        "",
+        "Resume agents after a reboot",
+        "session.resume_agents",
+        Segmented(&[("Auto", "auto"), ("Off", "off")]),
+    )
+    .hint("Coding agents start again in their panes, with Claude resume enabled."),
     Row::new(General, "", "Quick bar", "window.quick_bar", Toggle),
     Row::new(
         General,

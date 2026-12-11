@@ -274,6 +274,22 @@ pub struct Pane {
     note: Mutex<Note>,
     /// A clear waits for liveness evidence (D-SS-44); read on every `Input` without the lock.
     clear_pending: AtomicBool,
+    /// The resume line waits for the shell's first prompt, and client input is held meanwhile
+    /// (D-SS-38, D-SS-51).
+    resume: Mutex<Option<ResumeWait>>,
+    /// `resume` is set; read on every `Input` without the lock.
+    resume_armed: AtomicBool,
+}
+
+/// Held client input is capped like the PTY input queue (D-SS-51); beyond it keys are dropped.
+pub const MAX_HELD_INPUT: usize = 16 * 1024 * 1024;
+
+#[derive(Debug)]
+struct ResumeWait {
+    /// The resume line and Enter.
+    line: Vec<u8>,
+    /// Client input that arrived before the line was written, in order.
+    held: Vec<u8>,
 }
 
 /// A pane's agent note: what the file keeps and whether the agent still runs.
@@ -314,7 +330,53 @@ impl Pane {
             exit: Mutex::new(None),
             note: Mutex::new(Note::default()),
             clear_pending: AtomicBool::new(false),
+            resume: Mutex::new(None),
+            resume_armed: AtomicBool::new(false),
         }
+    }
+
+    /// Waits to type `line` and Enter at the shell's first prompt (D-SS-38).
+    pub(crate) fn arm_resume(&self, line: &str) {
+        let mut bytes = line.as_bytes().to_vec();
+        bytes.push(b'\r');
+        *lock(&self.resume) = Some(ResumeWait {
+            line: bytes,
+            held: Vec::new(),
+        });
+        self.resume_armed.store(true, Ordering::Release);
+    }
+
+    /// Holds client input while a resume waits (D-SS-51); `false` when nothing waits and the
+    /// caller writes the input itself.
+    pub(crate) fn hold_input(&self, bytes: &[u8]) -> bool {
+        if !self.resume_armed.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut r = lock(&self.resume);
+        let Some(wait) = r.as_mut() else {
+            return false;
+        };
+        if wait.held.len() + bytes.len() <= MAX_HELD_INPUT {
+            wait.held.extend_from_slice(bytes);
+        }
+        true
+    }
+
+    /// Ends a waiting resume: writes the resume line when `typed`, then the held input, all
+    /// under the lock so no newer input can pass them. `false` when nothing waited.
+    pub(crate) fn finish_resume(&self, typed: bool, mut write: impl FnMut(&[u8])) -> bool {
+        let mut r = lock(&self.resume);
+        let Some(wait) = r.take() else {
+            return false;
+        };
+        self.resume_armed.store(false, Ordering::Release);
+        if typed {
+            write(&wait.line);
+        }
+        if !wait.held.is_empty() {
+            write(&wait.held);
+        }
+        true
     }
 
     /// A new note from the agent's hook, or the resume note of a cold agent row: the newest

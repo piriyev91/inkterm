@@ -19,6 +19,7 @@ paste_confirm=Confirm { multiline: true, control_chars: true }
 confirm_close_running=true
 restore=true
 session_persistent=false
+session_resume_agents=true
 no_session=false
 new_tab_home=false
 font=None
@@ -334,6 +335,8 @@ images=ImageConfig { enabled: true, kitty: true, iterm2: true, sixel: true, limi
 (no change)
 [file session.persistent = true]
 session_persistent=true
+[file session.resume_agents = "off"]
+session_resume_agents=false
 [flags --font Menlo]
 given={"--config", "--font"}
 font=Some("Menlo")

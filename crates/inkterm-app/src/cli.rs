@@ -175,6 +175,8 @@ pub struct Options {
     pub restore: bool,
     /// `session.persistent` (FR-SS-1): panes live in the session server.
     pub session_persistent: bool,
+    /// `session.resume_agents = "auto"` (FR-SS-7): agent rows resume on a cold restore.
+    pub session_resume_agents: bool,
     /// `--no-session`: this run keeps its panes in the app (D-SS-6).
     pub no_session: bool,
     /// `window.new_tab_cwd = "home"`: new tabs and splits start in the home folder instead of
@@ -344,6 +346,7 @@ impl Default for Options {
             confirm_close_running: true,
             restore: true,
             session_persistent: false,
+            session_resume_agents: true,
             no_session: false,
             new_tab_home: false,
             font: None,

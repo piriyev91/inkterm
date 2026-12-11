@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use inkterm_mux_proto::{
-    Control, DataFrame, Decoder, Env, FrameType, Px, Resize, Size, Subscribe, chunked,
+    Control, DataFrame, Decoder, Env, FrameType, Px, Resize, Resume, Size, Subscribe, chunked,
 };
 use inkterm_term::{
     MirrorFeed, PtyOptions, RemoteSink, SizedVerdict, TermSize, Terminal, TerminalConfig,
@@ -103,17 +103,18 @@ impl Remote {
         options: &PtyOptions,
         wakeup: impl Fn() + Send + Sync + 'static,
     ) -> Result<(Terminal, RemotePane), RemoteError> {
-        self.spawn_keyed(None, size, config, options, wakeup)
+        self.spawn_keyed(None, None, size, config, options, wakeup)
     }
 
     /// [`Remote::spawn`] under a chosen key (a cold restore keeps a row's key, D-SS-35);
-    /// `None` lets the server pick one.
+    /// `None` lets the server pick one. `resume` restarts the row's agent (D-SS-38).
     ///
     /// # Errors
     /// See [`RemoteError`].
     pub fn spawn_keyed(
         self: &Arc<Self>,
         key: Option<u64>,
+        resume: Option<Resume>,
         size: TermSize,
         config: TerminalConfig,
         options: &PtyOptions,
@@ -137,7 +138,7 @@ impl Remote {
                         cols: size.cols,
                         rows: size.rows,
                     },
-                    resume: None,
+                    resume,
                 },
                 SPAWN_TIMEOUT,
             )

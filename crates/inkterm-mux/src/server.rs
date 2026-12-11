@@ -183,6 +183,23 @@ impl Handle {
     }
 }
 
+/// Test only (debug builds): the one protocol this server claims, to play an older server
+/// (WP-SS10). `u32::MAX`: the build's own range.
+static TEST_PROTO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// Debug builds: makes this server speak only protocol `proto` (an older server, WP-SS10).
+pub fn set_test_proto(proto: u32) {
+    TEST_PROTO.store(proto, Ordering::Relaxed);
+}
+
+/// The protocols this server answers `Hello` with.
+fn proto_range() -> (u32, u32) {
+    match TEST_PROTO.load(Ordering::Relaxed) {
+        u32::MAX => (PROTO_MIN, PROTO_MAX),
+        p => (p, p),
+    }
+}
+
 struct Conn {
     id: u64,
     stream: UnixStream,
@@ -775,10 +792,11 @@ fn control_session(
         return false;
     };
     let kind = *kind;
+    let (proto_min, proto_max) = proto_range();
     let answer = answer_hello(
         &hello,
-        PROTO_MIN,
-        PROTO_MAX,
+        proto_min,
+        proto_max,
         BUILD,
         std::process::id(),
         inner.started,

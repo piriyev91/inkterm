@@ -1,0 +1,11 @@
+{"msg":"Welcome","proto":1,"build":"0.1.8","server_pid":31709,"started":1796989923,"caps":["spawn","kill","replay","resync"]}
+{"msg":"Ok","id":1,"data":{"doc":{"version":1,"windows":[]},"facts":[],"rev":0}}
+{"msg":"Ok","id":2,"data":{"key":1}}
+{"msg":"Ok","id":3}
+{"msg":"Ok","id":4}
+{"msg":"Ok","id":5,"data":{"procs":[{"foreground":null,"key":1}]}}
+{"msg":"Ok","id":6,"data":{"rev":1}}
+{"msg":"Ok","id":7}
+{"msg":"Err","id":8,"code":"unsupported"}
+{"msg":"Ok","id":9}
+{"msg":"Bye","reason":"shutdown"}

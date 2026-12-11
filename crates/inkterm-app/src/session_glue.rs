@@ -426,6 +426,48 @@ pub(crate) fn clamp_frame(f: Frame, screens: &[Frame]) -> Frame {
     }
 }
 
+/// D-SS-39 / D-SS-88: sessions of an older Inkterm run. Asks **Restart Sessions** or
+/// **Later**, then for Restart the end-sessions confirmation; `true` only when both say so.
+/// Nothing is sent to the older server before that (AC-8.2).
+pub(crate) fn ask_restart_old_sessions() -> bool {
+    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle};
+    use objc2_foundation::{MainThreadMarker, NSString};
+    // e2e runs answer by `INKTERM_E2E_OLD_SERVER` (`restart` / `later`) and report it; a hidden
+    // run cannot click an alert.
+    #[cfg(feature = "e2e-hooks")]
+    if let Ok(answer) = std::env::var("INKTERM_E2E_OLD_SERVER") {
+        eprintln!("window e2e: old server prompt answer={answer}");
+        return answer == "restart";
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let ask = |message: &str, info: &str, yes: &str, no: &str, style: NSAlertStyle| {
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(style);
+        alert.setMessageText(&NSString::from_str(message));
+        alert.setInformativeText(&NSString::from_str(info));
+        let _ = alert.addButtonWithTitle(&NSString::from_str(yes));
+        let _ = alert.addButtonWithTitle(&NSString::from_str(no));
+        alert.runModal() == NSAlertFirstButtonReturn
+    };
+    ask(
+        "Sessions are running on an older Inkterm.",
+        "Restart them to finish the update. Later keeps them running and opens a window \
+         without them.",
+        "Restart Sessions",
+        "Later",
+        NSAlertStyle::Informational,
+    ) && ask(
+        "End all sessions?",
+        "The programs running in them end. The windows, tabs and folders come back, and \
+         coding agents with Claude resume start again.",
+        "End Sessions",
+        "Cancel",
+        NSAlertStyle::Warning,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

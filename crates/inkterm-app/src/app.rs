@@ -1751,6 +1751,7 @@ impl App {
                 play_sample: Box::new(move |pack, volume| sounds.play_sample(pack, volume)),
                 suspend_hotkey: suspend,
                 confirm_kitty: Box::new(move |w, done| crate::settings::kitty_sheet(mtm, w, done)),
+                claude_resume: Box::new(crate::claude_hooks::settings_action),
                 post: Some(post),
             };
             self.settings = Some(crate::settings::SettingsWindow::new(mtm, deps));

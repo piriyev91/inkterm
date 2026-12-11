@@ -891,16 +891,19 @@ impl Inner {
                 let title = match action {
                     ButtonAction::PlaySample => "Play sample",
                     ButtonAction::OpenConfig => "Open config file",
+                    ButtonAction::ClaudeResume => "Enable Claude resume",
                 };
                 let b = button(mtm, title, target, sel!(buttonPressed:));
                 b.setTag(rowtag);
                 accessible(
                     &b,
                     row.label,
-                    if matches!(action, ButtonAction::PlaySample) {
-                        "Plays a short sample of the typing sound"
-                    } else {
-                        "Opens the config file in the default editor"
+                    match action {
+                        ButtonAction::PlaySample => "Plays a short sample of the typing sound",
+                        ButtonAction::OpenConfig => "Opens the config file in the default editor",
+                        ButtonAction::ClaudeResume => {
+                            "Adds or removes Inkterm's hooks in Claude Code's settings"
+                        }
                     },
                 );
                 (Controls::Button(b.clone()), vec![up!(b)])

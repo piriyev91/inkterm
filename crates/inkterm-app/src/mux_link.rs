@@ -1,8 +1,11 @@
 //! The GUI's link to the session server (WP-SS5a, FR-SS-1): whether this run uses it (D-SS-6,
 //! D-SS-7), connecting on a thread while the window and GPU come up (D-SS-2), the crash-loop cap
-//! and its notice (D-SS-57), and the takeover by a newer GUI (D-SS-54). Panes stay in the app
-//! until the remote pane backend (WP-SS5b) uses this link.
+//! and its notice (D-SS-57), and the takeover by a newer GUI (D-SS-54). Pane spawn sites go
+//! through [`spawn_terminal`] (WP-SS5b); the model document goes to the server with
+//! `Model.Put` and comes back with `Model.Get` for the restore (WP-SS6, D-SS-10).
 
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -10,7 +13,10 @@ use std::time::{Duration, Instant};
 use inkterm_mux::client::{
     ConnectError, ControlClient, Endpoint, Push, StartBudget, Welcomed, connect, sibling_exe,
 };
-use inkterm_mux::remote::{Remote, RemotePane};
+use inkterm_mux::remote::{Remote, RemoteError, RemotePane};
+use inkterm_mux_proto::Control;
+
+use crate::layout::session::Session;
 use inkterm_term::{PtyOptions, TermSize, Terminal, TerminalConfig};
 
 /// The live server of this run, for the pane spawn sites (`None`: in-app panes). Set and
@@ -19,6 +25,218 @@ static REMOTE: Mutex<Option<Arc<Remote>>> = Mutex::new(None);
 
 /// How long the first window waits for the connect that started at launch (D-SS-2).
 pub(crate) const SETTLE_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a model request may take (local socket; the server answers at once).
+const MODEL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// What the server had when this run attached (`Model.Get`), and the revision of the next
+/// `Model.Put` (D-SS-10).
+#[derive(Debug, Default)]
+struct ModelState {
+    rev: u64,
+    /// The document to restore from, taken once by the restore.
+    doc: Option<Session>,
+    /// Every key the server knows: live and held panes, and tombstones.
+    known: BTreeSet<u64>,
+    /// Keys of panes the server holds, with whether the child still runs.
+    live: BTreeMap<u64, bool>,
+    /// Keys the server has a tombstone for (D-SS-53), with how the pane ended.
+    ended: BTreeMap<u64, Option<i32>>,
+    /// Keys a restore attached to: the rest of `live` are orphans (D-SS-10).
+    claimed: BTreeSet<u64>,
+}
+
+static MODEL: Mutex<Option<ModelState>> = Mutex::new(None);
+
+/// How the next pane spawn on this thread is made (restore and orphan tabs, D-SS-10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Plan {
+    /// Attach to the server's pane (live, held, or a tombstone: the mirror then reports the end
+    /// and the GUI applies its on-exit rule, AC-2.5).
+    Attach(u64),
+    /// A row the server does not know (a new server after a reboot or crash): started cold
+    /// under its old key (D-SS-35).
+    Cold(u64),
+    /// A row whose pane ended (a tombstone): no child, the end is reported with this code
+    /// (D-SS-80).
+    Ended(Option<i32>),
+    /// The start-up pane of a window whose restored layout replaces it: no child at all.
+    Placeholder,
+}
+
+thread_local! {
+    static NEXT: Cell<Option<Plan>> = const { Cell::new(None) };
+}
+
+/// Sets how the next [`spawn_terminal`] on this thread makes its pane, from a restored row's
+/// key (`None`: a new pane). Returns whether a plan was set.
+pub(crate) fn plan_for(key: Option<u64>) -> bool {
+    let plan = key.and_then(|k| {
+        let mut m = MODEL.lock().ok()?;
+        let m = m.as_mut()?;
+        if m.live.contains_key(&k) {
+            m.claimed.insert(k);
+            Some(Plan::Attach(k))
+        } else if let Some(&code) = m.ended.get(&k) {
+            Some(Plan::Ended(code))
+        } else {
+            Some(Plan::Cold(k))
+        }
+    });
+    NEXT.with(|n| n.set(plan));
+    plan.is_some()
+}
+
+/// The next spawn attaches to the live pane `key` (an orphan, D-SS-10).
+pub(crate) fn plan_attach(key: u64) {
+    if let Ok(mut m) = MODEL.lock()
+        && let Some(m) = m.as_mut()
+    {
+        m.claimed.insert(key);
+    }
+    NEXT.with(|n| n.set(Some(Plan::Attach(key))));
+}
+
+/// The next spawn is the start-up pane of a restored window: it starts nothing (D-SS-10).
+pub(crate) fn plan_placeholder() {
+    if model_in_server() {
+        NEXT.with(|n| n.set(Some(Plan::Placeholder)));
+    }
+}
+
+/// Drops a plan no spawn used (the spawn site failed before it started a pane).
+pub(crate) fn clear_plan() {
+    NEXT.with(|n| n.set(None));
+}
+
+/// The server's document to restore, once (`None`: none, or no server).
+pub(crate) fn take_restore_doc() -> Option<Session> {
+    MODEL.lock().ok()?.as_mut()?.doc.take()
+}
+
+/// Whether this run keeps its model in the server (the GUI never writes the file, D-SS-33).
+pub(crate) fn model_in_server() -> bool {
+    MODEL.lock().is_ok_and(|m| m.is_some())
+}
+
+/// Live panes no restored row attached to: each becomes a tab of the front window (D-SS-10,
+/// AC-2.4), never ended silently.
+pub(crate) fn orphans() -> Vec<u64> {
+    let Ok(m) = MODEL.lock() else {
+        return Vec::new();
+    };
+    m.as_ref().map_or_else(Vec::new, |m| {
+        m.live
+            .iter()
+            .filter(|(k, alive)| **alive && !m.claimed.contains(k))
+            .map(|(k, _)| *k)
+            .collect()
+    })
+}
+
+/// Replaces the server's document (`Model.Put`, D-SS-10). A stale revision (a GUI before this
+/// one wrote) is read again with `Model.Get` and the put repeated once.
+pub(crate) fn put_model(doc: &Session) -> bool {
+    let Some(remote) = current_remote() else {
+        return false;
+    };
+    let Ok(value) = serde_json::to_value(doc) else {
+        return false;
+    };
+    let Ok(mut guard) = MODEL.lock() else {
+        return false;
+    };
+    let Some(model) = guard.as_mut() else {
+        return false;
+    };
+    for _ in 0..2 {
+        let rev = model.rev;
+        let v = value.clone();
+        match remote
+            .control()
+            .request(|id| Control::ModelPut { id, rev, doc: v }, MODEL_TIMEOUT)
+        {
+            Ok(Control::Ok { data, .. }) => {
+                model.rev = data["rev"].as_u64().unwrap_or(rev + 1);
+                return true;
+            }
+            Ok(Control::Err { code, .. }) if code == "stale_rev" => {
+                match remote
+                    .control()
+                    .request(|id| Control::ModelGet { id }, MODEL_TIMEOUT)
+                {
+                    Ok(Control::Ok { data, .. }) => {
+                        model.rev = data["rev"].as_u64().unwrap_or(model.rev);
+                    }
+                    _ => return false,
+                }
+            }
+            other => {
+                tracing::warn!("session server: Model.Put failed: {other:?}");
+                return false;
+            }
+        }
+    }
+    false
+}
+
+/// Reads the server's model at attach (`Model.Get`).
+fn load_model(control: &ControlClient) -> Option<ModelState> {
+    let Ok(Control::Ok { data, .. }) =
+        control.request(|id| Control::ModelGet { id }, MODEL_TIMEOUT)
+    else {
+        return None;
+    };
+    Some(model_from(&data))
+}
+
+/// The model state of a `Model.Get` answer: the document, and per key whether the server
+/// holds the pane or only its tombstone (facts are flattened beside the key).
+fn model_from(data: &serde_json::Value) -> ModelState {
+    let mut m = ModelState {
+        rev: data["rev"].as_u64().unwrap_or(0),
+        ..ModelState::default()
+    };
+    if !data["doc"].is_null() {
+        match serde_json::from_value::<Session>(data["doc"].clone()) {
+            Ok(s) if s.version == crate::layout::session::SESSION_VERSION => m.doc = Some(s),
+            Ok(s) => tracing::warn!(
+                version = s.version,
+                "session server: model of another version"
+            ),
+            Err(e) => tracing::warn!(error = %e, "session server: unreadable model"),
+        }
+    }
+    for f in data["facts"].as_array().into_iter().flatten() {
+        let Some(key) = f["key"].as_u64() else {
+            continue;
+        };
+        m.known.insert(key);
+        // The facts are flattened beside the key. A tombstone has no status: only panes the
+        // server holds carry one.
+        let alive = f["alive"] == serde_json::Value::Bool(true);
+        if f["status"].is_object() || alive {
+            m.live.insert(key, alive);
+        } else {
+            // D-SS-80: a pane the GUI closed (`Pane.Kill`: hung up, no code) ends as a clean
+            // exit, so the restore closes it as the user did; any other end keeps its code.
+            let code = f["exit_status"]["code"]
+                .as_i64()
+                .and_then(|c| i32::try_from(c).ok());
+            let hup = f["exit_status"]["signal"].as_i64() == Some(i64::from(libc::SIGHUP));
+            m.ended
+                .insert(key, if code.is_none() && hup { Some(0) } else { code });
+        }
+    }
+    tracing::debug!(
+        rev = m.rev,
+        doc = m.doc.is_some(),
+        known = m.known.len(),
+        live = m.live.len(),
+        "session server: model"
+    );
+    m
+}
 
 fn current_remote() -> Option<Arc<Remote>> {
     REMOTE.lock().ok().and_then(|r| r.clone())
@@ -43,9 +261,44 @@ pub(crate) fn spawn_terminal(
     wakeup: impl Fn() + Send + Sync + 'static,
 ) -> Result<(Terminal, Option<RemotePane>), String> {
     let wakeup = Arc::new(wakeup);
+    let plan = NEXT.with(Cell::take);
+    match plan {
+        Some(Plan::Placeholder) => {
+            let w = Arc::clone(&wakeup);
+            let term = inkterm_mux::remote::inert_terminal(size, config, None, move || w());
+            return Ok((term, None));
+        }
+        Some(Plan::Ended(code)) => {
+            tracing::info!(?code, "session server: a restored pane had ended");
+            let w = Arc::clone(&wakeup);
+            let term = inkterm_mux::remote::inert_terminal(size, config, Some(code), move || w());
+            return Ok((term, None));
+        }
+        _ => {}
+    }
     if let Some(remote) = current_remote() {
         let w = Arc::clone(&wakeup);
-        match remote.spawn(size, config.clone(), options, move || w()) {
+        if let Some(Plan::Attach(key)) = plan {
+            match remote.reattach(key, size, config.clone(), move || w()) {
+                Ok((term, pane)) => {
+                    tracing::info!(key, "remote pane attached");
+                    return Ok((term, Some(pane)));
+                }
+                Err(e) => tracing::warn!(key, "session server: attach failed: {e}"),
+            }
+        }
+        let key = match plan {
+            Some(Plan::Cold(k)) => Some(k),
+            _ => None,
+        };
+        let w = Arc::clone(&wakeup);
+        let mut started = remote.spawn_keyed(key, size, config.clone(), options, move || w());
+        if key.is_some() && matches!(started, Err(RemoteError::Refused(_))) {
+            // The old key is taken: the row starts under a new one.
+            let w = Arc::clone(&wakeup);
+            started = remote.spawn_keyed(None, size, config.clone(), options, move || w());
+        }
+        match started {
             Ok((term, pane)) => {
                 tracing::info!(key = pane.key(), "remote pane started");
                 return Ok((term, Some(pane)));
@@ -303,6 +556,9 @@ impl Link {
                     r.close_all();
                 }
                 set_remote(None);
+                if let Ok(mut m) = MODEL.lock() {
+                    *m = None;
+                }
                 if self.replaced || self.off {
                     return Outcome::None;
                 }
@@ -335,6 +591,10 @@ impl Link {
                             dir = %self.ep.dir.display(),
                             "session server: attached"
                         );
+                        let model = load_model(&c);
+                        if let Ok(mut m) = MODEL.lock() {
+                            *m = model;
+                        }
                         let remote = Remote::new(Arc::new(c), self.ep.socket());
                         set_remote(Some(Arc::clone(&remote)));
                         self.remote = Some(remote);
@@ -363,6 +623,43 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WP-SS6 (D-SS-10, D-SS-80): held panes attach, tombstones end with their code (a
+    /// `Pane.Kill` as a clean exit), unknown keys start cold, unreferenced live panes are
+    /// orphans.
+    #[test]
+    fn a_model_answer_sorts_rows_into_attach_ended_and_cold() {
+        let data = serde_json::json!({
+            "rev": 4,
+            "doc": { "version": 1, "windows": [] },
+            "facts": [
+                { "key": 1, "alive": true, "status": { "output_unseen": true } },
+                { "key": 2, "alive": false, "exit_status": { "code": 3 }, "status": {} },
+                { "key": 3, "alive": false, "exit_status": { "signal": libc::SIGHUP } },
+                { "key": 4, "alive": false, "exit_status": { "code": 7 } },
+                { "key": 5, "alive": true, "status": {} },
+            ],
+        });
+        let m = model_from(&data);
+        assert_eq!(m.rev, 4);
+        assert!(m.doc.is_some());
+        *MODEL.lock().unwrap() = Some(m);
+        let plan = |k| {
+            plan_for(Some(k));
+            NEXT.with(Cell::take)
+        };
+        assert_eq!(plan(1), Some(Plan::Attach(1)));
+        // Exited while detached: still held by the server, so the replay shows the end.
+        assert_eq!(plan(2), Some(Plan::Attach(2)));
+        assert_eq!(plan(3), Some(Plan::Ended(Some(0))));
+        assert_eq!(plan(4), Some(Plan::Ended(Some(7))));
+        assert_eq!(plan(9), Some(Plan::Cold(9)));
+        assert!(!plan_for(None));
+        assert_eq!(orphans(), vec![5]);
+        // No server model (an in-app run): no plan at all.
+        *MODEL.lock().unwrap() = None;
+        assert_eq!(plan(1), None);
+    }
 
     fn bundled() -> Choice {
         Choice {

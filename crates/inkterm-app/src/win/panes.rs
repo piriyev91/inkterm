@@ -112,6 +112,7 @@ fn pane_state(p: &Pane, hosts: &[String]) -> PaneState {
         profile: p.profile.clone(),
         cwd: crate::session_glue::pane_cwd(&p.term, hosts),
         name: p.name.clone(),
+        key: p.remote.as_ref().map(inkterm_mux::remote::RemotePane::key),
     }
 }
 
@@ -1443,6 +1444,8 @@ impl Win {
                 cell_width: *cw,
                 cell_height: *ch,
             };
+            // Session mode: a row with a key attaches to the server's pane (D-SS-10).
+            crate::mux_link::plan_for(state.key);
             match self.spawn_slot(
                 *id,
                 crate::session_glue::restore_cwd(state.cwd.as_deref()),
@@ -1461,6 +1464,7 @@ impl Win {
                 }
             }
         }
+        crate::mux_link::clear_plan();
         if let Some(e) = failed {
             for (id, _) in panes {
                 self.model.forget(*id);

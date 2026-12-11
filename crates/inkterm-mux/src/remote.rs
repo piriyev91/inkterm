@@ -103,6 +103,22 @@ impl Remote {
         options: &PtyOptions,
         wakeup: impl Fn() + Send + Sync + 'static,
     ) -> Result<(Terminal, RemotePane), RemoteError> {
+        self.spawn_keyed(None, size, config, options, wakeup)
+    }
+
+    /// [`Remote::spawn`] under a chosen key (a cold restore keeps a row's key, D-SS-35);
+    /// `None` lets the server pick one.
+    ///
+    /// # Errors
+    /// See [`RemoteError`].
+    pub fn spawn_keyed(
+        self: &Arc<Self>,
+        key: Option<u64>,
+        size: TermSize,
+        config: TerminalConfig,
+        options: &PtyOptions,
+        wakeup: impl Fn() + Send + Sync + 'static,
+    ) -> Result<(Terminal, RemotePane), RemoteError> {
         let options = serde_json::to_value(options)
             .map_err(|e| RemoteError::Io(io::Error::other(e.to_string())))?;
         let wire_config = serde_json::to_value(&config)
@@ -113,7 +129,7 @@ impl Remote {
             .request(
                 |id| Control::PaneSpawn {
                     id,
-                    key: None,
+                    key,
                     options,
                     env: Env::default(),
                     config: wire_config,
@@ -202,6 +218,23 @@ impl Remote {
                 resyncs,
             },
         ))
+    }
+
+    /// Attaches to a pane that outlived an earlier GUI and asks for this window's size at once:
+    /// the replay comes at the server's size and is reflowed to `size` when it ends (D-SS-69).
+    ///
+    /// # Errors
+    /// The data connection could not be opened.
+    pub fn reattach(
+        self: &Arc<Self>,
+        key: u64,
+        size: TermSize,
+        config: TerminalConfig,
+        wakeup: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<(Terminal, RemotePane)> {
+        let (term, pane) = self.attach(key, size, config, wakeup)?;
+        term.resize(size);
+        Ok((term, pane))
     }
 
     /// Ends every data connection (the control connection was lost): their threads stop and
@@ -421,6 +454,37 @@ fn write_loop(mut stream: UnixStream, outbox: &Outbox) {
     }
     outbox.close();
     let _ = stream.shutdown(std::net::Shutdown::Both);
+}
+
+/// A sink with no server behind it: input is refused, the rest is dropped.
+struct NoSink;
+
+impl RemoteSink for NoSink {
+    fn input(&self, _: &[u8]) -> bool {
+        false
+    }
+    fn focus(&self, _: bool) {}
+    fn resize(&self, _: TermSize) -> bool {
+        false
+    }
+    fn config(&self, _: &TerminalConfig) {}
+}
+
+/// A terminal with no child and no server: the start-up pane of a window whose restored layout
+/// replaces it at once, or (`ended`) a restored row whose pane already ended, which reports the
+/// end with that exit code so the GUI applies its on-exit rule (D-SS-10, D-SS-80).
+#[must_use]
+pub fn inert_terminal(
+    size: TermSize,
+    config: TerminalConfig,
+    ended: Option<Option<i32>>,
+    wakeup: impl Fn() + Send + Sync + 'static,
+) -> Terminal {
+    let term = Terminal::remote(size.sanitized(), config, Arc::new(NoSink), wakeup);
+    if let (Some(code), Some(feed)) = (ended, term.mirror_feed()) {
+        feed.exited(code);
+    }
+    term
 }
 
 /// Applies the server's frames to the mirror until the connection ends. After `Exit` it keeps

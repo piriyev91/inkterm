@@ -757,7 +757,13 @@ impl App {
         self.mux_settle();
         let raw = cwd.or(opts.cwd.as_deref());
         let cwd = crate::instance::resolve_cwd(raw);
-        let mut r = Win::new(el, opts, &self.proxy, self.started, cwd.as_deref())?;
+        if restored.is_some() {
+            // The restored layout replaces the start-up pane at once: it starts nothing.
+            crate::mux_link::plan_placeholder();
+        }
+        let r = Win::new(el, opts, &self.proxy, self.started, cwd.as_deref());
+        crate::mux_link::clear_plan();
+        let mut r = r?;
         r.set_profile(profile);
         if let Some(state) = self.config.as_ref() {
             r.sidebar_init(state.sidebar_settings());
@@ -1247,6 +1253,19 @@ impl App {
         if !session_enabled(&self.opts) {
             return false;
         }
+        // Session mode: the server's document is the session (D-SS-10, D-SS-33); the file is
+        // the server's own.
+        self.mux_settle();
+        if crate::mux_link::model_in_server() {
+            // A new server's model has no windows: nothing to restore, nothing to report.
+            let Some(restored) = crate::mux_link::take_restore_doc()
+                .filter(|d| !d.windows.is_empty())
+                .and_then(|d| session_glue::restore_doc(&d))
+            else {
+                return false;
+            };
+            return self.open_restored(el, &restored) > 0;
+        }
         let Some(path) = crate::layout::session::default_path() else {
             return false;
         };
@@ -1259,6 +1278,19 @@ impl App {
             }
             return false;
         };
+        let opened = self.open_restored(el, &restored);
+        // A saved window that did not come back is gone from the next write: the file as it
+        // was is kept as a copy first (bugfix-1 D-BF1-24).
+        session_glue::keep_if_incomplete(&path, opened);
+        opened > 0
+    }
+
+    /// Opens the windows of a restore; returns how many opened.
+    fn open_restored(
+        &mut self,
+        el: &ActiveEventLoop,
+        restored: &crate::layout::session::Restored,
+    ) -> usize {
         let mut opened = 0;
         for window in &restored.windows {
             let panes: Vec<_> = restored
@@ -1292,10 +1324,7 @@ impl App {
                 Err(e) => tracing::warn!("session restore: {e}"),
             }
         }
-        // A saved window that did not come back is gone from the next write: the file as it
-        // was is kept as a copy first (bugfix-1 D-BF1-24).
-        session_glue::keep_if_incomplete(&path, opened);
-        opened > 0
+        opened
     }
 
     /// A new window with `profile` (`None` = the application's), as the Dock's New Window does.
@@ -2235,6 +2264,7 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
         }
+        self.adopt_orphans();
         for r in &queued {
             self.open(el, r);
         }
@@ -2740,6 +2770,37 @@ impl App {
         };
         if let crate::mux_link::Outcome::Notice(text) = link.settle(crate::mux_link::SETTLE_WAIT) {
             self.mux_notice = Some(text);
+        }
+        if crate::mux_link::model_in_server() {
+            self.saver.use_server();
+        }
+    }
+
+    /// Live server panes that no restored row took (a split made just before the GUI was
+    /// killed, D-SS-10, AC-2.4) become tabs of the front window; never ended silently.
+    fn adopt_orphans(&mut self) {
+        let orphans = crate::mux_link::orphans();
+        tracing::debug!(?orphans, "session server: orphans");
+        if orphans.is_empty() {
+            return;
+        }
+        let front = self
+            .front
+            .filter(|id| self.wins.contains_key(id))
+            .or_else(|| {
+                self.wins
+                    .iter()
+                    .find(|(_, w)| !w.is_hotkey())
+                    .map(|(id, _)| *id)
+            });
+        let Some(win) = front.and_then(|id| self.wins.get_mut(&id)) else {
+            return;
+        };
+        for key in orphans {
+            tracing::info!(key, "session server: an unreferenced pane becomes a tab");
+            crate::mux_link::plan_attach(key);
+            win.new_tab_at(None);
+            crate::mux_link::clear_plan();
         }
     }
 

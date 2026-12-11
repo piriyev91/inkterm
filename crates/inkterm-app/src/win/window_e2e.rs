@@ -233,6 +233,31 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
         ],
         // The state a launch restored (SS-1 to SS-4).
         "session-report" => vec![(1500, Report("restored")), (100, Exit)],
+        // AC-2.4 (WP-SS6): the state reaches the server, then a split right before the GUI is
+        // killed (the test sends SIGKILL after `split`, before the debounced `Model.Put`).
+        "session-split-kill" => vec![
+            (2500, Report("saved")),
+            (100, Act(Action::SplitRight)),
+            (200, Report("split")),
+            (30_000, Exit),
+        ],
+        // AC-2.5 (WP-SS6): two tabs reach the server, then the second tab is closed (Pane.Kill)
+        // right before the GUI is killed.
+        "session-close-kill" => vec![
+            (1500, NewTab),
+            (2500, Report("saved")),
+            (100, Act(Action::ClosePane)),
+            (200, Report("closed")),
+            (30_000, Exit),
+        ],
+        // AC-2.5 (WP-SS6): two tabs reach the server; the second tab's shell exits 2 s later,
+        // after the GUI is killed.
+        "session-exit-detached" => vec![
+            (1500, NewTab),
+            (100, Type(b"sleep 2; exit\r")),
+            (2500, Report("saved")),
+            (30_000, Exit),
+        ],
         // MR-4 (D-BF2-12): a press in the pane's first row, held above the grid top while the
         // shell streams output; the auto-scroll steps every 50 ms. Reports the pane's scroll
         // offset, its selection and the number of steps taken.

@@ -504,6 +504,7 @@ fn pane_info(p: PaneId) -> PaneState {
         profile: p.0.is_multiple_of(2).then(|| "work".to_owned()),
         cwd: Some(format!("/Users/me/src/project-{}", p.0)),
         name: None,
+        key: None,
     }
 }
 

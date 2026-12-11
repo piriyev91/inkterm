@@ -30,6 +30,9 @@ pub(crate) struct Saver {
     path: Option<PathBuf>,
     enabled: bool,
     debounce: Debounce,
+    /// Session mode (D-SS-33): the state goes to the server with `Model.Put`; the file is the
+    /// server's.
+    server: bool,
     /// The last state seen (change detection) and the last state written.
     seen: Option<Session>,
     saved: Option<Session>,
@@ -45,12 +48,19 @@ impl Saver {
         Self {
             path,
             enabled,
+            server: false,
             debounce: Debounce::default(),
             seen: None,
             saved: None,
             next_check: None,
             skipped: false,
         }
+    }
+
+    /// From now on the state goes to the session server (WP-SS6, D-SS-10, D-SS-33).
+    pub(crate) fn use_server(&mut self) {
+        self.server = true;
+        self.saved = None;
     }
 
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
@@ -116,6 +126,9 @@ impl Saver {
     }
 
     fn write(&mut self, s: &Session) -> bool {
+        if self.server {
+            return self.put(s);
+        }
         let Some(path) = &self.path else {
             return false;
         };
@@ -141,6 +154,31 @@ impl Saver {
     }
 }
 
+impl Saver {
+    /// Session mode: the same rules as the file (nothing unchanged, a state without windows
+    /// never replaces one with windows), then `Model.Put`.
+    fn put(&mut self, s: &Session) -> bool {
+        self.seen = Some(s.clone());
+        if self.saved.as_ref() == Some(s) {
+            return false;
+        }
+        let had_windows = self.saved.as_ref().is_some_and(|w| !w.windows.is_empty());
+        if s.windows.is_empty() && !should_write(s, had_windows) {
+            return false;
+        }
+        if crate::mux_link::put_model(s) {
+            tracing::debug!(
+                windows = s.windows.len(),
+                "session: model sent to the server"
+            );
+            self.saved = Some(s.clone());
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// Whether `snapshot` goes to the file (D-APP-SESSION-KEEP-1): a state without windows (the
 /// last window was closed, or Quit came after it) never replaces a file that holds windows, so
 /// a Dock reopen or a relaunch restores the last layout.
@@ -161,7 +199,12 @@ pub(crate) fn capture(mut windows: Vec<(WindowId, WindowState)>) -> Session {
 /// (logged) when there is nothing usable: missing, corrupt, another version, empty. The repair
 /// warnings of one restore are logged in one line.
 pub(crate) fn load_restored(path: &Path) -> Option<Restored> {
-    let session = Session::load(path)?;
+    restore_doc(&Session::load(path)?)
+}
+
+/// Builds the windows of `session` (the file's, or the session server's document, WP-SS6) with
+/// ids from the app's counter; `None` (logged) when nothing is usable.
+pub(crate) fn restore_doc(session: &Session) -> Option<Restored> {
     let restored = session.restore_with(crate::layout::model::alloc_id);
     if let Some(r) = &restored
         && !r.warnings.is_empty()
@@ -436,6 +479,7 @@ mod tests {
             profile: None,
             cwd: Some(format!("/Users/me/project-{}", p.0)),
             name: None,
+            key: None,
         }
     }
 

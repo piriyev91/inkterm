@@ -64,6 +64,10 @@ impl Home {
             .env("INKTERM_MUX_DIR", mux_dir)
             .env("PATH", "/usr/bin:/bin:/usr/sbin")
             .env("RUST_BACKTRACE", "1")
+            .env(
+                "INKTERM_LOG",
+                std::env::var("INKTERM_LOG").unwrap_or_else(|_| "info".into()),
+            )
             .arg("--config")
             .arg(self.dir.join("cfg/inkterm.toml"))
             .args([
@@ -268,4 +272,158 @@ fn the_first_pane_runs_in_the_server_and_outlives_the_gui() {
         "the server has no shell after the GUI quit\n{log}"
     );
     assert!(!kids.contains(&gui));
+}
+
+/// One GUI run of a window scenario (`INKTERM_WINDOW_E2E`), its stderr read line by line.
+struct Scripted {
+    child: Child,
+    lines: std::sync::mpsc::Receiver<String>,
+    seen: Vec<String>,
+}
+
+impl Scripted {
+    fn start(home: &Home, mux: &Path, exe: &Path, scenario: &str) -> Self {
+        let mut cmd = home.command(mux, 60_000);
+        cmd.env("INKTERM_MUX_EXE", exe)
+            .env("INKTERM_WINDOW_E2E", scenario);
+        let mut child = cmd.spawn().unwrap();
+        let err = child.stderr.take().unwrap();
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead as _;
+            for line in std::io::BufReader::new(err).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            lines,
+            seen: Vec::new(),
+        }
+    }
+
+    /// Waits for the report line `label` and returns it.
+    fn report(&mut self, label: &str) -> String {
+        let prefix = format!("window e2e: {label} ");
+        let end = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < end {
+            if let Ok(line) = self.lines.recv_timeout(Duration::from_millis(100)) {
+                let hit = line.starts_with(&prefix);
+                self.seen.push(line.clone());
+                if hit {
+                    return line;
+                }
+            }
+        }
+        panic!("no report {label:?}\n{}", self.seen.join("\n"));
+    }
+
+    /// SIGKILL, as a crash would end the GUI.
+    fn kill9(mut self) {
+        self.child.kill().unwrap();
+        let _ = self.child.wait();
+    }
+
+    fn wait(mut self) -> std::process::ExitStatus {
+        let status = self.child.wait().unwrap();
+        // The reader thread ends with the pipe; drain what it read.
+        while let Ok(line) = self.lines.recv_timeout(Duration::from_millis(200)) {
+            self.seen.push(line);
+        }
+        status
+    }
+}
+
+fn field(line: &str, key: &str) -> String {
+    line.split_whitespace()
+        .find_map(|f| f.strip_prefix(&format!("{key}=")))
+        .unwrap_or_else(|| panic!("no {key}= in {line:?}"))
+        .to_owned()
+}
+
+/// A crash run, then a relaunch that reports what it restored: the log of the relaunch only,
+/// its `restored` report line, and the server pid.
+fn crash_then_relaunch(scenario: &str, label: &str, pause: Duration) -> (String, String, u32) {
+    let exe = mux_exe();
+    let tmp = tempfile::Builder::new()
+        .prefix("ik-ss-e2e-")
+        .tempdir()
+        .unwrap();
+    let mux = mux_root();
+    let home = Home::new(tmp.path(), "a");
+    let mut first = Scripted::start(&home, mux.path(), &exe, scenario);
+    first.report(label);
+    first.kill9();
+    let pid = server_pid(&home.log()).expect("the first GUI never attached");
+    std::thread::sleep(pause);
+    let before = home.log().len();
+    let mut second = Scripted::start(&home, mux.path(), &exe, "session-report");
+    let restored = second.report("restored");
+    let status = second.wait();
+    let log = home.log()[before..].to_owned();
+    if std::env::var_os("SS_E2E_FULL_LOG").is_some() {
+        eprintln!(
+            "FULL LOG\n{}\nSERVER LOG\n{}",
+            home.log(),
+            std::fs::read_to_string(mux.path().join("mux.log")).unwrap_or_default()
+        );
+    }
+    kill(pid);
+    assert_eq!(status.code(), Some(0), "relaunch failed\n{log}");
+    // The relaunch went to the same server (a GUI crash leaves it running, AC-2.4).
+    assert_eq!(server_pid(&log), Some(pid), "another server\n{log}");
+    (log, restored, pid)
+}
+
+/// AC-2.4 (WP-SS6, D-SS-10): a split made right before the GUI is killed is not in the model the
+/// server holds; the relaunch attaches to every pane and the unreferenced one becomes a tab.
+/// No pane is started anew.
+#[test]
+#[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
+fn a_split_made_just_before_a_crash_comes_back_as_a_tab() {
+    let (log, restored, _) =
+        crash_then_relaunch("session-split-kill", "split", Duration::from_millis(200));
+    assert_eq!(field(&restored, "panes"), "2", "{restored}\n{log}");
+    assert_eq!(field(&restored, "tabs"), "2", "{restored}\n{log}");
+    assert_eq!(log.matches("remote pane attached").count(), 2, "{log}");
+    assert_eq!(log.matches("becomes a tab").count(), 1, "{log}");
+    assert!(
+        !log.contains("remote pane started"),
+        "a pane restarted\n{log}"
+    );
+}
+
+/// AC-2.5 (WP-SS6, D-SS-53): a tab closed (Pane.Kill) right before the GUI is killed is still in
+/// the server's model; the relaunch finds its tombstone and does not start it again.
+#[test]
+#[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
+fn a_pane_killed_just_before_a_crash_is_not_restarted() {
+    let (log, restored, _) =
+        crash_then_relaunch("session-close-kill", "closed", Duration::from_millis(200));
+    assert_eq!(field(&restored, "tabs"), "1", "{restored}\n{log}");
+    assert!(
+        !log.contains("remote pane started"),
+        "a pane restarted\n{log}"
+    );
+    assert!(!log.contains("becomes a tab"), "{log}");
+}
+
+/// AC-2.5 (WP-SS6, D-SS-74.18): a shell that exits while no GUI is attached is held by the
+/// server; the relaunch applies the on-exit rule (the tab closes) and does not start it again.
+#[test]
+#[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
+fn a_shell_that_exits_while_detached_is_not_restarted() {
+    let (log, restored, _) = crash_then_relaunch(
+        "session-exit-detached",
+        "saved",
+        Duration::from_millis(3000),
+    );
+    assert_eq!(field(&restored, "tabs"), "1", "{restored}\n{log}");
+    assert!(
+        !log.contains("remote pane started"),
+        "a pane restarted\n{log}"
+    );
 }

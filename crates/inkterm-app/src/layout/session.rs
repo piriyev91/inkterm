@@ -93,6 +93,10 @@ pub struct PaneState {
     /// The pane's name override (FR-SB-2). Absent when the name is automatic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The session server's key of the pane (D-SS-31): a relaunch attaches to it. Absent for
+    /// panes of a monolithic run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<u64>,
 }
 
 /// The restored windows and the panes the caller must spawn.
@@ -186,6 +190,7 @@ fn build_node(
                     .clone()
                     .filter(|c| !c.is_empty() && !c.contains('\0')),
                 name: state.name.as_deref().and_then(|n| sanitise_title(Some(n))),
+                key: state.key,
             };
             panes.push((id, state));
             Some(Node::Leaf(id))
@@ -976,6 +981,39 @@ mod tests {
             .unwrap();
         assert_eq!(restored.panes[0].1.name.as_deref(), Some("db"));
         assert_eq!(restored.panes[1].1.name, None);
+    }
+
+    /// D-SS-31 (WP-SS6): a pane's server key is saved and restored; a pane of a monolithic run
+    /// writes no key, so files of in-app runs do not change.
+    #[test]
+    fn a_server_key_round_trips_and_an_in_app_pane_has_none() {
+        let keyed = TabState {
+            title: None,
+            focused: 0,
+            zoomed: false,
+            layout: NodeState::Pane(PaneState {
+                key: Some(42),
+                ..PaneState::default()
+            }),
+        };
+        let s = Session {
+            version: SESSION_VERSION,
+            windows: vec![WindowState {
+                frame: None,
+                fullscreen: false,
+                active_tab: 0,
+                spaces: SpacesSession::default(),
+                tabs: vec![keyed, leaf_tab(None)],
+            }],
+        };
+        let json = String::from_utf8(s.to_json().unwrap()).unwrap();
+        assert_eq!(json.matches("\"key\"").count(), 1, "{json}");
+        let restored = Session::from_json(json.as_bytes())
+            .unwrap()
+            .restore()
+            .unwrap();
+        assert_eq!(restored.panes[0].1.key, Some(42));
+        assert_eq!(restored.panes[1].1.key, None);
     }
 
     #[test]

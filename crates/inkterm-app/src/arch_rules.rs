@@ -314,7 +314,13 @@ static RULES: &[Rule] = &[
     Rule {
         id: "R-10",
         crates: &["inkterm-mux"],
-        cond: Cond::InktermWithin(&["inkterm-term", "inkterm-mux-proto", TYPES]),
+        // D-SS-1: the server depends on the engine and on the workspace (pane status, D-SS-76).
+        cond: Cond::InktermWithin(&[
+            "inkterm-term",
+            "inkterm-workspace",
+            "inkterm-mux-proto",
+            TYPES,
+        ]),
     },
     Rule {
         id: "R-11",

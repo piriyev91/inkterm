@@ -215,6 +215,11 @@ e2e-sidebar:
 
 # Dock reopen (D-APP-REOPEN-1): the real binary, hidden, closes its last window the way the red X does and
 # the reopen request must open one again (needs a GUI session).
+# Session server transport (WP-SS5a, T-SS-E2E): the real binary, hidden, with the real inkterm-mux beside it.
+e2e-session:
+    cargo build --locked --offline -p inkterm-mux
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 session_e2e::
+
 e2e-reopen:
     cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 reopen_e2e::
 

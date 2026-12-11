@@ -173,6 +173,10 @@ pub struct Options {
     pub confirm_close_running: bool,
     /// `window.restore` (FR-WIN-2): save the session and bring it back at launch.
     pub restore: bool,
+    /// `session.persistent` (FR-SS-1): panes live in the session server.
+    pub session_persistent: bool,
+    /// `--no-session`: this run keeps its panes in the app (D-SS-6).
+    pub no_session: bool,
     /// `window.new_tab_cwd = "home"`: new tabs and splits start in the home folder instead of
     /// the focused pane's folder.
     pub new_tab_home: bool,
@@ -339,6 +343,8 @@ impl Default for Options {
             paste_confirm: crate::paste::Confirm::default(),
             confirm_close_running: true,
             restore: true,
+            session_persistent: false,
+            no_session: false,
             new_tab_home: false,
             font: None,
             font_size: 15.0,
@@ -432,6 +438,7 @@ pub const USAGE: &str = "usage: inkterm [options] [-e COMMAND [ARGS...]]
                              else ~/.config/inkterm/inkterm.toml); reloaded when it changes
       --profile NAME         profile to use instead of general.default_profile
       --working-directory DIR  start directory of the first window
+      --no-session           keep this run's shells in the app (no session server)
       --print-default-config print the commented default configuration file and exit
       --list-actions         print the bindable actions with their default chords and exit
   shell-integration SHELL    print the line to add to the rc file of zsh, bash or fish
@@ -754,6 +761,7 @@ pub fn parse_with_env(
                     it.next().ok_or("--working-directory needs a directory")?,
                 ));
             }
+            "--no-session" => o.no_session = true,
             "-V" | "--version" => {
                 return Ok(Parsed::Print(format!("inkterm {}", inkterm_term::VERSION)));
             }

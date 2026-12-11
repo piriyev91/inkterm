@@ -11,6 +11,7 @@ mod lib_api;
 mod mark_cpu;
 mod mark_e2e;
 mod reopen_e2e;
+mod session_e2e;
 mod settings_e2e;
 mod shell_inject_e2e;
 mod sidebar_cpu;

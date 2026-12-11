@@ -42,6 +42,7 @@ mod mark;
 mod mark_pty;
 mod menu;
 mod menu_glue;
+mod mux_link;
 mod notify;
 mod pane;
 mod paste;
@@ -199,6 +200,24 @@ pub fn run() -> ExitCode {
         dock::install(mtm);
     }
     let proxy = event_loop.create_proxy();
+    // Session server (WP-SS5a): connecting (and starting it when none answers) runs on a thread
+    // while the windows and the GPU come up (D-SS-2).
+    let mux = match mux_link::choose(&mux_link::Choice::of(&effective)) {
+        mux_link::Mode::Monolithic(why) => {
+            tracing::info!(why, "session server not used");
+            None
+        }
+        mux_link::Mode::Server(ep) => {
+            let mux_proxy = proxy.clone();
+            Some(mux_link::Link::start(
+                ep,
+                inkterm_term::VERSION.to_owned(),
+                std::sync::Arc::new(move |s| {
+                    let _ = mux_proxy.send_event(UserEvent::Mux(s));
+                }),
+            ))
+        }
+    };
     let reload_proxy = proxy.clone();
     config.watch(move || {
         let _ = reload_proxy.send_event(UserEvent::ConfigReloaded);
@@ -214,6 +233,9 @@ pub fn run() -> ExitCode {
     // D133: an automation run never registers the global hotkey.
     let app_hidden = effective.bench_hidden;
     let mut app = App::new(effective, proxy.clone(), started);
+    if let Some(link) = mux {
+        app.set_mux(link);
+    }
     let quit_proxy = proxy.clone();
     apple_events::set_quit_hook(apple_events::QuitHook {
         busy: {

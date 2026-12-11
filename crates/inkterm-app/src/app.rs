@@ -93,6 +93,8 @@ pub enum UserEvent {
     /// The Settings shortcut recorder started (`true`) or stopped (`false`) recording: the
     /// global hotkey is released while it records (FR-SET-2).
     SettingsRecording(bool),
+    /// The session server link (`mux_link`, WP-SS5a): a connect attempt ended or a push came.
+    Mux(crate::mux_link::MuxSignal),
     /// A Settings drag moved `key` to `value`: the windows show it, the file is not written
     /// during the drag (FR-SET-4 live preview).
     SettingsPreview { key: String, value: Val },
@@ -351,6 +353,10 @@ pub struct App {
     /// T-SOAK driver (D112, feature `soak`; active when `INKTERM_SOAK_SECS` is set).
     #[cfg(feature = "soak")]
     soak: Option<crate::soak::Soak>,
+    /// The session server link (`None`: in-app panes for this run, D-SS-6).
+    mux: Option<crate::mux_link::Link>,
+    /// A link notice that came before the first window (D-SS-57).
+    mux_notice: Option<&'static str>,
     /// Process exit code.
     pub exit_code: i32,
     /// Fatal error to report after the loop ends.
@@ -418,6 +424,8 @@ impl App {
             #[cfg(feature = "soak")]
             soak: crate::soak::Soak::from_env(),
             exit_code: 0,
+            mux: None,
+            mux_notice: None,
             error: None,
         }
     }
@@ -702,6 +710,7 @@ impl App {
         }
         self.wins.insert(id, r);
         self.sync_menu(false);
+        self.flush_mux_notice();
         Ok(())
     }
 
@@ -817,6 +826,7 @@ impl App {
         }
         self.wins.insert(id, r);
         self.sync_menu(false);
+        self.flush_mux_notice();
         if self.a11y_observer.is_none() {
             let proxy = self.proxy.clone();
             self.a11y_observer = Some(a11y::observe(move || {
@@ -2307,6 +2317,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::BellFallback => inkterm_macos::macos::beep(),
+            UserEvent::Mux(signal) => self.mux_signal(el, signal),
             UserEvent::SettingsWrote(done) => {
                 if let Some(sw) = &self.settings {
                     sw.write_done(*done);
@@ -2689,6 +2700,47 @@ impl App {
             None => {}
         }
         self.wake_probe = Some(probe);
+    }
+
+    /// Uses `link` for this run's panes (WP-SS5a).
+    pub fn set_mux(&mut self, link: crate::mux_link::Link) {
+        self.mux = Some(link);
+    }
+
+    fn mux_signal(&mut self, el: &ActiveEventLoop, signal: crate::mux_link::MuxSignal) {
+        use crate::mux_link::Outcome;
+        let Some(link) = self.mux.as_mut() else {
+            return;
+        };
+        match link.on_signal(signal) {
+            Outcome::None => {}
+            Outcome::Notice(text) => {
+                self.mux_notice = Some(text);
+                self.flush_mux_notice();
+            }
+            Outcome::Quit => {
+                // D-SS-54: a newer GUI owns the sessions now; nothing is ended here.
+                tracing::info!("session server: a newer Inkterm took over; quitting");
+                el.exit();
+            }
+        }
+    }
+
+    /// Shows a waiting link notice once a window exists.
+    fn flush_mux_notice(&mut self) {
+        if self.wins.is_empty() {
+            return;
+        }
+        if let Some(text) = self.mux_notice.take() {
+            for w in self.wins.values_mut() {
+                w.show_banner(
+                    w.panes.active_id(),
+                    &format!(" {text} "),
+                    config_bridge::BANNER_FOR,
+                    BannerKind::Info,
+                );
+            }
+        }
     }
 
     /// Shows `text` as the config banner of every open window.

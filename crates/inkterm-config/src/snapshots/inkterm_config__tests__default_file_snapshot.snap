@@ -351,6 +351,11 @@ hide_on_blur = true
 # Profile of its panes.
 profile = "default"
 
+# Session server (FR-SS). Read at launch: a change applies to the next launch.
+[session]
+# Keep shells running in the session server after Inkterm quits.
+persistent = false
+
 # Key bindings: "chord" = "action" (SPEC 6). Modifiers cmd, ctrl, opt, shift; keys are
 # characters or names (enter, tab, escape, space, backspace, delete, up, down, left,
 # right, home, end, page_up, page_down, f1..f20, grave, plus, ...). "none" removes a

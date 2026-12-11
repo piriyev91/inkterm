@@ -42,6 +42,9 @@ inkterm-audio.workspace = true
 inkterm-render.workspace = true
 # Workspace model and sidebar values (FR-SB-13, WP-SB4); the app maps `[sidebar]` onto it.
 inkterm-workspace = { path = "../inkterm-workspace" }
+# Session server client (WP-SS5a): the transport lives in the server crate, which has no GUI dependency.
+inkterm-mux = { path = "../inkterm-mux" }
+inkterm-mux-proto = { path = "../inkterm-mux-proto" }
 # The app core without I/O (refactor step 7): the sidebar's pure decisions.
 inkterm-core.workspace = true
 # The macOS platform glue (refactor step 8): AppKit calls and their `unsafe` code.

@@ -17,6 +17,18 @@ use crate::sys;
 /// environment (D-SS-46).
 #[must_use]
 pub fn run_main() -> ExitCode {
+    // `--detach`: started by a GUI (D-SS-2, D-SS-56); the parent of this fork reports to it.
+    let ready = if std::env::args_os().nth(1).is_some_and(|a| a == "--detach") {
+        match sys::detach() {
+            Ok(w) => Some(w),
+            Err(e) => {
+                eprintln!("inkterm-mux: detach: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
     let uid = sys::own_uid();
     // Read before the environment is cleared; never forwarded to a pane.
     let override_dir = std::env::var_os("INKTERM_MUX_DIR")
@@ -68,7 +80,14 @@ pub fn run_main() -> ExitCode {
         spawner: None,
         state: Some(state),
     };
-    let handle = match start(config) {
+    let started = start(config);
+    // Serving (the socket is bound) or another server serves: the GUI may connect now.
+    if started.is_ok()
+        && let Some(w) = ready
+    {
+        sys::report_ready(w);
+    }
+    let handle = match started {
         Ok(Start::Running) => return ExitCode::SUCCESS,
         Ok(Start::Started(h)) => h,
         Err(e) => {

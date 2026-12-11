@@ -454,6 +454,14 @@ pub static ROWS: &[Row] = &[
         "window.restore",
         Toggle,
     ),
+    Row::new(
+        General,
+        "",
+        "Keep sessions after quit",
+        "session.persistent",
+        Toggle,
+    )
+    .hint("Shells keep running in the session server. Applies at the next launch."),
     Row::new(General, "", "Quick bar", "window.quick_bar", Toggle),
     Row::new(
         General,

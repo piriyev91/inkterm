@@ -1034,6 +1034,14 @@ impl Default for Images {
     }
 }
 
+/// `[session]` (session server, FR-SS-1).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Session {
+    /// Panes live in the session server and survive a quit (`false`: in-app panes, D-SS-6).
+    /// Read at launch only.
+    pub persistent: bool,
+}
+
 /// `[hotkey_window]` (FR-HK).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HotkeyWindow {
@@ -1175,6 +1183,8 @@ pub struct Config {
     pub images: Images,
     /// `[hotkey_window]`.
     pub hotkey_window: HotkeyWindow,
+    /// `[session]`.
+    pub session: Session,
     /// `[keybindings]`: the user's entries only; see [`Config::keybindings`].
     pub keybindings: BTreeMap<Chord, Binding>,
     /// `[profiles.NAME]`; `default` always exists.
@@ -1209,6 +1219,7 @@ impl Default for Config {
             shell_integration: ShellIntegration::default(),
             images: Images::default(),
             hotkey_window: HotkeyWindow::default(),
+            session: Session::default(),
             keybindings: BTreeMap::new(),
             profiles,
         }
@@ -1299,6 +1310,10 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("shell_integration", "Shell integration (FR-SH)."),
     ("images", "Inline images (FR-IMG, SEC-5)."),
     ("hotkey_window", "Drop-down hotkey window (FR-HK)."),
+    (
+        "session",
+        "Session server (FR-SS). Read at launch: a change applies to the next launch.",
+    ),
 ];
 
 /// Tables a profile may override (FR-CFG-2).
@@ -1571,6 +1586,8 @@ pub static FIELDS: &[Field] = &[
         "Hide when it loses focus."),
     field!("hotkey_window"."profile" => hotkey_window.profile: Kind::Str,
         "Profile of its panes."),
+    field!("session"."persistent" => session.persistent: Kind::Bool,
+        "Keep shells running in the session server after Inkterm quits."),
 ];
 
 /// The field `section.key`.

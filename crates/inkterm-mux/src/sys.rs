@@ -259,6 +259,45 @@ pub fn process_cwd(pid: u32) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
+/// The middle process of the double fork (D-SS-2, D-SS-56). Forks once: the parent waits until
+/// the child reports, with one byte on a pipe, that it serves or that another server already
+/// does, then leaves at once (`_exit`, no destructors) with status 0, or 3 when the pipe closed
+/// without a report (the start failed). The child starts a new session, moves to `/` and
+/// returns the write end of the pipe for [`report_ready`]. The GUI waits for the parent, so the
+/// server is never the GUI's child and its socket is up when that wait returns.
+///
+/// Call it while the process has one thread (first thing in `main`).
+///
+/// # Errors
+/// The pipe or the fork failed.
+pub fn detach() -> io::Result<std::io::PipeWriter> {
+    let (mut reader, writer) = std::io::pipe()?;
+    // SAFETY: the process is single-threaded here (documented precondition), so the child may
+    // run any code after `fork`.
+    match unsafe { libc::fork() } {
+        -1 => Err(io::Error::last_os_error()),
+        0 => {
+            drop(reader);
+            // SAFETY: plain syscall; a failure (already a group leader) leaves the session as is.
+            unsafe { libc::setsid() };
+            let _ = std::env::set_current_dir("/");
+            Ok(writer)
+        }
+        _ => {
+            drop(writer);
+            let mut byte = [0u8; 1];
+            let reported = matches!(std::io::Read::read(&mut reader, &mut byte), Ok(1));
+            // SAFETY: ends this process at once; nothing of it is needed any more.
+            unsafe { libc::_exit(if reported { 0 } else { 3 }) }
+        }
+    }
+}
+
+/// Tells the waiting parent of [`detach`] that the server serves (or another one does).
+pub fn report_ready(mut writer: std::io::PipeWriter) {
+    let _ = std::io::Write::write_all(&mut writer, &[1]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -12,6 +12,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod client;
 pub mod dir;
 pub mod env;
 pub mod log;

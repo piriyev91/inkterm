@@ -469,6 +469,8 @@ pub(crate) struct Win {
     pub(crate) occluded: bool,
     /// Something outside the snapshot changed (resize, focus): render even without damage.
     pub(crate) force_frame: bool,
+    /// The key handler's quit was "Quit and End All Sessions" (taken by the app, WP-SS7).
+    pub(crate) quit_end: bool,
     pub(crate) frames: u64,
     pub(crate) bench: Option<Bench>,
     /// `INKTERM_LATENCY_LOG`: key latency probe (SPEC 9, D105).
@@ -1203,6 +1205,7 @@ impl Win {
             focused: opts.focus.unwrap_or(true),
             occluded: false,
             force_frame: true,
+            quit_end: false,
             frames: 0,
             bench,
             latency: latency::Probe::from_env(),

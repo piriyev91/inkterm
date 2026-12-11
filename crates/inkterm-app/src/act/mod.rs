@@ -23,7 +23,7 @@ impl Win {
     pub(crate) fn run_shortcut(&mut self, action: Action) {
         match action {
             // The key handler returns to the event loop, which asks to close and quits.
-            Action::Quit => {}
+            Action::Quit | Action::QuitEndSessions => {}
             Action::OpenSettings => self.open_settings(),
             Action::OpenConfigFile => self.open_config_file(),
 

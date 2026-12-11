@@ -237,13 +237,26 @@ pub fn run() -> ExitCode {
         app.set_mux(link);
     }
     let quit_proxy = proxy.clone();
+    let quit_kind = |system: bool| {
+        if system {
+            crate::close::QuitKind::System
+        } else {
+            crate::close::QuitKind::Plain
+        }
+    };
     apple_events::set_quit_hook(apple_events::QuitHook {
         busy: {
             let ptys = app.ptys();
-            Box::new(move || ptys.busy())
+            Box::new(move |system| ptys.busy_for(quit_kind(system)))
         },
-        ask: Box::new(move || {
-            let _ = quit_proxy.send_event(UserEvent::QuitRequested);
+        ask: Box::new(move |system| {
+            let _ = quit_proxy.send_event(UserEvent::QuitRequested(quit_kind(system)));
+        }),
+        // A quit with nothing to ask about: the system's freezes the server first (D-SS-64).
+        leaving: Box::new(|system| {
+            if system && crate::mux_link::connected() {
+                crate::mux_link::freeze();
+            }
         }),
     });
     if let Some(menu) = menu {

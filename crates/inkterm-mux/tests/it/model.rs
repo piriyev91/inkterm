@@ -224,3 +224,78 @@ fn a_freeze_writes_once_and_then_persists_nothing_until_a_gui_attaches() {
         std::fs::read(td.path().join("session.json")).is_ok_and(|b| b != frozen)
     }));
 }
+
+fn procs(ctl: &mut Ctl, keys: Vec<u64>) -> Vec<Value> {
+    match ctl.request(|id| Control::PaneProcs { id, keys }) {
+        Control::Ok { data, .. } => data["procs"].as_array().cloned().unwrap_or_default(),
+        other => panic!("Pane.Procs failed: {other:?}"),
+    }
+}
+
+/// `Pane.Procs` (WP-SS7): the program in the foreground of a pane's PTY, `null` for an idle
+/// shell; an unknown key is left out.
+#[test]
+fn pane_procs_names_the_foreground_program_of_each_pane() {
+    let td = TestDir::new();
+    let work = td.scratch();
+    let h = start_inproc(td.path());
+    let mut ctl = Ctl::gui(h.socket_path());
+    let busy = ctl.spawn(shell(&work), 80, 24);
+    let idle = ctl.spawn(shell(&work), 80, 24);
+    let mut data = DataClient::subscribe(h.socket_path(), busy, 80, 24);
+    data.input("sleep 600\n");
+    let mut seen = Vec::new();
+    assert!(
+        wait_for(patience(), || {
+            seen = procs(&mut ctl, vec![busy, idle, 999]);
+            seen.len() == 2 && seen[0]["foreground"] == json!("sleep")
+        }),
+        "{seen:?}"
+    );
+    assert_eq!(seen[0]["key"], json!(busy));
+    assert_eq!(seen[1], json!({ "key": idle, "foreground": null }));
+}
+
+/// `Server.Shutdown { end_sessions: true }` (D-SS-42, AC-9.4 server side): the reply comes,
+/// the state is written with `mux.ended` and without tombstones for the panes it hung up, no
+/// pane process stays and the server stops.
+#[test]
+fn a_shutdown_ends_every_pane_writes_ended_and_stops() {
+    let td = TestDir::new();
+    let work = td.scratch();
+    let h = start_inproc_state(td.path());
+    let mut ctl = Ctl::gui(h.socket_path());
+    let a = ctl.spawn(shell(&work), 80, 24);
+    let b = ctl.spawn(sh("sleep 600", &work), 80, 24);
+    assert!(matches!(put(&mut ctl, 0, doc(&[a, b])), Control::Ok { .. }));
+    let pids: Vec<u32> = [a, b]
+        .iter()
+        .map(|k| h.pane(*k).unwrap().terminal().child_pid().unwrap())
+        .collect();
+    assert!(matches!(
+        ctl.request(|id| Control::ServerShutdown {
+            id,
+            end_sessions: true
+        }),
+        Control::Ok { .. }
+    ));
+    assert_eq!(h.wait(), inkterm_mux::server::StopReason::Requested);
+    let file: Value =
+        serde_json::from_slice(&std::fs::read(td.path().join("session.json")).unwrap()).unwrap();
+    assert_eq!(file["mux"]["ended"], json!(true), "{file}");
+    assert!(
+        file["mux"]["tombstones"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{file}"
+    );
+    for pid in pids {
+        assert!(
+            wait_for(patience(), || {
+                // SAFETY: signal 0 only checks that the process exists.
+                unsafe { libc::kill(i32::try_from(pid).unwrap(), 0) != 0 }
+            }),
+            "pid {pid} still runs"
+        );
+    }
+}

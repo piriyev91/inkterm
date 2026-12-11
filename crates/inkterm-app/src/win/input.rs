@@ -503,6 +503,10 @@ impl Win {
                         }
                         match route {
                             Route::Action(Action::Quit) => return true,
+                            Route::Action(Action::QuitEndSessions) => {
+                                self.quit_end = true;
+                                return true;
+                            }
                             Route::Action(action) => self.run_key_action(action),
                             Route::Fixed(fixed) => self.run_fixed(fixed),
                         }

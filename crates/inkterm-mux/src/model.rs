@@ -38,6 +38,10 @@ pub struct MuxSection {
     /// Keys that ended and must never be started cold.
     #[serde(default)]
     pub tombstones: Vec<Tombstone>,
+    /// The sessions were ended on purpose ("Quit and End All Sessions", D-SS-42): the next
+    /// launch restores layout and folders with fresh shells and no agent resume.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
 }
 
 /// Why a `Model.Put` was refused.
@@ -58,6 +62,8 @@ pub struct Model {
     pub doc: Value,
     /// Ended keys (D-SS-53).
     pub tombstones: BTreeMap<u64, ExitStatus>,
+    /// Written as `mux.ended` (D-SS-42); set only by `Server.Shutdown`.
+    pub ended: bool,
 }
 
 impl Default for Model {
@@ -66,6 +72,7 @@ impl Default for Model {
             rev: 0,
             doc: empty_doc(),
             tombstones: BTreeMap::new(),
+            ended: false,
         }
     }
 }
@@ -125,6 +132,7 @@ impl Model {
                 .iter()
                 .map(|(&key, &status)| Tombstone { key, status })
                 .collect(),
+            ended: self.ended,
         };
         if let Some(obj) = doc.as_object_mut() {
             obj.insert(
@@ -289,6 +297,9 @@ pub fn parse_file(bytes: &[u8]) -> Loaded {
             rev: 0,
             doc,
             tombstones,
+            // A loaded file's `ended` is read by the agent resume (WP-SS9); this server's
+            // sessions are new, so its own writes start without it.
+            ended: false,
         },
         next_key,
     )

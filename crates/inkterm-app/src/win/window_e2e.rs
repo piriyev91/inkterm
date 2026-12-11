@@ -82,6 +82,9 @@ pub(crate) enum Step {
     Key(Key),
     /// Print the state line with this label.
     Report(&'static str),
+    /// A quit Apple Event with this reason code (`None`: Dock Quit, `AppleScript` `quit`),
+    /// handled as a real one is (AC-9.6).
+    QuitEvent(Option<[u8; 4]>),
     /// Print `window e2e: done` and end the run.
     Exit,
 }
@@ -271,6 +274,45 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
             (1500, NewTab),
             (100, Type(b"sleep 2; exit\r")),
             (2500, Report("saved")),
+            (30_000, Exit),
+        ],
+        // AC-9.1 (WP-SS7): a program runs, Cmd+Q detaches with no dialog.
+        "session-quit" => vec![
+            (1500, Type(b"sleep 600\r")),
+            (2500, Report("saved")),
+            (100, Act(Action::Quit)),
+            (30_000, Exit),
+        ],
+        // AC-9.4: two programs in two tabs, "Quit and End All Sessions".
+        "session-end-all" => vec![
+            (1500, Type(b"sleep 600\r")),
+            (300, NewTab),
+            (800, Type(b"sleep 700\r")),
+            (2500, Report("saved")),
+            (100, Act(Action::QuitEndSessions)),
+            (30_000, Exit),
+        ],
+        // AC-9.5: Cmd+W on a split pane that runs `sleep`.
+        "session-close-busy" => vec![
+            (1500, Act(Action::SplitRight)),
+            (800, Type(b"sleep 600\r")),
+            (1500, Report("split")),
+            (100, Act(Action::ClosePane)),
+            (800, Report("closed")),
+            (100, Exit),
+        ],
+        // AC-9.6: a quit event with a logout reason while `sleep` runs.
+        "session-logout" => vec![
+            (1500, Type(b"sleep 600\r")),
+            (2500, Report("saved")),
+            (100, Step::QuitEvent(Some(*b"logo"))),
+            (30_000, Exit),
+        ],
+        // AC-9.6: the same event without a reason (Dock Quit).
+        "session-dock-quit" => vec![
+            (1500, Type(b"sleep 600\r")),
+            (2500, Report("saved")),
+            (100, Step::QuitEvent(None)),
             (30_000, Exit),
         ],
         // MR-4 (D-BF2-12): a press in the pane's first row, held above the grid top while the
@@ -569,7 +611,7 @@ impl Win {
                 ];
                 deliver(window, events);
             }
-            Step::Report(_) | Step::Exit => {}
+            Step::Report(_) | Step::Exit | Step::QuitEvent(_) => {}
         }
         true
     }

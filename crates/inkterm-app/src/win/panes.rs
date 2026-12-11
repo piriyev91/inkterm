@@ -874,7 +874,30 @@ impl Win {
 
     /// The programs running in `panes` (a foreground process other than the shell).
     pub(crate) fn running_programs(&self, panes: &[PaneId]) -> Vec<String> {
-        close::running(self, panes)
+        // Session-server panes are asked of the server, all in one `Pane.Procs` (WP-SS7).
+        let keys: Vec<u64> = panes
+            .iter()
+            .filter_map(|p| {
+                self.pane_ref(*p)?
+                    .remote
+                    .as_ref()
+                    .map(inkterm_mux::remote::RemotePane::key)
+            })
+            .collect();
+        let remote = if keys.is_empty() {
+            std::collections::BTreeMap::new()
+        } else {
+            crate::mux_link::pane_procs(&keys)
+        };
+        close::running(&Procs { win: self, remote }, panes)
+    }
+
+    /// The server keys of this window's session-server panes that are not held.
+    pub(crate) fn remote_keys(&self) -> Vec<u64> {
+        self.all_panes()
+            .filter(|p| p.hold.is_none())
+            .filter_map(|p| p.remote.as_ref().map(inkterm_mux::remote::RemotePane::key))
+            .collect()
     }
 
     /// `(PTY master fd, shell pid)` of every pane that is not held.
@@ -1360,9 +1383,16 @@ impl Win {
     }
 }
 
-impl ProcTable for Win {
+/// The process facts of a window's panes: its own PTYs, and the server's answer for its
+/// session-server panes.
+struct Procs<'a> {
+    win: &'a Win,
+    remote: std::collections::BTreeMap<u64, Option<String>>,
+}
+
+impl ProcTable for Procs<'_> {
     fn foreground(&self, pane: PaneId) -> Option<u32> {
-        let p = self.pane_ref(pane)?;
+        let p = self.win.pane_ref(pane)?;
         // A held pane's child has exited: nothing runs in it.
         if p.hold.is_some() {
             return None;
@@ -1372,6 +1402,19 @@ impl ProcTable for Win {
 
     fn name(&self, pgid: u32) -> Option<String> {
         macos::process_name(pgid)
+    }
+
+    fn owner(&self, pane: PaneId) -> close::Owner {
+        let Some(p) = self.win.pane_ref(pane) else {
+            return close::Owner::Here;
+        };
+        let Some(key) = p.remote.as_ref().map(inkterm_mux::remote::RemotePane::key) else {
+            return close::Owner::Here;
+        };
+        if p.hold.is_some() {
+            return close::Owner::Server(None);
+        }
+        close::Owner::Server(self.remote.get(&key).cloned().flatten())
     }
 }
 

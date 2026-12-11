@@ -285,7 +285,9 @@ impl Scripted {
     fn start(home: &Home, mux: &Path, exe: &Path, scenario: &str) -> Self {
         let mut cmd = home.command(mux, 60_000);
         cmd.env("INKTERM_MUX_EXE", exe)
-            .env("INKTERM_WINDOW_E2E", scenario);
+            .env("INKTERM_WINDOW_E2E", scenario)
+            // A close dialog is answered "Close" and reported (a hidden run cannot click).
+            .env("INKTERM_E2E_CONFIRM", "yes");
         let mut child = cmd.spawn().unwrap();
         let err = child.stderr.take().unwrap();
         let (tx, lines) = std::sync::mpsc::channel();
@@ -325,6 +327,15 @@ impl Scripted {
     fn kill9(mut self) {
         self.child.kill().unwrap();
         let _ = self.child.wait();
+    }
+
+    /// [`Self::wait`], with every stderr line the run printed.
+    fn wait_lines(mut self) -> (std::process::ExitStatus, Vec<String>) {
+        let status = self.child.wait().unwrap();
+        while let Ok(line) = self.lines.recv_timeout(Duration::from_millis(200)) {
+            self.seen.push(line);
+        }
+        (status, self.seen)
     }
 
     fn wait(mut self) -> std::process::ExitStatus {
@@ -453,4 +464,213 @@ fn a_command_in_a_never_shown_tab_sets_its_mark_without_a_mirror() {
         !log.contains("remote pane started"),
         "a pane restarted\n{log}"
     );
+}
+
+fn alive(pid: u32) -> bool {
+    Command::new("/bin/kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn gone_soon(pid: u32) -> bool {
+    let end = Instant::now() + Duration::from_secs(5);
+    while alive(pid) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    !alive(pid)
+}
+
+/// The shells of a server and the programs they run.
+fn shells_and_programs(server: u32) -> (Vec<u32>, Vec<u32>) {
+    let shells = children(server);
+    let programs = shells.iter().flat_map(|s| children(*s)).collect();
+    (shells, programs)
+}
+
+fn dialogs(seen: &[String]) -> Vec<&String> {
+    seen.iter()
+        .filter(|l| l.starts_with("window e2e: dialog"))
+        .collect()
+}
+
+/// AC-9.1 (WP-SS7, D-SS-40): Cmd+Q with a program running asks nothing and the GUI is gone in
+/// under 1 s; the relaunch attaches to the same shell, whose program still runs.
+#[test]
+#[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
+fn a_quit_with_a_running_program_detaches_without_a_dialog() {
+    let exe = mux_exe();
+    let tmp = tempfile::Builder::new()
+        .prefix("ik-ss-e2e-")
+        .tempdir()
+        .unwrap();
+    let mux = mux_root();
+    let home = Home::new(tmp.path(), "a");
+    let mut first = Scripted::start(&home, mux.path(), &exe, "session-quit");
+    first.report("saved");
+    let server = server_pid(&home.log()).expect("never attached");
+    let (shells, programs) = shells_and_programs(server);
+    first.report("quit");
+    let asked = Instant::now();
+    let (status, seen) = first.wait_lines();
+    let took = asked.elapsed();
+    let before = home.log().len();
+    let mut second = Scripted::start(&home, mux.path(), &exe, "session-report");
+    let restored = second.report("restored");
+    let again = second.wait();
+    let log = home.log()[before..].to_owned();
+    let shells_after = children(server);
+    kill(server);
+    assert_eq!(status.code(), Some(0), "{}", seen.join("\n"));
+    assert!(dialogs(&seen).is_empty(), "a dialog\n{}", seen.join("\n"));
+    assert!(took < Duration::from_secs(1), "the GUI took {took:?} to go");
+    // D-SS-66: the ending Quit sits under Quit as its Option alternate.
+    assert!(
+        home.log().contains("the ending Quit is the Option alternate of Quit"),
+        "no Quit alternate"
+    );
+    assert!(!programs.is_empty(), "no program ran");
+    assert!(programs.iter().all(|p| alive(*p)) || shells_after == shells);
+    assert_eq!(again.code(), Some(0), "{log}");
+    assert_eq!(field(&restored, "panes"), "1", "{restored}");
+    assert_eq!(shells_after, shells, "other shells\n{log}");
+    assert!(log.contains("remote pane attached"), "{log}");
+    assert!(
+        !log.contains("remote pane started"),
+        "a pane restarted\n{log}"
+    );
+}
+
+/// AC-9.4 (D-SS-42): "Quit and End All Sessions" asks once, naming both programs; no pane
+/// process and no server stays; the state says `ended`; the relaunch has the layout with new
+/// shells.
+#[test]
+#[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
+fn ending_all_sessions_asks_once_and_leaves_no_process() {
+    let exe = mux_exe();
+    let tmp = tempfile::Builder::new()
+        .prefix("ik-ss-e2e-")
+        .tempdir()
+        .unwrap();
+    let mux = mux_root();
+    let home = Home::new(tmp.path(), "a");
+    let mut first = Scripted::start(&home, mux.path(), &exe, "session-end-all");
+    first.report("saved");
+    let server = server_pid(&home.log()).expect("never attached");
+    let (shells, programs) = shells_and_programs(server);
+    let (status, seen) = first.wait_lines();
+    let server_gone = gone_soon(server);
+    let file = std::fs::read(mux.path().join("session.json")).unwrap_or_default();
+    let before = home.log().len();
+    let mut second = Scripted::start(&home, mux.path(), &exe, "session-report");
+    let restored = second.report("restored");
+    let again = second.wait();
+    let log = home.log()[before..].to_owned();
+    if let Some(p) = server_pid(&log) {
+        kill(p);
+    }
+    let asked = dialogs(&seen);
+    assert_eq!(status.code(), Some(0), "{}", seen.join("\n"));
+    assert_eq!(asked.len(), 1, "{}", seen.join("\n"));
+    assert!(
+        asked[0].contains("scope=App") && asked[0].matches("\"sleep\"").count() == 2,
+        "{}",
+        asked[0]
+    );
+    assert!(server_gone, "the server still runs");
+    assert_eq!(shells.len(), 2);
+    assert_eq!(programs.len(), 2);
+    for pid in shells.iter().chain(&programs) {
+        assert!(gone_soon(*pid), "pid {pid} still runs");
+    }
+    let file: serde_json::Value = serde_json::from_slice(&file).expect("state file");
+    assert_eq!(file["mux"]["ended"], serde_json::json!(true), "{file}");
+    assert_eq!(again.code(), Some(0), "{log}");
+    assert_eq!(field(&restored, "tabs"), "2", "{restored}\n{log}");
+    assert_ne!(server_pid(&log), Some(server));
+    assert_eq!(log.matches("remote pane started").count(), 2, "{log}");
+}
+
+/// AC-9.5: Cmd+W on a pane running `sleep` asks with the pane's program (from `Pane.Procs`)
+/// and ends only that pane.
+#[test]
+#[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
+fn closing_a_busy_pane_asks_and_ends_only_that_pane() {
+    let exe = mux_exe();
+    let tmp = tempfile::Builder::new()
+        .prefix("ik-ss-e2e-")
+        .tempdir()
+        .unwrap();
+    let mux = mux_root();
+    let home = Home::new(tmp.path(), "a");
+    let mut first = Scripted::start(&home, mux.path(), &exe, "session-close-busy");
+    first.report("split");
+    let server = server_pid(&home.log()).expect("never attached");
+    let (shells, _) = shells_and_programs(server);
+    let closed = first.report("closed");
+    let left = children(server);
+    let (status, seen) = first.wait_lines();
+    let mux_log = std::fs::read_to_string(mux.path().join("mux.log")).unwrap_or_default();
+    kill(server);
+    let asked = dialogs(&seen);
+    assert_eq!(status.code(), Some(0), "{}", seen.join("\n"));
+    assert_eq!(asked.len(), 1, "{}", seen.join("\n"));
+    assert!(
+        asked[0].contains("scope=Pane") && asked[0].contains("programs=[\"sleep\"]"),
+        "{}",
+        asked[0]
+    );
+    assert_eq!(field(&closed, "panes"), "1", "{closed}");
+    assert_eq!(shells.len(), 2);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(mux_log.matches("pane killed").count(), 1, "{mux_log}");
+}
+
+/// AC-9.6 (D-SS-64, D-SS-45): a quit event with a logout reason while `sleep` runs asks, and
+/// `Server.Freeze` is sent before the GUI exits; the same event without a reason (Dock Quit)
+/// asks nothing and detaches.
+#[test]
+#[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
+fn a_logout_asks_then_freezes_and_a_dock_quit_detaches() {
+    let exe = mux_exe();
+    let tmp = tempfile::Builder::new()
+        .prefix("ik-ss-e2e-")
+        .tempdir()
+        .unwrap();
+    // Logout.
+    let mux = mux_root();
+    let home = Home::new(tmp.path(), "a");
+    let mut first = Scripted::start(&home, mux.path(), &exe, "session-logout");
+    first.report("saved");
+    let server = server_pid(&home.log()).expect("never attached");
+    let (status, seen) = first.wait_lines();
+    let log = home.log();
+    let mux_log = std::fs::read_to_string(mux.path().join("mux.log")).unwrap_or_default();
+    kill(server);
+    let asked = dialogs(&seen);
+    assert_eq!(status.code(), Some(0), "{}\n{log}", seen.join("\n"));
+    assert_eq!(asked.len(), 1, "{}", seen.join("\n"));
+    assert!(
+        asked[0].contains("scope=App") && asked[0].contains("\"sleep\""),
+        "{}",
+        asked[0]
+    );
+    assert!(log.contains("session server: frozen ok=true"), "{log}");
+    assert!(mux_log.contains("state frozen"), "{mux_log}");
+    // Dock Quit.
+    let mux2 = mux_root();
+    let home2 = Home::new(tmp.path(), "b");
+    let mut dock = Scripted::start(&home2, mux2.path(), &exe, "session-dock-quit");
+    dock.report("saved");
+    let server2 = server_pid(&home2.log()).expect("never attached");
+    let (shells, programs) = shells_and_programs(server2);
+    let (status2, seen2) = dock.wait_lines();
+    let log2 = home2.log();
+    let still = shells.iter().chain(&programs).all(|p| alive(*p));
+    kill(server2);
+    assert_eq!(status2.code(), Some(0), "{}\n{log2}", seen2.join("\n"));
+    assert!(dialogs(&seen2).is_empty(), "{}", seen2.join("\n"));
+    assert!(!log2.contains("session server: frozen"), "{log2}");
+    assert!(!programs.is_empty() && still, "the sessions ended\n{log2}");
 }

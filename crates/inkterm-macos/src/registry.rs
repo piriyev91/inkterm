@@ -28,6 +28,8 @@ pub(crate) struct Registry {
     /// `apple_events`: a quit request that arrived while an alert ran its modal session
     /// (`take_quit_asked`).
     pub(crate) quit_asked: Cell<bool>,
+    /// That deferred quit came from the system (logout, restart, shutdown; D-SS-64).
+    pub(crate) quit_system: Cell<bool>,
     /// `apple_events`: the registration state (handler object and launch observers).
     pub(crate) launch: RefCell<Option<apple_events::State>>,
     /// `apple_events`: the app's request sink (`install`, `deliver`).
@@ -43,6 +45,7 @@ thread_local! {
         Registry {
             quit: RefCell::new(None),
             quit_asked: Cell::new(false),
+            quit_system: Cell::new(false),
             launch: RefCell::new(None),
             sink: RefCell::new(None),
             dock_windows: RefCell::new(Vec::new()),

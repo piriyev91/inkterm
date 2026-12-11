@@ -441,6 +441,7 @@ persistent = false
 # "cmd+shift+b" = "toggle_quick_bar"
 # "cmd+shift+/" = "help"
 # "cmd+q" = "quit"
+# "cmd+opt+q" = "quit_end_sessions"
 
 # Profiles (FR-CFG-2): named override sets. `default` applies to every window; another
 # profile is chosen with `--profile NAME`, the menu or general.default_profile, and is

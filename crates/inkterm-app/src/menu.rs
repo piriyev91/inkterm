@@ -300,6 +300,7 @@ pub const fn title(action: Action) -> &'static str {
         Action::CheckForUpdates => "Check for Updates…",
         Action::Help => "Inkterm Guide",
         Action::Quit => "Quit Inkterm",
+        Action::QuitEndSessions => "Quit and End All Sessions",
     }
 }
 
@@ -325,6 +326,7 @@ pub const WINDOWLESS: &[Action] = &[
     Action::CycleWeather,
     Action::Help,
     Action::Quit,
+    Action::QuitEndSessions,
 ];
 
 /// The native key equivalent of an action's menu item: its effective chord, if `muda` has a
@@ -655,6 +657,7 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
                 Sys(System::ShowAll),
                 Separator,
                 item(A::Quit),
+                item(A::QuitEndSessions),
             ],
         ),
         (
@@ -1099,6 +1102,13 @@ impl AppMenu {
     /// the Help menu (search field).
     pub fn install(&self) {
         self.menu.init_for_nsapp();
+        // `muda` has no alternate items: the ending Quit becomes the Option alternate of Quit
+        // once the bar is AppKit's (D-SS-66).
+        if inkterm_macos::dock::set_menu_alternate(title(Action::QuitEndSessions)) {
+            tracing::info!("menu: the ending Quit is the Option alternate of Quit");
+        } else {
+            tracing::warn!("menu: the Quit alternate was not found");
+        }
         if let Some(w) = &self.window_menu {
             w.set_as_windows_menu_for_nsapp();
         }

@@ -352,6 +352,30 @@ fn transmute_imp4(
     }
 }
 
+/// Makes the main-menu item titled `title` the Option alternate of the item above it (the
+/// two share a key with different modifiers, AppKit's rule): "Quit and End All Sessions"
+/// under Quit, "Close Window and End Sessions" under Close Window (FR-SS-9). Searched one
+/// submenu level deep; returns whether the item was found. Main thread only.
+#[must_use]
+pub fn set_menu_alternate(title: &str) -> bool {
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return false;
+    };
+    let Some(bar) = NSApplication::sharedApplication(mtm).mainMenu() else {
+        return false;
+    };
+    for top in &bar.itemArray() {
+        let Some(sub) = top.submenu() else { continue };
+        for item in &sub.itemArray() {
+            if item.title().to_string() == title {
+                item.setAlternate(true);
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

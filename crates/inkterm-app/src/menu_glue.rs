@@ -77,8 +77,11 @@ pub(crate) enum Dispatch {
     OpenWindow(Option<String>),
     /// New Tab: the target window's tab, or a window when none is open.
     NewTab,
-    /// Quit: one aggregate confirmation over every window (`App::quit_all`, FR-PTY-5).
+    /// Quit: one aggregate confirmation over every window (`App::quit_all`, FR-PTY-5); a detach
+    /// in session mode (D-SS-40).
     Quit,
+    /// Quit and End All Sessions (D-SS-42).
+    QuitEndSessions,
     /// Settings: the Settings window (needs no terminal window).
     Settings,
     /// Help: the guide window (needs no terminal window).
@@ -107,6 +110,7 @@ pub(crate) fn dispatch(cmd: &Command) -> Dispatch {
         Command::Action(Action::NewWindow) => Dispatch::OpenWindow(None),
         Command::Action(Action::NewTab) => Dispatch::NewTab,
         Command::Action(Action::Quit) => Dispatch::Quit,
+        Command::Action(Action::QuitEndSessions) => Dispatch::QuitEndSessions,
         Command::Action(Action::OpenSettings) => Dispatch::Settings,
         Command::Action(Action::Help) => Dispatch::Guide,
         Command::Action(Action::CheckForUpdates) => Dispatch::CheckUpdates,
@@ -589,6 +593,9 @@ mod tests {
                 },
                 Dispatch::NewTab => assert_eq!(cmd, Command::Action(Action::NewTab)),
                 Dispatch::Quit => assert_eq!(cmd, Command::Action(Action::Quit)),
+                Dispatch::QuitEndSessions => {
+                    assert_eq!(cmd, Command::Action(Action::QuitEndSessions));
+                }
                 Dispatch::Settings => assert_eq!(cmd, Command::Action(Action::OpenSettings)),
                 Dispatch::Guide => assert_eq!(cmd, Command::Action(Action::Help)),
                 Dispatch::CheckUpdates => {

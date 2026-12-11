@@ -258,6 +258,78 @@ fn model_from(data: &serde_json::Value) -> ModelState {
     m
 }
 
+/// Set when this GUI ends the server or freezes it on its way out (WP-SS7): the connection
+/// that closes next is expected, so no new server is started.
+static LEAVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this run talks to a session server now (session mode, FR-SS-9).
+pub(crate) fn connected() -> bool {
+    current_remote().is_some()
+}
+
+/// The foreground program of each pane `keys` names (`Pane.Procs`, WP-SS7): `Some(name)` when
+/// a program other than the shell runs. A pane the server does not know, or no answer, is left
+/// out (nothing runs that the GUI could name).
+pub(crate) fn pane_procs(keys: &[u64]) -> BTreeMap<u64, Option<String>> {
+    let mut out = BTreeMap::new();
+    let Some(remote) = current_remote() else {
+        return out;
+    };
+    let keys = keys.to_vec();
+    match remote
+        .control()
+        .request(|id| Control::PaneProcs { id, keys }, MODEL_TIMEOUT)
+    {
+        Ok(Control::Ok { data, .. }) => {
+            for p in data["procs"].as_array().into_iter().flatten() {
+                if let Some(key) = p["key"].as_u64() {
+                    out.insert(key, p["foreground"].as_str().map(str::to_owned));
+                }
+            }
+        }
+        other => tracing::warn!("session server: Pane.Procs failed: {other:?}"),
+    }
+    out
+}
+
+/// "Quit and End All Sessions" (D-SS-42): `Server.Shutdown { end_sessions: true }`; the GUI
+/// quits next. `true` when the server agreed.
+pub(crate) fn end_all_sessions() -> bool {
+    let Some(remote) = current_remote() else {
+        return false;
+    };
+    LEAVING.store(true, std::sync::atomic::Ordering::Release);
+    let reply = remote.control().request(
+        |id| Control::ServerShutdown {
+            id,
+            end_sessions: true,
+        },
+        MODEL_TIMEOUT,
+    );
+    tracing::info!(
+        ok = matches!(reply, Ok(Control::Ok { .. })),
+        "session server: sessions ended"
+    );
+    matches!(reply, Ok(Control::Ok { .. }))
+}
+
+/// The system's quit (D-SS-45, D-SS-64): `Server.Freeze`, so the state written now is the one
+/// the next launch restores; the GUI quits next. `true` when the server agreed.
+pub(crate) fn freeze() -> bool {
+    let Some(remote) = current_remote() else {
+        return false;
+    };
+    LEAVING.store(true, std::sync::atomic::Ordering::Release);
+    let reply = remote
+        .control()
+        .request(|id| Control::ServerFreeze { id }, MODEL_TIMEOUT);
+    tracing::info!(
+        ok = matches!(reply, Ok(Control::Ok { .. })),
+        "session server: frozen"
+    );
+    matches!(reply, Ok(Control::Ok { .. }))
+}
+
 fn current_remote() -> Option<Arc<Remote>> {
     REMOTE.lock().ok().and_then(|r| r.clone())
 }
@@ -581,7 +653,7 @@ impl Link {
                 if let Ok(mut m) = MODEL.lock() {
                     *m = None;
                 }
-                if self.replaced || self.off {
+                if self.replaced || self.off || LEAVING.load(std::sync::atomic::Ordering::Acquire) {
                     return Outcome::None;
                 }
                 // D-SS-5: the server went away; a new one is started within the cap. The cold

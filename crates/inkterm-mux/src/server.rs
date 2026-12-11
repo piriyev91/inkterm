@@ -118,6 +118,8 @@ pub enum StopReason {
     Empty,
     /// `SIGTERM` or an explicit [`Handle::shutdown`]: every pane was hung up.
     Terminated,
+    /// `Server.Shutdown` from the GUI (D-SS-42): every pane was hung up.
+    Requested,
 }
 
 /// Result of [`start`].
@@ -400,7 +402,7 @@ impl Inner {
                 st.conns.values().cloned().collect::<Vec<_>>(),
             )
         };
-        if reason == StopReason::Terminated {
+        if reason != StopReason::Empty {
             for pane in &panes {
                 hangup(pane);
             }
@@ -925,9 +927,21 @@ fn handle_request(inner: &Arc<Inner>, conn: &Arc<Conn>, kind: ClientKind, msg: C
             };
             conn.send(&reply)
         }
-        // Later packages: `Pane.Procs` / shutdown (WP-SS7). Answered, never fatal (D-SS-16).
-        Control::PaneProcs { id, .. } | Control::ServerShutdown { id, .. } => {
-            conn.send(&err(id, ErrCode::UNSUPPORTED))
+        // The close dialogs' programs (WP-SS7): sampled now, never on a clock (D-SS-74).
+        Control::PaneProcs { id, keys } => conn.send(&Control::Ok {
+            id,
+            data: pane_procs(inner, &keys),
+        }),
+        // "Quit and End All Sessions" (D-SS-42): the state is written with `mux.ended` (when
+        // asked), every pane is hung up without a tombstone, and the server exits.
+        Control::ServerShutdown { id, end_sessions } => {
+            lock(&inner.model).model.ended = end_sessions;
+            inner.log.line(format_args!(
+                "shutdown requested end_sessions={end_sessions}"
+            ));
+            let sent = conn.send(&ok(id));
+            inner.begin_shutdown(StopReason::Requested);
+            sent
         }
         // `Agent.Note` is for `kind = note` only; the rest are server-to-client messages.
         Control::AgentNote { id, .. } => conn.send(&err(id, ErrCode::BAD_REQUEST)),
@@ -1350,6 +1364,31 @@ fn handle_event(inner: &Arc<Inner>, pane: &Arc<Pane>, event: &TermEvent) {
     if matches!(event, TermEvent::ChildExit(_) | TermEvent::Fault(_)) {
         inner.check_lifetime();
     }
+}
+
+/// The `Pane.Procs` answer: `{"procs": [{"key", "foreground"}]}` for the known panes of `keys`.
+fn pane_procs(inner: &Inner, keys: &[u64]) -> serde_json::Value {
+    let panes: Vec<_> = {
+        let st = lock(&inner.state);
+        keys.iter()
+            .filter_map(|k| st.panes.get(k).map(|p| (*k, Arc::clone(p))))
+            .collect()
+    };
+    let procs: Vec<serde_json::Value> = panes
+        .iter()
+        .map(|(key, p)| serde_json::json!({ "key": key, "foreground": foreground_name(p) }))
+        .collect();
+    serde_json::json!({ "procs": procs })
+}
+
+/// The name of the program in the foreground of a live pane's PTY when it is not the shell
+/// (`Pane.Procs`, the GUI's `close.rs` rule); `None` for an idle shell or an ended pane.
+fn foreground_name(pane: &Pane) -> Option<String> {
+    if pane.is_dead() {
+        return None;
+    }
+    let pgid = pane.terminal.foreground_job()?;
+    Some(sys::process_name(pgid).unwrap_or_default())
 }
 
 /// The status machine's event for a terminal event (D-SS-11); the server never knows whether a

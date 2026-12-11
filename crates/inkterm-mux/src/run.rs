@@ -113,6 +113,6 @@ pub fn run_main() -> ExitCode {
         Err(e) => eprintln!("inkterm-mux: signal handlers: {e}"),
     }
     match handle.wait() {
-        StopReason::Empty | StopReason::Terminated => ExitCode::SUCCESS,
+        StopReason::Empty | StopReason::Terminated | StopReason::Requested => ExitCode::SUCCESS,
     }
 }

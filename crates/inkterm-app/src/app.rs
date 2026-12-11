@@ -64,7 +64,7 @@ pub enum UserEvent {
     MenuEdit(WindowId, Edit),
     /// A quit Apple Event (Dock menu Quit, logout, `AppleScript`) found a program running: ask
     /// once for every window, then quit (`apple_events::QuitReply::Ask`).
-    QuitRequested,
+    QuitRequested(close::QuitKind),
     /// The global hotkey was pressed (`id`: the registered key) or the menu / shortcut action
     /// asked for the hotkey window (`id: None`); `at` is the press time (`hotkey.rs`).
     Hotkey { id: Option<u32>, at: Instant },
@@ -444,7 +444,8 @@ impl App {
     /// Refreshes the PTY list for the quit Apple Event: descriptors and shell pids only.
     fn refresh_ptys(&self) {
         let list = self.wins.values().flat_map(Win::pty_list).collect();
-        self.ptys.set(self.opts.confirm_close_running, list);
+        let remote = self.wins.values().flat_map(Win::remote_keys).collect();
+        self.ptys.set(self.opts.confirm_close_running, list, remote);
     }
 
     /// A mouse button of window `id`. A tab drag released outside the window's frame, after 4 pt
@@ -1133,18 +1134,40 @@ impl App {
         }
     }
 
-    /// Quit (Cmd+Q, menu): one dialog for the programs running in every window (FR-PTY-5), then
-    /// the application ends.
-    fn quit_all(&mut self, el: &ActiveEventLoop) {
-        let enabled = self.opts.confirm_close_running;
-        let programs = if enabled {
-            close::aggregate(self.wins.values().map(Win::running_all))
-        } else {
-            Vec::new()
-        };
-        if close::confirm(Scope::App, &programs, enabled) {
-            self.finish(el);
+    /// Quit (Cmd+Q, menu, Dock, the system; FR-SS-9): one dialog for the programs running in
+    /// every window (FR-PTY-5), then the application ends. In session mode a plain quit is a
+    /// detach with no dialog (D-SS-40); "Quit and End All Sessions" asks, then ends the server
+    /// and every pane (D-SS-42); the system's quit asks, then freezes the state (D-SS-64).
+    fn quit_all(&mut self, el: &ActiveEventLoop, kind: close::QuitKind) {
+        let session = crate::mux_link::connected();
+        if close::quit_asks(kind, session) {
+            let enabled = self.opts.confirm_close_running;
+            let programs = if enabled {
+                close::aggregate(self.wins.values().map(Win::running_all))
+            } else {
+                Vec::new()
+            };
+            if !close::confirm(Scope::App, &programs, enabled) {
+                return;
+            }
         }
+        if session {
+            match kind {
+                close::QuitKind::Plain => tracing::info!("session server: quit detaches"),
+                close::QuitKind::EndSessions => {
+                    // The state is written with the windows of this moment first (D-SS-42).
+                    let wins = &mut self.wins;
+                    self.saver.flush(|| snapshot(wins));
+                    crate::mux_link::end_all_sessions();
+                }
+                close::QuitKind::System => {
+                    let wins = &mut self.wins;
+                    self.saver.flush(|| snapshot(wins));
+                    crate::mux_link::freeze();
+                }
+            }
+        }
+        self.finish(el);
     }
 
     /// Looks for a session change and writes it when the debounce ran out (FR-WIN-2).
@@ -1368,7 +1391,8 @@ impl App {
                     None => self.open_window(el, None),
                 }
             }
-            Dispatch::Quit => self.quit_all(el),
+            Dispatch::Quit => self.quit_all(el, close::QuitKind::Plain),
+            Dispatch::QuitEndSessions => self.quit_all(el, close::QuitKind::EndSessions),
             Dispatch::Settings => self.open_settings_window(),
             Dispatch::Guide => self.open_guide_window(),
             Dispatch::Weather => self.cycle_weather(),
@@ -2324,7 +2348,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.pane_wakeup(el, pane);
                 self.session_tick();
             }
-            UserEvent::QuitRequested => self.quit_all(el),
+            UserEvent::QuitRequested(kind) => self.quit_all(el, kind),
             UserEvent::Hotkey { id, at } => self.hotkey_event(el, id, at),
             UserEvent::Open(r) => {
                 self.open(el, &r);
@@ -2469,7 +2493,12 @@ impl ApplicationHandler<UserEvent> for App {
                     self.sounds.set_secure(menu.secure_applied());
                 }
                 if r.key(&event) {
-                    self.quit_all(el);
+                    let kind = if std::mem::take(&mut r.quit_end) {
+                        close::QuitKind::EndSessions
+                    } else {
+                        close::QuitKind::Plain
+                    };
+                    self.quit_all(el, kind);
                 }
                 // A shortcut may have flipped the lamp, theme or plain mode.
                 self.sync_menu(false);
@@ -2517,7 +2546,12 @@ impl ApplicationHandler<UserEvent> for App {
         // D-BF2-2): the alert has returned, so quit now. The request is taken, so a retry the
         // user cancels does not loop.
         if inkterm_macos::apple_events::take_quit_asked() {
-            self.quit_all(el);
+            let kind = if inkterm_macos::apple_events::take_quit_system() {
+                close::QuitKind::System
+            } else {
+                close::QuitKind::Plain
+            };
+            self.quit_all(el, kind);
         }
         // The GPU device was lost (MR-6, D-BF2-11): no recovery is attempted and the window
         // keeps its last frame. The loss is logged once and the session goes to the file, so a
@@ -2663,6 +2697,7 @@ impl App {
     #[cfg(feature = "e2e-hooks")]
     fn window_poll(&mut self, el: &ActiveEventLoop) {
         use crate::win::window_e2e::Step;
+        use inkterm_config::keys::Action;
         let Some(mut probe) = self.window_probe.take() else {
             return;
         };
@@ -2677,6 +2712,23 @@ impl App {
             Some(Step::Exit) => {
                 eprintln!("window e2e: done");
                 el.exit();
+            }
+            Some(Step::Act(action @ (Action::Quit | Action::QuitEndSessions))) => {
+                let kind = if action == Action::Quit {
+                    close::QuitKind::Plain
+                } else {
+                    close::QuitKind::EndSessions
+                };
+                eprintln!("window e2e: quit kind={kind:?}");
+                self.window_probe = Some(probe);
+                self.quit_all(el, kind);
+                return;
+            }
+            Some(Step::QuitEvent(reason)) => {
+                eprintln!("window e2e: quit event reason={reason:?}");
+                self.window_probe = Some(probe);
+                inkterm_macos::apple_events::simulate_quit(reason);
+                return;
             }
             Some(Step::Report(label)) => {
                 let state = first

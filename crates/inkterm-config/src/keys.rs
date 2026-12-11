@@ -373,6 +373,7 @@ actions! {
     CheckForUpdates = "check_for_updates", "Check for a new Inkterm version (no default chord)";
     Help = "help", "Open the Inkterm guide";
     Quit = "quit", "Quit Inkterm";
+    QuitEndSessions = "quit_end_sessions", "Quit and end every session (with `session.persistent`)";
 }
 
 /// What a `[keybindings]` entry does.
@@ -471,6 +472,7 @@ pub fn default_bindings() -> Vec<(&'static str, Action)> {
         ("cmd+shift+b", A::ToggleQuickBar),
         ("cmd+shift+/", A::Help),
         ("cmd+q", A::Quit),
+        ("cmd+opt+q", A::QuitEndSessions),
     ]
 }
 

@@ -237,6 +237,22 @@ pub fn wait_readable(fd: &impl std::os::fd::AsRawFd, timeout: std::time::Duratio
     rc > 0 && pfd.revents & libc::POLLIN != 0
 }
 
+/// Command name of a process (`proc_name`; the app's `inkterm_macos::macos::process_name`,
+/// which this crate cannot depend on); `None` if it is gone.
+#[must_use]
+pub fn process_name(pid: u32) -> Option<String> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut buf = [0u8; 128];
+    // SAFETY: `buf` is writable for the `buf.len()` bytes passed; `proc_name` writes at most
+    // that many and returns the length (0 on failure).
+    let n = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), 128) };
+    let n = usize::try_from(n).ok().filter(|n| *n > 0)?;
+    let name = String::from_utf8_lossy(&buf[..n.min(buf.len())])
+        .trim()
+        .to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
 /// Current directory of a process (`proc_pidinfo`, `PROC_PIDVNODEPATHINFO`; the app's
 /// `inkterm_macos::macos::process_cwd`, which this crate cannot depend on, AC-1.5); `None` if
 /// it is gone or the call is refused.

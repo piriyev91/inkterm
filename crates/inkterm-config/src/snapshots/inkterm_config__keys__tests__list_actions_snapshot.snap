@@ -88,4 +88,5 @@ toggle_hotkey_window   Show / hide the hotkey window (global key: `hotkey_window
 check_for_updates      Check for a new Inkterm version (no default chord)  (-)
 help                   Open the Inkterm guide  (cmd+shift+/)
 quit                   Quit Inkterm  (cmd+q)
+quit_end_sessions      Quit and end every session (with `session.persistent`)  (cmd+opt+q)
 none                   Remove the default binding of the chord

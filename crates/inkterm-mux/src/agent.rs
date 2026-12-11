@@ -102,7 +102,10 @@ pub fn is_shim_invocation(args: &[std::ffi::OsString]) -> bool {
 /// The shim's entry point: always exit 0, print nothing.
 #[must_use]
 pub fn shim_main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
+    // `args_os`: a non-UTF-8 argument must not panic (exit 0, print nothing).
+    let args: Vec<String> = std::env::args_os()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     let agent = args
         .windows(2)
         .find(|w| w[0] == "--agent")

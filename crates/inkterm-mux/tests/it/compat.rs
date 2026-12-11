@@ -218,6 +218,31 @@ fn only_the_server_arguments_start_a_server() {
         assert_eq!(o.status.code(), Some(2), "{bad:?}");
         assert!(String::from_utf8_lossy(&o.stderr).contains("usage: inkterm-mux"));
     }
+    // A non-UTF-8 argument is not "no argument".
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_inkterm-mux"))
+        .arg(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"\xff"))
+        .env_clear()
+        .env("INKTERM_MUX_DIR", dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
     assert!(!dir.sock().exists(), "a server started");
     assert!(!dir.path().join("mux.lock").exists(), "a server started");
+}
+
+/// Restart Sessions signals only an `inkterm-mux`: a pid that went to another program since the
+/// refused handshake is left alone.
+#[test]
+fn restart_never_signals_a_reused_pid() {
+    let mut other = std::process::Command::new("/bin/sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let pid = i32::try_from(other.id()).unwrap();
+    let gone = inkterm_mux::client::stop_old_server(pid, std::time::Duration::from_millis(200));
+    let alive = other.try_wait().unwrap().is_none();
+    let _ = other.kill();
+    let _ = other.wait();
+    assert!(alive, "a foreign process got SIGTERM");
+    assert!(gone, "the old server (not this pid's program) is gone");
 }

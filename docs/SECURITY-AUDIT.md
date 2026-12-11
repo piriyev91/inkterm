@@ -351,6 +351,72 @@ GHSA-hp9c-qp4q-cpw3, CVE-2019-9535, CVE-2024-38396.
 Open items: WezTerm and Alacritty changelogs not reviewed; the kitty advisories marked (t)
 were summarised from titles only; frame-time impact of class 7 not measured (bounded by the 16-mark cap, D122).
 
+## Session server (WP-SS11)
+
+Audit of the `inkterm-mux` session server, the note shim and the Claude hook install
+(`docs/specs/session-server.md` FR-SS-5, FR-SS-7, FR-SS-8), 2026-12-11, read-only review plus the
+suites named below. Trust boundary: the user's own uid (D-SS-26); another process of the same
+user is not defended against beyond the token of `Agent.Note`.
+
+Held:
+
+- Directory and socket: opened through an `O_NOFOLLOW | O_DIRECTORY` descriptor, type, owner and
+  mode checked on it and tightened to 0700; a symlinked or foreign directory is refused; lock 0600
+  `O_NOFOLLOW`; the socket is unlinked only when it is a socket, bound, then 0600
+  (`sec::a_symlinked_or_foreign_directory_is_refused`).
+- Peer uid (`getpeereid`) checked on every accepted connection before any read, and by the client.
+- Note clients may send `Agent.Note` only; the token is 128 bits from `/dev/urandom`, compared in
+  constant time, never logged or written to the state file (Redacted `Debug`).
+- The shim resolves the socket itself and only compares `INKTERM_MUX_SOCKET` with it; 200 ms
+  deadline, 1 MiB stdin cap, prints nothing.
+- Resume line: a strict lowercase UUID in a fixed single-quoted template, re-checked with the
+  folder on every restore; never built from OSC 7.
+- Limits: control frames 4 MiB, data frames 64 KiB (checked from the header), held input 16 MiB,
+  connection, pane and env limits, 2 s handshake timeout.
+- Environment: the server's is cleared and rebuilt from an allow-list before any thread exists;
+  the GUI starts it with an empty environment; every descriptor is close-on-exec before exec.
+- State file: `O_EXCL` temporary at 0600, fsync, rename, directory fsync; size-capped read.
+- Claude hooks: the command is single-quoted for `sh -c`, then JSON-encoded; backup 0600
+  `create_new`; the file mode is kept; malformed, deep or non-UTF-8 files are refused unedited.
+- Test hooks: `INKTERM_MUX_TEST_PROTO` is compiled only in debug builds, the GUI's
+  `INKTERM_E2E_*` only with the `e2e-hooks` feature (`just mux-guard`, `hook_guard`).
+
+Fixed in this pass (all low, D-SS-89):
+
+| Finding | Fix | Test |
+|---|---|---|
+| Restart Sessions could `SIGTERM` a reused pid (alerts may stay open for minutes) | only a process named `inkterm-mux` is signalled; another name means the old server is gone | `compat::restart_never_signals_a_reused_pid` |
+| `options.env` could set `INKTERM_PANE_ID` (fails closed, breaks notes) | the three server-owned names are dropped from `options.env` too | `sec::the_server_owned_variables_win_over_options_env` |
+| Resume line and held input written on the event thread (a full PTY queue stalls all panes) | written from a thread of its own in writes of at most 64 KiB; input keeps queueing behind it in order, and a full hold makes the connection wait instead of dropping keys (D-SS-74) | `agent::*` resume tests |
+| Duplicate JSON keys in `settings.json` (Claude keeps the last, the edit the first) | a repeated member name makes the file unreadable, unedited | `claude_hooks::unreadable_shapes_are_refused` |
+| Temporary files of the hook install followed symlinks, not exclusive | stale file removed, then `create_new` + `O_NOFOLLOW`; the shim is streamed into it | `claude_hooks::*` |
+| A large `Model.Put` could make the next start drop the session and overwrite the file | `Put` refused when its file would pass the read cap minus 512 KiB; an oversized file is set aside as `.bad`; a file form over the cap is never written (the last good file stays) | `model::put_checks_*`, `state::*` |
+| Enable installed the shim before validating the settings text | text first, then the shim | `claude_hooks::*` |
+| Shim panicked on a non-UTF-8 argument | `args_os` | - |
+| A hand-run `inkterm-mux --version` started a server in the real directory | only no argument or `--detach` start a server; `--version`, usage exit 2 | `compat::only_the_server_arguments_start_a_server` |
+
+Accepted (documented, not changed):
+
+- The resume line is typed at the first OSC 133 A of the pane, also when a profile command runs
+  instead of the login shell (for example `ssh` to a host with shell integration). The text is
+  fixed and validated, so this is a wrong target, not an injection. Refusing a resume when
+  `options.command` is set would need the GUI to stop sending the login shell as a command;
+  re-check in the real-use test.
+- `INKTERM_MUX_DIR` and `INKTERM_MUX_IDLE_GRACE_MS` are honoured in release builds (server, GUI,
+  shim): whoever sets the hook's environment can point the shim at its own socket. Same uid only
+  (D-SS-26).
+- `is_ours` matches the shim path as a substring; Remove also removes a foreign command that
+  contains `/Inkterm/bin/inkterm-note`.
+- The atomic rename breaks a hard link to `settings.json` and drops its xattrs and ACLs; a write
+  by Claude Code between read and rename is lost (the backup keeps it).
+- `.bak` copies of `settings.json` (0600) are never cleaned up and may hold `env` keys.
+- `claude_hooks` uses `$HOME` (as Claude Code's `~` does), the server the passwd record.
+- Existing `mux.log` and `mux.lock` are not re-tightened to 0600; both sit in 0700 directories.
+
+NOT VERIFIED: Claude Code's handling of duplicate keys (assumed last-wins); whether Claude Code's
+bash sandbox blocks the shim's socket; `LOCAL_PEERPID` against a real older release server (only
+the tests' protocol-0 server); the hook command with a non-UTF-8 `HOME`.
+
 ## Supply chain (WP12)
 
 Work package M6-WP12, 2026-11-18. Analysis only: no dependency, `Cargo.toml`, `Cargo.lock` or

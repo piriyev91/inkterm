@@ -82,6 +82,10 @@ pub(crate) enum Dispatch {
     Quit,
     /// Quit and End All Sessions (D-SS-42).
     QuitEndSessions,
+    /// A hidden window of the Window menu (FR-SS-9).
+    ShowWindow(u64),
+    /// Show All Windows.
+    ShowAllWindows,
     /// Settings: the Settings window (needs no terminal window).
     Settings,
     /// Help: the guide window (needs no terminal window).
@@ -122,6 +126,8 @@ pub(crate) fn dispatch(cmd: &Command) -> Dispatch {
         Command::Action(a) => Dispatch::Window(*a),
         Command::Context(c) => Dispatch::Context(*c),
         Command::Sidebar(c) => Dispatch::Sidebar(*c),
+        Command::ShowWindow(id) => Dispatch::ShowWindow(*id),
+        Command::ShowAllWindows => Dispatch::ShowAllWindows,
         // Tabs arrive with P3; a profile tab opens a window until then, as `Tab` requests do.
         Command::Profile(ProfileTarget::Window | ProfileTarget::Tab, name) => {
             Dispatch::OpenWindow(Some(name.clone()))
@@ -383,6 +389,11 @@ impl MenuBar {
 
     /// Tells the menu whether the focused window has a selection (Copy) and what it has of
     /// workspaces, and enables the items for the key window.
+    /// The Window menu's "Hidden Windows" group (FR-SS-9).
+    pub(crate) fn set_hidden_windows(&self, list: &[(u64, String)]) {
+        self.shared.menu.set_hidden_windows(list);
+    }
+
     pub(crate) fn sync_key_window(&self, selection: bool, workspace: menu::WorkspaceMenu) {
         self.shared.selection.set(selection);
         self.shared.workspace.set(workspace);
@@ -542,6 +553,10 @@ mod tests {
                     Entry::Profiles(t) => {
                         out.push(menu::menu_id(&Command::Profile(*t, "work".into())));
                     }
+                    Entry::HiddenWindows => {
+                        out.push(menu::menu_id(&Command::ShowWindow(7)));
+                        out.push(menu::menu_id(&Command::ShowAllWindows));
+                    }
                     Entry::Submenu(_, children) => walk(children, out),
                     Entry::System(_) | Entry::Separator => {}
                 }
@@ -596,6 +611,8 @@ mod tests {
                 Dispatch::QuitEndSessions => {
                     assert_eq!(cmd, Command::Action(Action::QuitEndSessions));
                 }
+                Dispatch::ShowWindow(id) => assert_eq!(cmd, Command::ShowWindow(id)),
+                Dispatch::ShowAllWindows => assert_eq!(cmd, Command::ShowAllWindows),
                 Dispatch::Settings => assert_eq!(cmd, Command::Action(Action::OpenSettings)),
                 Dispatch::Guide => assert_eq!(cmd, Command::Action(Action::Help)),
                 Dispatch::CheckUpdates => {

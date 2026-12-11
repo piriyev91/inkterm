@@ -55,6 +55,10 @@ pub struct WindowState {
     #[serde(flatten)]
     pub spaces: SpacesSession,
     pub tabs: Vec<TabState>,
+    /// Closed with the red X in session mode: hidden, its sessions running (D-SS-41). A
+    /// launch shows every window again (D-SS-43), so a restore never reads it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -152,6 +156,7 @@ impl WindowState {
                     layout: capture_node(t.tree().root(), &info),
                 })
                 .collect(),
+            hidden: false,
         }
     }
 }
@@ -635,6 +640,7 @@ mod tests {
             windows: vec![WindowState {
                 frame: None,
                 fullscreen: false,
+                hidden: false,
                 active_tab: 0,
                 spaces: SpacesSession::default(),
                 // Three full tabs and one of 12 fit (60 panes); a tab of 8 would pass the window
@@ -659,6 +665,7 @@ mod tests {
         let window = WindowState {
             frame: None,
             fullscreen: false,
+            hidden: false,
             active_tab: 0,
             spaces: SpacesSession::default(),
             tabs: (0..max / 16).map(|_| row(16)).collect(),
@@ -677,6 +684,7 @@ mod tests {
         let win = |tabs| WindowState {
             frame: None,
             fullscreen: false,
+            hidden: false,
             active_tab: 0,
             spaces: SpacesSession::default(),
             tabs,
@@ -713,6 +721,7 @@ mod tests {
             windows: vec![WindowState {
                 frame: None,
                 fullscreen: false,
+                hidden: false,
                 active_tab: 3,
                 spaces: SpacesSession {
                     spaces: vec![
@@ -834,6 +843,7 @@ mod tests {
             windows: vec![WindowState {
                 frame: None,
                 fullscreen: false,
+                hidden: false,
                 active_tab: 2,
                 spaces: SpacesSession {
                     spaces: vec![
@@ -894,6 +904,7 @@ mod tests {
         let window = || WindowState {
             frame: None,
             fullscreen: false,
+            hidden: false,
             active_tab: 0,
             spaces: SpacesSession {
                 spaces: vec![SpaceState {
@@ -964,6 +975,7 @@ mod tests {
             windows: vec![WindowState {
                 frame: None,
                 fullscreen: false,
+                hidden: false,
                 active_tab: 0,
                 spaces: SpacesSession::default(),
                 tabs: vec![named, leaf_tab(None)],
@@ -1001,6 +1013,7 @@ mod tests {
             windows: vec![WindowState {
                 frame: None,
                 fullscreen: false,
+                hidden: false,
                 active_tab: 0,
                 spaces: SpacesSession::default(),
                 tabs: vec![keyed, leaf_tab(None)],
@@ -1034,6 +1047,7 @@ mod tests {
             windows: vec![WindowState {
                 frame: None,
                 fullscreen: false,
+                hidden: false,
                 active_tab: 0,
                 spaces: SpacesSession::default(),
                 tabs: vec![named],

@@ -365,6 +365,7 @@ persistent = false
 # "cmd+t" = "new_tab"
 # "cmd+w" = "close_pane"
 # "cmd+shift+w" = "close_window"
+# "cmd+opt+shift+w" = "close_window_end_sessions"
 # "cmd+d" = "split_right"
 # "cmd+shift+d" = "split_down"
 # "cmd+opt+left" = "focus_pane_left"

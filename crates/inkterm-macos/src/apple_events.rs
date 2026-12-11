@@ -55,8 +55,12 @@ pub enum Request {
     /// Dock menu "New Window" (D-APP-REOPEN-1).
     NewWindow,
     /// Dock menu entry of an open window (winit window id as `u64`): bring it forward,
-    /// deminiaturise it when minimised.
+    /// deminiaturise it when minimised, show it when hidden.
     ShowWindow(u64),
+    /// Dock menu "Show All Windows": every hidden window comes back (FR-SS-9).
+    ShowAllWindows,
+    /// Dock menu "Quit and End All Sessions" (D-SS-42).
+    QuitEndSessions,
 }
 
 /// `FourCharCode` of a four-byte ASCII code.

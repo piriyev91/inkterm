@@ -65,6 +65,7 @@ impl Win {
             | Action::NewTab
             | Action::ClosePane
             | Action::CloseWindow
+            | Action::CloseWindowEndSessions
             | Action::NextTab
             | Action::PreviousTab
             | Action::RenameTab

@@ -85,6 +85,10 @@ pub(crate) enum Step {
     /// A quit Apple Event with this reason code (`None`: Dock Quit, `AppleScript` `quit`),
     /// handled as a real one is (AC-9.6).
     QuitEvent(Option<[u8; 4]>),
+    /// The red X of the first window, handled as `WindowEvent::CloseRequested` (AC-9.2).
+    RedX,
+    /// A Dock icon click (`kAEReopenApplication`), handled as the real request (AC-9.2).
+    Reopen,
     /// Print `window e2e: done` and end the run.
     Exit,
 }
@@ -313,6 +317,27 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
             (1500, Type(b"sleep 600\r")),
             (2500, Report("saved")),
             (100, Step::QuitEvent(None)),
+            (30_000, Exit),
+        ],
+        // AC-9.2 (WP-SS7b): a program runs, the red X hides the window with no dialog, the
+        // Dock click shows it again with its program still running.
+        "session-hide" => vec![
+            (1500, Type(b"sleep 600\r")),
+            (2500, Report("saved")),
+            (100, Step::RedX),
+            (800, Report("hidden")),
+            (100, Step::Reopen),
+            (800, Report("shown")),
+            (100, Exit),
+        ],
+        // AC-9.3: two tabs with programs, "Close Window and End Sessions" asks once and ends
+        // every pane of the window.
+        "session-close-end" => vec![
+            (1500, Type(b"sleep 600\r")),
+            (300, NewTab),
+            (800, Type(b"sleep 700\r")),
+            (2500, Report("saved")),
+            (100, Act(Action::CloseWindowEndSessions)),
             (30_000, Exit),
         ],
         // MR-4 (D-BF2-12): a press in the pane's first row, held above the grid top while the
@@ -611,12 +636,16 @@ impl Win {
                 ];
                 deliver(window, events);
             }
-            Step::Report(_) | Step::Exit | Step::QuitEvent(_) => {}
+            Step::Report(_) | Step::Exit | Step::QuitEvent(_) | Step::RedX | Step::Reopen => {}
         }
         true
     }
 
     /// The state of this window for a report line.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one report line, one field per state the scenarios check"
+    )]
     pub(crate) fn window_e2e_state(&self) -> String {
         let (frame, zoomed, mini) = crate::hotkey_panel::ns_window(&self.window).map_or(
             ("0x0@0,0 title_text=false".to_owned(), false, false),
@@ -694,7 +723,8 @@ impl Win {
             "frame={frame} zoomed={zoomed} mini={mini} tabs={} active={} order={} titles={} \
              rename={} editor={} panes={} shown={} focused={} tab_zoomed={} hold={} \
              sidebar={:.0} ghost={} sizes={} band={} band_actions={} dbl={} autoscroll={} \
-             scroll={scroll} sel={sel} toast={} mirrors={} bells={} marks={}",
+             scroll={scroll} sel={sel} toast={} mirrors={} bells={} marks={} visible={} \
+             hidden={}",
             tabs.len(),
             self.model.active_index(),
             order.join(","),
@@ -721,6 +751,8 @@ impl Win {
             inkterm_mux::remote::mirrors_subscribed(),
             super::BELLS.load(std::sync::atomic::Ordering::Relaxed),
             marks.join(","),
+            self.window.is_visible().unwrap_or(true),
+            self.hidden,
         )
     }
 

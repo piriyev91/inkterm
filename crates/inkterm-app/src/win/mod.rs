@@ -471,6 +471,10 @@ pub(crate) struct Win {
     pub(crate) force_frame: bool,
     /// The key handler's quit was "Quit and End All Sessions" (taken by the app, WP-SS7).
     pub(crate) quit_end: bool,
+    /// Hidden by its red X or Close Window in session mode (D-SS-41).
+    pub(crate) hidden: bool,
+    /// Close Window asked to hide the window (taken by the app's reap, D-SS-41).
+    pub(crate) hide_requested: bool,
     pub(crate) frames: u64,
     pub(crate) bench: Option<Bench>,
     /// `INKTERM_LATENCY_LOG`: key latency probe (SPEC 9, D105).
@@ -1206,6 +1210,8 @@ impl Win {
             occluded: false,
             force_frame: true,
             quit_end: false,
+            hidden: false,
+            hide_requested: false,
             frames: 0,
             bench,
             latency: latency::Probe::from_env(),

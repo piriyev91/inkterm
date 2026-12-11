@@ -30,6 +30,8 @@ pub(crate) struct Registry {
     pub(crate) quit_asked: Cell<bool>,
     /// That deferred quit came from the system (logout, restart, shutdown; D-SS-64).
     pub(crate) quit_system: Cell<bool>,
+    /// `dock`: the Dock menu offers "Quit and End All Sessions" (session mode, D-SS-66).
+    pub(crate) dock_end_sessions: Cell<bool>,
     /// `apple_events`: the registration state (handler object and launch observers).
     pub(crate) launch: RefCell<Option<apple_events::State>>,
     /// `apple_events`: the app's request sink (`install`, `deliver`).
@@ -46,6 +48,7 @@ thread_local! {
             quit: RefCell::new(None),
             quit_asked: Cell::new(false),
             quit_system: Cell::new(false),
+            dock_end_sessions: Cell::new(false),
             launch: RefCell::new(None),
             sink: RefCell::new(None),
             dock_windows: RefCell::new(Vec::new()),
@@ -99,6 +102,7 @@ mod tests {
                 id: 7,
                 title: "t".to_owned(),
                 key: false,
+                hidden: false,
             });
         });
         let other = std::thread::spawn(|| with(|r| r.dock_windows.borrow().len()))

@@ -1428,6 +1428,16 @@ impl Win {
         self.profile = profile;
     }
 
+    /// The display name of the shown workspace (the "Hidden Windows" item, FR-SS-9).
+    pub(crate) fn workspace_name(&self) -> String {
+        self.model
+            .sidebar
+            .workspaces()
+            .active_space()
+            .map(inkterm_workspace::Space::display_name)
+            .unwrap_or_default()
+    }
+
     /// This window as the session file keeps it (FR-WIN-2): its id in the session order, and
     /// its layout with the current frame and full screen state, its spaces and each pane's
     /// profile, folder and name. While the window is full screen the last windowed frame stays.
@@ -1444,9 +1454,10 @@ impl Win {
                 info.insert(id, pane_state(p, &hosts));
             }
         }
-        let state = self
+        let mut state = self
             .model
             .session_window(|p| info.get(&p).cloned().unwrap_or_default());
+        state.hidden = self.hidden;
         (self.model.window_id(), state)
     }
 

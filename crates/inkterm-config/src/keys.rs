@@ -291,6 +291,7 @@ actions! {
     NewTab = "new_tab", "Open a new tab";
     ClosePane = "close_pane", "Close the pane (then the tab, then the window)";
     CloseWindow = "close_window", "Close the window";
+    CloseWindowEndSessions = "close_window_end_sessions", "Close the window and end its sessions (with `session.persistent`)";
     SplitRight = "split_right", "Split the pane to the right";
     SplitDown = "split_down", "Split the pane downward";
     FocusPaneLeft = "focus_pane_left", "Focus the pane to the left";
@@ -396,6 +397,7 @@ pub fn default_bindings() -> Vec<(&'static str, Action)> {
         ("cmd+t", A::NewTab),
         ("cmd+w", A::ClosePane),
         ("cmd+shift+w", A::CloseWindow),
+        ("cmd+opt+shift+w", A::CloseWindowEndSessions),
         ("cmd+d", A::SplitRight),
         ("cmd+shift+d", A::SplitDown),
         ("cmd+opt+left", A::FocusPaneLeft),

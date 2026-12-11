@@ -857,6 +857,7 @@ impl App {
             .map(|w| dock::WinInfo {
                 hotkey: w.is_hotkey(),
                 minimised: w.window.is_minimized() == Some(true),
+                hidden: w.hidden,
             })
             .collect();
         match dock::reopen_action(&infos) {
@@ -864,12 +865,16 @@ impl App {
                 let front = self
                     .front
                     .and_then(|id| self.wins.get(&id).map(|w| (id, w)))
-                    .filter(|(_, w)| !w.is_hotkey() && w.window.is_minimized() != Some(true))
+                    .filter(|(_, w)| {
+                        !w.is_hotkey() && !w.hidden && w.window.is_minimized() != Some(true)
+                    })
                     .map(|(id, _)| id)
                     .or_else(|| {
                         self.wins
                             .iter()
-                            .find(|(_, w)| !w.is_hotkey() && w.window.is_minimized() != Some(true))
+                            .find(|(_, w)| {
+                                !w.is_hotkey() && !w.hidden && w.window.is_minimized() != Some(true)
+                            })
                             .map(|(id, _)| *id)
                     });
                 if let Some(id) = front {
@@ -894,6 +899,7 @@ impl App {
                     self.show_window(id);
                 }
             }
+            dock::ReopenAction::ShowHidden => self.show_all_hidden(),
             dock::ReopenAction::OpenWindow => {
                 if self.restore_session(el) {
                     return;
@@ -939,9 +945,20 @@ impl App {
     /// is deminiaturised first. Unknown ids (the window closed meanwhile) and the hotkey window
     /// are ignored.
     fn show_window(&mut self, id: WindowId) {
-        let Some(w) = self.wins.get(&id).filter(|w| !w.is_hotkey()) else {
+        let Some(w) = self.wins.get_mut(&id).filter(|w| !w.is_hotkey()) else {
             return;
         };
+        if w.hidden {
+            // A hidden window comes back on its frame, with its tabs and contents (AC-9.2).
+            w.hidden = false;
+            // An automation run keeps its windows off screen.
+            if !self.opts.bench_hidden {
+                w.window.set_visible(true);
+            }
+            w.window.request_redraw();
+            tracing::info!("session server: a hidden window is shown");
+        }
+        let w = &self.wins[&id];
         if w.window.is_minimized() == Some(true) {
             w.window.set_minimized(false);
         }
@@ -952,6 +969,51 @@ impl App {
         }
         self.front = Some(id);
         self.sync_menu(false);
+    }
+
+    /// The red X of window `id`: in session mode the window hides, no dialog (D-SS-41);
+    /// otherwise it asks for its running programs, then closes.
+    fn close_requested(&mut self, el: &ActiveEventLoop, id: WindowId) {
+        let Some(w) = self.wins.get(&id) else {
+            return;
+        };
+        if crate::mux_link::connected() && !w.is_hotkey() {
+            self.hide_win(id);
+        } else if w.confirm_close_window() {
+            self.close_win(el, id);
+        }
+    }
+
+    /// Hides window `id` (its red X or Close Window in session mode, D-SS-41): its panes keep
+    /// running in the server, it is listed under "Hidden Windows" and saved with `hidden`.
+    fn hide_win(&mut self, id: WindowId) {
+        let Some(w) = self.wins.get_mut(&id) else {
+            return;
+        };
+        w.hide_requested = false;
+        if w.hidden || w.is_hotkey() {
+            return;
+        }
+        w.hidden = true;
+        w.window.set_visible(false);
+        tracing::info!("session server: a window is hidden");
+        if self.front == Some(id) {
+            self.front = None;
+        }
+        self.sync_menu(false);
+    }
+
+    /// Shows every hidden window (Show All Windows, a Dock click with none shown).
+    fn show_all_hidden(&mut self) {
+        let ids: Vec<WindowId> = self
+            .wins
+            .iter()
+            .filter(|(_, w)| w.hidden)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.show_window(id);
+        }
     }
 
     /// Handles an open request (IPC socket, Apple Event). A request never runs anything but
@@ -970,6 +1032,14 @@ impl App {
             }
             OpenRequest::ShowWindow(id) => {
                 self.show_window(WindowId::from(*id));
+                return;
+            }
+            OpenRequest::ShowAllWindows => {
+                self.show_all_hidden();
+                return;
+            }
+            OpenRequest::QuitEndSessions => {
+                self.quit_all(el, close::QuitKind::EndSessions);
                 return;
             }
             _ => {}
@@ -1202,12 +1272,16 @@ impl App {
     /// no-op when nothing changed.
     fn sync_dock(&self) {
         let key = self.target_win();
-        let sig = dock::signature(
-            self.wins
-                .iter()
-                .filter(|(_, w)| !w.is_hotkey())
-                .map(|(id, w)| (u64::from(*id), w.title_rev.get(), Some(*id) == key)),
-        );
+        let sig = dock::signature(self.wins.iter().filter(|(_, w)| !w.is_hotkey()).map(
+            |(id, w)| {
+                (
+                    u64::from(*id),
+                    w.title_rev.get(),
+                    Some(*id) == key && !w.hidden,
+                    w.hidden,
+                )
+            },
+        ));
         if self.dock_sig.replace(Some(sig)) == Some(sig) {
             return;
         }
@@ -1218,11 +1292,25 @@ impl App {
             .map(|(id, w)| dock::DockWindow {
                 id: u64::from(*id),
                 title: w.window.title(),
-                key: Some(*id) == key,
+                key: Some(*id) == key && !w.hidden,
+                hidden: w.hidden,
             })
             .collect();
         // Oldest first would need a counter; the id order is stable between rebuilds.
         list.sort_by_key(|w| w.id);
+        // The Window menu's "Hidden Windows" group: workspace name - title (FR-SS-9).
+        let hidden: Vec<(u64, String)> = list
+            .iter()
+            .filter(|d| d.hidden)
+            .map(|d| {
+                let w = &self.wins[&WindowId::from(d.id)];
+                (d.id, hidden_window_title(&w.workspace_name(), &d.title))
+            })
+            .collect();
+        if let Some(menu) = &self.menu {
+            menu.set_hidden_windows(&hidden);
+        }
+        dock::set_end_sessions_item(crate::mux_link::connected());
         dock::set_windows(list);
     }
 
@@ -1239,7 +1327,14 @@ impl App {
             .find(|(_, w)| w.focused)
             .map(|(id, _)| *id)
             .or_else(|| self.front.filter(|id| self.wins.contains_key(id)))
-            .or_else(|| self.wins.keys().next().copied())
+            .or_else(|| {
+                // A hidden window is never the menu's target while a shown one exists.
+                self.wins
+                    .iter()
+                    .find(|(_, w)| !w.hidden)
+                    .or_else(|| self.wins.iter().next())
+                    .map(|(id, _)| *id)
+            })
     }
 
     /// Brings the menu bar in line with the windows: the items for the key window, Copy's
@@ -1393,6 +1488,8 @@ impl App {
             }
             Dispatch::Quit => self.quit_all(el, close::QuitKind::Plain),
             Dispatch::QuitEndSessions => self.quit_all(el, close::QuitKind::EndSessions),
+            Dispatch::ShowWindow(id) => self.show_window(WindowId::from(id)),
+            Dispatch::ShowAllWindows => self.show_all_hidden(),
             Dispatch::Settings => self.open_settings_window(),
             Dispatch::Guide => self.open_guide_window(),
             Dispatch::Weather => self.cycle_weather(),
@@ -2249,6 +2346,26 @@ impl App {
         for id in ids {
             self.close_win(el, id);
         }
+        let hide: Vec<WindowId> = self
+            .wins
+            .iter()
+            .filter(|(_, w)| w.hide_requested)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in hide {
+            self.hide_win(id);
+        }
+    }
+}
+
+/// A "Hidden Windows" item: the window's workspace name, a dash, its title (FR-SS-9); the
+/// title alone when the workspace has no name.
+fn hidden_window_title(workspace: &str, title: &str) -> String {
+    let workspace = workspace.trim();
+    if workspace.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{workspace} - {title}")
     }
 }
 
@@ -2425,11 +2542,7 @@ impl ApplicationHandler<UserEvent> for App {
         };
         mark_snapshots(r, snapshot_marks(&event));
         match event {
-            WindowEvent::CloseRequested => {
-                if r.confirm_close_window() {
-                    self.close_win(el, id);
-                }
-            }
+            WindowEvent::CloseRequested => self.close_requested(el, id),
             WindowEvent::DroppedFile(path) => {
                 // Drag-and-drop (SEL-15): shell-escaped path through the paste path.
                 r.paste_text(&paste::dropped_text(&path));
@@ -2723,6 +2836,16 @@ impl App {
                 self.window_probe = Some(probe);
                 self.quit_all(el, kind);
                 return;
+            }
+            Some(Step::RedX) => {
+                if let Some(id) = first {
+                    self.window_probe = Some(probe);
+                    self.close_requested(el, id);
+                    return;
+                }
+            }
+            Some(Step::Reopen) => {
+                let _ = self.proxy.send_event(UserEvent::Open(OpenRequest::Reopen));
             }
             Some(Step::QuitEvent(reason)) => {
                 eprintln!("window e2e: quit event reason={reason:?}");

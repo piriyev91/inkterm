@@ -32,6 +32,9 @@ pub enum ReopenAction {
     OpenWindow,
     /// Every terminal window is minimised: bring one back.
     ShowMinimised,
+    /// No terminal window is shown and some are hidden (session mode): show every hidden
+    /// window (FR-SS-9, D-SS-43).
+    ShowHidden,
 }
 
 /// One window of the app, as far as the reopen decision cares.
@@ -41,6 +44,8 @@ pub struct WinInfo {
     pub hotkey: bool,
     /// Minimised into the Dock.
     pub minimised: bool,
+    /// Hidden by its red X in session mode (D-SS-41).
+    pub hidden: bool,
 }
 
 /// The reopen decision (the Dock icon was clicked, or the app was launched again). The
@@ -52,8 +57,11 @@ pub fn reopen_action(wins: &[WinInfo]) -> ReopenAction {
     if regular.peek().is_none() {
         return ReopenAction::OpenWindow;
     }
-    if regular.any(|w| !w.minimised) {
+    let regular: Vec<&WinInfo> = regular.collect();
+    if regular.iter().any(|w| !w.minimised && !w.hidden) {
         ReopenAction::Nothing
+    } else if regular.iter().any(|w| w.hidden) {
+        ReopenAction::ShowHidden
     } else {
         ReopenAction::ShowMinimised
     }
@@ -68,6 +76,8 @@ pub struct DockWindow {
     pub title: String,
     /// The key window, or the one that was key last.
     pub key: bool,
+    /// Hidden by its red X in session mode (D-SS-41): listed under "Hidden Windows".
+    pub hidden: bool,
 }
 
 /// What a Dock menu item stands for.
@@ -75,6 +85,8 @@ pub struct DockWindow {
 pub(crate) enum DockChoice {
     NewWindow,
     Window(u64),
+    ShowAll,
+    EndSessions,
 }
 
 /// A row of the Dock menu.
@@ -91,10 +103,27 @@ pub(crate) enum DockEntry {
         tag: i64,
         title: String,
     },
+    /// A disabled group title ("Hidden Windows").
+    Header(String),
+    /// A hidden window, indented under its header.
+    Hidden {
+        tag: i64,
+        title: String,
+    },
+    /// "Show All Windows" or "Quit and End All Sessions".
+    Command {
+        tag: i64,
+        title: String,
+    },
 }
 
 /// The tag of the "New Window" item; a window's tag is its id, which is never 0.
 pub(crate) const NEW_WINDOW_TAG: i64 = 0;
+/// The tag of "Show All Windows" (FR-SS-9); a winit window id is a non-zero pointer-sized
+/// value, never -1 or -2.
+pub(crate) const SHOW_ALL_TAG: i64 = -1;
+/// The tag of "Quit and End All Sessions" (D-SS-66).
+pub(crate) const END_SESSIONS_TAG: i64 = -2;
 /// Longest window title shown in the menu (characters).
 const MAX_TITLE: usize = 48;
 
@@ -105,10 +134,11 @@ pub(crate) fn tag_for(id: u64) -> i64 {
 
 /// What a menu item tag stands for; the inverse of [`tag_for`] and [`NEW_WINDOW_TAG`].
 pub(crate) fn decode_tag(tag: i64) -> DockChoice {
-    if tag == NEW_WINDOW_TAG {
-        DockChoice::NewWindow
-    } else {
-        DockChoice::Window(u64::from_ne_bytes(tag.to_ne_bytes()))
+    match tag {
+        NEW_WINDOW_TAG => DockChoice::NewWindow,
+        SHOW_ALL_TAG => DockChoice::ShowAll,
+        END_SESSIONS_TAG => DockChoice::EndSessions,
+        _ => DockChoice::Window(u64::from_ne_bytes(tag.to_ne_bytes())),
     }
 }
 
@@ -127,17 +157,34 @@ pub(crate) fn menu_title(raw: &str) -> String {
     format!("{}\u{2026}", cut.trim_end())
 }
 
-/// The Dock menu: the open windows (check mark on the key one), a separator when there are
-/// any, then "New Window".
-pub(crate) fn dock_entries(windows: &[DockWindow]) -> Vec<DockEntry> {
+/// The Dock menu: the shown windows (check mark on the key one); the hidden ones under a
+/// "Hidden Windows" title with "Show All Windows" (FR-SS-9); a separator when there are any;
+/// "New Window"; and "Quit and End All Sessions" in session mode (`end_sessions`).
+pub(crate) fn dock_entries(windows: &[DockWindow], end_sessions: bool) -> Vec<DockEntry> {
     let mut out: Vec<DockEntry> = windows
         .iter()
+        .filter(|w| !w.hidden)
         .map(|w| DockEntry::Window {
             tag: tag_for(w.id),
             title: menu_title(&w.title),
             checked: w.key,
         })
         .collect();
+    let hidden: Vec<&DockWindow> = windows.iter().filter(|w| w.hidden).collect();
+    if !hidden.is_empty() {
+        if !out.is_empty() {
+            out.push(DockEntry::Separator);
+        }
+        out.push(DockEntry::Header("Hidden Windows".to_owned()));
+        out.extend(hidden.iter().map(|w| DockEntry::Hidden {
+            tag: tag_for(w.id),
+            title: menu_title(&w.title),
+        }));
+        out.push(DockEntry::Command {
+            tag: SHOW_ALL_TAG,
+            title: "Show All Windows".to_owned(),
+        });
+    }
     if !out.is_empty() {
         out.push(DockEntry::Separator);
     }
@@ -145,13 +192,24 @@ pub(crate) fn dock_entries(windows: &[DockWindow]) -> Vec<DockEntry> {
         tag: NEW_WINDOW_TAG,
         title: "New Window".to_owned(),
     });
+    if end_sessions {
+        out.push(DockEntry::Command {
+            tag: END_SESSIONS_TAG,
+            title: "Quit and End All Sessions".to_owned(),
+        });
+    }
     out
 }
 
-/// Order-independent signature of what the Dock menu shows, from `(id, title revision, key)`
-/// per window: no allocation, so the app can compare it on every redraw and rebuild the list
-/// only when it differs.
-pub fn signature(items: impl Iterator<Item = (u64, u64, bool)>) -> u64 {
+/// Whether the Dock menu offers "Quit and End All Sessions" (session mode).
+pub fn set_end_sessions_item(on: bool) {
+    registry::with(|r| r.dock_end_sessions.set(on));
+}
+
+/// Order-independent signature of what the Dock menu shows, from `(id, title revision, key,
+/// hidden)` per window: no allocation, so the app can compare it on every redraw and rebuild
+/// the list only when it differs.
+pub fn signature(items: impl Iterator<Item = (u64, u64, bool, bool)>) -> u64 {
     use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
     let build = BuildHasherDefault::<DefaultHasher>::default();
     items.fold(0u64, |acc, item| acc.wrapping_add(build.hash_one(item)))
@@ -187,6 +245,8 @@ define_class!(
             let request = match decode_tag(item.tag() as i64) {
                 DockChoice::NewWindow => Request::NewWindow,
                 DockChoice::Window(id) => Request::ShowWindow(id),
+                DockChoice::ShowAll => Request::ShowAllWindows,
+                DockChoice::EndSessions => Request::QuitEndSessions,
             };
             tracing::info!(target: "inkterm::dock", ?request, "dock menu pick");
             deliver(vec![request]);
@@ -214,7 +274,8 @@ unsafe extern "C-unwind" fn dock_menu(
             .clone()
     });
     let menu = NSMenu::new(mtm);
-    let entries = registry::with(|r| dock_entries(&r.dock_windows.borrow()));
+    let entries =
+        registry::with(|r| dock_entries(&r.dock_windows.borrow(), r.dock_end_sessions.get()));
     for entry in entries {
         let item = match entry {
             DockEntry::Separator => NSMenuItem::separatorItem(mtm),
@@ -230,7 +291,25 @@ unsafe extern "C-unwind" fn dock_menu(
                 }
                 item
             }
-            DockEntry::NewWindow { tag, title } => menu_item(mtm, &title, tag, &target),
+            DockEntry::NewWindow { tag, title } | DockEntry::Command { tag, title } => {
+                menu_item(mtm, &title, tag, &target)
+            }
+            DockEntry::Hidden { tag, title } => {
+                let item = menu_item(mtm, &title, tag, &target);
+                item.setIndentationLevel(1);
+                item
+            }
+            DockEntry::Header(title) => {
+                // SAFETY: a fresh item with no action: AppKit shows it disabled (a group title).
+                unsafe {
+                    NSMenuItem::initWithTitle_action_keyEquivalent(
+                        NSMenuItem::alloc(mtm),
+                        &NSString::from_str(&title),
+                        None,
+                        &NSString::from_str(""),
+                    )
+                }
+            }
         };
         menu.addItem(&item);
     }
@@ -383,15 +462,31 @@ mod tests {
     const REG: WinInfo = WinInfo {
         hotkey: false,
         minimised: false,
+        hidden: false,
     };
     const MIN: WinInfo = WinInfo {
         hotkey: false,
         minimised: true,
+        hidden: false,
     };
     const HOT: WinInfo = WinInfo {
         hotkey: true,
         minimised: false,
+        hidden: false,
     };
+
+    const HID: WinInfo = WinInfo {
+        hotkey: false,
+        minimised: false,
+        hidden: true,
+    };
+
+    #[test]
+    fn reopen_with_only_hidden_or_minimised_windows_shows_the_hidden_ones() {
+        assert_eq!(reopen_action(&[HID]), ReopenAction::ShowHidden);
+        assert_eq!(reopen_action(&[HID, MIN, HOT]), ReopenAction::ShowHidden);
+        assert_eq!(reopen_action(&[HID, REG]), ReopenAction::Nothing);
+    }
 
     #[test]
     fn reopen_without_a_terminal_window_opens_one() {
@@ -420,13 +515,14 @@ mod tests {
             id,
             title: title.to_owned(),
             key,
+            hidden: false,
         }
     }
 
     #[test]
     fn dock_menu_without_windows_is_new_window_only() {
         assert_eq!(
-            dock_entries(&[]),
+            dock_entries(&[], false),
             vec![DockEntry::NewWindow {
                 tag: NEW_WINDOW_TAG,
                 title: "New Window".to_owned()
@@ -436,7 +532,10 @@ mod tests {
 
     #[test]
     fn dock_menu_lists_windows_checks_the_key_one_and_ends_with_new_window() {
-        let entries = dock_entries(&[win(0x6000_dead_beef, "zsh", false), win(7, "vim", true)]);
+        let entries = dock_entries(
+            &[win(0x6000_dead_beef, "zsh", false), win(7, "vim", true)],
+            false,
+        );
         assert_eq!(entries.len(), 4);
         assert_eq!(
             entries[0],
@@ -455,8 +554,50 @@ mod tests {
     }
 
     #[test]
+    fn hidden_windows_are_grouped_with_show_all_and_session_mode_adds_the_ending_quit() {
+        let hidden = DockWindow {
+            hidden: true,
+            ..win(9, "build", false)
+        };
+        let entries = dock_entries(&[win(7, "vim", true), hidden], true);
+        assert_eq!(
+            entries,
+            vec![
+                DockEntry::Window {
+                    tag: 7,
+                    title: "vim".to_owned(),
+                    checked: true
+                },
+                DockEntry::Separator,
+                DockEntry::Header("Hidden Windows".to_owned()),
+                DockEntry::Hidden {
+                    tag: 9,
+                    title: "build".to_owned()
+                },
+                DockEntry::Command {
+                    tag: SHOW_ALL_TAG,
+                    title: "Show All Windows".to_owned()
+                },
+                DockEntry::Separator,
+                DockEntry::NewWindow {
+                    tag: NEW_WINDOW_TAG,
+                    title: "New Window".to_owned()
+                },
+                DockEntry::Command {
+                    tag: END_SESSIONS_TAG,
+                    title: "Quit and End All Sessions".to_owned()
+                },
+            ]
+        );
+        assert_eq!(decode_tag(SHOW_ALL_TAG), DockChoice::ShowAll);
+        assert_eq!(decode_tag(END_SESSIONS_TAG), DockChoice::EndSessions);
+    }
+
+    #[test]
     fn tags_round_trip_for_every_id_but_zero() {
-        for id in [1, 7, 0x6000_dead_beef, u64::MAX, 1 << 63] {
+        // `u64::MAX` and `u64::MAX - 1` are the two command tags (-1, -2): no window id (a
+        // pointer) is ever one of them.
+        for id in [1, 7, 0x6000_dead_beef, u64::MAX - 2, 1 << 63] {
             assert_eq!(decode_tag(tag_for(id)), DockChoice::Window(id));
         }
         assert_eq!(decode_tag(NEW_WINDOW_TAG), DockChoice::NewWindow);
@@ -476,28 +617,40 @@ mod tests {
 
     #[test]
     fn signature_changes_only_with_the_menu_content() {
-        let base = [(1, 0, false), (2, 0, true)];
+        let base = [(1, 0, false, false), (2, 0, true, false)];
         let sig = signature(base.into_iter());
         assert_eq!(sig, signature(base.into_iter()));
         assert_eq!(
             sig,
-            signature([(2, 0, true), (1, 0, false)].into_iter()),
+            signature([(2, 0, true, false), (1, 0, false, false)].into_iter()),
             "order"
         );
         assert_ne!(
             sig,
-            signature([(1, 1, false), (2, 0, true)].into_iter()),
+            signature([(1, 1, false, false), (2, 0, true, false)].into_iter()),
             "title"
         );
         assert_ne!(
             sig,
-            signature([(1, 0, true), (2, 0, false)].into_iter()),
+            signature([(1, 0, true, false), (2, 0, false, false)].into_iter()),
             "key"
         );
-        assert_ne!(sig, signature([(1, 0, false)].into_iter()), "closed");
+        assert_ne!(sig, signature([(1, 0, false, false)].into_iter()), "closed");
         assert_ne!(
             sig,
-            signature([(1, 0, false), (2, 0, true), (3, 0, false)].into_iter()),
+            signature([(1, 0, false, true), (2, 0, true, false)].into_iter()),
+            "hidden"
+        );
+        assert_ne!(
+            sig,
+            signature(
+                [
+                    (1, 0, false, false),
+                    (2, 0, true, false),
+                    (3, 0, false, false)
+                ]
+                .into_iter()
+            ),
             "opened"
         );
     }

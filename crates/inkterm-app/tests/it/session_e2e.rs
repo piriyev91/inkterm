@@ -527,7 +527,8 @@ fn a_quit_with_a_running_program_detaches_without_a_dialog() {
     assert!(took < Duration::from_secs(1), "the GUI took {took:?} to go");
     // D-SS-66: the ending Quit sits under Quit as its Option alternate.
     assert!(
-        home.log().contains("the ending Quit is the Option alternate of Quit"),
+        home.log()
+            .contains("the ending Quit is the Option alternate of Quit"),
         "no Quit alternate"
     );
     assert!(!programs.is_empty(), "no program ran");
@@ -673,4 +674,91 @@ fn a_logout_asks_then_freezes_and_a_dock_quit_detaches() {
     assert!(dialogs(&seen2).is_empty(), "{}", seen2.join("\n"));
     assert!(!log2.contains("session server: frozen"), "{log2}");
     assert!(!programs.is_empty() && still, "the sessions ended\n{log2}");
+}
+
+/// AC-9.2 (D-SS-41): the red X with a running program hides the window with no dialog; the
+/// program keeps running; the Dock click shows the same window again, with the same pane.
+#[test]
+#[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
+fn the_red_x_hides_the_window_and_the_dock_click_shows_it() {
+    let exe = mux_exe();
+    let tmp = tempfile::Builder::new()
+        .prefix("ik-ss-e2e-")
+        .tempdir()
+        .unwrap();
+    let mux = mux_root();
+    let home = Home::new(tmp.path(), "a");
+    let mut first = Scripted::start(&home, mux.path(), &exe, "session-hide");
+    let saved = first.report("saved");
+    let server = server_pid(&home.log()).expect("never attached");
+    let (shells, programs) = shells_and_programs(server);
+    let hidden = first.report("hidden");
+    let running = programs.iter().all(|p| alive(*p));
+    let shown = first.report("shown");
+    let (status, seen) = first.wait_lines();
+    let log = home.log();
+    let after = children(server);
+    kill(server);
+    assert_eq!(status.code(), Some(0), "{}", seen.join("\n"));
+    assert!(dialogs(&seen).is_empty(), "a dialog\n{}", seen.join("\n"));
+    // The run is off screen (`visible` stays false); the window's own state says hidden.
+    assert_eq!(field(&saved, "hidden"), "false", "{saved}");
+    assert_eq!(field(&hidden, "hidden"), "true", "{hidden}");
+    assert_eq!(field(&hidden, "windows"), "1", "{hidden}");
+    assert!(!programs.is_empty(), "no program ran");
+    assert!(running, "the program ended with the hidden window");
+    assert_eq!(field(&shown, "hidden"), "false", "{shown}");
+    assert_eq!(field(&shown, "panes"), field(&saved, "panes"), "{shown}");
+    assert_eq!(after, shells, "the pane changed\n{log}");
+    assert!(log.contains("session server: a window is hidden"), "{log}");
+    assert!(
+        log.contains("session server: a hidden window is shown"),
+        "{log}"
+    );
+    // D-SS-83: "Close Window and End Sessions" sits under Close Window as its Option alternate.
+    assert!(
+        !log.contains("the Close Window alternate was not found"),
+        "no Close Window alternate\n{log}"
+    );
+}
+
+/// AC-9.3 (D-SS-41): "Close Window and End Sessions" asks once for the window, naming both
+/// programs, then every pane of the window ends.
+#[test]
+#[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
+fn closing_a_window_and_its_sessions_asks_once_and_ends_its_panes() {
+    let exe = mux_exe();
+    let tmp = tempfile::Builder::new()
+        .prefix("ik-ss-e2e-")
+        .tempdir()
+        .unwrap();
+    let mux = mux_root();
+    let home = Home::new(tmp.path(), "a");
+    let mut first = Scripted::start(&home, mux.path(), &exe, "session-close-end");
+    first.report("saved");
+    let server = server_pid(&home.log()).expect("never attached");
+    let (shells, programs) = shells_and_programs(server);
+    let (status, seen) = first.wait_lines();
+    let mux_log = std::fs::read_to_string(mux.path().join("mux.log")).unwrap_or_default();
+    let left: Vec<u32> = shells
+        .iter()
+        .chain(&programs)
+        .copied()
+        .filter(|p| !gone_soon(*p))
+        .collect();
+    kill(server);
+    let asked = dialogs(&seen);
+    assert_eq!(status.code(), Some(0), "{}", seen.join("\n"));
+    assert_eq!(asked.len(), 1, "{}", seen.join("\n"));
+    assert!(
+        asked[0].contains("scope=Window")
+            && asked[0].contains("sleep")
+            && asked[0].matches("sleep").count() == 2,
+        "{}",
+        asked[0]
+    );
+    assert_eq!(shells.len(), 2, "{shells:?}");
+    assert_eq!(programs.len(), 2, "{programs:?}");
+    assert!(left.is_empty(), "still running: {left:?}");
+    assert_eq!(mux_log.matches("pane killed").count(), 2, "{mux_log}");
 }

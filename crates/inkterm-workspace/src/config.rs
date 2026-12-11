@@ -103,7 +103,7 @@ impl Default for SidebarConfig {
             collapsed: Collapse::Strip,
             width_pt: DEFAULT_WIDTH_PT,
             detail: Detail::Standard,
-            elapsed: true,
+            elapsed: false,
         }
     }
 }

@@ -1121,7 +1121,7 @@ impl Default for Sidebar {
             collapsed: SidebarCollapsed::Strip,
             width: 220,
             detail: SidebarDetail::Standard,
-            elapsed: true,
+            elapsed: false,
         }
     }
 }
@@ -1375,7 +1375,7 @@ pub static FIELDS: &[Field] = &[
     field!("sidebar"."detail" => sidebar.detail: Kind::Enum(SidebarDetail::NAMES),
         "standard (labels, directory, running time) or minimal (status marks only)."),
     field!("sidebar"."elapsed" => sidebar.elapsed: Kind::Bool,
-        "Show the running time beside running commands."),
+        "Show the running time beside running commands (off by default)."),
     field!("appearance"."theme" => appearance.theme: Kind::Enum(Theme::NAMES), "Theme."),
     field!("appearance"."scheme" => appearance.scheme: Kind::Enum(Scheme::NAMES),
         "Colour scheme of the lamp theme: paper (light paper, dark ink) or night (dark grey under the lamp, black outside it, light ink); ignored in daylight."),
@@ -1637,14 +1637,14 @@ mod tests {
         assert_eq!(s.collapsed, SidebarCollapsed::Strip);
         assert_eq!(s.width, 220);
         assert_eq!(s.detail, SidebarDetail::Standard);
-        assert!(s.elapsed);
+        assert!(!s.elapsed);
     }
 
     #[test]
     fn sidebar_values_parse_clamp_and_reject_unknown_names() {
         let l = crate::parse::parse(
             "[sidebar]\nmode = \"always\"\ncollapsed = \"hidden\"\nwidth = 900\n\
-             detail = \"minimal\"\nelapsed = false\n",
+             detail = \"minimal\"\nelapsed = true\n",
             None,
         )
         .expect("accepted");
@@ -1653,7 +1653,7 @@ mod tests {
         assert_eq!(s.collapsed, SidebarCollapsed::Hidden);
         assert_eq!(s.width, 400);
         assert_eq!(s.detail, SidebarDetail::Minimal);
-        assert!(!s.elapsed);
+        assert!(s.elapsed);
         assert_eq!(l.warnings.len(), 1, "the clamped width is located");
         assert!(l.warnings[0].message.contains("sidebar.width"));
 

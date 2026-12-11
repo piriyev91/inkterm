@@ -379,6 +379,11 @@ impl Win {
             event.logical_key,
             WKey::Named(WNamed::Shift | WNamed::Control | WNamed::Alt | WNamed::Super)
         );
+        if !modifier_only && event.state == winit::event::ElementState::Pressed {
+            // Command was a chord (Cmd+C), not a held hint request: no chips until it is
+            // pressed again.
+            self.chips_key_pressed();
+        }
         // Mechanical pack (FR-SND-6): every keyboard event sounds, before any filter below.
         self.sounds.mech_event(
             event.physical_key,

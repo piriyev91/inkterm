@@ -26,7 +26,10 @@ fn t_sb_layout_row_height_is_the_larger_of_20_and_cell_plus_2() {
 #[test]
 fn t_sb_layout_pane_area_starts_at_the_sidebar_width() {
     let (sb, ..) = sample();
-    let config = SidebarConfig::default();
+    let config = SidebarConfig {
+        elapsed: true,
+        ..SidebarConfig::default()
+    };
     let view = sb.view(&input(&config, 1200.0), &Names);
     assert_eq!(view.presentation, Presentation::Expanded);
     assert_eq!(view.pane_origin_x, 220.0);
@@ -44,7 +47,10 @@ fn t_sb_layout_pane_area_starts_at_the_sidebar_width() {
 #[test]
 fn t_sb_layout_rows_have_indents_0_10_20() {
     let (sb, s1, ..) = sample();
-    let config = SidebarConfig::default();
+    let config = SidebarConfig {
+        elapsed: true,
+        ..SidebarConfig::default()
+    };
     let view = sb.view(&input(&config, 1200.0), &Names);
     let kinds: Vec<(RowTarget, f64)> = view.rows.iter().map(|r| (r.target, r.indent)).collect();
     assert_eq!(kinds[0], (RowTarget::Space(s1), 0.0));
@@ -61,7 +67,10 @@ fn t_sb_layout_rows_have_indents_0_10_20() {
 #[test]
 fn t_sb_layout_single_pane_tab_has_no_children() {
     let (sb, ..) = sample();
-    let config = SidebarConfig::default();
+    let config = SidebarConfig {
+        elapsed: true,
+        ..SidebarConfig::default()
+    };
     let view = sb.view(&input(&config, 1200.0), &Names);
     let tab2 = view
         .rows
@@ -77,7 +86,10 @@ fn t_sb_layout_single_pane_tab_has_no_children() {
 fn t_sb_layout_collapsed_is_a_strip_without_rows() {
     let (mut sb, ..) = sample();
     sb.apply(Command::SetShown(Some(false))).expect("collapse");
-    let config = SidebarConfig::default();
+    let config = SidebarConfig {
+        elapsed: true,
+        ..SidebarConfig::default()
+    };
     let view = sb.view(&input(&config, 1200.0), &Names);
     assert_eq!(view.presentation, Presentation::Strip);
     assert_eq!(view.width, 40.0);
@@ -100,7 +112,10 @@ fn t_sb_layout_strip_digits_stop_at_eight() {
         .expect("space");
     }
     sb.apply(Command::SetShown(Some(false))).expect("collapse");
-    let config = SidebarConfig::default();
+    let config = SidebarConfig {
+        elapsed: true,
+        ..SidebarConfig::default()
+    };
     let view = sb.view(&input(&config, 1200.0), &Names);
     assert_eq!(view.strip[0].letter, '1');
     assert_eq!(view.strip[7].letter, '8');
@@ -141,7 +156,10 @@ fn t_sb_layout_hidden_mode_and_one_space_hide_the_sidebar() {
 #[test]
 fn t_sb_layout_narrow_window_collapses_without_touching_the_override() {
     let (sb, ..) = sample();
-    let config = SidebarConfig::default();
+    let config = SidebarConfig {
+        elapsed: true,
+        ..SidebarConfig::default()
+    };
     let view = sb.view(
         &ViewInput {
             pane_area_min_w: 1000.0,
@@ -157,7 +175,10 @@ fn t_sb_layout_narrow_window_collapses_without_touching_the_override() {
 #[test]
 fn t_sb_layout_scroll_is_clamped_and_only_visible_rows_are_emitted() {
     let (sb, ..) = sample();
-    let config = SidebarConfig::default();
+    let config = SidebarConfig {
+        elapsed: true,
+        ..SidebarConfig::default()
+    };
     let short = ViewInput {
         content_h: 90.0,
         scroll: 10_000.0,
@@ -208,7 +229,10 @@ fn t_sb_deadline_running_time_and_next_change() {
         now: Duration::from_secs(100),
     })
     .expect("status");
-    let config = SidebarConfig::default();
+    let config = SidebarConfig {
+        elapsed: true,
+        ..SidebarConfig::default()
+    };
     let view_input = ViewInput {
         now: Duration::from_secs(130),
         ..input(&config, 1200.0)
@@ -253,7 +277,10 @@ fn t_sb_deadline_visible_non_key_window_keeps_its_deadline() {
         now: Duration::from_secs(0),
     })
     .expect("status");
-    let config = SidebarConfig::default();
+    let config = SidebarConfig {
+        elapsed: true,
+        ..SidebarConfig::default()
+    };
     let view_input = ViewInput {
         now: Duration::from_secs(5),
         ..input(&config, 1200.0)
@@ -277,7 +304,10 @@ fn t_sb_deadline_occluded_window_has_none() {
         now: Duration::from_secs(0),
     })
     .expect("status");
-    let config = SidebarConfig::default();
+    let config = SidebarConfig {
+        elapsed: true,
+        ..SidebarConfig::default()
+    };
     let view_input = ViewInput {
         now: Duration::from_secs(5),
         ..input(&config, 1200.0)
@@ -302,7 +332,10 @@ fn t_sb_deadline_collapsed_sidebar_has_none() {
     })
     .expect("status");
     sb.apply(Command::SetShown(Some(false))).expect("collapse");
-    let config = SidebarConfig::default();
+    let config = SidebarConfig {
+        elapsed: true,
+        ..SidebarConfig::default()
+    };
     let view_input = ViewInput {
         now: Duration::from_secs(5),
         ..input(&config, 1200.0)
@@ -315,7 +348,10 @@ fn t_sb_deadline_collapsed_sidebar_has_none() {
 fn t_sb_deadline_idle_has_none() {
     let (mut sb, ..) = sample();
     sb.apply(Command::SetWindowVisible(true)).expect("visible");
-    let config = SidebarConfig::default();
+    let config = SidebarConfig {
+        elapsed: true,
+        ..SidebarConfig::default()
+    };
     let view_input = ViewInput {
         now: Duration::from_secs(5),
         ..input(&config, 1200.0)
@@ -335,7 +371,10 @@ fn t_sb_deadline_row_not_in_view_has_none() {
     })
     .expect("status");
     // Content 80 pt: the first pane row starts at y 88, below the visible area.
-    let config = SidebarConfig::default();
+    let config = SidebarConfig {
+        elapsed: true,
+        ..SidebarConfig::default()
+    };
     let view_input = ViewInput {
         content_h: 80.0,
         now: Duration::from_secs(5),
@@ -383,9 +422,13 @@ fn t_sb_deadline_returns_none_without_building_a_view() {
         now: Duration::from_secs(0),
     })
     .expect("status");
-    let standard = SidebarConfig::default();
+    let standard = SidebarConfig {
+        elapsed: true,
+        ..SidebarConfig::default()
+    };
     let never = SidebarConfig {
         mode: Mode::Never,
+        elapsed: true,
         ..SidebarConfig::default()
     };
     let hidden = SidebarConfig {
@@ -499,6 +542,7 @@ fn t_sb_status_single_pane_tab_shows_elapsed_on_the_tab_row() {
 
     let config = SidebarConfig {
         mode: Mode::Always,
+        elapsed: true,
         ..SidebarConfig::default()
     };
     let labels = CountingNames(Cell::new(0));
@@ -639,7 +683,10 @@ fn t_sb_noagents_row_kinds_and_sources() {
         }
     }
     let (sb, ..) = sample();
-    let config = SidebarConfig::default();
+    let config = SidebarConfig {
+        elapsed: true,
+        ..SidebarConfig::default()
+    };
     let view = sb.view(&input(&config, 1200.0), &Names);
     assert!(view.rows.iter().all(|r| kind(&r.target) <= 2));
     // Every source file, comment lines and trailing comments ignored: identifiers and string
@@ -685,7 +732,10 @@ fn t_sb_layout_config_words_parse() {
 fn t_sb_layout_strip_cells_hold_letter_and_mark() {
     let (mut sb, ..) = sample();
     sb.apply(Command::SetShown(Some(false))).expect("collapse");
-    let config = SidebarConfig::default();
+    let config = SidebarConfig {
+        elapsed: true,
+        ..SidebarConfig::default()
+    };
     let view = sb.view(&input(&config, 1200.0), &Names);
     assert!(view.strip.len() >= 2);
     for cell in &view.strip {

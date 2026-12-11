@@ -52,8 +52,8 @@ width = 220
 # standard (labels, directory, running time) or minimal (status marks only). One of: standard
 # | minimal.
 detail = "standard"
-# Show the running time beside running commands.
-elapsed = true
+# Show the running time beside running commands (off by default).
+elapsed = false
 
 # Theme and plain mode (SPEC 3.10, 3.11).
 [appearance]

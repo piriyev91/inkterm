@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.9](https://github.com/piriyev91/inkterm/compare/v0.1.8...v0.1.9) - 2026-12-11
+
+### Added
+
+- sidebar v2, a clearer panel with tiles, status dots and shortcut chips ([#34](https://github.com/piriyev91/inkterm/pull/34))
+
 ## [0.1.8](https://github.com/piriyev91/inkterm/compare/v0.1.7...v0.1.8) - 2026-12-10
 
 ### Added

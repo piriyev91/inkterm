@@ -21,7 +21,7 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd -P)"
 # Profiles and stages (the single list; ci-meta reads it through --list / --excluded).
 # ---------------------------------------------------------------------------------------------
 
-FULL_STAGES="ci-meta ci-selftest fmt-check clippy test esc deny single-pane-guard net-guard fuzz-check wanderer-hook-guard e2e-fall e2e-lamp e2e-wanderer e2e-mark e2e-sidebar e2e-reopen e2e-wake e2e-window e2e-si e2e-settings e2e-sound e2e-audit e2e-hotkey bench bench-wanderer bench-mark bench-sidebar bench-stroke-gpu bench-session-prov"
+FULL_STAGES="ci-meta ci-selftest fmt-check clippy test esc deny single-pane-guard net-guard fuzz-check wanderer-hook-guard e2e-fall e2e-lamp e2e-wanderer e2e-mark e2e-sidebar e2e-reopen e2e-wake e2e-window e2e-si e2e-settings e2e-sound e2e-audit e2e-hotkey bench bench-wanderer bench-mark bench-sidebar bench-stroke-gpu bench-session-prov mux-guard e2e-session bench-session"
 FAST_STAGES="fmt-check clippy-fast test-unit"
 FIXTURE_STAGES="fixture-pass fixture-fail fixture-skip fixture-skip-unlisted fixture-silent fixture-silent-tsq fixture-timestamps fixture-crash fixture-declared fixture-timeout fixture-leak fixture-env fixture-many fixture-many-b fixture-many-c fixture-notests fixture-silent-bare fixture-timestamps-bare fixture-bench-high fixture-bench-low fixture-bench-mem fixture-bench-peak fixture-bench-nogpu fixture-bench-fewruns fixture-bench-latency fixture-bench-latency-na fixture-silent-zdotdir fixture-silent-login fixture-nx-pass fixture-nx-fail fixture-nx-crash fixture-nx-silent fixture-nx-notests fixture-nx-mismatch fixture-nx-fallback fixture-nx-notes"
 
@@ -59,6 +59,8 @@ stage_timeout() {
         bench-sidebar) echo 1500 ;;
         bench-stroke-gpu) echo 900 ;;
         bench-session-prov) echo 900 ;;
+        mux-guard | e2e-session) echo 900 ;;
+        bench-session) echo 1800 ;;
         fixture-timeout) echo "${CI_FIXTURE_TIMEOUT:-2}" ;;
         fixture-*) echo 60 ;;
         *) echo 900 ;;
@@ -68,7 +70,7 @@ stage_timeout() {
 # Stages that need a window-server (Aqua) session.
 stage_needs_gui() {
     case "$1" in
-        e2e-fall | e2e-lamp | e2e-wanderer | e2e-mark | e2e-sidebar | e2e-reopen | e2e-wake | e2e-window | e2e-si | e2e-settings | e2e-audit | e2e-hotkey | bench | bench-wanderer | bench-mark | bench-sidebar) return 0 ;;
+        e2e-fall | e2e-lamp | e2e-wanderer | e2e-mark | e2e-sidebar | e2e-reopen | e2e-wake | e2e-window | e2e-si | e2e-settings | e2e-audit | e2e-hotkey | e2e-session | bench | bench-wanderer | bench-mark | bench-sidebar) return 0 ;;
         *) return 1 ;;
     esac
 }

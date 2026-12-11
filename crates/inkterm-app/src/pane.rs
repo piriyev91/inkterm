@@ -51,6 +51,8 @@ pub(crate) struct Pane {
     /// while the I-beam blinks); the renderer gets it only in visible phases.
     pub(crate) drawn_cursor: Option<GridCursor>,
     pub(crate) term: Terminal,
+    /// The server side of a remote pane (session mode, WP-SS5b); `None` for an in-app pane.
+    pub(crate) remote: Option<inkterm_mux::remote::RemotePane>,
     pub(crate) snap: Snapshot,
     /// The render images of the last snapshot, reused between frames (`convert::images_into`).
     pub(crate) images: Vec<inkterm_render::images::RenderImage>,
@@ -209,6 +211,7 @@ impl Pane {
     ) -> Self {
         Self {
             term,
+            remote: None,
             snap: Snapshot::default(),
             images: Vec::new(),
             snapshot_due: true,

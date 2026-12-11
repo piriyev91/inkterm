@@ -468,6 +468,16 @@ impl ControlClient {
         }
     }
 
+    /// Sends a request built from a fresh id without waiting: its reply is dropped. For
+    /// requests whose answer changes nothing here (`Pane.Kill` of a closed pane, `Pane.Config`).
+    /// Returns `false` when the connection is gone.
+    pub fn send_request(&self, build: impl FnOnce(u64) -> Control) -> bool {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.writer
+            .lock()
+            .is_ok_and(|mut w| write_control(&mut w, &build(id)).is_ok())
+    }
+
     fn forget(&self, id: u64) {
         if let Ok(mut p) = self.pending.lock() {
             p.remove(&id);

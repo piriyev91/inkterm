@@ -68,7 +68,7 @@ use inkterm_render::model::look::{
 use inkterm_render::model::palette::ColorMode;
 use inkterm_render::skin::{MapJob, MapResult, PaneFocus, Skin};
 use inkterm_render::text::{TextSystem, bundled_family};
-use inkterm_term::{PtyOptions, TermSize, Terminal, TerminalConfig};
+use inkterm_term::{PtyOptions, TermSize, TerminalConfig};
 use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -1090,8 +1090,8 @@ impl Win {
                 night_scheme: opts.tuning.night_in_effect(),
                 editor_defaults: opts.editor_defaults,
             };
-            let term = Terminal::spawn(term_size, terminal_config(opts), &pty, wakeup)
-                .map_err(|e| format!("cannot start the child process: {e}"))?;
+            let (term, remote) =
+                crate::mux_link::spawn_terminal(term_size, terminal_config(opts), &pty, wakeup)?;
             tracing::info!(
                 cols = geo.cols,
                 rows = geo.rows,
@@ -1099,7 +1099,7 @@ impl Win {
                 startup_ms = started.elapsed().as_millis(),
                 "pane started"
             );
-            Pane::new(
+            let mut p = Pane::new(
                 term,
                 CursorBlink::new(
                     BlinkConfig {
@@ -1115,7 +1115,9 @@ impl Win {
                     schemes: opts.link_schemes.clone(),
                     detect_urls: opts.detect_urls,
                 },
-            )
+            );
+            p.remote = remote;
+            p
         };
         let mut pane = pane;
         pane.fresh_layout = false;

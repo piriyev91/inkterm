@@ -678,6 +678,7 @@ impl App {
         taken: Taken,
         position: PhysicalPosition<i32>,
     ) -> Result<(), (String, Option<Box<Taken>>)> {
+        self.mux_settle();
         let mut adopt = Some(Adopted { position, taken });
         let mut r = match Win::new_with(
             el,
@@ -753,6 +754,7 @@ impl App {
         profile: Option<String>,
         restored: Option<RestoredWindow>,
     ) -> Result<(), String> {
+        self.mux_settle();
         let raw = cwd.or(opts.cwd.as_deref());
         let cwd = crate::instance::resolve_cwd(raw);
         let mut r = Win::new(el, opts, &self.proxy, self.started, cwd.as_deref())?;
@@ -1106,6 +1108,10 @@ impl App {
 
     /// Closes window `id`; the last one ends the application unless [`Self::keeps_running`].
     fn close_win(&mut self, el: &ActiveEventLoop, id: WindowId) {
+        // A closed window ends its remote panes; a quit does not (it detaches).
+        if let Some(w) = self.wins.get(&id) {
+            w.kill_remote_panes();
+        }
         if self.hotkey_win == Some(id) {
             // Closing the hotkey window ends its session; the next show starts a new one.
             self.drop_hotkey_win();
@@ -1733,6 +1739,7 @@ impl App {
         el: &ActiveEventLoop,
         settings: &inkterm_config::schema::HotkeyWindow,
     ) -> Result<(), String> {
+        self.mux_settle();
         let mut opts = match self
             .config
             .as_ref()
@@ -2723,6 +2730,16 @@ impl App {
                 tracing::info!("session server: a newer Inkterm took over; quitting");
                 el.exit();
             }
+        }
+    }
+
+    /// Before a window's panes are made: the launch's connect attempt has ended (D-SS-2).
+    fn mux_settle(&mut self) {
+        let Some(link) = self.mux.as_mut() else {
+            return;
+        };
+        if let crate::mux_link::Outcome::Notice(text) = link.settle(crate::mux_link::SETTLE_WAIT) {
+            self.mux_notice = Some(text);
         }
     }
 

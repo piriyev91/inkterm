@@ -36,7 +36,7 @@ pub use fall::{ClearGlyph, ClearSnapshot, DEFAULT_MAX_GLYPHS};
 pub use links::{check_link, sanitize_text};
 pub use pane::{OutputTap, QueueFull};
 pub use snapshot::Snapshot;
-pub use terminal::{SizedVerdict, Terminal};
+pub use terminal::{MirrorFeed, RemoteSink, SizedVerdict, Terminal};
 pub use types::*;
 
 /// The program the default command starts through `login(1)`: the user's login shell, from the

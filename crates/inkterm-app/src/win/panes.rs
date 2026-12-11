@@ -23,7 +23,7 @@ use inkterm_render::model::geometry::Geometry;
 use inkterm_render::model::lamp::LightState;
 use inkterm_render::skin::Skin;
 use inkterm_render::window::PaneId as RPaneId;
-use inkterm_term::{PtyOptions, TermSize, Terminal};
+use inkterm_term::{PtyOptions, TermSize};
 use inkterm_workspace::{PaneRef, PaneStatus};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -312,8 +312,8 @@ impl Win {
             night_scheme: o.tuning.night_in_effect(),
             editor_defaults: o.editor_defaults,
         };
-        let term = Terminal::spawn(size, terminal_config(o), &pty, wakeup)
-            .map_err(|e| format!("cannot start the child process: {e}"))?;
+        let (term, remote) =
+            crate::mux_link::spawn_terminal(size, terminal_config(o), &pty, wakeup)?;
         let mut pane = Pane::new(
             term,
             CursorBlink::new(
@@ -331,6 +331,7 @@ impl Win {
                 detect_urls: o.detect_urls,
             },
         );
+        pane.remote = remote;
         // The pane's own profile (SS-5): it keeps this one if its tab moves to another window.
         pane.profile.clone_from(&self.profile);
         let mut skin = Skin::new();
@@ -665,8 +666,23 @@ impl Win {
     }
 
     fn drop_pane(&mut self, id: PaneId) {
-        self.panes.remove(id);
+        // A closed remote pane ends in the server too (explicit close path, D-SS-74.18).
+        if let Some(slot) = self.panes.remove(id)
+            && let Some(remote) = &slot.pane.remote
+        {
+            remote.kill();
+        }
         self.release_pane(id);
+    }
+
+    /// Ends every remote pane of this window in the server (the window is closed, not the app
+    /// quit: a quit detaches).
+    pub(crate) fn kill_remote_panes(&self) {
+        for (_, slot) in self.panes.each() {
+            if let Some(remote) = &slot.pane.remote {
+                remote.kill();
+            }
+        }
     }
 
     /// Drops the window's state of pane `id` that leaves this window (its content, fall, size,

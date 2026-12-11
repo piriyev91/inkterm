@@ -223,6 +223,20 @@ pub fn install_signal_handlers() -> io::Result<UnixStream> {
     Ok(read)
 }
 
+/// Waits at most `timeout` for `fd` to become readable (a listener: a connection is waiting).
+/// `false` on timeout or error; the caller looks at its own state and asks again.
+pub fn wait_readable(fd: &impl std::os::fd::AsRawFd, timeout: std::time::Duration) -> bool {
+    let mut pfd = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ms = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: `pfd` is one valid `pollfd` for the duration of the call.
+    let rc = unsafe { libc::poll(&raw mut pfd, 1, ms) };
+    rc > 0 && pfd.revents & libc::POLLIN != 0
+}
+
 /// Current directory of a process (`proc_pidinfo`, `PROC_PIDVNODEPATHINFO`; the app's
 /// `inkterm_macos::macos::process_cwd`, which this crate cannot depend on, AC-1.5); `None` if
 /// it is gone or the call is refused.

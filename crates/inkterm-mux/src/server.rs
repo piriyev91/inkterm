@@ -50,6 +50,8 @@ pub const MAX_DIM: u16 = 1024;
 const MAX_ENV_ENTRIES: usize = 1024;
 const MAX_ENV_BYTES: usize = 1 << 20;
 /// Pause after a failed `accept` (descriptor exhaustion).
+/// How often the accept loop looks at `stopping` while no client connects.
+const ACCEPT_POLL: Duration = Duration::from_millis(500);
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 /// Pause between retries while a pane's input queue is full (only while blocked).
 const INPUT_RETRY: Duration = Duration::from_millis(5);
@@ -630,10 +632,17 @@ fn idle_loop(inner: &Arc<Inner>) {
 
 fn accept_loop(inner: &Arc<Inner>, listener: &UnixListener) {
     let mut failing = false;
-    for incoming in listener.incoming() {
+    loop {
+        // Polled, not only woken by a connect to our own socket: if the socket file was removed
+        // (a temp-dir clean-up), that connect fails and a blocked `accept` would never return.
+        let ready = sys::wait_readable(listener, ACCEPT_POLL);
         if inner.stopping.load(Ordering::Acquire) {
             break;
         }
+        if !ready {
+            continue;
+        }
+        let incoming = listener.accept().map(|(s, _)| s);
         let Ok(stream) = incoming else {
             // EMFILE and friends: back off instead of spinning, log once per burst.
             if !failing {
@@ -903,11 +912,23 @@ fn handle_request(inner: &Arc<Inner>, conn: &Arc<Conn>, kind: ClientKind, msg: C
         | Control::ModelPut { .. }
         | Control::PaneSeen { .. }
         | Control::ServerFreeze { .. } => model_request(inner, conn, msg),
-        // Later packages: `Pane.Procs` / `Pane.Config` / shutdown (WP-SS5b, WP-SS7). Answered,
-        // never fatal (D-SS-16).
-        Control::PaneProcs { id, .. }
-        | Control::PaneConfig { id, .. }
-        | Control::ServerShutdown { id, .. } => conn.send(&err(id, ErrCode::UNSUPPORTED)),
+        // Palette and policy changes (live reload, scheme switch; WP-SS5b).
+        Control::PaneConfig { id, key, config } => {
+            let pane = lock(&inner.state).panes.get(&key).cloned();
+            let reply = match (pane, serde_json::from_value::<TerminalConfig>(config)) {
+                (None, _) => err(id, ErrCode::NO_SUCH_PANE),
+                (Some(_), Err(_)) => err(id, ErrCode::BAD_REQUEST),
+                (Some(p), Ok(cfg)) => {
+                    p.terminal.set_config(cfg);
+                    ok(id)
+                }
+            };
+            conn.send(&reply)
+        }
+        // Later packages: `Pane.Procs` / shutdown (WP-SS7). Answered, never fatal (D-SS-16).
+        Control::PaneProcs { id, .. } | Control::ServerShutdown { id, .. } => {
+            conn.send(&err(id, ErrCode::UNSUPPORTED))
+        }
         // `Agent.Note` is for `kind = note` only; the rest are server-to-client messages.
         Control::AgentNote { id, .. } => conn.send(&err(id, ErrCode::BAD_REQUEST)),
         _ => false,

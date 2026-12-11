@@ -98,11 +98,23 @@ fn server_pid(log: &str) -> Option<u32> {
     v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
+/// Stops a server and waits until it is gone, so that its directory is not removed under it.
 fn kill(pid: u32) {
+    let alive = || {
+        Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
     let _ = Command::new("/bin/kill")
         .arg(pid.to_string())
         .stderr(Stdio::null())
         .status();
+    let end = Instant::now() + Duration::from_secs(5);
+    while alive() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn finish(child: Child) -> (std::process::ExitStatus, String) {
@@ -212,4 +224,48 @@ fn a_newer_gui_takes_over_and_the_older_one_quits_cleanly() {
         took < Duration::from_secs(15),
         "the first GUI ran on to its --exit-after: {took:?}"
     );
+}
+
+/// The children of `pid` (`pgrep -P`).
+fn children(pid: u32) -> Vec<u32> {
+    let out = Command::new("/usr/bin/pgrep")
+        .args(["-P", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .collect()
+}
+
+/// WP-SS5b (AC-9.1 shape): the window's pane runs in the server, not in the GUI, and a quit
+/// detaches: the shell is still the server's child after the GUI has gone.
+#[test]
+#[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
+fn the_first_pane_runs_in_the_server_and_outlives_the_gui() {
+    let exe = mux_exe();
+    let tmp = tempfile::Builder::new()
+        .prefix("ik-ss-e2e-")
+        .tempdir()
+        .unwrap();
+    let mux = mux_root();
+    let home = Home::new(tmp.path(), "a");
+    let mut cmd = home.command(mux.path(), 2500);
+    cmd.env("INKTERM_MUX_EXE", &exe);
+    let child = cmd.spawn().unwrap();
+    let gui = child.id();
+    let (status, stderr) = finish(child);
+    let log = home.log();
+    let pid = server_pid(&log);
+    let kids = pid.map(children).unwrap_or_default();
+    if let Some(pid) = pid {
+        kill(pid);
+    }
+    assert_eq!(status.code(), Some(0), "inkterm failed\n{stderr}\n{log}");
+    assert!(log.contains("remote pane started"), "no remote pane\n{log}");
+    assert!(
+        !kids.is_empty(),
+        "the server has no shell after the GUI quit\n{log}"
+    );
+    assert!(!kids.contains(&gui));
 }

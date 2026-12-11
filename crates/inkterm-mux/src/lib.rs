@@ -18,6 +18,7 @@ pub mod env;
 pub mod log;
 pub mod model;
 pub mod pane;
+pub mod remote;
 mod run;
 pub mod server;
 pub mod state;

@@ -4,11 +4,59 @@
 //! until the remote pane backend (WP-SS5b) uses this link.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use inkterm_mux::client::{
     ConnectError, ControlClient, Endpoint, Push, StartBudget, Welcomed, connect, sibling_exe,
 };
+use inkterm_mux::remote::{Remote, RemotePane};
+use inkterm_term::{PtyOptions, TermSize, Terminal, TerminalConfig};
+
+/// The live server of this run, for the pane spawn sites (`None`: in-app panes). Set and
+/// cleared by the [`Link`] on the event loop; read where a pane is created.
+static REMOTE: Mutex<Option<Arc<Remote>>> = Mutex::new(None);
+
+/// How long the first window waits for the connect that started at launch (D-SS-2).
+pub(crate) const SETTLE_WAIT: Duration = Duration::from_secs(5);
+
+fn current_remote() -> Option<Arc<Remote>> {
+    REMOTE.lock().ok().and_then(|r| r.clone())
+}
+
+fn set_remote(remote: Option<Arc<Remote>>) {
+    if let Ok(mut r) = REMOTE.lock() {
+        *r = remote;
+    }
+}
+
+/// Starts a pane's child: in the session server when this run has one (a remote pane, WP-SS5b),
+/// else on a PTY of this process (D-SS-6). A remote spawn that fails falls back to an in-app
+/// pane with a log line, so a new tab never fails because of the server.
+///
+/// # Errors
+/// The in-app child could not be started.
+pub(crate) fn spawn_terminal(
+    size: TermSize,
+    config: TerminalConfig,
+    options: &PtyOptions,
+    wakeup: impl Fn() + Send + Sync + 'static,
+) -> Result<(Terminal, Option<RemotePane>), String> {
+    let wakeup = Arc::new(wakeup);
+    if let Some(remote) = current_remote() {
+        let w = Arc::clone(&wakeup);
+        match remote.spawn(size, config.clone(), options, move || w()) {
+            Ok((term, pane)) => {
+                tracing::info!(key = pane.key(), "remote pane started");
+                return Ok((term, Some(pane)));
+            }
+            Err(e) => tracing::warn!("session server: {e}; this pane runs in the app"),
+        }
+    }
+    Terminal::spawn(size, config, options, move || wakeup())
+        .map(|t| (t, None))
+        .map_err(|e| format!("cannot start the child process: {e}"))
+}
 
 /// D-SS-57 notice.
 pub(crate) const KEEPS_STOPPING: &str =
@@ -135,16 +183,24 @@ pub(crate) enum Outcome {
 }
 
 type Post = Arc<dyn Fn(MuxSignal) + Send + Sync>;
-type Slot = Arc<Mutex<Option<Result<Welcomed, ConnectError>>>>;
+
+/// A connect result, and the condition the first window waits on.
+#[derive(Default)]
+struct Slot {
+    result: Mutex<Option<Result<Welcomed, ConnectError>>>,
+    cv: Condvar,
+}
 
 /// The link of one run.
 pub(crate) struct Link {
     ep: Endpoint,
     build: String,
     budget: Arc<Mutex<StartBudget>>,
-    slot: Slot,
+    slot: Arc<Slot>,
     post: Post,
-    client: Option<ControlClient>,
+    /// Whether a connect attempt is running.
+    pending: bool,
+    remote: Option<Arc<Remote>>,
     replaced: bool,
     off: bool,
 }
@@ -153,7 +209,7 @@ impl std::fmt::Debug for Link {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Link")
             .field("dir", &self.ep.dir)
-            .field("live", &self.client.is_some())
+            .field("live", &self.remote.is_some())
             .field("off", &self.off)
             .finish_non_exhaustive()
     }
@@ -169,15 +225,18 @@ impl Link {
             budget: Arc::default(),
             slot: Arc::default(),
             post,
-            client: None,
+            pending: false,
+            remote: None,
             replaced: false,
             off: false,
         };
+        let mut link = link;
         link.attempt();
         link
     }
 
-    fn attempt(&self) {
+    fn attempt(&mut self) {
+        self.pending = true;
         let (ep, build, budget, slot, post) = (
             self.ep.clone(),
             self.build.clone(),
@@ -192,14 +251,39 @@ impl Link {
                     Ok(mut b) => connect(&ep, &mut b, &build),
                     Err(_) => Err(ConnectError::Exhausted),
                 };
-                if let Ok(mut s) = slot.lock() {
+                if let Ok(mut s) = slot.result.lock() {
                     *s = Some(result);
                 }
+                slot.cv.notify_all();
                 post(MuxSignal::Attempted);
             });
         if let Err(e) = spawned {
             tracing::warn!("session server: cannot start the connect thread: {e}");
+            self.pending = false;
+            self.off = true;
         }
+    }
+
+    /// Waits (at most `wait`) for a running connect attempt and takes its result, so that the
+    /// panes of the window about to open are made where this run keeps them.
+    pub(crate) fn settle(&mut self, wait: Duration) -> Outcome {
+        if !self.pending {
+            return Outcome::None;
+        }
+        let end = Instant::now() + wait;
+        if let Ok(mut r) = self.slot.result.lock() {
+            while r.is_none() {
+                let left = end.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                match self.slot.cv.wait_timeout(r, left) {
+                    Ok((g, _)) => r = g,
+                    Err(_) => return Outcome::None,
+                }
+            }
+        }
+        self.attempted()
     }
 
     /// Handles a signal on the event loop.
@@ -215,7 +299,10 @@ impl Link {
                 Outcome::None
             }
             MuxSignal::Push(Push::Closed) => {
-                self.client = None;
+                if let Some(r) = self.remote.take() {
+                    r.close_all();
+                }
+                set_remote(None);
                 if self.replaced || self.off {
                     return Outcome::None;
                 }
@@ -231,9 +318,10 @@ impl Link {
     }
 
     fn attempted(&mut self) -> Outcome {
-        let Some(result) = self.slot.lock().ok().and_then(|mut s| s.take()) else {
+        let Some(result) = self.slot.result.lock().ok().and_then(|mut s| s.take()) else {
             return Outcome::None;
         };
+        self.pending = false;
         match result {
             Ok(conn) => {
                 let w = conn.welcome.clone();
@@ -247,7 +335,9 @@ impl Link {
                             dir = %self.ep.dir.display(),
                             "session server: attached"
                         );
-                        self.client = Some(c);
+                        let remote = Remote::new(Arc::new(c), self.ep.socket());
+                        set_remote(Some(Arc::clone(&remote)));
+                        self.remote = Some(remote);
                     }
                     Err(e) => {
                         tracing::warn!("session server: {e}; in-app panes for this run");

@@ -260,7 +260,7 @@ impl Shared {
         ticked || had_event
     }
 
-    fn post_event(&self, event: TermEvent) {
+    pub(crate) fn post_event(&self, event: TermEvent) {
         self.events.lock().push_back(event);
         self.wake();
     }

@@ -112,6 +112,9 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-app/src/print.rs (63) - Print through the macOS print panel; `print_text`, `PrintOutcome`
 - crates/inkterm-app/src/close.rs (319) - close confirmations (FR-PTY-5): programs running per scope behind `ProcTable`, one dialog text, `general.confirm_close_running`; `Scope`, `running`, `aggregate`, `decide`, `confirm`, `texts`
 - crates/inkterm-app/src/session_glue.rs (514) - session save/restore glue (FR-WIN-2): debounced writer, snapshot of the windows, restored pane folder, frame clamping; `Saver`, `capture`, `load_restored`, `restore_cwd`, `clamp_frame`, `apply_frame`
+- crates/inkterm-app/src/mux_link.rs (929) - the GUI's link to the session server (`docs/specs/session-server.md`): mode choice, connect on a thread, `Model.Get` sorting into attach / ended / cold rows, cold resume (D-SS-86), lost-server recovery (D-SS-5), the older-server prompt and restart (D-SS-88); `Link`, `Outcome`, `Plan`, `ModelState`, `choose`, `spawn_terminal`, `end_all_sessions`, `freeze`
+- crates/inkterm-app/src/win/remote_glue.rs (198) - server pane events in a window: status, exit, the resume notice; `notice_text`
+- crates/inkterm-app/src/claude_hooks.rs (931) - Enable / Remove Claude resume (D-SS-63, D-SS-87): span-keeping edit of `~/.claude/settings.json`, backup, the `inkterm-note` shim copy, the launch refresh; `State`, `enable`, `remove`, `settings_action`, `refresh_installed_shim`
 - crates/inkterm-app/src/links.rs - opens a checked link (SEC-4) with `/usr/bin/open`, no AppKit call: `OPEN_PROGRAM`, `open_link_args`, `open_link` (in `macos.rs` until refactor step 8)
 - crates/inkterm-app/src/a11y.rs (80) - Reduce motion / Increase contrast observer; `DisplayOptions`, `Observer`, `SystemMotion` (the production `MotionPolicy` of the letter fall)
 - crates/inkterm-app/src/sound.rs (488) - sound wiring (FR-SND): `Sounds` (one lazily created engine per app, `configure` on start/reload, `set_secure` mute, `key`, `bell`), `Player` trait (fake in tests), `SoundConfig`, `kind_for_key` (user key -> `SoundKind`: Cmd/Ctrl/nav/F-keys silent); fed by `win/input.rs` (user key presses) and `Win::bell`
@@ -231,6 +234,23 @@ File list below is a snapshot; another agent is doing multi-pane work here (wind
 - crates/inkterm-render/src/model/blink.rs (390) - cursor blink state machine (3.8); `CursorBlink`, `BlinkConfig`
 - crates/inkterm-render/src/model/seed.rs (47) - stable per-glyph ink seed; `cell_seed`
 - crates/inkterm-render/examples/proto/{main,window,state,headless,sample,fonts}.rs (208/441/292/240/293/76) - M0 look prototype (`just proto`)
+
+### inkterm-mux (session server `inkterm-mux` and its client library; no GUI crate, AC-1.5)
+
+- crates/inkterm-mux/src/server.rs (1820) - the server: accept loop, handshake (`answer_hello`), control requests, pane events, agent notes (D-SS-36..52) and resume (D-SS-86), state writes, shutdown and freeze; `start`, `Handle`, `Config`, `StopReason`, `set_test_proto` (debug builds)
+- crates/inkterm-mux/src/pane.rs (810) - one server pane: PTY, engine, data subscribers, the agent note with its deferred clear (D-SS-44), held input while a resume waits (D-SS-86)
+- crates/inkterm-mux/src/client.rs (612) - the GUI's transport: `Endpoint`, `connect` (start on demand, D-SS-57 budget), `handshake`, `ConnectError` (incl. `OldServer`, D-SS-88), `ControlClient`, `send_once`, `stop_old_server`, `sibling_exe`
+- crates/inkterm-mux/src/remote.rs (675) - remote panes for the GUI: data connections, mirror engine, resize and resync (D-SS-69, D-SS-79); `Remote`, `RemotePane`, `spawn_keyed`
+- crates/inkterm-mux/src/model.rs (546) - the state document: `file_bytes`, `parse_file`, agent rows overlaid by key (`Overlay`, `AgentRow`, `agents_of`)
+- crates/inkterm-mux/src/agent.rs (248) - agent table, the `inkterm-note` shim (D-SS-49), hook input, id and folder checks, `resume_line`
+- crates/inkterm-mux/src/state.rs (210), dir.rs (271), sys.rs (413), env.rs (132), log.rs (56), run.rs (130) - state paths and the `.bak` rule, the private directory and lock, libc calls (peer uid / pid, signals), the allow-listed environment, `mux.log`, `run_main`
+- crates/inkterm-mux/benches/ss_resize.rs (215) - T-BENCH `ss_resize` (`just bench-ss-resize`, `just bench-session`)
+- crates/inkterm-mux/tests/it/ - T-SS-PROTO / REAL / SEC / AGENT / COMPAT integration tests; `fixtures/proto1-*.jsonl` are the recorded protocol-1 transcripts (AC-8.1)
+
+### inkterm-mux-proto (wire protocol, serde only)
+
+- crates/inkterm-mux-proto/src/control.rs (500) - control messages (`Control`, `PaneEventKind` with `Notice` and `Other`, `ErrCode`, `Resume`), `decode_control`
+- crates/inkterm-mux-proto/src/frame.rs (293), data.rs (204), version.rs (100), secret.rs (59) - frame codec and caps, data frames, `PROTO_MIN` / `PROTO_MAX` and `negotiate`, `Redacted`
 
 ### inkterm-audio
 

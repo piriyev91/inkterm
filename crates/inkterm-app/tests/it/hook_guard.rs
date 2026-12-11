@@ -231,7 +231,12 @@ fn default_build_has_no_window_e2e_hook() {
 #[test]
 fn default_build_has_no_session_hooks() {
     let bin = std::fs::read(Path::new(env!("CARGO_BIN_EXE_inkterm"))).expect("read the binary");
-    for hook in [&b"INKTERM_SESSION_E2E"[..], b"INKTERM_MUX_EXE"] {
+    for hook in [
+        &b"INKTERM_SESSION_E2E"[..],
+        b"INKTERM_MUX_EXE",
+        b"INKTERM_E2E_OLD_SERVER",
+        b"INKTERM_E2E_CONFIRM",
+    ] {
         assert_eq!(
             contains(&bin, hook),
             cfg!(feature = "e2e-hooks"),

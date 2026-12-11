@@ -329,8 +329,18 @@ fn refused(pid: i32, reason: String, proto_max: u32) -> ConnectError {
 /// `true` when it is gone.
 #[must_use]
 pub fn stop_old_server(pid: i32, wait: Duration) -> bool {
-    if pid <= 1 || u32::try_from(pid).is_ok_and(|p| p == std::process::id()) {
+    let Ok(upid) = u32::try_from(pid) else {
         return false;
+    };
+    if pid <= 1 || upid == std::process::id() {
+        return false;
+    }
+    // The pid was read at the refused handshake, maybe minutes ago behind the alerts: the
+    // server may have ended and the pid gone to another program since. Only an `inkterm-mux`
+    // gets the signal; any other name means the old server is gone.
+    match sys::process_name(upid) {
+        Some(name) if name == "inkterm-mux" => {}
+        _ => return true,
     }
     match sys::terminate(pid) {
         Ok(true) => {}

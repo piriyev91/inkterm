@@ -17,6 +17,8 @@ use serde_json::{Map, Value, json};
 pub const VERSION: u64 = 1;
 /// Larger files are not read (the app's session cap).
 pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// Room kept in the file for the server's overlay and `mux` section.
+const PUT_HEADROOM: u64 = 512 * 1024;
 /// Deeper split trees are not walked (the app's own limit is 32).
 const MAX_DEPTH: usize = 64;
 
@@ -125,6 +127,12 @@ impl Model {
             return Err(PutError::Stale);
         }
         if !is_session(&doc) {
+            return Err(PutError::Bad);
+        }
+        // Its file must stay readable: the pretty form plus room for the server's overlay and
+        // `mux` section stays under the read cap.
+        let pretty = serde_json::to_vec_pretty(&doc).map_or(usize::MAX, |b| b.len());
+        if pretty as u64 > MAX_FILE_BYTES - PUT_HEADROOM {
             return Err(PutError::Bad);
         }
         if let Some(obj) = doc.as_object_mut() {
@@ -415,6 +423,10 @@ mod tests {
             Err(PutError::Bad)
         );
         assert_eq!(m.put(0, json!([1])), Err(PutError::Bad));
+        // A document whose file would pass the read cap.
+        let mut huge = doc();
+        huge["pad"] = json!("x".repeat(usize::try_from(MAX_FILE_BYTES).unwrap()));
+        assert_eq!(m.put(0, huge), Err(PutError::Bad));
         m.tombstone(
             3,
             ExitStatus {

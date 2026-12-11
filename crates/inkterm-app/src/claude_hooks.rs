@@ -100,6 +100,16 @@ impl Node {
     }
 }
 
+/// Adds a member; `None` for a repeated name (Claude Code keeps the last, an edit here would
+/// change the first, so such a file is not edited at all).
+fn push_unique(members: &mut Vec<(String, usize, Node)>, m: (String, usize, Node)) -> Option<()> {
+    if members.iter().any(|o| o.0 == m.0) {
+        return None;
+    }
+    members.push(m);
+    Some(())
+}
+
 struct Reader<'a> {
     s: &'a [u8],
     i: usize,
@@ -143,7 +153,7 @@ impl Reader<'_> {
                         };
                         self.eat(b':')?;
                         let v = self.value()?;
-                        members.push((key, key_at, v));
+                        push_unique(&mut members, (key, key_at, v))?;
                         self.ws();
                         match self.s.get(self.i)? {
                             b',' => self.i += 1,
@@ -556,12 +566,7 @@ fn write_atomic(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
         std::process::id()
     ));
     {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(mode)
-            .open(&tmp)?;
+        let mut f = new_private(&tmp, mode)?;
         f.set_permissions(std::fs::Permissions::from_mode(mode))?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
@@ -569,6 +574,22 @@ fn write_atomic(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
     std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
+}
+
+/// A fresh file at `tmp` for a write-then-rename: a stale one is removed first, the open never
+/// follows a symlink and fails on anything already there (`O_EXCL | O_NOFOLLOW`).
+fn new_private(tmp: &Path, mode: u32) -> std::io::Result<std::fs::File> {
+    match std::fs::remove_file(tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(mode)
+        .open(tmp)
 }
 
 /// The real file behind `path` (a symlinked settings file is edited where it lives).
@@ -587,8 +608,12 @@ pub(crate) fn install_shim(mux: &Path, shim: &Path) -> std::io::Result<()> {
         .mode(0o700)
         .create(dir)?;
     let tmp = dir.join(format!(".inkterm-note.{}", std::process::id()));
-    std::fs::copy(mux, &tmp)?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    {
+        let mut out = new_private(&tmp, 0o755)?;
+        out.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        std::io::copy(&mut std::fs::File::open(mux)?, &mut out)?;
+        out.sync_all()?;
+    }
     std::fs::rename(&tmp, shim).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
@@ -631,9 +656,10 @@ fn load(home: &Path) -> Result<(Option<String>, PathBuf, u32), String> {
 pub(crate) fn enable(home: &Path, mux: &Path) -> Result<State, String> {
     let (text, real, mode) = load(home)?;
     let shim = shim_path(home);
-    install_shim(mux, &shim).map_err(|e| format!("cannot install the shim: {e}"))?;
+    // The text first: a file of an unexpected shape changes nothing but the backup.
     let new = enable_text(text.as_deref().unwrap_or(""), &command_for(&shim))
         .ok_or("the settings file has an unexpected shape")?;
+    install_shim(mux, &shim).map_err(|e| format!("cannot install the shim: {e}"))?;
     if text.as_deref() != Some(new.as_str()) {
         if let Some(dir) = real.parent() {
             let _ = std::fs::DirBuilder::new()
@@ -811,6 +837,8 @@ mod tests {
             "{\"hooks\": []}",
             "{\"hooks\": {\"SessionStart\": {}}}",
             "nul",
+            "{\"hooks\": {}, \"hooks\": {}}",
+            "{\"hooks\": {\"SessionEnd\": [], \"SessionEnd\": []}}",
         ] {
             assert_eq!(state_of(Some(bad)), State::Unreadable, "{bad}");
             assert!(enable_text(bad, CMD).is_none(), "{bad}");

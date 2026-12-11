@@ -482,3 +482,42 @@ fn the_server_end_of_a_data_connection_hangs_up_when_the_pane_is_unknown() {
     let mut buf = [0u8; 1];
     assert!(matches!(raw.read(&mut buf), Ok(0) | Err(_)));
 }
+
+/// D-SS-27: the server owns `INKTERM_PANE_ID`, `INKTERM_PANE_TOKEN` and `INKTERM_MUX_SOCKET`
+/// also when a client puts them inside `options.env` (a profile's env).
+#[test]
+fn the_server_owned_variables_win_over_options_env() {
+    let td = TestDir::new();
+    let work = td.scratch();
+    let h = start_inproc(td.path());
+    let mut gui = Ctl::gui(h.socket_path());
+    let mut opts = shell(&work);
+    opts["env"] = serde_json::json!([
+        ["INKTERM_PANE_ID", "999"],
+        ["INKTERM_PANE_TOKEN", "00000000000000000000000000000000"],
+        ["INKTERM_MUX_SOCKET", "/tmp/elsewhere.sock"],
+        ["KEEP_ME", "yes"]
+    ]);
+    let key = gui.spawn(opts, 200, 24);
+    let mut data = DataClient::subscribe(h.socket_path(), key, 200, 24);
+    data.input("echo V=$INKTERM_PANE_ID:$INKTERM_PANE_TOKEN:$INKTERM_MUX_SOCKET:$KEEP_ME END\n");
+    assert!(data.pump_until(|c| {
+        c.text()
+            .lines()
+            .any(|l| l.starts_with("V=") && l.contains(" END"))
+    }));
+    let line = data
+        .text()
+        .lines()
+        .find(|l| l.starts_with("V=") && l.contains(" END"))
+        .unwrap()
+        .trim_end()
+        .to_owned();
+    let v: Vec<&str> = line["V=".len()..line.len() - " END".len()]
+        .split(':')
+        .collect();
+    assert_eq!(v[0], key.to_string(), "{line}");
+    assert_ne!(v[1], "00000000000000000000000000000000", "{line}");
+    assert_eq!(v[2], h.socket_path().to_str().unwrap(), "{line}");
+    assert_eq!(v[3], "yes", "{line}");
+}

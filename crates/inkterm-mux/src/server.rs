@@ -30,7 +30,7 @@ use inkterm_workspace::Event as StatusEvent;
 use crate::dir::{self, Claim, DirError};
 use crate::log::Log;
 use crate::model::{AgentRow, Model, Overlay, PutError};
-use crate::pane::{Hub, Pane, Sub, run_writer};
+use crate::pane::{Hold, Hub, Pane, Sub, run_writer};
 use crate::state::{self, StatePaths};
 use crate::sys;
 
@@ -504,6 +504,14 @@ impl Inner {
             ms.due = None;
             ms.model.file_bytes(&overlay, next_key)
         };
+        // Never a file the next start could not read: the last good one stays.
+        if bytes.len() as u64 > crate::model::MAX_FILE_BYTES {
+            self.log.line(format_args!(
+                "state write skipped: too large bytes={}",
+                bytes.len()
+            ));
+            return;
+        }
         let _guard = lock(&self.write_lock);
         if let Err(e) = state::write_atomic(&paths.file, &bytes) {
             self.log
@@ -1146,6 +1154,13 @@ pub fn parse_spawn(
         }
         opts.env.push((k.clone(), v.clone()));
     }
+    // ... also inside `options` (profile env, D-SS-78).
+    opts.env.retain(|(k, _)| {
+        !matches!(
+            k.as_str(),
+            "INKTERM_PANE_ID" | "INKTERM_PANE_TOKEN" | "INKTERM_MUX_SOCKET"
+        )
+    });
     Ok((opts, cfg, TermSize::new(size.rows, size.cols)))
 }
 
@@ -1276,7 +1291,8 @@ fn spawn_reserved(
             .name(format!("mux-resume-{key}"))
             .spawn(move || {
                 std::thread::sleep(RESUME_WAIT);
-                if p.finish_resume(false, |b| write_input_all(&p, b)) {
+                if p.finish_resume(false) {
+                    p.drain_resume(|b| write_input_all(&p, b));
                     p.note_left();
                     i.log
                         .line(format_args!("agent resume: no prompt key={}", p.key));
@@ -1371,8 +1387,17 @@ fn data_session(
             };
             match data {
                 DataFrame::Input(bytes) => {
-                    // Held, in order, while a resume line waits for its prompt (D-SS-51).
-                    if pane.hold_input(&bytes) {
+                    // Held, in order, while a resume line waits for its prompt (D-SS-51); while
+                    // its writer drains, a full hold makes this connection wait (D-SS-74).
+                    let direct = loop {
+                        match pane.hold_input(&bytes) {
+                            Hold::Held => break false,
+                            Hold::Direct => break true,
+                            Hold::Full if pane.is_dead() || conn.is_closed() => break false,
+                            Hold::Full => std::thread::sleep(INPUT_RETRY),
+                        }
+                    };
+                    if !direct {
                         continue;
                     }
                     // Typing is liveness evidence for a waiting note clear (D-SS-44).
@@ -1515,10 +1540,18 @@ fn handle_event(inner: &Arc<Inner>, pane: &Arc<Pane>, event: &TermEvent) {
         TermEvent::CommandRunning { running: false } => pane.note_left(),
         // The shell's first prompt: the waiting resume line is typed (D-SS-38).
         TermEvent::PromptMark(m) if m.kind == PromptMarkKind::PromptStart => {
-            if pane.finish_resume(true, |b| write_input_all(pane, b)) {
+            if pane.finish_resume(true) {
                 inner
                     .log
                     .line(format_args!("agent resumed key={}", pane.key));
+                // Off the event thread: the writes may wait on a full PTY queue.
+                let p = Arc::clone(pane);
+                let spawned = std::thread::Builder::new()
+                    .name(format!("mux-resume-write-{}", pane.key))
+                    .spawn(move || p.drain_resume(|b| write_input_all(&p, b)));
+                if spawned.is_err() {
+                    pane.drain_resume(|b| write_input_all(pane, b));
+                }
             }
         }
         TermEvent::CommandRunning { running: true } => {

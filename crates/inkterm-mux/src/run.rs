@@ -14,9 +14,10 @@ use crate::sys;
 /// argument must never start one in the user's directory by accident. `Some` is the exit code
 /// of a run that is not a server: `--version`, or the usage (2).
 fn not_a_server(args: &[std::ffi::OsString]) -> Option<ExitCode> {
-    match args.first().and_then(|a| a.to_str()) {
-        None | Some("--detach") if args.len() <= 1 => None,
-        Some("--version") if args.len() == 1 => {
+    match args {
+        [] => None,
+        [a] if a == "--detach" => None,
+        [a] if a == "--version" => {
             println!("inkterm-mux {}", crate::server::BUILD);
             Some(ExitCode::SUCCESS)
         }

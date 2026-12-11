@@ -7,6 +7,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.10](https://github.com/piriyev91/inkterm/compare/v0.1.9...v0.1.10) - 2026-12-11
+
+### Added
+
+- *(session)* Claude resume, version handling and the security pass (WP-SS9a..11) ([#39](https://github.com/piriyev91/inkterm/pull/39))
+- *(session)* session server with server-owned panes, quit and crash recovery (WP-SS4..8) ([#36](https://github.com/piriyev91/inkterm/pull/36))
+
 ## [0.1.9](https://github.com/piriyev91/inkterm/compare/v0.1.8...v0.1.9) - 2026-12-11
 
 ### Added

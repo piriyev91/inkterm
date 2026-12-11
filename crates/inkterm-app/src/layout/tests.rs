@@ -504,6 +504,7 @@ fn pane_info(p: PaneId) -> PaneState {
         profile: p.0.is_multiple_of(2).then(|| "work".to_owned()),
         cwd: Some(format!("/Users/me/src/project-{}", p.0)),
         name: None,
+        key: None,
     }
 }
 
@@ -622,6 +623,7 @@ fn session_restore_repairs_or_skips_bad_layouts() {
                     height: 10.0,
                 }),
                 fullscreen: false,
+                hidden: false,
                 active_tab: 7,
                 spaces: inkterm_workspace::SpacesSession::default(),
                 tabs: vec![tab(bad.clone()), tab(good)],
@@ -629,6 +631,7 @@ fn session_restore_repairs_or_skips_bad_layouts() {
             session::WindowState {
                 frame: None,
                 fullscreen: false,
+                hidden: false,
                 active_tab: 0,
                 spaces: inkterm_workspace::SpacesSession::default(),
                 tabs: vec![tab(bad)],
@@ -663,6 +666,7 @@ fn session_restore_repairs_or_skips_bad_layouts() {
         windows: vec![session::WindowState {
             frame: None,
             fullscreen: false,
+            hidden: false,
             active_tab: 0,
             spaces: inkterm_workspace::SpacesSession::default(),
             tabs: vec![tab(deep)],

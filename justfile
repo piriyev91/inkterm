@@ -211,10 +211,16 @@ e2e-mark:
 # deadline recomputes over 5 s idle with the sidebar shown, no view built while it is hidden, and a long-running
 # child that keeps its pid when its tab moves to another window (needs a GUI session).
 e2e-sidebar:
+    cargo build --locked --offline -p inkterm-mux
     cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 sidebar_e2e::
 
 # Dock reopen (D-APP-REOPEN-1): the real binary, hidden, closes its last window the way the red X does and
 # the reopen request must open one again (needs a GUI session).
+# Session server transport (WP-SS5a, T-SS-E2E): the real binary, hidden, with the real inkterm-mux beside it.
+e2e-session:
+    cargo build --locked --offline -p inkterm-mux
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 session_e2e::
+
 e2e-reopen:
     cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 reopen_e2e::
 
@@ -288,6 +294,12 @@ bench-sidebar:
 # are hard in WP-SS5c / WP-SS11 on the GUI path. Needs no GUI session.
 bench-session-prov:
     cargo bench -p inkterm-term --bench session_provisional --locked --offline
+
+# T-BENCH ss_resize (WP-SS5c, D-SS-79): a live drag under an output flood on the real client path minus the
+# window (remote pane over the server socket) against a monolithic PTY pane; A/B rounds with the load and core
+# count; prints PASS/MISS for the flood resize gate and the resync frame gate, NOT VERIFIED when load >= cores/2.
+bench-ss-resize:
+    cargo bench -p inkterm-mux --bench ss_resize --locked --offline
 
 # T-BENCH wan_cpu (FR-WAN-8): CPU of one appearance (5 rounds, median, hidden RELEASE binary with the
 # e2e hook minus a no-hook baseline) against the D192 budgets (12% over the appearance, 1.5% over 60 s hard); needs a GUI session.

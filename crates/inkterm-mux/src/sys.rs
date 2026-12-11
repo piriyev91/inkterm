@@ -223,6 +223,111 @@ pub fn install_signal_handlers() -> io::Result<UnixStream> {
     Ok(read)
 }
 
+/// Waits at most `timeout` for `fd` to become readable (a listener: a connection is waiting).
+/// `false` on timeout or error; the caller looks at its own state and asks again.
+pub fn wait_readable(fd: &impl std::os::fd::AsRawFd, timeout: std::time::Duration) -> bool {
+    let mut pfd = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ms = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: `pfd` is one valid `pollfd` for the duration of the call.
+    let rc = unsafe { libc::poll(&raw mut pfd, 1, ms) };
+    rc > 0 && pfd.revents & libc::POLLIN != 0
+}
+
+/// Command name of a process (`proc_name`; the app's `inkterm_macos::macos::process_name`,
+/// which this crate cannot depend on); `None` if it is gone.
+#[must_use]
+pub fn process_name(pid: u32) -> Option<String> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut buf = [0u8; 128];
+    // SAFETY: `buf` is writable for the `buf.len()` bytes passed; `proc_name` writes at most
+    // that many and returns the length (0 on failure).
+    let n = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), 128) };
+    let n = usize::try_from(n).ok().filter(|n| *n > 0)?;
+    let name = String::from_utf8_lossy(&buf[..n.min(buf.len())])
+        .trim()
+        .to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Current directory of a process (`proc_pidinfo`, `PROC_PIDVNODEPATHINFO`; the app's
+/// `inkterm_macos::macos::process_cwd`, which this crate cannot depend on, AC-1.5); `None` if
+/// it is gone or the call is refused.
+#[must_use]
+pub fn process_cwd(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let pid = libc::c_int::try_from(pid).ok()?;
+    // SAFETY: an all-zero `proc_vnodepathinfo` is a valid value (integers and byte arrays).
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_vnodepathinfo>()).ok()?;
+    // SAFETY: `info` is a writable buffer of exactly `size` bytes, as `proc_pidinfo` requires
+    // for `PROC_PIDVNODEPATHINFO`; the call only writes inside it.
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            std::ptr::addr_of_mut!(info).cast(),
+            size,
+        )
+    };
+    if got != size {
+        return None;
+    }
+    let bytes: Vec<u8> = info
+        .pvi_cdir
+        .vip_path
+        .iter()
+        .flatten()
+        .take_while(|c| **c != 0)
+        .map(|c| *c as u8)
+        .collect();
+    let path = PathBuf::from(std::ffi::OsStr::from_bytes(&bytes));
+    path.is_absolute().then_some(path)
+}
+
+/// The middle process of the double fork (D-SS-2, D-SS-56). Forks once: the parent waits until
+/// the child reports, with one byte on a pipe, that it serves or that another server already
+/// does, then leaves at once (`_exit`, no destructors) with status 0, or 3 when the pipe closed
+/// without a report (the start failed). The child starts a new session, moves to `/` and
+/// returns the write end of the pipe for [`report_ready`]. The GUI waits for the parent, so the
+/// server is never the GUI's child and its socket is up when that wait returns.
+///
+/// Call it while the process has one thread (first thing in `main`).
+///
+/// # Errors
+/// The pipe or the fork failed.
+pub fn detach() -> io::Result<std::io::PipeWriter> {
+    let (mut reader, writer) = std::io::pipe()?;
+    // SAFETY: the process is single-threaded here (documented precondition), so the child may
+    // run any code after `fork`.
+    match unsafe { libc::fork() } {
+        -1 => Err(io::Error::last_os_error()),
+        0 => {
+            drop(reader);
+            // SAFETY: plain syscall; a failure (already a group leader) leaves the session as is.
+            unsafe { libc::setsid() };
+            let _ = std::env::set_current_dir("/");
+            Ok(writer)
+        }
+        _ => {
+            drop(writer);
+            let mut byte = [0u8; 1];
+            let reported = matches!(std::io::Read::read(&mut reader, &mut byte), Ok(1));
+            // SAFETY: ends this process at once; nothing of it is needed any more.
+            unsafe { libc::_exit(if reported { 0 } else { 3 }) }
+        }
+    }
+}
+
+/// Tells the waiting parent of [`detach`] that the server serves (or another one does).
+pub fn report_ready(mut writer: std::io::PipeWriter) {
+    let _ = std::io::Write::write_all(&mut writer, &[1]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

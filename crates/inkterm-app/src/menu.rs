@@ -222,6 +222,7 @@ pub const fn title(action: Action) -> &'static str {
         Action::NewTab => "New Tab",
         Action::ClosePane => "Close",
         Action::CloseWindow => "Close Window",
+        Action::CloseWindowEndSessions => "Close Window and End Sessions",
         Action::SplitRight => "Split Right",
         Action::SplitDown => "Split Down",
         Action::FocusPaneLeft | Action::ResizePaneLeft => "Left",
@@ -300,6 +301,7 @@ pub const fn title(action: Action) -> &'static str {
         Action::CheckForUpdates => "Check for Updates…",
         Action::Help => "Inkterm Guide",
         Action::Quit => "Quit Inkterm",
+        Action::QuitEndSessions => "Quit and End All Sessions",
     }
 }
 
@@ -325,6 +327,7 @@ pub const WINDOWLESS: &[Action] = &[
     Action::CycleWeather,
     Action::Help,
     Action::Quit,
+    Action::QuitEndSessions,
 ];
 
 /// The native key equivalent of an action's menu item: its effective chord, if `muda` has a
@@ -618,6 +621,8 @@ pub enum Entry {
     System(System),
     /// The profile submenu, filled from the profile names.
     Profiles(ProfileTarget),
+    /// The "Hidden Windows" submenu (session mode, FR-SS-9), filled from the hidden windows.
+    HiddenWindows,
     /// A submenu.
     Submenu(&'static str, Vec<Entry>),
     /// A separator.
@@ -655,6 +660,7 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
                 Sys(System::ShowAll),
                 Separator,
                 item(A::Quit),
+                item(A::QuitEndSessions),
             ],
         ),
         (
@@ -674,6 +680,7 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
                 Separator,
                 item(A::ClosePane),
                 item(A::CloseWindow),
+                item(A::CloseWindowEndSessions),
             ],
         ),
         (
@@ -793,6 +800,8 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
                 item(A::ZoomPane),
                 item(A::EqualizePanes),
                 Separator,
+                Entry::HiddenWindows,
+                Separator,
                 Sys(System::BringAllToFront),
             ],
         ),
@@ -880,9 +889,15 @@ pub enum Command {
     Profile(ProfileTarget, String),
     /// An item of a sidebar context menu (FR-SB-8).
     Sidebar(inkterm_core::sidebar::menu::Cmd),
+    /// A hidden window of the "Hidden Windows" submenu (winit window id as `u64`).
+    ShowWindow(u64),
+    /// "Show All Windows" of that submenu.
+    ShowAllWindows,
 }
 
 const PROFILE_WINDOW: &str = "profile_window:";
+const SHOW_WINDOW: &str = "show_window:";
+const SHOW_ALL_WINDOWS: &str = "show_all_windows";
 const PROFILE_TAB: &str = "profile_tab:";
 const CONTEXT: &str = "context:";
 
@@ -895,6 +910,8 @@ pub fn menu_id(cmd: &Command) -> String {
         Command::Sidebar(c) => inkterm_core::sidebar::menu::menu_id(c),
         Command::Profile(ProfileTarget::Window, n) => format!("{PROFILE_WINDOW}{n}"),
         Command::Profile(ProfileTarget::Tab, n) => format!("{PROFILE_TAB}{n}"),
+        Command::ShowWindow(id) => format!("{SHOW_WINDOW}{id}"),
+        Command::ShowAllWindows => SHOW_ALL_WINDOWS.to_owned(),
     }
 }
 
@@ -909,6 +926,12 @@ pub fn decode(id: &str) -> Option<Command> {
     }
     if let Some(n) = id.strip_prefix(PROFILE_TAB) {
         return Some(Command::Profile(ProfileTarget::Tab, n.to_owned()));
+    }
+    if let Some(n) = id.strip_prefix(SHOW_WINDOW) {
+        return n.parse().ok().map(Command::ShowWindow);
+    }
+    if id == SHOW_ALL_WINDOWS {
+        return Some(Command::ShowAllWindows);
     }
     if let Some(n) = id.strip_prefix(CONTEXT) {
         return ContextAction::ALL
@@ -936,6 +959,7 @@ pub struct AppMenu {
     items: Vec<(Action, Option<&'static str>, MenuItem)>,
     checks: Vec<(Action, CheckMenuItem)>,
     profiles: Vec<Submenu>,
+    hidden_windows: Option<Submenu>,
     window_menu: Option<Submenu>,
     help_menu: Option<Submenu>,
     edit_menu: Option<Submenu>,
@@ -953,6 +977,7 @@ struct Built {
     items: Vec<(Action, Option<&'static str>, MenuItem)>,
     checks: Vec<(Action, CheckMenuItem)>,
     profiles: Vec<Submenu>,
+    hidden_windows: Option<Submenu>,
 }
 
 fn system_item(s: System) -> PredefinedMenuItem {
@@ -1039,6 +1064,11 @@ fn fill(
                 built.profiles.push(sub.clone());
                 append(&sub)
             }
+            Entry::HiddenWindows => {
+                let sub = Submenu::new("Hidden Windows", false);
+                built.hidden_windows = Some(sub.clone());
+                append(&sub)
+            }
             Entry::Submenu(title, children) => {
                 let sub = Submenu::new(*title, true);
                 fill(&|i| sub.append(i), children, shortcuts, state, built);
@@ -1089,6 +1119,7 @@ impl AppMenu {
             items: built.items,
             checks: built.checks,
             profiles: built.profiles,
+            hidden_windows: built.hidden_windows,
             window_menu,
             help_menu,
             edit_menu,
@@ -1099,6 +1130,16 @@ impl AppMenu {
     /// the Help menu (search field).
     pub fn install(&self) {
         self.menu.init_for_nsapp();
+        // `muda` has no alternate items: the ending Quit becomes the Option alternate of Quit
+        // once the bar is AppKit's (D-SS-66).
+        if !inkterm_macos::dock::set_menu_alternate(title(Action::CloseWindowEndSessions)) {
+            tracing::warn!("menu: the Close Window alternate was not found");
+        }
+        if inkterm_macos::dock::set_menu_alternate(title(Action::QuitEndSessions)) {
+            tracing::info!("menu: the ending Quit is the Option alternate of Quit");
+        } else {
+            tracing::warn!("menu: the Quit alternate was not found");
+        }
         if let Some(w) = &self.window_menu {
             w.set_as_windows_menu_for_nsapp();
         }
@@ -1131,6 +1172,50 @@ impl AppMenu {
                 tracing::warn!("menu {}: {e}", a.name());
             }
         }
+    }
+
+    /// Replaces the items of the "Hidden Windows" submenu: one per hidden window
+    /// (`(id, title)`), then "Show All Windows"; disabled when there is none (FR-SS-9).
+    pub fn set_hidden_windows(&self, list: &[(u64, String)]) {
+        let Some(sub) = &self.hidden_windows else {
+            return;
+        };
+        for old in sub.items() {
+            let removed = match &old {
+                MenuItemKind::MenuItem(i) => sub.remove(i),
+                MenuItemKind::Predefined(i) => sub.remove(i),
+                _ => Ok(()),
+            };
+            if let Err(e) = removed {
+                tracing::warn!("menu: {e}");
+            }
+        }
+        for (id, title) in list {
+            let it = MenuItem::with_id(
+                MenuId::new(menu_id(&Command::ShowWindow(*id))),
+                title,
+                true,
+                None,
+            );
+            if let Err(e) = sub.append(&it) {
+                tracing::warn!("menu: {e}");
+            }
+        }
+        if !list.is_empty() {
+            let all = MenuItem::with_id(
+                MenuId::new(menu_id(&Command::ShowAllWindows)),
+                "Show All Windows",
+                true,
+                None,
+            );
+            if let Err(e) = sub
+                .append(&PredefinedMenuItem::separator())
+                .and_then(|()| sub.append(&all))
+            {
+                tracing::warn!("menu: {e}");
+            }
+        }
+        sub.set_enabled(!list.is_empty());
     }
 
     /// Replaces the items of the two profile submenus.

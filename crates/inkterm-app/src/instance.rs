@@ -71,6 +71,10 @@ pub(crate) enum OpenRequest {
     NewWindow,
     /// Dock menu entry of an open window (winit window id): bring it forward.
     ShowWindow(u64),
+    /// Dock menu "Show All Windows" (FR-SS-9).
+    ShowAllWindows,
+    /// Dock menu "Quit and End All Sessions" (D-SS-42).
+    QuitEndSessions,
 }
 
 /// What a new pane is started with.
@@ -113,6 +117,8 @@ impl OpenRequest {
             Request::Reopen => Self::Reopen,
             Request::NewWindow => Self::NewWindow,
             Request::ShowWindow(id) => Self::ShowWindow(id),
+            Request::ShowAllWindows => Self::ShowAllWindows,
+            Request::QuitEndSessions => Self::QuitEndSessions,
         }
     }
 
@@ -147,7 +153,9 @@ impl OpenRequest {
                 ..SpawnParams::default()
             }),
             Self::NewWindow => Some(SpawnParams::default()),
-            Self::Reopen | Self::ShowWindow(_) => None,
+            Self::Reopen | Self::ShowWindow(_) | Self::ShowAllWindows | Self::QuitEndSessions => {
+                None
+            }
         }
     }
 }

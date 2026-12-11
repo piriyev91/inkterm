@@ -1,10 +1,11 @@
 //! The server: accept loop, client registry, lifetime (D-SS-4), takeover (D-SS-54), pane table,
-//! spawn and kill, pane events (WP-SS3 scope: no model, no state file, no agent notes).
+//! spawn and kill, pane events (WP-SS3); the model document, pane status, tombstones, freeze and
+//! the debounced state file (WP-SS4). No agent notes yet.
 //!
-//! Threads, no timers: an accept thread, one thread per connection (plus a writer thread per
-//! data connection) and one event thread for all panes. Everything blocks; nothing polls on a
-//! clock (D-SS-23). Lock order: `State` before a pane's locks is never taken together; the
-//! pane lock rules are in `pane.rs`.
+//! Threads, no polling: an accept thread, one thread per connection (plus a writer thread per
+//! data connection), one event thread for all panes and one state writer that sleeps until its
+//! debounce deadline (D-SS-23, D-SS-34). Lock order: `State`, then `ModelState`, then a pane's
+//! small mutexes (`cwd`, `status`, `exit`); the engine lock rules are in `pane.rs`.
 
 use std::collections::HashMap;
 use std::io::{self, Read};
@@ -21,9 +22,14 @@ use inkterm_mux_proto::{
 };
 use inkterm_term::{OutputTap, PtyOptions, TermEvent, TermSize, Terminal, TerminalConfig};
 
+use inkterm_mux_proto::{Facts, KeyedFacts, ModelSnapshot};
+use inkterm_workspace::Event as StatusEvent;
+
 use crate::dir::{self, Claim, DirError};
 use crate::log::Log;
+use crate::model::{Model, PutError};
 use crate::pane::{Hub, Pane, Sub, run_writer};
+use crate::state::{self, StatePaths};
 use crate::sys;
 
 /// Build string in `Hello` / `Welcome`.
@@ -44,13 +50,27 @@ pub const MAX_DIM: u16 = 1024;
 const MAX_ENV_ENTRIES: usize = 1024;
 const MAX_ENV_BYTES: usize = 1 << 20;
 /// Pause after a failed `accept` (descriptor exhaustion).
+/// How often the accept loop looks at `stopping` while no client connects.
+const ACCEPT_POLL: Duration = Duration::from_millis(500);
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 /// Pause between retries while a pane's input queue is full (only while blocked).
 const INPUT_RETRY: Duration = Duration::from_millis(5);
 /// Default idle grace (D-SS-74).
 pub const DEFAULT_IDLE_GRACE: Duration = Duration::from_secs(30);
-/// Sentinel key that stops the event thread.
+/// Sentinel key, never a pane key.
 const STOP_EVENTS: u64 = u64::MAX;
+/// State file debounce (D-SS-34).
+const STATE_DEBOUNCE: Duration = Duration::from_secs(1);
+
+/// A message to the event thread.
+enum Msg {
+    /// The pane has terminal events to take.
+    Wake(u64),
+    /// The pane produced its first output since `Pane.Seen` (D-SS-11).
+    Output(u64),
+    /// Stop the thread.
+    Stop,
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -87,6 +107,8 @@ pub struct Config {
     pub idle_grace: Duration,
     /// Replaces the real PTY spawn (tests).
     pub spawner: Option<Arc<SpawnFn>>,
+    /// The state file; `None` keeps the model in memory only (tests).
+    pub state: Option<StatePaths>,
 }
 
 /// Why the server stopped.
@@ -96,6 +118,8 @@ pub enum StopReason {
     Empty,
     /// `SIGTERM` or an explicit [`Handle::shutdown`]: every pane was hung up.
     Terminated,
+    /// `Server.Shutdown` from the GUI (D-SS-42): every pane was hung up.
+    Requested,
 }
 
 /// Result of [`start`].
@@ -142,7 +166,16 @@ impl Handle {
     pub fn wait(self) -> StopReason {
         let _ = self.accept.join();
         let _ = self.events.join();
+        let writer = lock(&self.inner.writer).take();
+        if let Some(w) = writer {
+            let _ = w.join();
+        }
         *lock(&self.inner.reason)
+    }
+
+    /// Writes the state file now (tests and diagnostics); nothing while frozen.
+    pub fn write_state(&self) {
+        self.inner.write_state();
     }
 }
 
@@ -209,8 +242,27 @@ struct State {
     gui: Option<Arc<Conn>>,
 }
 
+/// The model and the writer's bookkeeping.
+struct ModelState {
+    model: Model,
+    /// After `Server.Freeze`, nothing is persisted until a GUI attaches (D-SS-45).
+    frozen: bool,
+    /// The debounce deadline of the next write (D-SS-34).
+    due: Option<Instant>,
+    /// The writer thread ends.
+    stop: bool,
+}
+
 struct Inner {
     socket_path: PathBuf,
+    /// The clock origin of every pane status.
+    epoch: Instant,
+    paths: Option<StatePaths>,
+    model: Mutex<ModelState>,
+    model_cv: Condvar,
+    /// Serialises file writes.
+    write_lock: Mutex<()>,
+    writer: Mutex<Option<std::thread::JoinHandle<()>>>,
     allowed_uid: u32,
     started: u64,
     log: Log,
@@ -223,7 +275,7 @@ struct Inner {
     next_conn: AtomicU64,
     stopping: AtomicBool,
     reason: Mutex<StopReason>,
-    events: Sender<u64>,
+    events: Sender<Msg>,
 }
 
 /// Claims the directory and the lock, binds the socket and starts serving.
@@ -245,8 +297,23 @@ pub fn start(config: Config) -> Result<Start, DirError> {
         .map_or(0, |d| d.as_secs());
     let (tx, rx) = channel();
     let spawner = config.spawner.unwrap_or_else(|| Arc::new(real_spawn));
+    let (model, next_key) = config
+        .state
+        .as_ref()
+        .map_or_else(|| (Model::default(), 1), |p| state::load(p, &log));
     let inner = Arc::new(Inner {
         socket_path,
+        epoch: Instant::now(),
+        paths: config.state,
+        model: Mutex::new(ModelState {
+            model,
+            frozen: false,
+            due: None,
+            stop: false,
+        }),
+        model_cv: Condvar::new(),
+        write_lock: Mutex::new(()),
+        writer: Mutex::new(None),
         allowed_uid: config.allowed_uid,
         started,
         log,
@@ -257,7 +324,7 @@ pub fn start(config: Config) -> Result<Start, DirError> {
         state: Mutex::new(State {
             panes: HashMap::new(),
             reserved: std::collections::HashSet::new(),
-            next_key: 1,
+            next_key,
             conns: HashMap::new(),
             gui: None,
         }),
@@ -277,6 +344,14 @@ pub fn start(config: Config) -> Result<Start, DirError> {
             .name("mux-idle".into())
             .spawn(move || idle_loop(&inner))
             .map_err(DirError::Io)?;
+    }
+    {
+        let w = Arc::clone(&inner);
+        let handle = std::thread::Builder::new()
+            .name("mux-state".into())
+            .spawn(move || writer_loop(&w))
+            .map_err(DirError::Io)?;
+        *lock(&inner.writer) = Some(handle);
     }
     let events = {
         let inner = Arc::clone(&inner);
@@ -315,6 +390,11 @@ impl Inner {
         *lock(&self.reason) = reason;
         self.log
             .line(format_args!("server stopping reason={reason:?}"));
+        // The final write, before any pane is hung up (D-SS-34); `stopping` is already set, so
+        // the exits this causes make no tombstone (D-SS-4, D-SS-53).
+        self.write_state();
+        lock(&self.model).stop = true;
+        self.model_cv.notify_all();
         let (panes, conns) = {
             let st = lock(&self.state);
             (
@@ -322,7 +402,7 @@ impl Inner {
                 st.conns.values().cloned().collect::<Vec<_>>(),
             )
         };
-        if reason == StopReason::Terminated {
+        if reason != StopReason::Empty {
             for pane in &panes {
                 hangup(pane);
             }
@@ -335,7 +415,7 @@ impl Inner {
         for conn in &conns {
             conn.close();
         }
-        let _ = self.events.send(STOP_EVENTS);
+        let _ = self.events.send(Msg::Stop);
         self.idle_cv.notify_all();
         // Wake the accept loop, which is blocked in `accept`.
         let _ = UnixStream::connect(&self.socket_path);
@@ -360,6 +440,116 @@ impl Inner {
         }
     }
 
+    /// Arms the debounced state write (D-SS-34); nothing while frozen or without a file.
+    fn mark_dirty(&self) {
+        if self.paths.is_none() {
+            return;
+        }
+        let mut ms = lock(&self.model);
+        if ms.frozen || ms.stop {
+            return;
+        }
+        if ms.due.is_none() {
+            ms.due = Some(Instant::now() + STATE_DEBOUNCE);
+            self.model_cv.notify_all();
+        }
+    }
+
+    /// Writes the state file now: the document with the panes' folders overlaid, the next key
+    /// and the tombstones. Nothing while frozen (D-SS-45).
+    fn write_state(&self) {
+        let Some(paths) = &self.paths else { return };
+        let (cwds, next_key) = {
+            let st = lock(&self.state);
+            let cwds = st
+                .panes
+                .iter()
+                .filter_map(|(&k, p)| p.cwd().map(|c| (k, c)))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            (cwds, st.next_key)
+        };
+        let bytes = {
+            let mut ms = lock(&self.model);
+            if ms.frozen {
+                return;
+            }
+            ms.due = None;
+            ms.model.file_bytes(&cwds, next_key)
+        };
+        let _guard = lock(&self.write_lock);
+        if let Err(e) = state::write_atomic(&paths.file, &bytes) {
+            self.log
+                .line(format_args!("state write failed: {}", e.kind()));
+        }
+    }
+
+    /// Records that a pane ended (D-SS-53), unless the server is stopping or frozen.
+    fn tombstone(&self, key: u64, status: ExitStatus) {
+        if self.stopping.load(Ordering::Acquire) {
+            return;
+        }
+        {
+            let mut ms = lock(&self.model);
+            if ms.frozen {
+                return;
+            }
+            ms.model.tombstone(key, status);
+        }
+        self.mark_dirty();
+    }
+
+    /// The status clock: time since the server started.
+    fn now(&self) -> Duration {
+        self.epoch.elapsed()
+    }
+
+    /// The document (folders overlaid), its revision and the facts of every pane and tombstone
+    /// (`Model.Get`).
+    fn snapshot(&self) -> ModelSnapshot {
+        let now = self.now();
+        let (mut facts, cwds) = {
+            let st = lock(&self.state);
+            let mut facts = Vec::new();
+            let mut cwds = std::collections::BTreeMap::new();
+            for (&key, pane) in &st.panes {
+                let cwd = pane.cwd();
+                if let Some(c) = &cwd {
+                    cwds.insert(key, c.clone());
+                }
+                facts.push(KeyedFacts {
+                    key,
+                    facts: Facts {
+                        alive: Some(!pane.is_dead()),
+                        exit_status: *lock(&pane.exit),
+                        cwd,
+                        status: serde_json::to_value(pane.status().snapshot(now)).ok(),
+                        ..Facts::default()
+                    },
+                });
+            }
+            (facts, cwds)
+        };
+        let ms = lock(&self.model);
+        for (&key, &status) in &ms.model.tombstones {
+            if !facts.iter().any(|f| f.key == key) {
+                facts.push(KeyedFacts {
+                    key,
+                    facts: Facts {
+                        alive: Some(false),
+                        exit_status: Some(status),
+                        ..Facts::default()
+                    },
+                });
+            }
+        }
+        facts.sort_by_key(|f| f.key);
+        ModelSnapshot {
+            rev: ms.model.rev,
+            doc: crate::model::overlaid(&ms.model.doc, &cwds),
+            facts,
+        }
+    }
+
     fn broadcast_gui(&self, message: &Control) {
         let gui = lock(&self.state).gui.clone();
         if let Some(gui) = gui {
@@ -373,6 +563,38 @@ impl Inner {
 fn hangup(pane: &Pane) {
     pane.terminal.hangup();
     pane.mark_dead();
+}
+
+/// The state writer (D-SS-34): sleeps until the debounce deadline, writes, repeats; ends when
+/// the server stops (the final write is done by `begin_shutdown`).
+fn writer_loop(inner: &Arc<Inner>) {
+    let mut ms = lock(&inner.model);
+    loop {
+        if ms.stop {
+            return;
+        }
+        match ms.due {
+            Some(due) if Instant::now() >= due => {
+                drop(ms);
+                inner.write_state();
+                ms = lock(&inner.model);
+            }
+            Some(due) => {
+                let wait = due.saturating_duration_since(Instant::now());
+                ms = inner
+                    .model_cv
+                    .wait_timeout(ms, wait)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0;
+            }
+            None => {
+                ms = inner
+                    .model_cv
+                    .wait(ms)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
+    }
 }
 
 /// The single timer thread of D-SS-74: sleeps until the armed deadline, then re-checks.
@@ -412,10 +634,17 @@ fn idle_loop(inner: &Arc<Inner>) {
 
 fn accept_loop(inner: &Arc<Inner>, listener: &UnixListener) {
     let mut failing = false;
-    for incoming in listener.incoming() {
+    loop {
+        // Polled, not only woken by a connect to our own socket: if the socket file was removed
+        // (a temp-dir clean-up), that connect fails and a blocked `accept` would never return.
+        let ready = sys::wait_readable(listener, ACCEPT_POLL);
         if inner.stopping.load(Ordering::Acquire) {
             break;
         }
+        if !ready {
+            continue;
+        }
+        let incoming = listener.accept().map(|(s, _)| s);
         let Ok(stream) = incoming else {
             // EMFILE and friends: back off instead of spinning, log once per burst.
             if !failing {
@@ -566,6 +795,8 @@ fn control_session(
         conn.id
     ));
     if kind == ClientKind::Gui {
+        // A GUI attaching lifts a freeze (D-SS-45: e.g. a cancelled logout).
+        lock(&inner.model).frozen = false;
         // The newest GUI takes over (D-SS-54): the old one is told and cut off, every pane stays.
         let old = lock(&inner.state).gui.replace(Arc::clone(conn));
         if let Some(old) = old {
@@ -597,6 +828,13 @@ fn control_session(
         }
     }
     true
+}
+
+fn ok(id: u64) -> Control {
+    Control::Ok {
+        id,
+        data: serde_json::Value::Null,
+    }
 }
 
 fn err(id: u64, code: &str) -> Control {
@@ -669,23 +907,86 @@ fn handle_request(inner: &Arc<Inner>, conn: &Arc<Conn>, kind: ClientKind, msg: C
             conn.send(&if missing {
                 err(id, ErrCode::NO_SUCH_PANE)
             } else {
-                Control::Ok {
-                    id,
-                    data: serde_json::Value::Null,
-                }
+                ok(id)
             })
         }
-        // Later packages: model (WP-SS4), `Pane.Procs` / `Pane.Config` / `Pane.Seen` / shutdown /
-        // freeze (WP-SS6, WP-SS7). Answered, never fatal (D-SS-16).
-        Control::ModelGet { id }
-        | Control::ModelPut { id, .. }
-        | Control::PaneProcs { id, .. }
-        | Control::PaneConfig { id, .. }
-        | Control::PaneSeen { id, .. }
-        | Control::ServerShutdown { id, .. }
-        | Control::ServerFreeze { id } => conn.send(&err(id, ErrCode::UNSUPPORTED)),
+        Control::ModelGet { .. }
+        | Control::ModelPut { .. }
+        | Control::PaneSeen { .. }
+        | Control::ServerFreeze { .. } => model_request(inner, conn, msg),
+        // Palette and policy changes (live reload, scheme switch; WP-SS5b).
+        Control::PaneConfig { id, key, config } => {
+            let pane = lock(&inner.state).panes.get(&key).cloned();
+            let reply = match (pane, serde_json::from_value::<TerminalConfig>(config)) {
+                (None, _) => err(id, ErrCode::NO_SUCH_PANE),
+                (Some(_), Err(_)) => err(id, ErrCode::BAD_REQUEST),
+                (Some(p), Ok(cfg)) => {
+                    p.terminal.set_config(cfg);
+                    ok(id)
+                }
+            };
+            conn.send(&reply)
+        }
+        // The close dialogs' programs (WP-SS7): sampled now, never on a clock (D-SS-74).
+        Control::PaneProcs { id, keys } => conn.send(&Control::Ok {
+            id,
+            data: pane_procs(inner, &keys),
+        }),
+        // "Quit and End All Sessions" (D-SS-42): the state is written with `mux.ended` (when
+        // asked), every pane is hung up without a tombstone, and the server exits.
+        Control::ServerShutdown { id, end_sessions } => {
+            lock(&inner.model).model.ended = end_sessions;
+            inner.log.line(format_args!(
+                "shutdown requested end_sessions={end_sessions}"
+            ));
+            let sent = conn.send(&ok(id));
+            inner.begin_shutdown(StopReason::Requested);
+            sent
+        }
         // `Agent.Note` is for `kind = note` only; the rest are server-to-client messages.
         Control::AgentNote { id, .. } => conn.send(&err(id, ErrCode::BAD_REQUEST)),
+        _ => false,
+    }
+}
+
+/// `Model.Get`, `Model.Put`, `Pane.Seen` and `Server.Freeze` (WP-SS4).
+fn model_request(inner: &Arc<Inner>, conn: &Arc<Conn>, msg: Control) -> bool {
+    match msg {
+        Control::ModelGet { id } => conn.send(&Control::Ok {
+            id,
+            data: serde_json::to_value(inner.snapshot()).unwrap_or(serde_json::Value::Null),
+        }),
+        Control::ModelPut { id, rev, doc } => {
+            let result = lock(&inner.model).model.put(rev, doc);
+            match result {
+                Ok(rev) => {
+                    inner.mark_dirty();
+                    conn.send(&Control::Ok {
+                        id,
+                        data: serde_json::json!({ "rev": rev }),
+                    })
+                }
+                Err(PutError::Stale) => conn.send(&err(id, ErrCode::STALE_REV)),
+                Err(PutError::Bad) => conn.send(&err(id, ErrCode::BAD_REQUEST)),
+            }
+        }
+        Control::PaneSeen { id, key } => {
+            let pane = lock(&inner.state).panes.get(&key).cloned();
+            conn.send(&match pane {
+                Some(p) => {
+                    lock(&p.status).mark_seen();
+                    p.hub.rearm_output();
+                    ok(id)
+                }
+                None => err(id, ErrCode::NO_SUCH_PANE),
+            })
+        }
+        Control::ServerFreeze { id } => {
+            inner.write_state();
+            lock(&inner.model).frozen = true;
+            inner.log.line(format_args!("state frozen"));
+            conn.send(&ok(id))
+        }
         _ => false,
     }
 }
@@ -805,22 +1106,36 @@ fn spawn_reserved(
         "INKTERM_MUX_SOCKET".to_owned(),
         inner.socket_path.to_string_lossy().into_owned(),
     ));
-    let hub = Hub::new(term_size.cols, term_size.rows);
+    let cwd = opts
+        .cwd
+        .as_ref()
+        .and_then(|c| c.to_str())
+        .map(str::to_owned);
+    let output_tx = Mutex::new(inner.events.clone());
+    let hub = Hub::with_notify(
+        term_size.cols,
+        term_size.rows,
+        Box::new(move || {
+            let _ = lock(&output_tx).send(Msg::Output(key));
+        }),
+    );
     let tx = inner.events.clone();
     let request = SpawnRequest {
         size: term_size,
         config: cfg,
         options: opts,
         wakeup: Box::new(move || {
-            let _ = tx.send(key);
+            let _ = tx.send(Msg::Wake(key));
         }),
         tap: Arc::clone(&hub) as Arc<dyn OutputTap>,
     };
     let Ok(terminal) = (inner.spawner)(request) else {
         return fault(ErrCode::FAULT_SPAWN_FAILED);
     };
-    let pane = Arc::new(Pane::new(key, terminal, hub, token));
+    let pane = Arc::new(Pane::new(key, terminal, hub, token, cwd));
     lock(&inner.state).panes.insert(key, pane);
+    // A key started again is no longer ended.
+    lock(&inner.model).model.tombstones.remove(&key);
     inner.log.line(format_args!("pane spawned key={key}"));
     (reply, None)
 }
@@ -831,13 +1146,12 @@ fn kill_pane(inner: &Arc<Inner>, key: u64) -> bool {
         return false;
     };
     hangup(&pane);
-    pane.hub.finish(
-        ExitStatus {
-            code: None,
-            signal: Some(libc::SIGHUP),
-        },
-        true,
-    );
+    let status = lock(&pane.exit).unwrap_or(ExitStatus {
+        code: None,
+        signal: Some(libc::SIGHUP),
+    });
+    pane.hub.finish(status, true);
+    inner.tombstone(key, status);
     inner.log.line(format_args!("pane killed key={key}"));
     true
 }
@@ -928,14 +1242,24 @@ fn data_session(
     true
 }
 
-fn event_loop(inner: &Arc<Inner>, rx: &Receiver<u64>) {
-    while let Ok(key) = rx.recv() {
-        if key == STOP_EVENTS {
-            break;
-        }
+fn event_loop(inner: &Arc<Inner>, rx: &Receiver<Msg>) {
+    while let Ok(msg) = rx.recv() {
+        let (key, output) = match msg {
+            Msg::Stop => break,
+            Msg::Wake(key) => (key, false),
+            Msg::Output(key) => (key, true),
+        };
         let Some(pane) = lock(&inner.state).panes.get(&key).cloned() else {
             continue;
         };
+        if output {
+            lock(&pane.status).apply(StatusEvent::Output, inner.now(), false);
+            inner.broadcast_gui(&Control::PaneEvent {
+                key,
+                event: PaneEventKind::Output,
+            });
+            continue;
+        }
         for event in pane.terminal.take_events() {
             handle_event(inner, &pane, &event);
         }
@@ -957,9 +1281,15 @@ pub fn map_event(event: &TermEvent) -> Option<PaneEventKind> {
         TermEvent::CommandRunning { running } => {
             PaneEventKind::CommandRunning { running: *running }
         }
-        TermEvent::CommandFinished { status, .. } => {
-            PaneEventKind::CommandFinished { exit: *status }
-        }
+        TermEvent::CommandFinished {
+            status,
+            ran,
+            duration,
+        } => PaneEventKind::CommandFinished {
+            exit: *status,
+            ran: *ran,
+            duration_ms: Some(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
+        },
         // TODO(D-SS-74 item 13, owning WP not assigned): reap the child ourselves to learn the
         // exit signal; the terminal event carries only a code.
         TermEvent::ChildExit(code) => PaneEventKind::Exit {
@@ -985,27 +1315,45 @@ fn handle_event(inner: &Arc<Inner>, pane: &Arc<Pane>, event: &TermEvent) {
         }
         TermEvent::ChildExit(code) => {
             pane.mark_dead();
-            pane.hub.finish(
-                ExitStatus {
-                    code: *code,
-                    signal: None,
-                },
-                false,
-            );
+            let status = ExitStatus {
+                code: *code,
+                signal: None,
+            };
+            *lock(&pane.exit) = Some(status);
+            pane.hub.finish(status, false);
+            inner.tombstone(pane.key, status);
             inner
                 .log
                 .line(format_args!("pane exit key={} code={code:?}", pane.key));
         }
         TermEvent::Fault(_) => {
             pane.mark_dead();
+            *lock(&pane.exit) = Some(ExitStatus::default());
             pane.hub.finish(ExitStatus::default(), false);
+            inner.tombstone(pane.key, ExitStatus::default());
             inner.log.line(format_args!(
                 "pane fault key={} code={}",
                 pane.key,
                 ErrCode::FAULT_PANIC
             ));
         }
+        TermEvent::Cwd { path, .. } => set_cwd(inner, pane, path.clone()),
+        TermEvent::CommandFinished { .. } => {
+            // The process folder, for shells that report none through OSC 7 (D-SS-34).
+            let pid = pane
+                .terminal
+                .foreground_job()
+                .or_else(|| pane.terminal.child_pid());
+            if let Some(path) = pid.and_then(sys::process_cwd)
+                && pane.terminal.cwd().is_none()
+            {
+                set_cwd(inner, pane, path.to_string_lossy().into_owned());
+            }
+        }
         _ => {}
+    }
+    if let Some(ev) = status_event(event) {
+        lock(&pane.status).apply(ev, inner.now(), false);
     }
     if let Some(kind) = map_event(event) {
         inner.broadcast_gui(&Control::PaneEvent {
@@ -1015,6 +1363,59 @@ fn handle_event(inner: &Arc<Inner>, pane: &Arc<Pane>, event: &TermEvent) {
     }
     if matches!(event, TermEvent::ChildExit(_) | TermEvent::Fault(_)) {
         inner.check_lifetime();
+    }
+}
+
+/// The `Pane.Procs` answer: `{"procs": [{"key", "foreground"}]}` for the known panes of `keys`.
+fn pane_procs(inner: &Inner, keys: &[u64]) -> serde_json::Value {
+    let panes: Vec<_> = {
+        let st = lock(&inner.state);
+        keys.iter()
+            .filter_map(|k| st.panes.get(k).map(|p| (*k, Arc::clone(p))))
+            .collect()
+    };
+    let procs: Vec<serde_json::Value> = panes
+        .iter()
+        .map(|(key, p)| serde_json::json!({ "key": key, "foreground": foreground_name(p) }))
+        .collect();
+    serde_json::json!({ "procs": procs })
+}
+
+/// The name of the program in the foreground of a live pane's PTY when it is not the shell
+/// (`Pane.Procs`, the GUI's `close.rs` rule); `None` for an idle shell or an ended pane.
+fn foreground_name(pane: &Pane) -> Option<String> {
+    if pane.is_dead() {
+        return None;
+    }
+    let pgid = pane.terminal.foreground_job()?;
+    Some(sys::process_name(pgid).unwrap_or_default())
+}
+
+/// The status machine's event for a terminal event (D-SS-11); the server never knows whether a
+/// pane is shown, so every event is applied as unseen and `Pane.Seen` clears the flags.
+fn status_event(event: &TermEvent) -> Option<StatusEvent> {
+    Some(match event {
+        TermEvent::CommandRunning { running } => StatusEvent::CommandRunning { running: *running },
+        TermEvent::CommandFinished { status, ran, .. } => StatusEvent::CommandFinished {
+            ran: *ran,
+            status: *status,
+        },
+        TermEvent::Bell => StatusEvent::Bell,
+        TermEvent::ChildExit(_) => StatusEvent::ChildExit,
+        _ => return None,
+    })
+}
+
+/// Records a pane's folder; a change arms the state write.
+fn set_cwd(inner: &Inner, pane: &Pane, path: String) {
+    let changed = {
+        let mut cwd = lock(&pane.cwd);
+        let changed = cwd.as_deref() != Some(path.as_str());
+        *cwd = Some(path);
+        changed
+    };
+    if changed {
+        inner.mark_dirty();
     }
 }
 
@@ -1181,6 +1582,7 @@ mod tests {
             idle_grace: DEFAULT_IDLE_GRACE,
             log_path: None,
             spawner: Some(spawner),
+            state: None,
         })
         .expect("start") else {
             panic!("running");

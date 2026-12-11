@@ -67,12 +67,25 @@ impl TestDir {
 
 /// An in-process server on a real socket and real PTYs.
 pub fn start_inproc(dir: &Path) -> Handle {
+    start_inproc_with(dir, None)
+}
+
+/// [`start_inproc`] with the state file `<dir>/session.json` (WP-SS4).
+pub fn start_inproc_state(dir: &Path) -> Handle {
+    start_inproc_with(
+        dir,
+        Some(inkterm_mux::state::StatePaths::for_dir(dir, false)),
+    )
+}
+
+fn start_inproc_with(dir: &Path, state: Option<inkterm_mux::state::StatePaths>) -> Handle {
     match start(Config {
         dir: dir.to_path_buf(),
         allowed_uid: sys::own_uid(),
         idle_grace: inkterm_mux::server::DEFAULT_IDLE_GRACE,
         log_path: Some(dir.join("mux.log")),
         spawner: None,
+        state,
     })
     .expect("start")
     {
@@ -238,6 +251,16 @@ impl Ctl {
             match self.stream.read(&mut buf) {
                 Ok(0) | Err(_) => return None,
                 Ok(n) => self.dec.push(&buf[..n]),
+            }
+        }
+    }
+
+    /// The next message that is not a server push (`PaneEvent` / `PaneFacts`).
+    pub fn recv_reply(&mut self) -> Option<Control> {
+        loop {
+            match self.recv()? {
+                Control::PaneEvent { .. } | Control::PaneFacts { .. } => {}
+                m => return Some(m),
             }
         }
     }

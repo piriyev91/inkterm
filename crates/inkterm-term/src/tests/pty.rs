@@ -375,7 +375,7 @@ fn output_tap_sees_the_parsed_stream_and_the_resize_position() {
                 .expect("lock")
                 .push(String::from_utf8_lossy(data).into_owned());
         }
-        fn resized(&self, cols: u16, rows: u16) {
+        fn resized(&self, cols: u16, rows: u16, _digest: &dyn Fn() -> Option<u64>) {
             self.0
                 .lock()
                 .expect("lock")

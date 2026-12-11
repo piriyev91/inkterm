@@ -27,6 +27,39 @@ pub(crate) trait ProcTable {
     fn foreground(&self, pane: PaneId) -> Option<u32>;
     /// Command name of process (group) `pgid`.
     fn name(&self, pgid: u32) -> Option<String>;
+    /// Who owns pane `pane`'s process: this app ([`Owner::Here`], the default: ask
+    /// [`Self::foreground`]) or the session server, with the program `Pane.Procs` named
+    /// (WP-SS7).
+    fn owner(&self, _pane: PaneId) -> Owner {
+        Owner::Here
+    }
+}
+
+/// Where a pane's process runs, for the close dialogs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Owner {
+    /// On a PTY of this process.
+    Here,
+    /// In the session server; the program other than the shell, if one runs.
+    Server(Option<String>),
+}
+
+/// What a quit is (WP-SS7, FR-SS-9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QuitKind {
+    /// Cmd+Q, menu or Dock Quit, `AppleScript` `quit`: a detach in session mode (D-SS-40).
+    Plain,
+    /// "Quit and End All Sessions" (D-SS-42).
+    EndSessions,
+    /// The system's quit: logout, restart or shutdown (D-SS-64).
+    System,
+}
+
+/// Whether a quit of `kind` asks about running programs: always in monolithic mode, never for
+/// a plain quit in session mode (the programs keep running, D-SS-40).
+#[must_use]
+pub(crate) fn quit_asks(kind: QuitKind, session: bool) -> bool {
+    !(session && kind == QuitKind::Plain)
 }
 
 /// Shown when the name of a running program cannot be read.
@@ -38,11 +71,14 @@ const NAME_MAX: usize = 48;
 pub(crate) fn running(table: &dyn ProcTable, panes: &[PaneId]) -> Vec<String> {
     panes
         .iter()
-        .filter_map(|p| table.foreground(*p))
-        .map(|pgid| {
-            let name: String = table
-                .name(pgid)
-                .unwrap_or_default()
+        .filter_map(|p| match table.owner(*p) {
+            Owner::Server(program) => program,
+            Owner::Here => table
+                .foreground(*p)
+                .map(|pgid| table.name(pgid).unwrap_or_default()),
+        })
+        .map(|raw| {
+            let name: String = raw
                 .chars()
                 .filter(|c| {
                     !c.is_control()
@@ -71,17 +107,41 @@ pub(crate) fn running(table: &dyn ProcTable, panes: &[PaneId]) -> Vec<String> {
 #[derive(Debug, Default)]
 pub(crate) struct Ptys {
     list: std::sync::Mutex<Vec<(i32, u32)>>,
+    /// The server keys of the session-server panes (asked through `Pane.Procs`, WP-SS7).
+    remote: std::sync::Mutex<Vec<u64>>,
     enabled: std::sync::atomic::AtomicBool,
 }
 
 impl Ptys {
     /// Replaces the list (the app does this once per loop pass; no process lookups).
-    pub(crate) fn set(&self, enabled: bool, list: Vec<(i32, u32)>) {
+    pub(crate) fn set(&self, enabled: bool, list: Vec<(i32, u32)>, remote: Vec<u64>) {
         self.enabled
             .store(enabled, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut l) = self.list.lock() {
             *l = list;
         }
+        if let Ok(mut r) = self.remote.lock() {
+            *r = remote;
+        }
+    }
+
+    /// Whether a quit of `kind` must ask: [`quit_asks`], then a program in some PTY of this
+    /// process, or (for the system's quit and an ending one) in a session-server pane.
+    pub(crate) fn busy_for(&self, kind: QuitKind) -> bool {
+        if !quit_asks(kind, crate::mux_link::connected()) {
+            return false;
+        }
+        if self.busy() {
+            return true;
+        }
+        if !self.enabled.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        let keys = self.remote.lock().map(|r| r.clone()).unwrap_or_default();
+        !keys.is_empty()
+            && crate::mux_link::pane_procs(&keys)
+                .values()
+                .any(Option::is_some)
     }
 
     /// Whether a program other than the shell runs in the foreground of any PTY, asked of the
@@ -156,6 +216,13 @@ pub(crate) fn workspace_scope(only_workspace: bool) -> Scope {
 /// Closes without asking when nothing runs or `enabled` is off.
 pub(crate) fn confirm(scope: Scope, programs: &[String], enabled: bool) -> bool {
     decide(scope, programs, enabled, |scope, programs| {
+        // e2e runs answer the dialog by `INKTERM_E2E_CONFIRM` (`yes` / `no`) and report it; a
+        // hidden run cannot click an alert (WP-SS7).
+        #[cfg(feature = "e2e-hooks")]
+        if let Ok(answer) = std::env::var("INKTERM_E2E_CONFIRM") {
+            eprintln!("window e2e: dialog scope={scope:?} programs={programs:?} answer={answer}");
+            return answer == "yes";
+        }
         let (message, info) = texts(scope, programs);
         macos::confirm_close(&message, &info)
     })
@@ -325,11 +392,42 @@ mod tests {
         assert!(!any_foreground(&[], pgrp));
         // Off: never busy, whatever the list says.
         let p = Ptys::default();
-        p.set(false, vec![(-1, 1)]);
+        p.set(false, vec![(-1, 1)], Vec::new());
         assert!(!p.busy());
         // On with a bad descriptor: the kernel refuses, so nothing runs.
-        p.set(true, vec![(-1, 1)]);
+        p.set(true, vec![(-1, 1)], Vec::new());
         assert!(!p.busy());
+    }
+
+    #[test]
+    fn server_panes_are_named_from_the_server_and_sanitised() {
+        // Pane 1 is local (`vim`), 2 runs `sleep` in the server, 3 is an idle server shell.
+        struct Mixed;
+        impl ProcTable for Mixed {
+            fn foreground(&self, pane: PaneId) -> Option<u32> {
+                (pane.0 == 1).then_some(77)
+            }
+            fn name(&self, _: u32) -> Option<String> {
+                Some("vim".to_owned())
+            }
+            fn owner(&self, pane: PaneId) -> Owner {
+                match pane.0 {
+                    2 => Owner::Server(Some("sl\u{202E}eep\n".to_owned())),
+                    3 => Owner::Server(None),
+                    _ => Owner::Here,
+                }
+            }
+        }
+        assert_eq!(running(&Mixed, &ids(&[1, 2, 3])), vec!["vim", "sleep"]);
+    }
+
+    #[test]
+    fn a_plain_quit_asks_only_without_a_session_server() {
+        assert!(quit_asks(QuitKind::Plain, false));
+        assert!(!quit_asks(QuitKind::Plain, true), "D-SS-40: a detach");
+        for kind in [QuitKind::EndSessions, QuitKind::System] {
+            assert!(quit_asks(kind, true) && quit_asks(kind, false), "{kind:?}");
+        }
     }
 
     #[test]

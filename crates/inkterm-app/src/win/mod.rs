@@ -28,6 +28,7 @@ mod mark;
 mod pace;
 mod panes;
 mod quickbar;
+mod remote_glue;
 mod shell_e2e;
 pub(crate) mod sidebar;
 #[cfg(feature = "e2e-hooks")]
@@ -68,7 +69,7 @@ use inkterm_render::model::look::{
 use inkterm_render::model::palette::ColorMode;
 use inkterm_render::skin::{MapJob, MapResult, PaneFocus, Skin};
 use inkterm_render::text::{TextSystem, bundled_family};
-use inkterm_term::{PtyOptions, TermSize, Terminal, TerminalConfig};
+use inkterm_term::{PtyOptions, TermSize, TerminalConfig};
 use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -87,6 +88,9 @@ const TOAST_FOR: Duration = Duration::from_millis(inkterm_render::chrome::TOAST_
 const BEEP_EVERY: Duration = Duration::from_millis(150);
 /// Length of the visual bell pulse (SPEC 3.9, D-FIX-03).
 const BELL_PULSE: Duration = Duration::from_millis(120);
+/// Bells this process handled (the bell sound's e2e counter, AC-2.3).
+pub(crate) static BELLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// The Dock badge of the bells rung while the app is inactive (D-FIX-18), one for the app.
 static BELL_BADGE: std::sync::Mutex<BellBadge> = std::sync::Mutex::new(BellBadge { count: 0 });
 
@@ -465,6 +469,12 @@ pub(crate) struct Win {
     pub(crate) occluded: bool,
     /// Something outside the snapshot changed (resize, focus): render even without damage.
     pub(crate) force_frame: bool,
+    /// The key handler's quit was "Quit and End All Sessions" (taken by the app, WP-SS7).
+    pub(crate) quit_end: bool,
+    /// Hidden by its red X or Close Window in session mode (D-SS-41).
+    pub(crate) hidden: bool,
+    /// Close Window asked to hide the window (taken by the app's reap, D-SS-41).
+    pub(crate) hide_requested: bool,
     pub(crate) frames: u64,
     pub(crate) bench: Option<Bench>,
     /// `INKTERM_LATENCY_LOG`: key latency probe (SPEC 9, D105).
@@ -1095,8 +1105,8 @@ impl Win {
                 night_scheme: opts.tuning.night_in_effect(),
                 editor_defaults: opts.editor_defaults,
             };
-            let term = Terminal::spawn(term_size, terminal_config(opts), &pty, wakeup)
-                .map_err(|e| format!("cannot start the child process: {e}"))?;
+            let (term, remote) =
+                crate::mux_link::spawn_terminal(term_size, terminal_config(opts), &pty, wakeup)?;
             tracing::info!(
                 cols = geo.cols,
                 rows = geo.rows,
@@ -1104,7 +1114,7 @@ impl Win {
                 startup_ms = started.elapsed().as_millis(),
                 "pane started"
             );
-            Pane::new(
+            let mut p = Pane::new(
                 term,
                 CursorBlink::new(
                     BlinkConfig {
@@ -1120,7 +1130,9 @@ impl Win {
                     schemes: opts.link_schemes.clone(),
                     detect_urls: opts.detect_urls,
                 },
-            )
+            );
+            p.remote = remote;
+            p
         };
         let mut pane = pane;
         pane.fresh_layout = false;
@@ -1202,6 +1214,9 @@ impl Win {
             focused: opts.focus.unwrap_or(true),
             occluded: false,
             force_frame: true,
+            quit_end: false,
+            hidden: false,
+            hide_requested: false,
             frames: 0,
             bench,
             latency: latency::Probe::from_env(),
@@ -1360,6 +1375,7 @@ impl Win {
     /// rate-limited; the system beep when no audio engine could be made) and a Dock bounce
     /// when inactive (BEL-3).
     pub(crate) fn bell(&mut self) {
+        BELLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let now = Instant::now();
         // Dock badge while the app is inactive (D-FIX-18); every BEL counts.
         let badge = BELL_BADGE

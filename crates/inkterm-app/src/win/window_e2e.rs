@@ -82,6 +82,13 @@ pub(crate) enum Step {
     Key(Key),
     /// Print the state line with this label.
     Report(&'static str),
+    /// A quit Apple Event with this reason code (`None`: Dock Quit, `AppleScript` `quit`),
+    /// handled as a real one is (AC-9.6).
+    QuitEvent(Option<[u8; 4]>),
+    /// The red X of the first window, handled as `WindowEvent::CloseRequested` (AC-9.2).
+    RedX,
+    /// A Dock icon click (`kAEReopenApplication`), handled as the real request (AC-9.2).
+    Reopen,
     /// Print `window e2e: done` and end the run.
     Exit,
 }
@@ -233,6 +240,121 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
         ],
         // The state a launch restored (SS-1 to SS-4).
         "session-report" => vec![(1500, Report("restored")), (100, Exit)],
+        // AC-2.4 (WP-SS6): the state reaches the server, then a split right before the GUI is
+        // killed (the test sends SIGKILL after `split`, before the debounced `Model.Put`).
+        "session-split-kill" => vec![
+            (2500, Report("saved")),
+            (100, Act(Action::SplitRight)),
+            (200, Report("split")),
+            (30_000, Exit),
+        ],
+        // AC-2.5 (WP-SS6): two tabs reach the server, then the second tab is closed (Pane.Kill)
+        // right before the GUI is killed.
+        "session-close-kill" => vec![
+            (1500, NewTab),
+            (2500, Report("saved")),
+            (100, Act(Action::ClosePane)),
+            (200, Report("closed")),
+            (30_000, Exit),
+        ],
+        // AC-2.3 (WP-SS6b): the second tab starts a command that fails and rings 6 s later,
+        // then the first tab is shown again and the state reaches the server (the test kills
+        // the GUI after `saved`).
+        "session-hidden-finish" => vec![
+            (1500, NewTab),
+            (
+                300,
+                Type(b"printf '\\033]133;C\\007'; sleep 6; printf '\\033]133;D;1\\007\\007'\r"),
+            ),
+            (300, Act(Action::GotoTab1)),
+            (2000, Report("saved")),
+            (30_000, Exit),
+        ],
+        // AC-2.3: a relaunch that waits for the hidden tab's command to finish.
+        "session-report-late" => vec![(7000, Report("restored")), (100, Exit)],
+        // AC-2.5 (WP-SS6): two tabs reach the server; the second tab's shell exits 2 s later,
+        // after the GUI is killed.
+        "session-exit-detached" => vec![
+            (1500, NewTab),
+            (100, Type(b"sleep 2; exit\r")),
+            (2500, Report("saved")),
+            (30_000, Exit),
+        ],
+        // AC-9.1 (WP-SS7): a program runs, Cmd+Q detaches with no dialog.
+        "session-quit" => vec![
+            (1500, Type(b"sleep 600\r")),
+            (2500, Report("saved")),
+            (100, Act(Action::Quit)),
+            (30_000, Exit),
+        ],
+        // AC-9.4: two programs in two tabs, "Quit and End All Sessions".
+        "session-end-all" => vec![
+            (1500, Type(b"sleep 600\r")),
+            (300, NewTab),
+            (800, Type(b"sleep 700\r")),
+            (2500, Report("saved")),
+            (100, Act(Action::QuitEndSessions)),
+            (30_000, Exit),
+        ],
+        // AC-9.5: Cmd+W on a split pane that runs `sleep`.
+        "session-close-busy" => vec![
+            (1500, Act(Action::SplitRight)),
+            (800, Type(b"sleep 600\r")),
+            (1500, Report("split")),
+            (100, Act(Action::ClosePane)),
+            (800, Report("closed")),
+            (100, Exit),
+        ],
+        // AC-9.6: a quit event with a logout reason while `sleep` runs.
+        "session-logout" => vec![
+            (1500, Type(b"sleep 600\r")),
+            (2500, Report("saved")),
+            (100, Step::QuitEvent(Some(*b"logo"))),
+            (30_000, Exit),
+        ],
+        // AC-9.6: the same event without a reason (Dock Quit).
+        "session-dock-quit" => vec![
+            (1500, Type(b"sleep 600\r")),
+            (2500, Report("saved")),
+            (100, Step::QuitEvent(None)),
+            (30_000, Exit),
+        ],
+        // AC-1.4 (WP-SS8): a split and a second tab; the test kills the server after `saved`,
+        // the windows come back within 2 s with new shells in the same layout.
+        "session-server-crash" => vec![
+            // The test shell has no shell integration: the folder is reported by hand (OSC 7),
+            // as the integration's prompt hook does.
+            (
+                1500,
+                Type(b"cd /usr/bin; printf '\\033]7;file://localhost/usr/bin\\a'\r"),
+            ),
+            (300, Act(Action::SplitRight)),
+            (800, NewTab),
+            (1500, Report("saved")),
+            (2500, Report("recovered")),
+            (100, Exit),
+        ],
+        // AC-9.2 (WP-SS7b): a program runs, the red X hides the window with no dialog, the
+        // Dock click shows it again with its program still running.
+        "session-hide" => vec![
+            (1500, Type(b"sleep 600\r")),
+            (2500, Report("saved")),
+            (100, Step::RedX),
+            (800, Report("hidden")),
+            (100, Step::Reopen),
+            (800, Report("shown")),
+            (100, Exit),
+        ],
+        // AC-9.3: two tabs with programs, "Close Window and End Sessions" asks once and ends
+        // every pane of the window.
+        "session-close-end" => vec![
+            (1500, Type(b"sleep 600\r")),
+            (300, NewTab),
+            (800, Type(b"sleep 700\r")),
+            (2500, Report("saved")),
+            (100, Act(Action::CloseWindowEndSessions)),
+            (30_000, Exit),
+        ],
         // MR-4 (D-BF2-12): a press in the pane's first row, held above the grid top while the
         // shell streams output; the auto-scroll steps every 50 ms. Reports the pane's scroll
         // offset, its selection and the number of steps taken.
@@ -529,12 +651,16 @@ impl Win {
                 ];
                 deliver(window, events);
             }
-            Step::Report(_) | Step::Exit => {}
+            Step::Report(_) | Step::Exit | Step::QuitEvent(_) | Step::RedX | Step::Reopen => {}
         }
         true
     }
 
     /// The state of this window for a report line.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one report line, one field per state the scenarios check"
+    )]
     pub(crate) fn window_e2e_state(&self) -> String {
         let (frame, zoomed, mini) = crate::hotkey_panel::ns_window(&self.window).map_or(
             ("0x0@0,0 title_text=false".to_owned(), false, false),
@@ -594,11 +720,53 @@ impl Win {
             );
             (snap.display_offset, sel)
         };
+        // The workspaces by name (`-`: unnamed) and each pane's name in flat order (AC-6.4).
+        let spaces: Vec<String> = self
+            .model
+            .sidebar
+            .workspaces()
+            .spaces()
+            .iter()
+            .map(|sp| {
+                let n = sp.display_name();
+                if n.is_empty() {
+                    "-".to_owned()
+                } else {
+                    n.replace(' ', "_")
+                }
+            })
+            .collect();
+        let names: Vec<String> = self
+            .model
+            .all_panes()
+            .into_iter()
+            .map(|id| {
+                self.panes
+                    .get(id)
+                    .and_then(|s| s.pane.name.clone())
+                    .map_or_else(|| "-".to_owned(), |n| n.replace(' ', "_"))
+            })
+            .collect();
+        // Per pane: its sidebar mark (`-`: none), the server's status source (AC-2.3).
+        let marks: Vec<String> = self
+            .model
+            .all_panes()
+            .into_iter()
+            .map(|id| {
+                let st = self
+                    .model
+                    .sidebar
+                    .status()
+                    .pane(crate::layout::space::pane_ref(id));
+                format!("{}:{:?}", id.0, st.mark()).replace(' ', "")
+            })
+            .collect();
         format!(
             "frame={frame} zoomed={zoomed} mini={mini} tabs={} active={} order={} titles={} \
              rename={} editor={} panes={} shown={} focused={} tab_zoomed={} hold={} \
              sidebar={:.0} ghost={} sizes={} band={} band_actions={} dbl={} autoscroll={} \
-             scroll={scroll} sel={sel} toast={}",
+             scroll={scroll} sel={sel} toast={} mirrors={} bells={} marks={} visible={} \
+             hidden={} spaces={} names={}",
             tabs.len(),
             self.model.active_index(),
             order.join(","),
@@ -622,6 +790,13 @@ impl Win {
             } else {
                 "none"
             },
+            inkterm_mux::remote::mirrors_subscribed(),
+            super::BELLS.load(std::sync::atomic::Ordering::Relaxed),
+            marks.join(","),
+            self.window.is_visible().unwrap_or(true),
+            self.hidden,
+            spaces.join(","),
+            names.join(","),
         )
     }
 

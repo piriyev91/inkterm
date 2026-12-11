@@ -1,14 +1,14 @@
 warnings=[]
-spawn p1 PaneState { profile: None, cwd: Some("/work/project-0"), name: None }
-spawn p2 PaneState { profile: None, cwd: Some("/work/project-1"), name: None }
-spawn p3 PaneState { profile: None, cwd: None, name: None }
-spawn p4 PaneState { profile: None, cwd: Some("/work/project-3"), name: None }
-spawn p5 PaneState { profile: None, cwd: Some("/work/project-4"), name: None }
-spawn p6 PaneState { profile: None, cwd: None, name: None }
-spawn p7 PaneState { profile: None, cwd: Some("/work/project-6"), name: None }
-spawn p8 PaneState { profile: None, cwd: Some("/work/project-7"), name: None }
-spawn p9 PaneState { profile: Some("dark"), cwd: None, name: None }
-spawn p10 PaneState { profile: Some("dark"), cwd: Some("/work/project-9"), name: None }
+spawn p1 PaneState { profile: None, cwd: Some("/work/project-0"), name: None, key: None }
+spawn p2 PaneState { profile: None, cwd: Some("/work/project-1"), name: None, key: None }
+spawn p3 PaneState { profile: None, cwd: None, name: None, key: None }
+spawn p4 PaneState { profile: None, cwd: Some("/work/project-3"), name: None, key: None }
+spawn p5 PaneState { profile: None, cwd: Some("/work/project-4"), name: None, key: None }
+spawn p6 PaneState { profile: None, cwd: None, name: None, key: None }
+spawn p7 PaneState { profile: None, cwd: Some("/work/project-6"), name: None, key: None }
+spawn p8 PaneState { profile: None, cwd: Some("/work/project-7"), name: None, key: None }
+spawn p9 PaneState { profile: Some("dark"), cwd: None, name: None, key: None }
+spawn p10 PaneState { profile: Some("dark"), cwd: Some("/work/project-9"), name: None, key: None }
 window 0 frame=Some(Frame { x: 80.0, y: 45.5, width: 1280.0, height: 800.0 }) fullscreen=false spaces_installed=true
 w0 rev=2 tabs=5 active=2 range=0..5 bar=1 focused=p6 side_focus=- shown=None width=None pres=Hidden panes=[p1,p2,p3,p4,p5,p6,p7,p8] cells=[0,1,2,3,4] geos=[p5:748x120,p6:748x120] resize=[p5:748x120,p6:748x120,p3:748x244,p4:748x244,p7:748x244,p8:748x244]
  space 0 id=1 name="Workspace 1" custom=None cwd=None exp=1 at=2 *

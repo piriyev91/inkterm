@@ -239,6 +239,7 @@ pub(crate) fn derive_options(base: &Options, r: &Resolved, inherit_command: bool
     o.selection_colour = c.colors.selection.map(|colour| colour.0);
     o.confirm_close_running = c.general.confirm_close_running;
     o.restore = c.window.restore;
+    o.session_persistent = c.session.persistent;
     o.new_tab_home = c.window.new_tab_cwd == schema::NewTabCwd::Home;
     o.scrollback = usize::try_from(c.scrollback.lines)
         .unwrap_or(usize::MAX)

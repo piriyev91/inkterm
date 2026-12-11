@@ -23,7 +23,7 @@ use inkterm_render::model::geometry::Geometry;
 use inkterm_render::model::lamp::LightState;
 use inkterm_render::skin::Skin;
 use inkterm_render::window::PaneId as RPaneId;
-use inkterm_term::{PtyOptions, TermSize, Terminal};
+use inkterm_term::{PtyOptions, TermSize};
 use inkterm_workspace::{PaneRef, PaneStatus};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -112,6 +112,7 @@ fn pane_state(p: &Pane, hosts: &[String]) -> PaneState {
         profile: p.profile.clone(),
         cwd: crate::session_glue::pane_cwd(&p.term, hosts),
         name: p.name.clone(),
+        key: p.remote.as_ref().map(inkterm_mux::remote::RemotePane::key),
     }
 }
 
@@ -312,8 +313,8 @@ impl Win {
             night_scheme: o.tuning.night_in_effect(),
             editor_defaults: o.editor_defaults,
         };
-        let term = Terminal::spawn(size, terminal_config(o), &pty, wakeup)
-            .map_err(|e| format!("cannot start the child process: {e}"))?;
+        let (term, remote) =
+            crate::mux_link::spawn_terminal(size, terminal_config(o), &pty, wakeup)?;
         let mut pane = Pane::new(
             term,
             CursorBlink::new(
@@ -331,6 +332,7 @@ impl Win {
                 detect_urls: o.detect_urls,
             },
         );
+        pane.remote = remote;
         // The pane's own profile (SS-5): it keeps this one if its tab moves to another window.
         pane.profile.clone_from(&self.profile);
         let mut skin = Skin::new();
@@ -665,8 +667,23 @@ impl Win {
     }
 
     fn drop_pane(&mut self, id: PaneId) {
-        self.panes.remove(id);
+        // A closed remote pane ends in the server too (explicit close path, D-SS-74.18).
+        if let Some(slot) = self.panes.remove(id)
+            && let Some(remote) = &slot.pane.remote
+        {
+            remote.kill();
+        }
         self.release_pane(id);
+    }
+
+    /// Ends every remote pane of this window in the server (the window is closed, not the app
+    /// quit: a quit detaches).
+    pub(crate) fn kill_remote_panes(&self) {
+        for (_, slot) in self.panes.each() {
+            if let Some(remote) = &slot.pane.remote {
+                remote.kill();
+            }
+        }
     }
 
     /// Drops the window's state of pane `id` that leaves this window (its content, fall, size,
@@ -857,7 +874,85 @@ impl Win {
 
     /// The programs running in `panes` (a foreground process other than the shell).
     pub(crate) fn running_programs(&self, panes: &[PaneId]) -> Vec<String> {
-        close::running(self, panes)
+        // Session-server panes are asked of the server, all in one `Pane.Procs` (WP-SS7).
+        let keys: Vec<u64> = panes
+            .iter()
+            .filter_map(|p| {
+                self.pane_ref(*p)?
+                    .remote
+                    .as_ref()
+                    .map(inkterm_mux::remote::RemotePane::key)
+            })
+            .collect();
+        let remote = if keys.is_empty() {
+            std::collections::BTreeMap::new()
+        } else {
+            crate::mux_link::pane_procs(&keys)
+        };
+        close::running(&Procs { win: self, remote }, panes)
+    }
+
+    /// The server keys of this window's session-server panes that are not held.
+    pub(crate) fn remote_keys(&self) -> Vec<u64> {
+        self.all_panes()
+            .filter(|p| p.hold.is_none())
+            .filter_map(|p| p.remote.as_ref().map(inkterm_mux::remote::RemotePane::key))
+            .collect()
+    }
+
+    /// Starts every server pane of this window again in place after the server went away
+    /// (D-SS-5): same pane, size, name and profile, the folder it was in (home when gone),
+    /// cold under its old key in the new server, or in the app when there is none; the folder
+    /// falls back to the row of `saved` (the new server's document). A pane that
+    /// had really ended (held) stays as it is. Returns how many started.
+    pub(crate) fn recover_remote_panes(
+        &mut self,
+        saved: Option<&crate::layout::session::Session>,
+    ) -> usize {
+        let hosts: Vec<String> = macos::host_name().into_iter().collect();
+        let lost: Vec<(PaneId, u64, TermSize, PaneState)> = self
+            .panes
+            .each()
+            .filter(|(_, s)| s.pane.hold.is_none())
+            .filter_map(|(id, s)| {
+                let key = s.pane.remote.as_ref()?.key();
+                Some((id, key, s.pane.term.size(), pane_state(&s.pane, &hosts)))
+            })
+            .collect();
+        let mut started = 0;
+        for (id, key, size, state) in lost {
+            crate::mux_link::plan_cold(key);
+            // The GUI's folder (OSC 7), else the one the server saved for the row.
+            let folder = state
+                .cwd
+                .as_deref()
+                .or_else(|| saved.and_then(|d| d.row_cwd(key)));
+            let cwd = crate::session_glue::restore_cwd(folder);
+            match self.spawn_slot(id, cwd, size) {
+                Ok(mut slot) => {
+                    slot.pane.name = state.name;
+                    slot.pane.profile = state.profile;
+                    self.panes.insert(id, slot);
+                    started += 1;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        pane = id.0,
+                        "session server: a pane did not start again: {e}"
+                    );
+                    self.panes.at_mut(id).pane.hold = Some("[session server stopped]".to_owned());
+                }
+            }
+        }
+        crate::mux_link::clear_plan();
+        if started > 0 {
+            self.relayout_panes();
+            self.subscribe_shown();
+            self.force_frame = true;
+            self.window.request_redraw();
+        }
+        tracing::info!(started, "session server: panes started again");
+        started
     }
 
     /// `(PTY master fd, shell pid)` of every pane that is not held.
@@ -1343,9 +1438,16 @@ impl Win {
     }
 }
 
-impl ProcTable for Win {
+/// The process facts of a window's panes: its own PTYs, and the server's answer for its
+/// session-server panes.
+struct Procs<'a> {
+    win: &'a Win,
+    remote: std::collections::BTreeMap<u64, Option<String>>,
+}
+
+impl ProcTable for Procs<'_> {
     fn foreground(&self, pane: PaneId) -> Option<u32> {
-        let p = self.pane_ref(pane)?;
+        let p = self.win.pane_ref(pane)?;
         // A held pane's child has exited: nothing runs in it.
         if p.hold.is_some() {
             return None;
@@ -1355,6 +1457,19 @@ impl ProcTable for Win {
 
     fn name(&self, pgid: u32) -> Option<String> {
         macos::process_name(pgid)
+    }
+
+    fn owner(&self, pane: PaneId) -> close::Owner {
+        let Some(p) = self.win.pane_ref(pane) else {
+            return close::Owner::Here;
+        };
+        let Some(key) = p.remote.as_ref().map(inkterm_mux::remote::RemotePane::key) else {
+            return close::Owner::Here;
+        };
+        if p.hold.is_some() {
+            return close::Owner::Server(None);
+        }
+        close::Owner::Server(self.remote.get(&key).cloned().flatten())
     }
 }
 
@@ -1366,6 +1481,16 @@ impl Win {
             p.profile.clone_from(&profile);
         }
         self.profile = profile;
+    }
+
+    /// The display name of the shown workspace (the "Hidden Windows" item, FR-SS-9).
+    pub(crate) fn workspace_name(&self) -> String {
+        self.model
+            .sidebar
+            .workspaces()
+            .active_space()
+            .map(inkterm_workspace::Space::display_name)
+            .unwrap_or_default()
     }
 
     /// This window as the session file keeps it (FR-WIN-2): its id in the session order, and
@@ -1384,9 +1509,10 @@ impl Win {
                 info.insert(id, pane_state(p, &hosts));
             }
         }
-        let state = self
+        let mut state = self
             .model
             .session_window(|p| info.get(&p).cloned().unwrap_or_default());
+        state.hidden = self.hidden;
         (self.model.window_id(), state)
     }
 
@@ -1427,6 +1553,8 @@ impl Win {
                 cell_width: *cw,
                 cell_height: *ch,
             };
+            // Session mode: a row with a key attaches to the server's pane (D-SS-10).
+            crate::mux_link::plan_for(state.key);
             match self.spawn_slot(
                 *id,
                 crate::session_glue::restore_cwd(state.cwd.as_deref()),
@@ -1445,6 +1573,7 @@ impl Win {
                 }
             }
         }
+        crate::mux_link::clear_plan();
         if let Some(e) = failed {
             for (id, _) in panes {
                 self.model.forget(*id);

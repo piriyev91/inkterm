@@ -94,6 +94,10 @@ pub struct Facts {
     /// An agent note is present.
     #[serde(default)]
     pub agent_note: Option<bool>,
+    /// The server's status of the pane: `inkterm_workspace::StatusSnapshot` in JSON (D-SS-11),
+    /// opaque here so the protocol crate stays serde-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<Value>,
 }
 
 /// Facts of one pane.
@@ -144,6 +148,13 @@ pub enum PaneEventKind {
         /// Its exit code when known.
         #[serde(default)]
         exit: Option<i32>,
+        /// Whether this closes a command that ran (D197); an older server omits it: `true`.
+        #[serde(default = "yes")]
+        ran: bool,
+        /// How long the command ran, in ms (the GUI's notification policy, WP-SS6b); an older
+        /// server omits it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
     },
     /// First output since `Pane.Seen` (edge-triggered).
     Output,
@@ -157,6 +168,10 @@ pub enum PaneEventKind {
         /// One of the `ErrCode::FAULT_*` codes.
         code: String,
     },
+}
+
+const fn yes() -> bool {
+    true
 }
 
 /// Fixed `code` strings of `Err` and `Fault`.

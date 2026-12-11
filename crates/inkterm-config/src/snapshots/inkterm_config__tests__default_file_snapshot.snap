@@ -351,6 +351,11 @@ hide_on_blur = true
 # Profile of its panes.
 profile = "default"
 
+# Session server (FR-SS). Read at launch: a change applies to the next launch.
+[session]
+# Keep shells running in the session server after Inkterm quits.
+persistent = false
+
 # Key bindings: "chord" = "action" (SPEC 6). Modifiers cmd, ctrl, opt, shift; keys are
 # characters or names (enter, tab, escape, space, backspace, delete, up, down, left,
 # right, home, end, page_up, page_down, f1..f20, grave, plus, ...). "none" removes a
@@ -360,6 +365,7 @@ profile = "default"
 # "cmd+t" = "new_tab"
 # "cmd+w" = "close_pane"
 # "cmd+shift+w" = "close_window"
+# "cmd+opt+shift+w" = "close_window_end_sessions"
 # "cmd+d" = "split_right"
 # "cmd+shift+d" = "split_down"
 # "cmd+opt+left" = "focus_pane_left"
@@ -436,6 +442,7 @@ profile = "default"
 # "cmd+shift+b" = "toggle_quick_bar"
 # "cmd+shift+/" = "help"
 # "cmd+q" = "quit"
+# "cmd+opt+q" = "quit_end_sessions"
 
 # Profiles (FR-CFG-2): named override sets. `default` applies to every window; another
 # profile is chosen with `--profile NAME`, the menu or general.default_profile, and is

@@ -55,8 +55,12 @@ pub enum Request {
     /// Dock menu "New Window" (D-APP-REOPEN-1).
     NewWindow,
     /// Dock menu entry of an open window (winit window id as `u64`): bring it forward,
-    /// deminiaturise it when minimised.
+    /// deminiaturise it when minimised, show it when hidden.
     ShowWindow(u64),
+    /// Dock menu "Show All Windows": every hidden window comes back (FR-SS-9).
+    ShowAllWindows,
+    /// Dock menu "Quit and End All Sessions" (D-SS-42).
+    QuitEndSessions,
 }
 
 /// `FourCharCode` of a four-byte ASCII code.
@@ -221,11 +225,52 @@ pub fn take_quit_asked() -> bool {
     registry::with(|r| r.quit_asked.replace(false))
 }
 
-/// How quit events reach the app: `busy` asks now whether a program runs in some window,
-/// `ask` tells the event loop to run the quit dialog.
+/// Whether the deferred quit of [`take_quit_asked`] came from the system (D-SS-64); cleared.
+#[must_use]
+pub fn take_quit_system() -> bool {
+    registry::with(|r| r.quit_system.replace(false))
+}
+
+/// The quit event's reason attribute (`keyAEQuitReason`, `'why?'`, an `AERegistry.h` constant).
+const KEY_QUIT_REASON: u32 = four_cc(*b"why?");
+/// The reasons the system sends when it ends the session (`AERegistry.h`): log out (with and
+/// without the confirmation), the restart and shutdown dialogs, restart and shutdown.
+const SYSTEM_REASONS: [u32; 6] = [
+    four_cc(*b"logo"),
+    four_cc(*b"rlgo"),
+    four_cc(*b"rrst"),
+    four_cc(*b"rsdn"),
+    four_cc(*b"rest"),
+    four_cc(*b"shut"),
+];
+
+/// Whether a quit event with reason code `reason` is the system's (D-SS-64); a quit without a
+/// reason (Dock Quit, `AppleScript` `quit`, `NSApp terminate`) is not.
+#[must_use]
+pub fn system_quit(reason: Option<u32>) -> bool {
+    reason.is_some_and(|r| SYSTEM_REASONS.contains(&r))
+}
+
+/// The reason code of a quit event, if it carries one.
+fn quit_reason(event: &NSAppleEventDescriptor) -> Option<u32> {
+    // SAFETY: `attributeDescriptorForKeyword:` takes an `AEKeyword` (`FourCharCode`, `u32`) and
+    // returns an autoreleased descriptor or nil, which `Option<Retained<_>>` models.
+    let d: Option<Retained<NSAppleEventDescriptor>> =
+        unsafe { msg_send![event, attributeDescriptorForKeyword: KEY_QUIT_REASON] };
+    let d = d?;
+    let code = d.enumCodeValue();
+    let code = if code == 0 { d.typeCodeValue() } else { code };
+    (code != 0).then_some(code)
+}
+
+/// How quit events reach the app. `busy(system)` asks now whether a program runs that the
+/// quit should ask about; `ask(system)` tells the event loop to run the quit dialog;
+/// `leaving(system)` runs right before a quit that needs no dialog. `system` is
+/// [`system_quit`] of the event.
 pub struct QuitHook {
-    pub busy: Box<dyn Fn() -> bool>,
-    pub ask: Box<dyn Fn()>,
+    pub busy: Box<dyn Fn(bool) -> bool>,
+    pub ask: Box<dyn Fn(bool)>,
+    pub leaving: Box<dyn Fn(bool)>,
 }
 
 /// Sets the quit hook; without one a quit event quits at once.
@@ -257,6 +302,70 @@ pub(crate) fn deliver(requests: Vec<Request>) {
     }
 }
 
+/// A quit event (or [`simulate_quit`]): asks, defers or quits (MR-2, D-SS-64). `reply` is
+/// the event's reply, cancelled when the quit does not happen now.
+fn on_quit(mtm: MainThreadMarker, reason: Option<u32>, reply: Option<&NSAppleEventDescriptor>) {
+    let hook = registry::with(|r| r.quit.borrow().clone());
+    let system = system_quit(reason);
+    let busy = hook.as_ref().is_some_and(|h| (h.busy)(system));
+    // An alert's modal session owns the main run loop, and AppKit still dispatches
+    // Apple Events inside it.
+    let modal = NSApplication::sharedApplication(mtm)
+        .modalWindow()
+        .is_some();
+    tracing::info!(
+        target: "inkterm::apple_events",
+        busy,
+        modal,
+        system,
+        reason = reason.unwrap_or(0),
+        "apple event: quit"
+    );
+    if quit_during_modal(modal) == QuitPath::Defers {
+        // Recorded for the code that ran the alert; it quits when the alert returns.
+        registry::with(|r| {
+            r.quit_asked.set(true);
+            r.quit_system.set(system);
+        });
+        if let Some(reply) = reply {
+            reply_canceled(reply);
+        }
+        return;
+    }
+    match quit_reply(busy) {
+        QuitReply::Proceed => {
+            if let Some(h) = &hook {
+                (h.leaving)(system);
+            }
+            // AppKit's own quit handler is replaced by ours, so quit as it would.
+            NSApplication::sharedApplication(mtm).terminate(None);
+        }
+        QuitReply::Ask => {
+            if let Some(reply) = reply {
+                reply_canceled(reply);
+            }
+            if let Some(h) = hook {
+                (h.ask)(system);
+            }
+        }
+    }
+}
+
+/// Runs the quit event's handling as if a quit event with `reason` had arrived (the e2e hook of
+/// AC-9.6; a real event cannot be sent by a hidden test run without automation rights).
+pub fn simulate_quit(reason: Option<[u8; 4]>) {
+    // Queued on the main queue so it runs between events, as a real Apple Event does: a
+    // `terminate:` from inside winit's event handler would re-enter it.
+    let block = RcBlock::new(move || {
+        if let Some(mtm) = MainThreadMarker::new() {
+            on_quit(mtm, reason.map(four_cc), None);
+        }
+    });
+    // SAFETY: the block captures only a `Copy` reason code (sendable) and runs on the main
+    // queue, where `on_quit` checks for the main thread again.
+    unsafe { objc2_foundation::NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+}
+
 define_class!(
     /// Apple Event handler and services provider (one object for both).
     #[unsafe(super(NSObject))]
@@ -281,33 +390,8 @@ define_class!(
         }
 
         #[unsafe(method(handleQuit:withReplyEvent:))]
-        fn handle_quit(&self, _event: &NSAppleEventDescriptor, reply: &NSAppleEventDescriptor) {
-            let hook = registry::with(|r| r.quit.borrow().clone());
-            let busy = hook.as_ref().is_some_and(|h| (h.busy)());
-            // An alert's modal session owns the main run loop, and AppKit still dispatches
-            // Apple Events inside it.
-            let modal = NSApplication::sharedApplication(self.mtm())
-                .modalWindow()
-                .is_some();
-            tracing::info!(target: "inkterm::apple_events", busy, modal, "apple event: quit");
-            if quit_during_modal(modal) == QuitPath::Defers {
-                // Recorded for the code that ran the alert; it quits when the alert returns.
-                registry::with(|r| r.quit_asked.set(true));
-                reply_canceled(reply);
-                return;
-            }
-            match quit_reply(busy) {
-                QuitReply::Proceed => {
-                    // AppKit's own quit handler is replaced by ours, so quit as it would.
-                    NSApplication::sharedApplication(self.mtm()).terminate(None);
-                }
-                QuitReply::Ask => {
-                    reply_canceled(reply);
-                    if let Some(h) = hook {
-                        (h.ask)();
-                    }
-                }
-            }
+        fn handle_quit(&self, event: &NSAppleEventDescriptor, reply: &NSAppleEventDescriptor) {
+            on_quit(self.mtm(), quit_reason(event), Some(reply));
         }
 
         #[unsafe(method(handleReopen:withReplyEvent:))]
@@ -668,6 +752,16 @@ mod tests {
                 target: Target::Tab
             }]
         );
+    }
+
+    #[test]
+    fn the_system_reasons_and_only_they_make_a_system_quit() {
+        for code in [*b"logo", *b"rlgo", *b"rrst", *b"rsdn", *b"rest", *b"shut"] {
+            assert!(system_quit(Some(four_cc(code))), "{code:?}");
+        }
+        assert!(!system_quit(None), "Dock Quit, AppleScript quit");
+        assert!(!system_quit(Some(four_cc(*b"quit"))));
+        assert_eq!(KEY_QUIT_REASON, 0x7768_793F);
     }
 
     #[test]

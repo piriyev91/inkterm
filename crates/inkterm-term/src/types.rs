@@ -38,7 +38,7 @@ impl TermSize {
     /// Clamps to the minimum grid of 2 columns x 1 row (D123: Alacritty's `MIN_COLUMNS`; a
     /// wide character needs two cells).
     #[must_use]
-    pub(crate) fn sanitized(self) -> Self {
+    pub fn sanitized(self) -> Self {
         Self {
             rows: self.rows.max(1),
             cols: self.cols.max(MIN_COLS),

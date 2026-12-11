@@ -1120,6 +1120,8 @@ dependencies = [
  "inkterm-core",
  "inkterm-input",
  "inkterm-macos",
+ "inkterm-mux",
+ "inkterm-mux-proto",
  "inkterm-render",
  "inkterm-term",
  "inkterm-workspace",
@@ -1192,8 +1194,10 @@ version = "0.1.9"
 dependencies = [
  "inkterm-mux-proto",
  "inkterm-term",
+ "inkterm-workspace",
  "libc",
  "rustix 1.1.6",
+ "serde",
  "serde_json",
  "tempfile",
 ]

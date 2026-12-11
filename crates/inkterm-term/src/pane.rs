@@ -151,8 +151,9 @@ impl WriteQueue {
 pub trait OutputTap: Send + Sync {
     /// `data` was just parsed by the engine, in stream order.
     fn bytes(&self, data: &[u8]);
-    /// The engine was resized to `cols` x `rows` at this stream position.
-    fn resized(&self, cols: u16, rows: u16);
+    /// The engine was resized to `cols` x `rows` at this stream position; `digest` gives the
+    /// grid digest there (D-SS-79, `None` on the alternate screen), computed only if called.
+    fn resized(&self, cols: u16, rows: u16, digest: &dyn Fn() -> Option<u64>);
 }
 
 /// State shared between the pane thread and the owner.
@@ -260,7 +261,7 @@ impl Shared {
         ticked || had_event
     }
 
-    fn post_event(&self, event: TermEvent) {
+    pub(crate) fn post_event(&self, event: TermEvent) {
         self.events.lock().push_back(event);
         self.wake();
     }

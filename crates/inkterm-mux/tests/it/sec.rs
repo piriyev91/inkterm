@@ -52,6 +52,7 @@ fn a_symlinked_or_foreign_directory_is_refused() {
         idle_grace: inkterm_mux::server::DEFAULT_IDLE_GRACE,
         log_path: None,
         spawner: None,
+        state: None,
     });
     assert!(
         matches!(err, Err(DirError::UnsafeDir(_))),
@@ -78,6 +79,7 @@ fn a_peer_with_another_uid_is_closed_without_an_answer() {
         idle_grace: inkterm_mux::server::DEFAULT_IDLE_GRACE,
         log_path: None,
         spawner: None,
+        state: None,
     })
     .expect("start")
     {

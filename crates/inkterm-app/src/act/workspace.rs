@@ -22,7 +22,11 @@ impl Win {
                     self.close_pane_id(id);
                 }
             }
-            Action::CloseWindow => {
+            // Session mode: the window hides and its sessions keep running, no dialog (D-SS-41).
+            Action::CloseWindow if crate::mux_link::connected() && !self.is_hotkey() => {
+                self.hide_requested = true;
+            }
+            Action::CloseWindow | Action::CloseWindowEndSessions => {
                 if self.confirm_close_window() {
                     self.close_requested = true;
                 }

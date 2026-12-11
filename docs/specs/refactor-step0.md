@@ -716,7 +716,7 @@ it pulls is its business). GUI sets are always checked without walls.
 | R-7 | every crate except app (and, later, macos) | no direct dependency in `OBJC` or `APPKIT` |
 | R-8 | input | no direct normal or build dependency at all |
 | R-9 | mux-proto | direct normal + build dependencies are exactly {serde, serde_json} |
-| R-10 | layering | direct inkterm dependencies: input, workspace, config, audio, term, render, mux-proto: none (plus `inkterm-types` once it exists); mux: {term, mux-proto} (plus types); app: any |
+| R-10 | layering | direct inkterm dependencies: input, workspace, config, audio, term, render, mux-proto: none (plus `inkterm-types` once it exists); mux: {term, workspace, mux-proto} (plus types; workspace since WP-SS4, D-SS-76); app: any |
 | R-11 | render | never reaches `inkterm-term` |
 | R-12 | membership | every workspace member is named in the rule table; an unknown crate fails as `unclassified` |
 

@@ -89,6 +89,7 @@ fn pane_info(models: &[Model]) -> HashMap<PaneId, PaneState> {
                     profile: (w == 1).then(|| "dark".to_owned()),
                     cwd: (n % 3 != 2).then(|| format!("/work/project-{n}")),
                     name: (n % 4 == 1).then(|| format!("pane {n}")),
+                    key: None,
                 },
             );
             n += 1;

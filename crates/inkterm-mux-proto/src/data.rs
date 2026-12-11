@@ -43,7 +43,8 @@ pub struct Resize {
 /// `resync` marks the leading `Sized` of a resync (`Sized` + `Replay` + `Live`, D-SS-20), so the
 /// client needs no lookahead. Encoding: `resync` is skipped when `false` (the old form
 /// `{"cols":..,"rows":..}` stays byte-identical) and written as `"resync":true` otherwise;
-/// decoding defaults a missing field to `false`.
+/// decoding defaults a missing field to `false`. `digest` (D-SS-79) is the server's grid digest
+/// at this stream position, on a `Sized` that answers a `Resize`; skipped when absent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SizedMarker {
     /// Columns.
@@ -53,6 +54,9 @@ pub struct SizedMarker {
     /// Whether this `Sized` starts a resync.
     #[serde(default, skip_serializing_if = "is_false")]
     pub resync: bool,
+    /// The server's grid digest after this resize (D-SS-79).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<u64>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde's `skip_serializing_if` passes a reference

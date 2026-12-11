@@ -144,6 +144,9 @@ struct UrlDetector {
     regex: Option<RegexSearch>,
 }
 
+/// Scrollback rows a grid digest covers (D-SS-79): older rows are not compared.
+pub(crate) const DIGEST_HISTORY: usize = 1_000;
+
 /// What the previous snapshot showed, for damage.
 #[derive(Debug, Default)]
 struct Previous {
@@ -1512,6 +1515,66 @@ impl Engine {
     #[cfg(test)]
     pub(crate) fn kitty_depth(&self) -> usize {
         self.st.modes.kitty_depth(self.alt())
+    }
+
+    /// Digest of what a reflow can change (D-SS-79): dimensions, scrollback length, both
+    /// cursors, scroll region, modes, and every cell (character, flags, colours) of the screen
+    /// and the newest [`DIGEST_HISTORY`] scrollback rows. Equal digests at one stream position
+    /// mean the mirror and the server show the same grid; not a cryptographic hash. `None` on
+    /// the alternate screen: the hidden primary grid (and its scrollback) is not reachable
+    /// without swapping, so there the plain D-SS-69 verdict applies.
+    pub(crate) fn grid_digest(&self) -> Option<u64> {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        fn wide(v: usize) -> u64 {
+            u64::try_from(v).unwrap_or(u64::MAX)
+        }
+        fn colour(c: CoreColor) -> u64 {
+            match c {
+                CoreColor::Named(n) => n as u64,
+                CoreColor::Spec(rgb) => {
+                    1 << 32 | u64::from(rgb.r) << 16 | u64::from(rgb.g) << 8 | u64::from(rgb.b)
+                }
+                CoreColor::Indexed(i) => 2 << 32 | u64::from(i),
+            }
+        }
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let mut h: u64 = 0;
+        let mut eat = |v: u64| h = (h.rotate_left(5) ^ v).wrapping_mul(K);
+        let grid = self.term.grid();
+        let hist = grid.history_size();
+        let screen = grid.screen_lines();
+        eat(wide(grid.columns()));
+        eat(wide(screen));
+        eat(wide(hist));
+        // The state a size can change and later output depends on (D-SS-69): both cursors with
+        // their pending wrap, the scroll region and the modes.
+        for cursor in [&grid.cursor, &grid.saved_cursor] {
+            eat(u64::from(cursor.point.line.0.cast_unsigned()));
+            eat(wide(cursor.point.column.0));
+            eat(u64::from(cursor.input_needs_wrap));
+        }
+        eat(wide(self.st.region.0));
+        eat(wide(self.st.region.1));
+        eat(u64::from(self.term.mode().bits()));
+        for n in -to_i32(hist.min(DIGEST_HISTORY))..to_i32(screen) {
+            let row = &grid[Line(n)];
+            // A wrap flag counts only on the last column, where it joins the row to the next:
+            // the core leaves stale ones mid-row when the alternate screen is widened (it is
+            // not reflowed), and a replay does not rebuild those.
+            for c in &row[..] {
+                let flags = (c.flags - Flags::WRAPLINE).bits();
+                // A tab is kept in its cell for copying; a replay writes the space it shows.
+                let ch = if c.c == '\t' { ' ' } else { c.c };
+                eat(u64::from(u32::from(ch)) | u64::from(flags) << 32);
+                eat(colour(c.fg) ^ colour(c.bg).rotate_left(29));
+            }
+            eat(u64::from(
+                row[grid.last_column()].flags.contains(Flags::WRAPLINE),
+            ));
+        }
+        Some(h)
     }
 
     /// Every row of the active screen and its scrollback, oldest first, as (text, wraps):

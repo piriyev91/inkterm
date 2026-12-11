@@ -224,3 +224,19 @@ fn default_build_has_no_window_e2e_hook() {
         cfg!(feature = "e2e-hooks")
     );
 }
+
+/// The session hooks (`INKTERM_SESSION_E2E`, `INKTERM_MUX_EXE`, WP-SS5a) are compiled in only with
+/// the cargo feature `e2e-hooks`: a default build never lets an automation run use a server or
+/// a server binary named by the environment.
+#[test]
+fn default_build_has_no_session_hooks() {
+    let bin = std::fs::read(Path::new(env!("CARGO_BIN_EXE_inkterm"))).expect("read the binary");
+    for hook in [&b"INKTERM_SESSION_E2E"[..], b"INKTERM_MUX_EXE"] {
+        assert_eq!(
+            contains(&bin, hook),
+            cfg!(feature = "e2e-hooks"),
+            "{}",
+            String::from_utf8_lossy(hook)
+        );
+    }
+}

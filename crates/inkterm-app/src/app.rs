@@ -64,7 +64,7 @@ pub enum UserEvent {
     MenuEdit(WindowId, Edit),
     /// A quit Apple Event (Dock menu Quit, logout, `AppleScript`) found a program running: ask
     /// once for every window, then quit (`apple_events::QuitReply::Ask`).
-    QuitRequested,
+    QuitRequested(close::QuitKind),
     /// The global hotkey was pressed (`id`: the registered key) or the menu / shortcut action
     /// asked for the hotkey window (`id: None`); `at` is the press time (`hotkey.rs`).
     Hotkey { id: Option<u32>, at: Instant },
@@ -93,6 +93,8 @@ pub enum UserEvent {
     /// The Settings shortcut recorder started (`true`) or stopped (`false`) recording: the
     /// global hotkey is released while it records (FR-SET-2).
     SettingsRecording(bool),
+    /// The session server link (`mux_link`, WP-SS5a): a connect attempt ended or a push came.
+    Mux(crate::mux_link::MuxSignal),
     /// A Settings drag moved `key` to `value`: the windows show it, the file is not written
     /// during the drag (FR-SET-4 live preview).
     SettingsPreview { key: String, value: Val },
@@ -351,6 +353,10 @@ pub struct App {
     /// T-SOAK driver (D112, feature `soak`; active when `INKTERM_SOAK_SECS` is set).
     #[cfg(feature = "soak")]
     soak: Option<crate::soak::Soak>,
+    /// The session server link (`None`: in-app panes for this run, D-SS-6).
+    mux: Option<crate::mux_link::Link>,
+    /// A link notice that came before the first window (D-SS-57).
+    mux_notice: Option<&'static str>,
     /// Process exit code.
     pub exit_code: i32,
     /// Fatal error to report after the loop ends.
@@ -418,6 +424,8 @@ impl App {
             #[cfg(feature = "soak")]
             soak: crate::soak::Soak::from_env(),
             exit_code: 0,
+            mux: None,
+            mux_notice: None,
             error: None,
         }
     }
@@ -436,7 +444,8 @@ impl App {
     /// Refreshes the PTY list for the quit Apple Event: descriptors and shell pids only.
     fn refresh_ptys(&self) {
         let list = self.wins.values().flat_map(Win::pty_list).collect();
-        self.ptys.set(self.opts.confirm_close_running, list);
+        let remote = self.wins.values().flat_map(Win::remote_keys).collect();
+        self.ptys.set(self.opts.confirm_close_running, list, remote);
     }
 
     /// A mouse button of window `id`. A tab drag released outside the window's frame, after 4 pt
@@ -670,6 +679,7 @@ impl App {
         taken: Taken,
         position: PhysicalPosition<i32>,
     ) -> Result<(), (String, Option<Box<Taken>>)> {
+        self.mux_settle();
         let mut adopt = Some(Adopted { position, taken });
         let mut r = match Win::new_with(
             el,
@@ -702,6 +712,7 @@ impl App {
         }
         self.wins.insert(id, r);
         self.sync_menu(false);
+        self.flush_mux_notice();
         Ok(())
     }
 
@@ -744,9 +755,16 @@ impl App {
         profile: Option<String>,
         restored: Option<RestoredWindow>,
     ) -> Result<(), String> {
+        self.mux_settle();
         let raw = cwd.or(opts.cwd.as_deref());
         let cwd = crate::instance::resolve_cwd(raw);
-        let mut r = Win::new(el, opts, &self.proxy, self.started, cwd.as_deref())?;
+        if restored.is_some() {
+            // The restored layout replaces the start-up pane at once: it starts nothing.
+            crate::mux_link::plan_placeholder();
+        }
+        let r = Win::new(el, opts, &self.proxy, self.started, cwd.as_deref());
+        crate::mux_link::clear_plan();
+        let mut r = r?;
         r.set_profile(profile);
         if let Some(state) = self.config.as_ref() {
             r.sidebar_init(state.sidebar_settings());
@@ -761,6 +779,8 @@ impl App {
             }
             // The installed sidebar starts not key and not visible: send the window's state.
             r.sidebar_sync_window();
+            // The marks the server kept for the restored panes (AC-2.3).
+            r.import_server_status();
         }
         // Grid notes (B-005) join the configuration notes in the banner.
         let grid_notes = std::mem::take(&mut r.grid_notes);
@@ -817,6 +837,7 @@ impl App {
         }
         self.wins.insert(id, r);
         self.sync_menu(false);
+        self.flush_mux_notice();
         if self.a11y_observer.is_none() {
             let proxy = self.proxy.clone();
             self.a11y_observer = Some(a11y::observe(move || {
@@ -836,6 +857,7 @@ impl App {
             .map(|w| dock::WinInfo {
                 hotkey: w.is_hotkey(),
                 minimised: w.window.is_minimized() == Some(true),
+                hidden: w.hidden,
             })
             .collect();
         match dock::reopen_action(&infos) {
@@ -843,12 +865,16 @@ impl App {
                 let front = self
                     .front
                     .and_then(|id| self.wins.get(&id).map(|w| (id, w)))
-                    .filter(|(_, w)| !w.is_hotkey() && w.window.is_minimized() != Some(true))
+                    .filter(|(_, w)| {
+                        !w.is_hotkey() && !w.hidden && w.window.is_minimized() != Some(true)
+                    })
                     .map(|(id, _)| id)
                     .or_else(|| {
                         self.wins
                             .iter()
-                            .find(|(_, w)| !w.is_hotkey() && w.window.is_minimized() != Some(true))
+                            .find(|(_, w)| {
+                                !w.is_hotkey() && !w.hidden && w.window.is_minimized() != Some(true)
+                            })
                             .map(|(id, _)| *id)
                     });
                 if let Some(id) = front {
@@ -873,6 +899,7 @@ impl App {
                     self.show_window(id);
                 }
             }
+            dock::ReopenAction::ShowHidden => self.show_all_hidden(),
             dock::ReopenAction::OpenWindow => {
                 if self.restore_session(el) {
                     return;
@@ -918,9 +945,20 @@ impl App {
     /// is deminiaturised first. Unknown ids (the window closed meanwhile) and the hotkey window
     /// are ignored.
     fn show_window(&mut self, id: WindowId) {
-        let Some(w) = self.wins.get(&id).filter(|w| !w.is_hotkey()) else {
+        let Some(w) = self.wins.get_mut(&id).filter(|w| !w.is_hotkey()) else {
             return;
         };
+        if w.hidden {
+            // A hidden window comes back on its frame, with its tabs and contents (AC-9.2).
+            w.hidden = false;
+            // An automation run keeps its windows off screen.
+            if !self.opts.bench_hidden {
+                w.window.set_visible(true);
+            }
+            w.window.request_redraw();
+            tracing::info!("session server: a hidden window is shown");
+        }
+        let w = &self.wins[&id];
         if w.window.is_minimized() == Some(true) {
             w.window.set_minimized(false);
         }
@@ -931,6 +969,51 @@ impl App {
         }
         self.front = Some(id);
         self.sync_menu(false);
+    }
+
+    /// The red X of window `id`: in session mode the window hides, no dialog (D-SS-41);
+    /// otherwise it asks for its running programs, then closes.
+    fn close_requested(&mut self, el: &ActiveEventLoop, id: WindowId) {
+        let Some(w) = self.wins.get(&id) else {
+            return;
+        };
+        if crate::mux_link::connected() && !w.is_hotkey() {
+            self.hide_win(id);
+        } else if w.confirm_close_window() {
+            self.close_win(el, id);
+        }
+    }
+
+    /// Hides window `id` (its red X or Close Window in session mode, D-SS-41): its panes keep
+    /// running in the server, it is listed under "Hidden Windows" and saved with `hidden`.
+    fn hide_win(&mut self, id: WindowId) {
+        let Some(w) = self.wins.get_mut(&id) else {
+            return;
+        };
+        w.hide_requested = false;
+        if w.hidden || w.is_hotkey() {
+            return;
+        }
+        w.hidden = true;
+        w.window.set_visible(false);
+        tracing::info!("session server: a window is hidden");
+        if self.front == Some(id) {
+            self.front = None;
+        }
+        self.sync_menu(false);
+    }
+
+    /// Shows every hidden window (Show All Windows, a Dock click with none shown).
+    fn show_all_hidden(&mut self) {
+        let ids: Vec<WindowId> = self
+            .wins
+            .iter()
+            .filter(|(_, w)| w.hidden)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.show_window(id);
+        }
     }
 
     /// Handles an open request (IPC socket, Apple Event). A request never runs anything but
@@ -949,6 +1032,14 @@ impl App {
             }
             OpenRequest::ShowWindow(id) => {
                 self.show_window(WindowId::from(*id));
+                return;
+            }
+            OpenRequest::ShowAllWindows => {
+                self.show_all_hidden();
+                return;
+            }
+            OpenRequest::QuitEndSessions => {
+                self.quit_all(el, close::QuitKind::EndSessions);
                 return;
             }
             _ => {}
@@ -1096,6 +1187,10 @@ impl App {
 
     /// Closes window `id`; the last one ends the application unless [`Self::keeps_running`].
     fn close_win(&mut self, el: &ActiveEventLoop, id: WindowId) {
+        // A closed window ends its remote panes; a quit does not (it detaches).
+        if let Some(w) = self.wins.get(&id) {
+            w.kill_remote_panes();
+        }
         if self.hotkey_win == Some(id) {
             // Closing the hotkey window ends its session; the next show starts a new one.
             self.drop_hotkey_win();
@@ -1109,18 +1204,40 @@ impl App {
         }
     }
 
-    /// Quit (Cmd+Q, menu): one dialog for the programs running in every window (FR-PTY-5), then
-    /// the application ends.
-    fn quit_all(&mut self, el: &ActiveEventLoop) {
-        let enabled = self.opts.confirm_close_running;
-        let programs = if enabled {
-            close::aggregate(self.wins.values().map(Win::running_all))
-        } else {
-            Vec::new()
-        };
-        if close::confirm(Scope::App, &programs, enabled) {
-            self.finish(el);
+    /// Quit (Cmd+Q, menu, Dock, the system; FR-SS-9): one dialog for the programs running in
+    /// every window (FR-PTY-5), then the application ends. In session mode a plain quit is a
+    /// detach with no dialog (D-SS-40); "Quit and End All Sessions" asks, then ends the server
+    /// and every pane (D-SS-42); the system's quit asks, then freezes the state (D-SS-64).
+    fn quit_all(&mut self, el: &ActiveEventLoop, kind: close::QuitKind) {
+        let session = crate::mux_link::connected();
+        if close::quit_asks(kind, session) {
+            let enabled = self.opts.confirm_close_running;
+            let programs = if enabled {
+                close::aggregate(self.wins.values().map(Win::running_all))
+            } else {
+                Vec::new()
+            };
+            if !close::confirm(Scope::App, &programs, enabled) {
+                return;
+            }
         }
+        if session {
+            match kind {
+                close::QuitKind::Plain => tracing::info!("session server: quit detaches"),
+                close::QuitKind::EndSessions => {
+                    // The state is written with the windows of this moment first (D-SS-42).
+                    let wins = &mut self.wins;
+                    self.saver.flush(|| snapshot(wins));
+                    crate::mux_link::end_all_sessions();
+                }
+                close::QuitKind::System => {
+                    let wins = &mut self.wins;
+                    self.saver.flush(|| snapshot(wins));
+                    crate::mux_link::freeze();
+                }
+            }
+        }
+        self.finish(el);
     }
 
     /// Looks for a session change and writes it when the debounce ran out (FR-WIN-2).
@@ -1155,12 +1272,16 @@ impl App {
     /// no-op when nothing changed.
     fn sync_dock(&self) {
         let key = self.target_win();
-        let sig = dock::signature(
-            self.wins
-                .iter()
-                .filter(|(_, w)| !w.is_hotkey())
-                .map(|(id, w)| (u64::from(*id), w.title_rev.get(), Some(*id) == key)),
-        );
+        let sig = dock::signature(self.wins.iter().filter(|(_, w)| !w.is_hotkey()).map(
+            |(id, w)| {
+                (
+                    u64::from(*id),
+                    w.title_rev.get(),
+                    Some(*id) == key && !w.hidden,
+                    w.hidden,
+                )
+            },
+        ));
         if self.dock_sig.replace(Some(sig)) == Some(sig) {
             return;
         }
@@ -1171,11 +1292,25 @@ impl App {
             .map(|(id, w)| dock::DockWindow {
                 id: u64::from(*id),
                 title: w.window.title(),
-                key: Some(*id) == key,
+                key: Some(*id) == key && !w.hidden,
+                hidden: w.hidden,
             })
             .collect();
         // Oldest first would need a counter; the id order is stable between rebuilds.
         list.sort_by_key(|w| w.id);
+        // The Window menu's "Hidden Windows" group: workspace name - title (FR-SS-9).
+        let hidden: Vec<(u64, String)> = list
+            .iter()
+            .filter(|d| d.hidden)
+            .map(|d| {
+                let w = &self.wins[&WindowId::from(d.id)];
+                (d.id, hidden_window_title(&w.workspace_name(), &d.title))
+            })
+            .collect();
+        if let Some(menu) = &self.menu {
+            menu.set_hidden_windows(&hidden);
+        }
+        dock::set_end_sessions_item(crate::mux_link::connected());
         dock::set_windows(list);
     }
 
@@ -1192,7 +1327,14 @@ impl App {
             .find(|(_, w)| w.focused)
             .map(|(id, _)| *id)
             .or_else(|| self.front.filter(|id| self.wins.contains_key(id)))
-            .or_else(|| self.wins.keys().next().copied())
+            .or_else(|| {
+                // A hidden window is never the menu's target while a shown one exists.
+                self.wins
+                    .iter()
+                    .find(|(_, w)| !w.hidden)
+                    .or_else(|| self.wins.iter().next())
+                    .map(|(id, _)| *id)
+            })
     }
 
     /// Brings the menu bar in line with the windows: the items for the key window, Copy's
@@ -1231,6 +1373,19 @@ impl App {
         if !session_enabled(&self.opts) {
             return false;
         }
+        // Session mode: the server's document is the session (D-SS-10, D-SS-33); the file is
+        // the server's own.
+        self.mux_settle();
+        if crate::mux_link::model_in_server() {
+            // A new server's model has no windows: nothing to restore, nothing to report.
+            let Some(restored) = crate::mux_link::take_restore_doc()
+                .filter(|d| !d.windows.is_empty())
+                .and_then(|d| session_glue::restore_doc(&d))
+            else {
+                return false;
+            };
+            return self.open_restored(el, &restored) > 0;
+        }
         let Some(path) = crate::layout::session::default_path() else {
             return false;
         };
@@ -1243,6 +1398,19 @@ impl App {
             }
             return false;
         };
+        let opened = self.open_restored(el, &restored);
+        // A saved window that did not come back is gone from the next write: the file as it
+        // was is kept as a copy first (bugfix-1 D-BF1-24).
+        session_glue::keep_if_incomplete(&path, opened);
+        opened > 0
+    }
+
+    /// Opens the windows of a restore; returns how many opened.
+    fn open_restored(
+        &mut self,
+        el: &ActiveEventLoop,
+        restored: &crate::layout::session::Restored,
+    ) -> usize {
         let mut opened = 0;
         for window in &restored.windows {
             let panes: Vec<_> = restored
@@ -1276,10 +1444,7 @@ impl App {
                 Err(e) => tracing::warn!("session restore: {e}"),
             }
         }
-        // A saved window that did not come back is gone from the next write: the file as it
-        // was is kept as a copy first (bugfix-1 D-BF1-24).
-        session_glue::keep_if_incomplete(&path, opened);
-        opened > 0
+        opened
     }
 
     /// A new window with `profile` (`None` = the application's), as the Dock's New Window does.
@@ -1321,7 +1486,10 @@ impl App {
                     None => self.open_window(el, None),
                 }
             }
-            Dispatch::Quit => self.quit_all(el),
+            Dispatch::Quit => self.quit_all(el, close::QuitKind::Plain),
+            Dispatch::QuitEndSessions => self.quit_all(el, close::QuitKind::EndSessions),
+            Dispatch::ShowWindow(id) => self.show_window(WindowId::from(id)),
+            Dispatch::ShowAllWindows => self.show_all_hidden(),
             Dispatch::Settings => self.open_settings_window(),
             Dispatch::Guide => self.open_guide_window(),
             Dispatch::Weather => self.cycle_weather(),
@@ -1723,6 +1891,7 @@ impl App {
         el: &ActiveEventLoop,
         settings: &inkterm_config::schema::HotkeyWindow,
     ) -> Result<(), String> {
+        self.mux_settle();
         let mut opts = match self
             .config
             .as_ref()
@@ -2177,6 +2346,26 @@ impl App {
         for id in ids {
             self.close_win(el, id);
         }
+        let hide: Vec<WindowId> = self
+            .wins
+            .iter()
+            .filter(|(_, w)| w.hide_requested)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in hide {
+            self.hide_win(id);
+        }
+    }
+}
+
+/// A "Hidden Windows" item: the window's workspace name, a dash, its title (FR-SS-9); the
+/// title alone when the workspace has no name.
+fn hidden_window_title(workspace: &str, title: &str) -> String {
+    let workspace = workspace.trim();
+    if workspace.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{workspace} - {title}")
     }
 }
 
@@ -2218,6 +2407,7 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
         }
+        self.adopt_orphans();
         for r in &queued {
             self.open(el, r);
         }
@@ -2275,7 +2465,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.pane_wakeup(el, pane);
                 self.session_tick();
             }
-            UserEvent::QuitRequested => self.quit_all(el),
+            UserEvent::QuitRequested(kind) => self.quit_all(el, kind),
             UserEvent::Hotkey { id, at } => self.hotkey_event(el, id, at),
             UserEvent::Open(r) => {
                 self.open(el, &r);
@@ -2307,6 +2497,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::BellFallback => inkterm_macos::macos::beep(),
+            UserEvent::Mux(signal) => self.mux_signal(el, signal),
             UserEvent::SettingsWrote(done) => {
                 if let Some(sw) = &self.settings {
                     sw.write_done(*done);
@@ -2351,11 +2542,7 @@ impl ApplicationHandler<UserEvent> for App {
         };
         mark_snapshots(r, snapshot_marks(&event));
         match event {
-            WindowEvent::CloseRequested => {
-                if r.confirm_close_window() {
-                    self.close_win(el, id);
-                }
-            }
+            WindowEvent::CloseRequested => self.close_requested(el, id),
             WindowEvent::DroppedFile(path) => {
                 // Drag-and-drop (SEL-15): shell-escaped path through the paste path.
                 r.paste_text(&paste::dropped_text(&path));
@@ -2420,7 +2607,12 @@ impl ApplicationHandler<UserEvent> for App {
                     self.sounds.set_secure(menu.secure_applied());
                 }
                 if r.key(&event) {
-                    self.quit_all(el);
+                    let kind = if std::mem::take(&mut r.quit_end) {
+                        close::QuitKind::EndSessions
+                    } else {
+                        close::QuitKind::Plain
+                    };
+                    self.quit_all(el, kind);
                 }
                 // A shortcut may have flipped the lamp, theme or plain mode.
                 self.sync_menu(false);
@@ -2468,7 +2660,12 @@ impl ApplicationHandler<UserEvent> for App {
         // D-BF2-2): the alert has returned, so quit now. The request is taken, so a retry the
         // user cancels does not loop.
         if inkterm_macos::apple_events::take_quit_asked() {
-            self.quit_all(el);
+            let kind = if inkterm_macos::apple_events::take_quit_system() {
+                close::QuitKind::System
+            } else {
+                close::QuitKind::Plain
+            };
+            self.quit_all(el, kind);
         }
         // The GPU device was lost (MR-6, D-BF2-11): no recovery is attempted and the window
         // keeps its last frame. The loss is logged once and the session goes to the file, so a
@@ -2614,6 +2811,7 @@ impl App {
     #[cfg(feature = "e2e-hooks")]
     fn window_poll(&mut self, el: &ActiveEventLoop) {
         use crate::win::window_e2e::Step;
+        use inkterm_config::keys::Action;
         let Some(mut probe) = self.window_probe.take() else {
             return;
         };
@@ -2628,6 +2826,33 @@ impl App {
             Some(Step::Exit) => {
                 eprintln!("window e2e: done");
                 el.exit();
+            }
+            Some(Step::Act(action @ (Action::Quit | Action::QuitEndSessions))) => {
+                let kind = if action == Action::Quit {
+                    close::QuitKind::Plain
+                } else {
+                    close::QuitKind::EndSessions
+                };
+                eprintln!("window e2e: quit kind={kind:?}");
+                self.window_probe = Some(probe);
+                self.quit_all(el, kind);
+                return;
+            }
+            Some(Step::RedX) => {
+                if let Some(id) = first {
+                    self.window_probe = Some(probe);
+                    self.close_requested(el, id);
+                    return;
+                }
+            }
+            Some(Step::Reopen) => {
+                let _ = self.proxy.send_event(UserEvent::Open(OpenRequest::Reopen));
+            }
+            Some(Step::QuitEvent(reason)) => {
+                eprintln!("window e2e: quit event reason={reason:?}");
+                self.window_probe = Some(probe);
+                inkterm_macos::apple_events::simulate_quit(reason);
+                return;
             }
             Some(Step::Report(label)) => {
                 let state = first
@@ -2690,6 +2915,108 @@ impl App {
             None => {}
         }
         self.wake_probe = Some(probe);
+    }
+
+    /// Uses `link` for this run's panes (WP-SS5a).
+    pub fn set_mux(&mut self, link: crate::mux_link::Link) {
+        self.mux = Some(link);
+    }
+
+    fn mux_signal(&mut self, el: &ActiveEventLoop, signal: crate::mux_link::MuxSignal) {
+        use crate::mux_link::Outcome;
+        let Some(link) = self.mux.as_mut() else {
+            return;
+        };
+        match link.on_signal(signal) {
+            Outcome::None => {}
+            Outcome::Notice(text) => {
+                self.mux_notice = Some(text);
+                self.flush_mux_notice();
+            }
+            Outcome::Recover(text) => {
+                // The new server's document only names folders here: the windows are already
+                // open, so it is taken and never restored as new windows.
+                let saved = crate::mux_link::take_restore_doc();
+                for w in self.wins.values_mut() {
+                    w.recover_remote_panes(saved.as_ref());
+                }
+                tracing::info!(notice = text, "session server: windows recovered");
+                self.mux_notice = Some(text);
+                self.flush_mux_notice();
+            }
+            Outcome::Quit => {
+                // D-SS-54: a newer GUI owns the sessions now; nothing is ended here.
+                tracing::info!("session server: a newer Inkterm took over; quitting");
+                el.exit();
+            }
+            Outcome::Pane { key, event } => {
+                for w in self.wins.values_mut() {
+                    if let Some(id) = w.pane_of_key(key) {
+                        w.server_event(id, &event);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Before a window's panes are made: the launch's connect attempt has ended (D-SS-2).
+    fn mux_settle(&mut self) {
+        let Some(link) = self.mux.as_mut() else {
+            return;
+        };
+        if let crate::mux_link::Outcome::Notice(text) = link.settle(crate::mux_link::SETTLE_WAIT) {
+            self.mux_notice = Some(text);
+        }
+        if crate::mux_link::model_in_server() {
+            self.saver.use_server();
+        }
+    }
+
+    /// Live server panes that no restored row took (a split made just before the GUI was
+    /// killed, D-SS-10, AC-2.4) become tabs of the front window; never ended silently.
+    fn adopt_orphans(&mut self) {
+        let orphans = crate::mux_link::orphans();
+        tracing::debug!(?orphans, "session server: orphans");
+        if orphans.is_empty() {
+            return;
+        }
+        let front = self
+            .front
+            .filter(|id| self.wins.contains_key(id))
+            .or_else(|| {
+                self.wins
+                    .iter()
+                    .find(|(_, w)| !w.is_hotkey())
+                    .map(|(id, _)| *id)
+            });
+        let Some(win) = front.and_then(|id| self.wins.get_mut(&id)) else {
+            return;
+        };
+        for key in orphans {
+            tracing::info!(key, "session server: an unreferenced pane becomes a tab");
+            crate::mux_link::plan_attach(key);
+            win.new_tab_at(None);
+            crate::mux_link::clear_plan();
+        }
+        win.import_server_status();
+    }
+
+    /// Shows a waiting link notice once a window exists.
+    fn flush_mux_notice(&mut self) {
+        if self.wins.is_empty() {
+            return;
+        }
+        if let Some(text) = self.mux_notice.take() {
+            for w in self.wins.values_mut() {
+                w.show_banner(
+                    w.panes.active_id(),
+                    &format!(" {text} "),
+                    config_bridge::BANNER_FOR,
+                    BannerKind::Info,
+                );
+            }
+        }
     }
 
     /// Shows `text` as the config banner of every open window.

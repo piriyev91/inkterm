@@ -84,6 +84,10 @@ impl Win {
             pane.first_output = Some(Instant::now());
         }
         let focused = self.model.focused() == id;
+        // A server pane's status, bell, notification and Dock badge come from the server's
+        // events for every pane (D-SS-11, `Win::server_event`); its mirror keeps the effects
+        // tied to a drawn frame.
+        let remote = self.panes.at(id).pane.remote.is_some();
         let mut flow = Flow::Keep;
         for ev in self.panes.at(id).pane.term.take_events() {
             // Titles, bells, marks and cwd feed the sidebar's labels (FR-SB-7, D-SB-ad): an event
@@ -117,15 +121,32 @@ impl Win {
                     self.force_frame = true;
                 }
                 TermEvent::Bell => {
-                    self.sidebar_status(id, id, Event::Bell);
-                    if !in_active_tab && self.model.note_bell(id) {
-                        self.force_frame = true;
+                    if !remote {
+                        self.sidebar_status(id, id, Event::Bell);
+                        if !in_active_tab && self.model.note_bell(id) {
+                            self.force_frame = true;
+                        }
+                        self.bell();
                     }
-                    self.bell();
+                }
+                TermEvent::ChildExit(_)
+                    if self
+                        .panes
+                        .at(id)
+                        .pane
+                        .remote
+                        .as_ref()
+                        .is_some_and(inkterm_mux::remote::RemotePane::lost) =>
+                {
+                    // The server went away, not the pane: the window starts it again once a
+                    // server is back (D-SS-5); no on-exit rule.
+                    tracing::info!(pane = id.0, "session server: a pane lost its server");
                 }
                 TermEvent::ChildExit(status) => {
                     tracing::info!(?status, pane = id.0, "child exited");
-                    self.sidebar_status(id, id, Event::ChildExit);
+                    if !remote {
+                        self.sidebar_status(id, id, Event::ChildExit);
+                    }
                     if let Some(b) = &self.bench {
                         return Flow::Bench(format!(
                             "{}\n{}",
@@ -177,8 +198,10 @@ impl Win {
                     duration,
                     ran,
                 } => {
-                    self.sidebar_status(id, id, Event::CommandFinished { ran, status });
-                    self.command_finished(id, status, duration, in_active_tab);
+                    if !remote {
+                        self.sidebar_status(id, id, Event::CommandFinished { ran, status });
+                        self.command_finished(id, status, duration, in_active_tab);
+                    }
                     self.mark_finished(id, status, ran, in_active_tab);
                 }
                 TermEvent::Cwd { host, path } => {
@@ -192,7 +215,9 @@ impl Win {
                 }
                 // Running state of the pane's command (FR-SB-7, D294): the sidebar's source.
                 TermEvent::CommandRunning { running } => {
-                    self.sidebar_status(id, id, Event::CommandRunning { running });
+                    if !remote {
+                        self.sidebar_status(id, id, Event::CommandRunning { running });
+                    }
                 }
                 TermEvent::PromptMark(_)
                 | TermEvent::CursorBlinkingChange

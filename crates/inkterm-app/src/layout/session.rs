@@ -55,6 +55,10 @@ pub struct WindowState {
     #[serde(flatten)]
     pub spaces: SpacesSession,
     pub tabs: Vec<TabState>,
+    /// Closed with the red X in session mode: hidden, its sessions running (D-SS-41). A
+    /// launch shows every window again (D-SS-43), so a restore never reads it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -93,6 +97,10 @@ pub struct PaneState {
     /// The pane's name override (FR-SB-2). Absent when the name is automatic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The session server's key of the pane (D-SS-31): a relaunch attaches to it. Absent for
+    /// panes of a monolithic run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<u64>,
 }
 
 /// The restored windows and the panes the caller must spawn.
@@ -148,7 +156,29 @@ impl WindowState {
                     layout: capture_node(t.tree().root(), &info),
                 })
                 .collect(),
+            hidden: false,
         }
+    }
+}
+
+impl Session {
+    /// The saved folder of the pane row with server key `key` (D-SS-5: a pane started again
+    /// after a server crash falls back to it when the GUI knows no folder).
+    #[must_use]
+    pub fn row_cwd(&self, key: u64) -> Option<&str> {
+        fn walk(node: &NodeState, key: u64, depth: usize) -> Option<&str> {
+            match node {
+                NodeState::Pane(p) => (p.key == Some(key)).then_some(p.cwd.as_deref()).flatten(),
+                NodeState::Split { children, .. } if depth < MAX_DEPTH => {
+                    children.iter().find_map(|c| walk(c, key, depth + 1))
+                }
+                NodeState::Split { .. } => None,
+            }
+        }
+        self.windows
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .find_map(|t| walk(&t.layout, key, 0))
     }
 }
 
@@ -186,6 +216,7 @@ fn build_node(
                     .clone()
                     .filter(|c| !c.is_empty() && !c.contains('\0')),
                 name: state.name.as_deref().and_then(|n| sanitise_title(Some(n))),
+                key: state.key,
             };
             panes.push((id, state));
             Some(Node::Leaf(id))
@@ -622,6 +653,48 @@ mod tests {
         }
     }
 
+    /// D-SS-5: a pane started again after a server crash finds its saved folder by key, in a
+    /// nested split of any window.
+    #[test]
+    fn a_row_folder_is_found_by_key_in_nested_splits() {
+        let pane = |key: u64, cwd: Option<&str>| {
+            NodeState::Pane(PaneState {
+                key: Some(key),
+                cwd: cwd.map(str::to_owned),
+                ..PaneState::default()
+            })
+        };
+        let mut tab = row(1);
+        tab.layout = NodeState::Split {
+            axis: Axis::X,
+            ratios: vec![0.5, 0.5],
+            children: vec![
+                pane(1, Some("/a")),
+                NodeState::Split {
+                    axis: Axis::Y,
+                    ratios: vec![0.5, 0.5],
+                    children: vec![pane(2, None), pane(3, Some("/c"))],
+                },
+            ],
+        };
+        let window = |tabs| WindowState {
+            frame: None,
+            fullscreen: false,
+            hidden: false,
+            active_tab: 0,
+            spaces: SpacesSession::default(),
+            tabs,
+        };
+        let s = Session {
+            version: SESSION_VERSION,
+            windows: vec![window(vec![row(1)]), window(vec![tab])],
+        };
+        assert_eq!(s.row_cwd(1), Some("/a"));
+        assert_eq!(s.row_cwd(3), Some("/c"));
+        assert_eq!(s.row_cwd(2), None);
+        assert_eq!(s.row_cwd(9), None);
+    }
+
     #[test]
     fn restore_caps_the_panes_of_a_window() {
         let max = inkterm_workspace::space::MAX_PANES_PER_WINDOW;
@@ -630,6 +703,7 @@ mod tests {
             windows: vec![WindowState {
                 frame: None,
                 fullscreen: false,
+                hidden: false,
                 active_tab: 0,
                 spaces: SpacesSession::default(),
                 // Three full tabs and one of 12 fit (60 panes); a tab of 8 would pass the window
@@ -654,6 +728,7 @@ mod tests {
         let window = WindowState {
             frame: None,
             fullscreen: false,
+            hidden: false,
             active_tab: 0,
             spaces: SpacesSession::default(),
             tabs: (0..max / 16).map(|_| row(16)).collect(),
@@ -672,6 +747,7 @@ mod tests {
         let win = |tabs| WindowState {
             frame: None,
             fullscreen: false,
+            hidden: false,
             active_tab: 0,
             spaces: SpacesSession::default(),
             tabs,
@@ -708,6 +784,7 @@ mod tests {
             windows: vec![WindowState {
                 frame: None,
                 fullscreen: false,
+                hidden: false,
                 active_tab: 3,
                 spaces: SpacesSession {
                     spaces: vec![
@@ -829,6 +906,7 @@ mod tests {
             windows: vec![WindowState {
                 frame: None,
                 fullscreen: false,
+                hidden: false,
                 active_tab: 2,
                 spaces: SpacesSession {
                     spaces: vec![
@@ -889,6 +967,7 @@ mod tests {
         let window = || WindowState {
             frame: None,
             fullscreen: false,
+            hidden: false,
             active_tab: 0,
             spaces: SpacesSession {
                 spaces: vec![SpaceState {
@@ -959,6 +1038,7 @@ mod tests {
             windows: vec![WindowState {
                 frame: None,
                 fullscreen: false,
+                hidden: false,
                 active_tab: 0,
                 spaces: SpacesSession::default(),
                 tabs: vec![named, leaf_tab(None)],
@@ -976,6 +1056,40 @@ mod tests {
             .unwrap();
         assert_eq!(restored.panes[0].1.name.as_deref(), Some("db"));
         assert_eq!(restored.panes[1].1.name, None);
+    }
+
+    /// D-SS-31 (WP-SS6): a pane's server key is saved and restored; a pane of a monolithic run
+    /// writes no key, so files of in-app runs do not change.
+    #[test]
+    fn a_server_key_round_trips_and_an_in_app_pane_has_none() {
+        let keyed = TabState {
+            title: None,
+            focused: 0,
+            zoomed: false,
+            layout: NodeState::Pane(PaneState {
+                key: Some(42),
+                ..PaneState::default()
+            }),
+        };
+        let s = Session {
+            version: SESSION_VERSION,
+            windows: vec![WindowState {
+                frame: None,
+                fullscreen: false,
+                hidden: false,
+                active_tab: 0,
+                spaces: SpacesSession::default(),
+                tabs: vec![keyed, leaf_tab(None)],
+            }],
+        };
+        let json = String::from_utf8(s.to_json().unwrap()).unwrap();
+        assert_eq!(json.matches("\"key\"").count(), 1, "{json}");
+        let restored = Session::from_json(json.as_bytes())
+            .unwrap()
+            .restore()
+            .unwrap();
+        assert_eq!(restored.panes[0].1.key, Some(42));
+        assert_eq!(restored.panes[1].1.key, None);
     }
 
     #[test]
@@ -996,6 +1110,7 @@ mod tests {
             windows: vec![WindowState {
                 frame: None,
                 fullscreen: false,
+                hidden: false,
                 active_tab: 0,
                 spaces: SpacesSession::default(),
                 tabs: vec![named],

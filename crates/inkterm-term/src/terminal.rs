@@ -42,12 +42,208 @@ enum Backend {
     /// writer carries the caller's own input and a confirmed OSC 52 answer, nothing else.
     Mirror {
         writer: Arc<Mutex<Box<dyn Write + Send>>>,
-        /// Bookkeeping of the concurrent reflow (D-SS-69).
-        sync: Mutex<ResizeSync>,
-        /// The engine a replay is being built in (D-SS-70): the live engine keeps serving
-        /// frames and local resizes, `end_replay` puts this one in its place.
-        replay: Mutex<Option<Box<Engine>>>,
+        /// Reflow bookkeeping and the replay engine, shared with the [`MirrorFeed`].
+        state: Arc<MirrorState>,
+        /// A remote pane's far end (WP-SS5b); `None` for a plain mirror.
+        sink: Option<Arc<dyn RemoteSink>>,
     },
+}
+
+/// The far end of a remote pane (session server, WP-SS5b): what a pane would write to its PTY or
+/// apply to it goes here instead, as data-connection frames. Calls come from the owner's thread
+/// and must not block.
+pub trait RemoteSink: Send + Sync {
+    /// Input bytes (keys, paste, a confirmed OSC 52 answer), taken whole or not at all: `false`
+    /// when they do not fit the input queue (16 MiB, D-SS-74).
+    fn input(&self, bytes: &[u8]) -> bool;
+    /// The pane gained or lost the keyboard focus (the server writes the mode-1004 report).
+    fn focus(&self, focused: bool);
+    /// The pane was reflowed to `size` locally; the server reflows too (D-SS-69). `false` when
+    /// the request was merged into one not sent yet (coalesced, D-SS-79): no new `Sized` will
+    /// answer it.
+    fn resize(&self, size: TermSize) -> bool;
+    /// Palette or policy change (`Pane.Config`).
+    fn config(&self, config: &TerminalConfig);
+}
+
+/// The mirror's side of the concurrent reflow and the replay (D-SS-69, D-SS-70).
+#[derive(Default)]
+pub(crate) struct MirrorState {
+    /// Bookkeeping of the concurrent reflow (D-SS-69).
+    sync: Mutex<ResizeSync>,
+    /// The engine a replay is being built in (D-SS-70): the live engine keeps serving frames
+    /// and local resizes, `end_replay` puts this one in its place.
+    replay: Mutex<Option<Box<Engine>>>,
+}
+
+/// The data-stream side of a mirror (WP-SS5b): the thread that reads a pane's data connection
+/// applies the server's frames through it while the owner keeps the [`Terminal`].
+pub struct MirrorFeed {
+    shared: Arc<Shared>,
+    state: Arc<MirrorState>,
+}
+
+impl std::fmt::Debug for MirrorFeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MirrorFeed").finish_non_exhaustive()
+    }
+}
+
+impl MirrorFeed {
+    /// See [`Terminal::feed`].
+    pub fn feed(&self, bytes: &[u8]) {
+        mirror_feed(&self.shared, &self.state, bytes);
+    }
+
+    /// See [`Terminal::begin_replay`].
+    pub fn begin_replay(&self, size: TermSize) {
+        mirror_begin_replay(&self.shared, &self.state, size);
+    }
+
+    /// See [`Terminal::end_replay`].
+    pub fn end_replay(&self) {
+        mirror_end_replay(&self.shared, &self.state);
+    }
+
+    /// See [`Terminal::sized_with`].
+    #[must_use]
+    pub fn sized(&self, cols: u16, rows: u16, digest: Option<u64>) -> SizedVerdict {
+        mirror_sized(&self.shared, &self.state, cols, rows, digest)
+    }
+
+    /// The server reported that the child ended (`Exit`): the pane reports it as a PTY pane
+    /// whose child exited (`ChildExit`, [`Terminal::is_alive`] false). Only the first call
+    /// counts.
+    pub fn exited(&self, code: Option<i32>) {
+        if self.shared.alive.swap(false, Ordering::AcqRel) {
+            self.shared.post_event(TermEvent::ChildExit(code));
+        }
+    }
+}
+
+/// Writes go to the sink as input.
+struct SinkWriter(Arc<dyn RemoteSink>);
+
+impl Write for SinkWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.0.input(buf) {
+            Ok(buf.len())
+        } else {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn mirror_feed(shared: &Shared, state: &MirrorState, bytes: &[u8]) {
+    let mut outputs = Vec::new();
+    // A replay is built in its own engine: the frame engine is not locked while it is parsed
+    // (D-SS-70).
+    if let Some(built) = state.replay.lock().as_mut() {
+        for chunk in bytes.chunks(pane::LOCK_CHUNK) {
+            built.advance(chunk, Instant::now(), &mut outputs);
+            outputs.clear();
+        }
+        return;
+    }
+    // Bytes parsed while the grid is not the size the server has are the ones the two engines
+    // may read differently (D-SS-69). Per chunk the sync lock is held from the check to the end
+    // of the parse (lock order: sync, then engine), so a `resize_local` cannot land in between
+    // and the GUI thread waits for at most one chunk.
+    for chunk in bytes.chunks(pane::LOCK_CHUNK) {
+        let mut sync = state.sync.lock();
+        let size = shared.engine.lock().size();
+        if sync.server.is_some_and(|s| s != (size.cols, size.rows)) {
+            sync.diverged = true;
+        }
+        #[cfg(test)]
+        window_hook();
+        if shared.process(chunk, &mut outputs) {
+            drop(sync);
+            shared.wake();
+        }
+    }
+}
+
+fn mirror_begin_replay(shared: &Shared, state: &MirrorState, size: TermSize) {
+    let size = size.sanitized();
+    let built = shared.engine.lock().build_replay_engine(size);
+    *state.replay.lock() = Some(Box::new(built));
+    let mut sync = state.sync.lock();
+    sync.server = Some((size.cols, size.rows));
+    sync.diverged = false;
+    sync.steps = 0;
+    sync.in_flight = 0;
+}
+
+fn mirror_end_replay(shared: &Shared, state: &MirrorState) {
+    let Some(mut built) = state.replay.lock().take() else {
+        return;
+    };
+    built.finish_replay();
+    // The window may have moved on while the image was on its way: the engine is reflowed to
+    // it here, outside the frame engine's lock, so that no frame of the server's size is shown
+    // in between.
+    {
+        let mut sync = state.sync.lock();
+        if let Some(want) = sync.wanted
+            && (want.cols, want.rows) != (built.size().cols, built.size().rows)
+        {
+            built.resize(want);
+            sync.steps = 1;
+        }
+    }
+    // The old engine (tens of MB for a long scrollback) is freed outside the lock.
+    let old = std::mem::replace(&mut *shared.engine.lock(), *built);
+    drop(old);
+    shared.wake();
+}
+
+fn mirror_sized(
+    shared: &Shared,
+    state: &MirrorState,
+    cols: u16,
+    rows: u16,
+    digest: Option<u64>,
+) -> SizedVerdict {
+    let mut sync = state.sync.lock();
+    let asked = sync.in_flight > 0;
+    sync.in_flight = sync.in_flight.saturating_sub(1);
+    sync.server = Some((cols, rows));
+    let engine = shared.engine.lock();
+    let local = engine.size();
+    let same_size = (local.cols, local.rows) == (cols, rows);
+    // Resync avoidance (D-SS-73 b, D-SS-79): at the same size and stream position, equal digests
+    // mean equal grids, whatever the reflow path or the bytes parsed in between.
+    if same_size && let Some(theirs) = digest {
+        if engine.grid_digest() == Some(theirs) {
+            sync.steps = 0;
+            sync.diverged = false;
+            return SizedVerdict::Confirmed;
+        }
+        return SizedVerdict::Resync;
+    }
+    drop(engine);
+    if sync.diverged || !asked {
+        return SizedVerdict::Resync;
+    }
+    if same_size {
+        if sync.steps <= 1 {
+            sync.steps = 0;
+            return SizedVerdict::Confirmed;
+        }
+        // The mirror took more reflow steps than the server (steps in between were not sent):
+        // reflowing is not path independent, so only a replay makes sure.
+        return SizedVerdict::Resync;
+    }
+    if sync.in_flight > 0 {
+        SizedVerdict::Ahead
+    } else {
+        SizedVerdict::Resync
+    }
 }
 
 /// What a mirror does with a `Sized` marker of the data stream (D-SS-69).
@@ -252,17 +448,52 @@ impl Terminal {
         writer: impl Write + Send + 'static,
         wakeup: impl Fn() + Send + Sync + 'static,
     ) -> Self {
+        Self::mirror_inner(size, config, Box::new(writer), None, Box::new(wakeup))
+    }
+
+    /// A remote pane (WP-SS5b): a mirror whose input, focus reports, resizes and configuration
+    /// go to `sink`, fed by the data connection through [`Terminal::mirror_feed`]. Every other
+    /// method works as on a PTY pane; there is no child pid or PTY descriptor here.
+    #[must_use]
+    pub fn remote(
+        size: TermSize,
+        config: TerminalConfig,
+        sink: Arc<dyn RemoteSink>,
+        wakeup: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        let writer = Box::new(SinkWriter(Arc::clone(&sink)));
+        Self::mirror_inner(size, config, writer, Some(sink), Box::new(wakeup))
+    }
+
+    fn mirror_inner(
+        size: TermSize,
+        config: TerminalConfig,
+        writer: Box<dyn Write + Send>,
+        sink: Option<Arc<dyn RemoteSink>>,
+        wakeup: Box<dyn Fn() + Send + Sync>,
+    ) -> Self {
         let mut engine = Engine::new(size, config);
         engine.set_mirror(true);
-        let shared = Arc::new(Shared::new(engine, Box::new(wakeup)));
-        let writer: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(Box::new(writer)));
+        let shared = Arc::new(Shared::new(engine, wakeup));
         Self {
             shared,
             backend: Backend::Mirror {
-                writer,
-                sync: Mutex::new(ResizeSync::default()),
-                replay: Mutex::new(None),
+                writer: Arc::new(Mutex::new(writer)),
+                state: Arc::default(),
+                sink,
             },
+        }
+    }
+
+    /// The data-stream side of a mirror (`None` for other panes).
+    #[must_use]
+    pub fn mirror_feed(&self) -> Option<MirrorFeed> {
+        match &self.backend {
+            Backend::Mirror { state, .. } => Some(MirrorFeed {
+                shared: Arc::clone(&self.shared),
+                state: Arc::clone(state),
+            }),
+            _ => None,
         }
     }
 
@@ -280,44 +511,11 @@ impl Terminal {
     /// Feeds child output synchronously (headless and mirror panes; ignored otherwise). A
     /// mirror posts its coalesced wakeup when the bytes changed what is drawn.
     pub fn feed(&self, bytes: &[u8]) {
-        let mut outputs = Vec::new();
-        match self.backend {
+        match &self.backend {
             Backend::Headless => {
-                self.shared.process(bytes, &mut outputs);
+                self.shared.process(bytes, &mut Vec::new());
             }
-            Backend::Mirror {
-                ref sync,
-                ref replay,
-                ..
-            } => {
-                // A replay is built in its own engine: the frame engine is not locked while it
-                // is parsed (D-SS-70).
-                if let Some(built) = replay.lock().as_mut() {
-                    for chunk in bytes.chunks(pane::LOCK_CHUNK) {
-                        built.advance(chunk, Instant::now(), &mut outputs);
-                        outputs.clear();
-                    }
-                    return;
-                }
-                // Bytes parsed while the grid is not the size the server has are the ones
-                // the two engines may read differently (D-SS-69). Per chunk the sync lock is
-                // held from the check to the end of the parse (lock order: sync, then
-                // engine), so a `resize_local` cannot land in between and the GUI thread
-                // waits for at most one chunk.
-                for chunk in bytes.chunks(pane::LOCK_CHUNK) {
-                    let mut sync = sync.lock();
-                    let size = self.shared.engine.lock().size();
-                    if sync.server.is_some_and(|s| s != (size.cols, size.rows)) {
-                        sync.diverged = true;
-                    }
-                    #[cfg(test)]
-                    window_hook();
-                    if self.shared.process(chunk, &mut outputs) {
-                        drop(sync);
-                        self.shared.wake();
-                    }
-                }
-            }
+            Backend::Mirror { state, .. } => mirror_feed(&self.shared, state, bytes),
             _ => {}
         }
     }
@@ -349,17 +547,9 @@ impl Terminal {
     /// a frame is never blank or of the wrong size (D-SS-70). Config and the clear-fall switches
     /// carry over.
     pub fn begin_replay(&self, size: TermSize) {
-        let Backend::Mirror { sync, replay, .. } = &self.backend else {
-            return;
-        };
-        let size = size.sanitized();
-        let built = self.shared.engine.lock().build_replay_engine(size);
-        *replay.lock() = Some(Box::new(built));
-        let mut sync = sync.lock();
-        sync.server = Some((size.cols, size.rows));
-        sync.diverged = false;
-        sync.steps = 0;
-        sync.in_flight = 0;
+        if let Backend::Mirror { state, .. } = &self.backend {
+            mirror_begin_replay(&self.shared, state, size);
+        }
     }
 
     /// Ends a replay (the `Live` frame): the engine built from it replaces the mirror's, reflowed
@@ -368,29 +558,9 @@ impl Terminal {
     /// [`Terminal::size`]); events are delivered again. The selection and the search of the
     /// replaced engine are gone.
     pub fn end_replay(&self) {
-        let Backend::Mirror { sync, replay, .. } = &self.backend else {
-            return;
-        };
-        let Some(mut built) = replay.lock().take() else {
-            return;
-        };
-        built.finish_replay();
-        // The window may have moved on while the image was on its way: the engine is reflowed
-        // to it here, outside the frame engine's lock, so that no frame of the server's size
-        // is shown in between.
-        {
-            let mut sync = sync.lock();
-            if let Some(want) = sync.wanted
-                && (want.cols, want.rows) != (built.size().cols, built.size().rows)
-            {
-                built.resize(want);
-                sync.steps = 1;
-            }
+        if let Backend::Mirror { state, .. } = &self.backend {
+            mirror_end_replay(&self.shared, state);
         }
-        // The old engine (tens of MB for a long scrollback) is freed outside the lock.
-        let old = std::mem::replace(&mut *self.shared.engine.lock(), *built);
-        drop(old);
-        self.shared.wake();
     }
 
     /// Mirror: the local half of a live resize (D-SS-69): reflows now, so that the frame of
@@ -398,15 +568,15 @@ impl Terminal {
     /// [`Terminal::resize_sent`] for each one it sends. On any other pane this is
     /// [`Terminal::resize`].
     pub fn resize_local(&self, size: TermSize) {
-        if let Backend::Mirror { sync, .. } = &self.backend {
+        if let Backend::Mirror { state, .. } = &self.backend {
             // Held across the engine resize (lock order: sync, then engine): `feed` sees the
             // bookkeeping and the grid change together.
-            let mut sync = sync.lock();
+            let mut sync = state.sync.lock();
             // A mirror that has not been told the server's size yet takes its own as the
             // server's: it was created at the size the pane was spawned with.
             let cur = self.shared.engine.lock().size();
             sync.server.get_or_insert((cur.cols, cur.rows));
-            self.resize(size);
+            self.resize_engine(size);
             sync.steps += 1;
             sync.wanted = Some(size.sanitized());
         } else {
@@ -416,8 +586,8 @@ impl Terminal {
 
     /// Mirror: a `Resize` frame went out (D-SS-69, at most one in flight, latest wins).
     pub fn resize_sent(&self) {
-        if let Backend::Mirror { sync, .. } = &self.backend {
-            sync.lock().in_flight += 1;
+        if let Backend::Mirror { state, .. } = &self.backend {
+            state.sync.lock().in_flight += 1;
         }
     }
 
@@ -426,32 +596,24 @@ impl Terminal {
     /// still be the same.
     #[must_use]
     pub fn sized(&self, cols: u16, rows: u16) -> SizedVerdict {
-        let Backend::Mirror { sync, .. } = &self.backend else {
-            return SizedVerdict::Confirmed;
-        };
-        let mut sync = sync.lock();
-        let asked = sync.in_flight > 0;
-        sync.in_flight = sync.in_flight.saturating_sub(1);
-        sync.server = Some((cols, rows));
-        let local = self.shared.engine.lock().size();
-        let same_size = (local.cols, local.rows) == (cols, rows);
-        if sync.diverged || !asked {
-            return SizedVerdict::Resync;
+        self.sized_with(cols, rows, None)
+    }
+
+    /// [`Terminal::sized`] with the server's grid digest of that stream position (D-SS-79): at
+    /// the same size, equal digests confirm and different ones ask for a resync, whatever
+    /// happened in between.
+    #[must_use]
+    pub fn sized_with(&self, cols: u16, rows: u16, digest: Option<u64>) -> SizedVerdict {
+        match &self.backend {
+            Backend::Mirror { state, .. } => mirror_sized(&self.shared, state, cols, rows, digest),
+            _ => SizedVerdict::Confirmed,
         }
-        if same_size {
-            if sync.steps <= 1 {
-                sync.steps = 0;
-                return SizedVerdict::Confirmed;
-            }
-            // The mirror took more reflow steps than the server (steps in between were not
-            // sent): reflowing is not path independent, so only a replay makes sure.
-            return SizedVerdict::Resync;
-        }
-        if sync.in_flight > 0 {
-            SizedVerdict::Ahead
-        } else {
-            SizedVerdict::Resync
-        }
+    }
+
+    /// The grid digest of this pane (D-SS-79); `None` on the alternate screen.
+    #[must_use]
+    pub fn grid_digest(&self) -> Option<u64> {
+        self.shared.engine.lock().grid_digest()
     }
 
     /// Current grid size, columns and rows (the cell size is the last one given).
@@ -499,6 +661,17 @@ impl Terminal {
         if !bytes.is_empty() {
             self.shared.fall.note_input(at);
         }
+        // A remote pane's input is queued by its sink, whole or not at all (D-SS-74).
+        if let Backend::Mirror {
+            sink: Some(sink), ..
+        } = &self.backend
+        {
+            return if bytes.is_empty() || sink.input(bytes) {
+                Ok(())
+            } else {
+                Err(QueueFull)
+            };
+        }
         self.shared.writes.lock().push_input(bytes)?;
         self.notify();
         Ok(())
@@ -525,15 +698,30 @@ impl Terminal {
         self.shared.engine.lock().drain_clears(&mut Vec::new());
     }
 
-    /// Resizes the grid and the PTY (rows, columns and pixel size, FR-PTY-3).
+    /// Resizes the grid and the PTY (rows, columns and pixel size, FR-PTY-3). A remote pane
+    /// reflows at once and asks the server to follow (D-SS-69).
     pub fn resize(&self, size: TermSize) {
+        if let Backend::Mirror {
+            sink: Some(sink), ..
+        } = &self.backend
+        {
+            self.resize_local(size);
+            if sink.resize(size.sanitized()) {
+                self.resize_sent();
+            }
+            return;
+        }
+        self.resize_engine(size);
+    }
+
+    fn resize_engine(&self, size: TermSize) {
         let size = size.sanitized();
         {
             let mut engine = self.shared.engine.lock();
             engine.resize(size);
             // Same stream position as the reflow (session server, D-SS-69).
             if let Some(tap) = &self.shared.tap {
-                tap.resized(size.cols, size.rows);
+                tap.resized(size.cols, size.rows, &|| engine.grid_digest());
             }
         }
         if let Backend::Pty { master, .. } = &self.backend {
@@ -766,6 +954,13 @@ impl Terminal {
     /// enabled focus reporting (mode 1004); nothing otherwise.
     pub fn focus_changed(&self, focused: bool) {
         // A mirror sends a `Focus` frame instead; the server writes the report.
+        if let Backend::Mirror {
+            sink: Some(sink), ..
+        } = &self.backend
+        {
+            sink.focus(focused);
+            return;
+        }
         if matches!(self.backend, Backend::Mirror { .. })
             || !self.shared.engine.lock().input_modes().focus_reporting
         {
@@ -784,6 +979,12 @@ impl Terminal {
 
     /// Applies a changed configuration (scrollback, palette, OSC 52 policy).
     pub fn set_config(&self, config: TerminalConfig) {
+        if let Backend::Mirror {
+            sink: Some(sink), ..
+        } = &self.backend
+        {
+            sink.config(&config);
+        }
         self.shared.engine.lock().set_config(config);
     }
 

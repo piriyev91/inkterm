@@ -78,6 +78,7 @@ pub fn start_inproc_state(dir: &Path) -> Handle {
     )
 }
 
+#[allow(clippy::needless_pass_by_value)] // Callers hand over the paths; the retry clones.
 fn start_inproc_with(dir: &Path, state: Option<inkterm_mux::state::StatePaths>) -> Handle {
     // A server of this directory that just stopped can hold its lock a moment longer: a child
     // forked by a parallel test shares the descriptor until it execs. Retry briefly.

@@ -40,6 +40,7 @@ struct Spy {
     reloads: Cell<u32>,
     wrote: RefCell<Vec<String>>,
     opened: Cell<u32>,
+    claude_toggles: Cell<u32>,
     samples: RefCell<Vec<(inkterm_audio::Pack, f32)>>,
     suspends: RefCell<Vec<bool>>,
     kitty_asked: Cell<u32>,
@@ -96,6 +97,19 @@ fn rig(dir: &Path, text: &str, spy: &Rc<Spy>) -> Result<(SettingsWindow, PathBuf
         suspend_hotkey: {
             let s = Rc::clone(s);
             Box::new(move |on| s.suspends.borrow_mut().push(on))
+        },
+        claude_resume: {
+            let s = Rc::clone(s);
+            Box::new(move |act| {
+                if act {
+                    s.claude_toggles.set(s.claude_toggles.get() + 1);
+                }
+                Ok(if s.claude_toggles.get() % 2 == 1 {
+                    crate::claude_hooks::State::Enabled
+                } else {
+                    crate::claude_hooks::State::NotEnabled
+                })
+            })
         },
         confirm_kitty: {
             let s = Rc::clone(s);
@@ -472,6 +486,40 @@ fn exercise(dir: &Path) -> Result<Vec<Check>, String> {
         "open_config_file_button",
         spy.opened.get() == 1,
         || format!("{}", spy.opened.get()),
+    );
+
+    // Claude resume (D-SS-63): the title says what a press does; a press switches and retitles.
+    let claude = || {
+        inner
+            .ui()
+            .rows
+            .iter()
+            .flatten()
+            .find_map(|r| match (&r.row.control, &r.controls) {
+                (Control::Button(rows::ButtonAction::ClaudeResume), Controls::Button(b)) => {
+                    Some(b.clone())
+                }
+                _ => None,
+            })
+    };
+    let title = |b: &objc2_app_kit::NSButton| b.title().to_string();
+    let before = claude().map(|b| title(&b));
+    if let Some(b) = claude() {
+        fire(&b);
+    }
+    let after = claude().map(|b| title(&b));
+    expect(
+        &mut out,
+        "claude_resume_button_switches",
+        before.as_deref() == Some("Enable Claude resume")
+            && after.as_deref() == Some("Remove Claude resume")
+            && spy.claude_toggles.get() == 1,
+        || {
+            format!(
+                "{before:?} -> {after:?}, {} presses",
+                spy.claude_toggles.get()
+            )
+        },
     );
 
     // Sections: Cmd+] / Cmd+[ step and stop at the ends.

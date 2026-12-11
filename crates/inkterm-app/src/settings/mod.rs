@@ -106,6 +106,8 @@ pub(crate) struct Deps {
     pub(crate) suspend_hotkey: Box<dyn Fn(bool)>,
     /// Asks before `images.kitty_file_transfer` goes on; calls back with the answer.
     pub(crate) confirm_kitty: ConfirmSheet,
+    /// Claude resume (D-SS-63): `false` reads the state, `true` enables or removes it.
+    pub(crate) claude_resume: ClaudeResume,
     /// Posts a finished write to the event loop (the writer thread). `None`: writes run inline
     /// (the debug self-test).
     pub(crate) post: Option<Post>,
@@ -162,6 +164,9 @@ struct Inner {
     placed: Cell<bool>,
 }
 
+/// Reads (`false`) or switches (`true`) Claude resume; `Err` is a message for the user.
+pub(crate) type ClaudeResume = Box<dyn Fn(bool) -> Result<crate::claude_hooks::State, String>>;
+
 /// The closures of [`Deps`] the window keeps.
 struct DepsRest {
     wrote: Box<dyn Fn(&str)>,
@@ -170,6 +175,9 @@ struct DepsRest {
     open_config: Box<dyn Fn()>,
     play_sample: Box<dyn Fn(inkterm_audio::Pack, f32)>,
     confirm_kitty: ConfirmSheet,
+    claude_resume: ClaudeResume,
+    /// The last Claude resume state read (the button's title).
+    claude_state: Cell<crate::claude_hooks::State>,
 }
 
 /// The Settings window the app owns: created on the first Cmd+, and kept (FR-SET-1).
@@ -236,8 +244,11 @@ impl SettingsWindow {
             play_sample,
             suspend_hotkey,
             confirm_kitty,
+            claude_resume,
             post,
         } = deps;
+        let claude_state =
+            Cell::new(claude_resume(false).unwrap_or(crate::claude_hooks::State::Unreadable));
         let footer = footer_path(&path);
         let model = Settings::new(path, policy, last_good.clone(), reload);
         let bindings = last_good.keybindings();
@@ -279,6 +290,8 @@ impl SettingsWindow {
                 open_config,
                 play_sample,
                 confirm_kitty,
+                claude_resume,
+                claude_state,
             },
             section: Cell::new(Section::General),
             notes: RefCell::new(Notes::default()),
@@ -315,6 +328,8 @@ impl SettingsWindow {
     pub(crate) fn show(&self, last_good: &Config, notes: Notes) {
         let i = &self.inner;
         i.refresh(last_good, notes);
+        // Claude's settings may have changed while the window was closed.
+        i.claude_resume_set(&(i.deps.claude_resume)(false));
         if !i.placed.replace(true) {
             let restored = i.window.setFrameUsingName(&NSString::from_str(FRAME_NAME));
             let _ = i
@@ -842,8 +857,14 @@ impl Inner {
                 }
             }
             Controls::Button(b) => {
-                let open = matches!(row.control, Control::Button(ButtonAction::OpenConfig));
-                set_enabled(b, open || !view.dimmed);
+                if matches!(row.control, Control::Button(ButtonAction::ClaudeResume)) {
+                    let state = self.deps.claude_state.get();
+                    set_title(b, claude_resume_title(state));
+                    set_enabled(b, state != crate::claude_hooks::State::Unreadable);
+                } else {
+                    let open = matches!(row.control, Control::Button(ButtonAction::OpenConfig));
+                    set_enabled(b, open || !view.dimmed);
+                }
             }
         }
         layout
@@ -1314,7 +1335,28 @@ impl Inner {
         match ui.row.control {
             Control::Button(ButtonAction::PlaySample) => self.play_sample(),
             Control::Button(ButtonAction::OpenConfig) => (self.deps.open_config)(),
+            Control::Button(ButtonAction::ClaudeResume) => {
+                let result = (self.deps.claude_resume)(true);
+                if let Err(e) = &result {
+                    tracing::warn!(error = %e, "claude resume");
+                    claude_resume_alert(self.mtm, e);
+                }
+                self.claude_resume_set(&result);
+            }
             _ => {}
+        }
+    }
+
+    /// Stores a Claude resume state read or switched and redraws its row.
+    fn claude_resume_set(&self, result: &Result<crate::claude_hooks::State, String>) {
+        let state = match result {
+            Ok(s) => *s,
+            Err(_) => {
+                (self.deps.claude_resume)(false).unwrap_or(crate::claude_hooks::State::Unreadable)
+            }
+        };
+        if self.deps.claude_state.replace(state) != state {
+            self.update_all();
         }
     }
 
@@ -1596,6 +1638,24 @@ pub(crate) fn color_hex(c: &NSColor) -> Option<String> {
         srgb.greenComponent(),
         srgb.blueComponent(),
     ))
+}
+
+/// The Claude resume button's title for `state`.
+pub(crate) fn claude_resume_title(state: crate::claude_hooks::State) -> &'static str {
+    match state {
+        crate::claude_hooks::State::Enabled => "Remove Claude resume",
+        crate::claude_hooks::State::NotEnabled => "Enable Claude resume",
+        crate::claude_hooks::State::Unreadable => "Claude settings unreadable",
+    }
+}
+
+/// Tells the user why Enable or Remove Claude resume did not finish.
+fn claude_resume_alert(mtm: MainThreadMarker, error: &str) {
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Warning);
+    alert.setMessageText(&NSString::from_str("Claude resume was not changed"));
+    alert.setInformativeText(&NSString::from_str(error));
+    let _ = alert.runModal();
 }
 
 /// The kitty confirmation sheet's alert (FR-SET-7): Cancel is the default button.

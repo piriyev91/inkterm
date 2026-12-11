@@ -53,6 +53,7 @@ const EXPECTED: &[&str] = &[
     "kitty_off_needs_no_confirmation",
     "default_removes_the_key",
     "open_config_file_button",
+    "claude_resume_button_switches",
     "recorder_suspends_and_restores_hotkey",
     "recorded_chord_is_written",
     "profile_override_is_read_only",

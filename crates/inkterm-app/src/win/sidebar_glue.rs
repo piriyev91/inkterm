@@ -781,6 +781,7 @@ mod tests {
         let config = SidebarConfig {
             mode: inkterm_workspace::config::Mode::Always,
             detail: Detail::Standard,
+            elapsed: true,
             ..SidebarConfig::default()
         };
         let mut feed = SidebarFeed::default();
@@ -967,6 +968,7 @@ mod tests {
         let config = SidebarConfig {
             mode: inkterm_workspace::config::Mode::Always,
             detail: Detail::Standard,
+            elapsed: true,
             ..SidebarConfig::default()
         };
         let input = |now: Duration| ViewInput {
@@ -1034,6 +1036,7 @@ mod tests {
         let config = SidebarConfig {
             mode: inkterm_workspace::config::Mode::Always,
             detail: Detail::Standard,
+            elapsed: true,
             ..SidebarConfig::default()
         };
         let input = |now: Duration| ViewInput {

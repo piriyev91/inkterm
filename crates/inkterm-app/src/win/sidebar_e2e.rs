@@ -100,6 +100,11 @@ impl Win {
         if mode == "hover" {
             self.sidebar_set_hover(Some(RowTarget::Tab(tab_ref(tabs[1]))));
         }
+        if mode == "chips" {
+            // Command held long enough: the shortcut chips show (sidebar v2).
+            self.cmd_down =
+                std::time::Instant::now().checked_sub(std::time::Duration::from_secs(1));
+        }
         self.force_frame = true;
         self.window.request_redraw();
     }

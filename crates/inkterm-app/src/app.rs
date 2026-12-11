@@ -2592,6 +2592,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::ModifiersChanged(m) => {
                 r.modifiers = m;
+                r.chips_modifiers(m.state());
                 // The pane under the pointer, not the focused one (SK-6, D-BF2-5).
                 let pn = r.modifier_target();
                 r.update_pointer_icon(pn);

@@ -127,6 +127,8 @@ pub struct RowView {
     /// A group separator above this row: set on a space row after the first, so a workspace is
     /// told apart from the children of the one before it.
     pub divider: bool,
+    /// The number of tabs of a space row (`None` on tab and pane rows).
+    pub count: Option<usize>,
 }
 
 /// One cell of the collapsed strip.

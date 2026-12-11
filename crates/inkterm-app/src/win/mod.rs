@@ -502,6 +502,11 @@ pub(crate) struct Win {
     /// When the last copy wrote to the clipboard: the "Copied" pill shows for [`TOAST_FOR`]
     /// from it (`win/banner.rs`, docs/specs/copied-toast.md).
     pub(crate) copied_at: Option<Instant>,
+    /// When Command went down alone (with Control at most) and no key followed: the sidebar's
+    /// shortcut chips show once it has been held for `CHIPS_AFTER` (`win/sidebar.rs`).
+    pub(crate) cmd_down: Option<Instant>,
+    /// The shortcut chips the sidebar shows now.
+    pub(crate) chips: sidebar::Chips,
     pub(crate) bell_audio: bool,
     pub(crate) last_beep: Option<Instant>,
     /// Start of the visual bell pulse; `None` when no pulse runs (no idle frames).
@@ -1227,6 +1232,8 @@ impl Win {
             clipboard: None,
             copy_on_select: opts.copy_on_select,
             copied_at: None,
+            cmd_down: None,
+            chips: sidebar::Chips::Off,
             bell_audio: opts.bell_audio,
             last_beep: None,
             bell_pulse_start: None,

@@ -12,6 +12,7 @@ use inkterm_workspace::{Command, Event, ViewInput};
 fn strip_config() -> SidebarConfig {
     SidebarConfig {
         collapsed: Collapse::Strip,
+        elapsed: true,
         ..SidebarConfig::default()
     }
 }

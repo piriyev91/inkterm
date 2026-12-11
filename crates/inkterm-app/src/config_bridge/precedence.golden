@@ -117,7 +117,7 @@ new_tab_home=true
 (no change)
 [file sidebar.detail = "minimal"]
 (no change)
-[file sidebar.elapsed = false]
+[file sidebar.elapsed = true]
 (no change)
 [file appearance.theme = "daylight"]
 theme=Daylight

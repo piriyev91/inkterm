@@ -339,6 +339,7 @@ mod tests {
             exit_text: None,
             active: false,
             divider: false,
+            count: None,
         }
     }
 

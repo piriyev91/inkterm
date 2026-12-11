@@ -309,7 +309,15 @@ impl Labels for WinLabels<'_> {
             .tabs()
             .iter()
             .find(|t| t.id.0 == tab.get())
-            .map_or_else(String::new, |t| self.win.tab_label(t))
+            .map_or_else(String::new, |t| {
+                let label = self.win.tab_label(t);
+                // A rename is shown as typed; a shell's `user@host:path` title by its folder.
+                if t.title().is_some() {
+                    label
+                } else {
+                    short_title(&label)
+                }
+            })
     }
 
     fn pane_label(&self, pane: PaneRef) -> String {
@@ -321,7 +329,7 @@ impl Labels for WinLabels<'_> {
             return name.clone();
         }
         if let Some(title) = &p.title {
-            return title.clone();
+            return short_title(title);
         }
         never_focused_label(&p.auto_title, || {
             cached_process(&p.label_cache, self.now, || pane_process(p))
@@ -333,6 +341,33 @@ impl Labels for WinLabels<'_> {
         let hosts: Vec<String> = macos::host_name().into_iter().collect();
         let cwd = crate::session_glue::pane_cwd(&p.term, &hosts)?;
         cwd_name(&cwd)
+    }
+}
+
+/// A shell prompt title (`user@host:~/path`, `user@host: /path`) as the last folder of its
+/// path (`path`, `~` for home, `/` for the root); any other title unchanged. A bare
+/// `user@host` stays as it is: it names the machine, not a folder.
+pub(crate) fn short_title(title: &str) -> String {
+    let t = title.trim();
+    let Some((who, rest)) = t.split_once(':') else {
+        return title.to_owned();
+    };
+    let ident = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    };
+    let is_user_host = who
+        .split_once('@')
+        .is_some_and(|(user, host)| ident(user) && ident(host));
+    let path = rest.trim();
+    if !is_user_host || path.is_empty() || path.contains(char::is_whitespace) {
+        return title.to_owned();
+    }
+    match path.trim_end_matches('/').rsplit('/').next() {
+        Some("") => "/".to_owned(),
+        Some(last) => last.to_owned(),
+        None => title.to_owned(),
     }
 }
 
@@ -393,6 +428,78 @@ fn row(r: &RowView) -> SidebarRow {
         active: r.active && !is_space,
         current: r.active && is_space,
         divider: r.divider,
+        tile: is_space.then(|| tile_letter(&r.label)),
+        count: r.count,
+        chip: None,
+    }
+}
+
+/// The letter on a workspace's tile: the first letter or digit of its name, upper case.
+fn tile_letter(name: &str) -> char {
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .and_then(|c| c.to_uppercase().next())
+        .unwrap_or('#')
+}
+
+/// Which shortcut chips the rows show while a modifier is held (Raycast's held-Command hints).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Chips {
+    /// None: no modifier held long enough.
+    Off,
+    /// Command: `⌘1`..`⌘8` on the shown workspace's tabs, `⌘9` on its last.
+    Tabs,
+    /// Command and Control: `⌃⌘1`..`⌃⌘8` on the workspaces, `⌃⌘9` on the last.
+    Spaces,
+}
+
+/// The number Command+N (or Control+Command+N) gives the `i`-th (0-based) of `n` items: 1..8,
+/// and 9 for the last one when it is past the eighth.
+fn chip_number(i: usize, n: usize) -> Option<usize> {
+    if i < 8 {
+        Some(i + 1)
+    } else if i + 1 == n {
+        Some(9)
+    } else {
+        None
+    }
+}
+
+/// Puts the shortcut chips on `rows` (renderer rows, in view order) for `views` (the same rows
+/// of the view model).
+fn put_chips(rows: &mut [SidebarRow], views: &[RowView], chips: Chips) {
+    match chips {
+        Chips::Off => {}
+        Chips::Spaces => {
+            let spaces: Vec<usize> = views
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| matches!(v.target, RowTarget::Space(_)))
+                .map(|(i, _)| i)
+                .collect();
+            for (k, &i) in spaces.iter().enumerate() {
+                rows[i].chip = chip_number(k, spaces.len()).map(|n| format!("\u{2303}\u{2318}{n}"));
+            }
+        }
+        Chips::Tabs => {
+            // The tab rows under the shown workspace's row, up to the next workspace row.
+            let Some(start) = views
+                .iter()
+                .position(|v| matches!(v.target, RowTarget::Space(_)) && v.active)
+            else {
+                return;
+            };
+            let tabs: Vec<usize> = views[start + 1..]
+                .iter()
+                .take_while(|v| !matches!(v.target, RowTarget::Space(_)))
+                .enumerate()
+                .filter(|(_, v)| matches!(v.target, RowTarget::Tab(_)))
+                .map(|(i, _)| start + 1 + i)
+                .collect();
+            for (k, &i) in tabs.iter().enumerate() {
+                rows[i].chip = chip_number(k, tabs.len()).map(|n| format!("\u{2318}{n}"));
+            }
+        }
     }
 }
 
@@ -412,6 +519,7 @@ pub(crate) fn sidebar_spec(
     view: &SidebarView,
     colours: Colours,
     hover: Option<RowTarget>,
+    chips: Chips,
 ) -> Option<SidebarSpec> {
     let body = match view.presentation {
         Presentation::Hidden => return None,
@@ -423,7 +531,11 @@ pub(crate) fn sidebar_spec(
                     title: header.title.to_owned(),
                     plus: rect(header.plus.draw),
                 },
-                rows: view.rows.iter().map(row).collect(),
+                rows: {
+                    let mut rows: Vec<SidebarRow> = view.rows.iter().map(row).collect();
+                    put_chips(&mut rows, &view.rows, chips);
+                    rows
+                },
                 hover: hover.and_then(|h| view.rows.iter().position(|r| r.target == h)),
             }
         }
@@ -441,7 +553,70 @@ pub(crate) fn sidebar_spec(
     })
 }
 
+/// How long Command must be held alone before the sidebar shows its shortcut chips, so a
+/// Command chord (Cmd+C) never flashes them.
+const CHIPS_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
+
 impl Win {
+    /// The shortcut chips to draw this frame.
+    pub(crate) fn sidebar_chips(&self) -> Chips {
+        self.chips
+    }
+
+    /// Follows a modifier change: Command alone (or with Control) starts the hold; anything
+    /// else ends it and hides the chips.
+    pub(crate) fn chips_modifiers(&mut self, state: winit::keyboard::ModifiersState) {
+        let held = state.super_key() && !state.shift_key() && !state.alt_key();
+        if held {
+            if self.cmd_down.is_none() {
+                self.cmd_down = Some(Instant::now());
+            }
+        } else {
+            self.cmd_down = None;
+        }
+        // Control changes the chips' kind at once while they show.
+        self.update_chips(Instant::now());
+        if self.force_frame {
+            self.window.request_redraw();
+        }
+    }
+
+    /// A key other than a modifier went down: the hold was a chord.
+    pub(crate) fn chips_key_pressed(&mut self) {
+        if self.cmd_down.take().is_some() || self.chips != Chips::Off {
+            self.update_chips(Instant::now());
+            if self.force_frame {
+                self.window.request_redraw();
+            }
+        }
+    }
+
+    /// Sets the chips for `now`; a change forces the frame (nothing else may have changed).
+    pub(crate) fn update_chips(&mut self, now: Instant) {
+        let due = self
+            .cmd_down
+            .is_some_and(|t| now.saturating_duration_since(t) >= CHIPS_AFTER);
+        let chips = if !due || self.model.sidebar_presentation() != Presentation::Expanded {
+            Chips::Off
+        } else if self.modifiers.state().control_key() {
+            Chips::Spaces
+        } else {
+            Chips::Tabs
+        };
+        if chips != self.chips {
+            self.chips = chips;
+            self.force_frame = true;
+        }
+    }
+
+    /// The frame that shows the chips once Command has been held long enough.
+    pub(crate) fn chips_deadline(&self) -> Option<Instant> {
+        if self.chips != Chips::Off {
+            return None;
+        }
+        self.cmd_down.map(|t| t + CHIPS_AFTER)
+    }
+
     /// Sets the row under the pointer. P7 (mouse input) calls it; P6 has no caller yet.
     #[allow(dead_code, reason = "P7 mouse input sets the hover row")]
     pub(crate) fn sidebar_set_hover(&mut self, row: Option<RowTarget>) {
@@ -524,7 +699,7 @@ impl Win {
             narrow,
             || self.build_sidebar_view(self.panes.active_id(), now),
             |view| {
-                if let Some(spec) = sidebar_spec(view, colours, hover) {
+                if let Some(spec) = sidebar_spec(view, colours, hover, self.sidebar_chips()) {
                     chrome::sidebar(ch, m, &spec);
                 }
                 if let Some(row) =
@@ -580,6 +755,49 @@ mod tests {
     use inkterm_workspace::{Command, Event, Sidebar, SidebarConfig, ViewInput};
     use std::time::Duration;
 
+    #[test]
+    fn a_shell_prompt_title_shows_only_its_folder() {
+        assert_eq!(short_title("piriyevazer@KapMac1:~/Documents/work"), "work");
+        assert_eq!(short_title("me@host: ~/src/inkterm/"), "inkterm");
+        assert_eq!(short_title("me@host:~"), "~");
+        assert_eq!(short_title("me@host:/"), "/");
+        // Not a prompt title: unchanged.
+        assert_eq!(short_title("vim notes.md"), "vim notes.md");
+        assert_eq!(short_title("me@host"), "me@host");
+        assert_eq!(short_title("Retail Devops"), "Retail Devops");
+        assert_eq!(short_title("http://x:8080"), "http://x:8080");
+        assert_eq!(short_title("a@b: some words"), "a@b: some words");
+    }
+
+    #[test]
+    fn chip_numbers_are_one_to_eight_then_nine_for_the_last() {
+        let got: Vec<Option<usize>> = (0..11).map(|i| chip_number(i, 11)).collect();
+        assert_eq!(
+            got,
+            [
+                Some(1),
+                Some(2),
+                Some(3),
+                Some(4),
+                Some(5),
+                Some(6),
+                Some(7),
+                Some(8),
+                None,
+                None,
+                Some(9)
+            ]
+        );
+        assert_eq!(chip_number(8, 9), Some(9));
+    }
+
+    #[test]
+    fn the_initial_of_a_workspace_is_its_first_letter_or_digit() {
+        assert_eq!(tile_letter("work"), 'W');
+        assert_eq!(tile_letter("  2fa"), '2');
+        assert_eq!(tile_letter("--"), '#');
+    }
+
     /// Labels that name rows by their ids.
     struct Names;
 
@@ -610,6 +828,7 @@ mod tests {
     fn view_of(sidebar: &Sidebar, now: Duration, labels: &dyn Labels) -> SidebarView {
         let config = SidebarConfig {
             mode: Mode::Always,
+            elapsed: true,
             ..SidebarConfig::default()
         };
         let input = ViewInput {
@@ -749,7 +968,7 @@ mod tests {
     fn a_running_single_pane_tab_shows_its_elapsed_time_on_its_row() {
         let sidebar = two_tabs();
         let view = view_of(&sidebar, Duration::from_secs(5), &Names);
-        let spec = sidebar_spec(&view, colours(Scheme::Paper), None).expect("shown");
+        let spec = sidebar_spec(&view, colours(Scheme::Paper), None, Chips::Off).expect("shown");
         let tab = row_of(&spec, "tab2");
         assert_eq!(tab.elapsed.as_deref(), Some("5s"));
         assert_eq!(tab.mark, Some(StatusMark::Running));
@@ -765,14 +984,14 @@ mod tests {
         let sidebar = two_tabs();
         let view = view_of(&sidebar, Duration::ZERO, &Names);
         let hover = Some(RowTarget::Tab(TabRef::new(2)));
-        let spec = sidebar_spec(&view, colours(Scheme::Paper), hover).expect("shown");
+        let spec = sidebar_spec(&view, colours(Scheme::Paper), hover, Chips::Off).expect("shown");
         let SidebarBody::Expanded { rows, hover, .. } = &spec.body else {
             panic!("expanded");
         };
         let index = rows.iter().position(|r| r.label == "tab2");
         assert_eq!(*hover, index);
         assert!(hover.is_some());
-        let none = sidebar_spec(&view, colours(Scheme::Paper), None).expect("shown");
+        let none = sidebar_spec(&view, colours(Scheme::Paper), None, Chips::Off).expect("shown");
         let SidebarBody::Expanded { hover, .. } = &none.body else {
             panic!("expanded");
         };
@@ -789,7 +1008,7 @@ mod tests {
             ink: 0x00E6_DAC6,
             contrast: true,
         };
-        let spec = sidebar_spec(&view, night, None).expect("shown");
+        let spec = sidebar_spec(&view, night, None, Chips::Off).expect("shown");
         assert_eq!(spec.scheme, Scheme::Night);
         assert_eq!(spec.paper, 0x0015_100E);
         assert_eq!(spec.ink, 0x00E6_DAC6);
@@ -816,7 +1035,7 @@ mod tests {
             })
             .expect("second space");
         let view = view_of(&sidebar, Duration::ZERO, &Names);
-        let spec = sidebar_spec(&view, colours(Scheme::Paper), None).expect("shown");
+        let spec = sidebar_spec(&view, colours(Scheme::Paper), None, Chips::Off).expect("shown");
         let SidebarBody::Expanded { rows, .. } = &spec.body else {
             panic!("expanded");
         };
@@ -859,7 +1078,7 @@ mod tests {
             now: Duration::ZERO,
         };
         let view = sidebar.view(&input, &Names);
-        assert!(sidebar_spec(&view, colours(Scheme::Paper), None).is_none());
+        assert!(sidebar_spec(&view, colours(Scheme::Paper), None, Chips::Off).is_none());
     }
 
     #[test]

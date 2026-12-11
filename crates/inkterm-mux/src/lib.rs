@@ -4,14 +4,15 @@
 //!
 //! Scope so far: directory, lock, peer check, lifetime, environment, spawn, kill, `Fault`, data
 //! connections with the PTY output tap, backpressure, GUI takeover and the log (WP-SS3); the
-//! model document, pane status, tombstones, freeze and the state file (WP-SS4). Agent notes come
-//! in a later package. No winit, wgpu
+//! model document, pane status, tombstones, freeze and the state file (WP-SS4); agent notes and
+//! the note shim (WP-SS9a). No winit, wgpu
 //! or AppKit crate may appear in this crate's dependency tree (AC-1.5).
 //!
 //! `unsafe` is confined to [`sys`] (D-SS-30): the rest of the crate denies it.
 
 #![deny(unsafe_code)]
 
+pub mod agent;
 pub mod client;
 pub mod dir;
 pub mod env;

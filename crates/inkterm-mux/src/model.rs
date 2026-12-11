@@ -44,6 +44,28 @@ pub struct MuxSection {
     pub ended: bool,
 }
 
+/// An agent pane's note as the file keeps it: the row's `agent` member (FR-SS-7, D-SS-28).
+/// Only the agent name, its session id and its folder; never a transcript path or a token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRow {
+    /// Agent name from the built-in table (`crate::agent::AGENTS`).
+    pub name: String,
+    /// The agent's session id (validated, D-SS-52).
+    pub session_id: String,
+    /// The agent's folder (D-SS-50).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+/// The server's facts for the rows of live panes, overlaid on the document by key (D-SS-10).
+#[derive(Debug, Clone, Default)]
+pub struct Overlay {
+    /// The panes' folders.
+    pub cwds: BTreeMap<u64, String>,
+    /// Each live pane's agent note: `Some` writes the row's `agent`, `None` removes it.
+    pub agents: BTreeMap<u64, Option<AgentRow>>,
+}
+
 /// Why a `Model.Put` was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PutError {
@@ -120,11 +142,11 @@ impl Model {
         self.tombstones.insert(key, status);
     }
 
-    /// The file bytes: the document with the server's facts overlaid (`cwd` by key) and the
-    /// `mux` object (D-SS-10, D-SS-31).
+    /// The file bytes: the document with the server's facts overlaid (`cwd` and `agent` by
+    /// key) and the `mux` object (D-SS-10, D-SS-31).
     #[must_use]
-    pub fn file_bytes(&self, cwds: &BTreeMap<u64, String>, next_key: u64) -> Vec<u8> {
-        let mut doc = overlaid(&self.doc, cwds);
+    pub fn file_bytes(&self, overlay: &Overlay, next_key: u64) -> Vec<u8> {
+        let mut doc = overlaid(&self.doc, overlay);
         let mux = MuxSection {
             next_key,
             tombstones: self
@@ -233,22 +255,48 @@ pub fn referenced_keys(doc: &Value) -> BTreeSet<u64> {
     keys
 }
 
-/// A copy of `doc` with each keyed row's `cwd` replaced by the server's (D-SS-10).
+/// A copy of `doc` with each keyed row's `cwd` and `agent` replaced by the server's (D-SS-10,
+/// FR-SS-7). Rows of keys without a live pane keep what the document says.
 #[must_use]
-pub fn overlaid(doc: &Value, cwds: &BTreeMap<u64, String>) -> Value {
+pub fn overlaid(doc: &Value, overlay: &Overlay) -> Value {
     let mut doc = doc.clone();
-    if !cwds.is_empty() {
+    if !overlay.cwds.is_empty() || !overlay.agents.is_empty() {
         visit_rows_mut(&mut doc, &mut |row| {
-            let cwd = row
-                .get("key")
-                .and_then(Value::as_u64)
-                .and_then(|k| cwds.get(&k));
-            if let Some(cwd) = cwd {
+            let Some(key) = row.get("key").and_then(Value::as_u64) else {
+                return;
+            };
+            if let Some(cwd) = overlay.cwds.get(&key) {
                 row.insert("cwd".to_owned(), Value::String(cwd.clone()));
+            }
+            match overlay.agents.get(&key) {
+                Some(Some(agent)) => {
+                    row.insert(
+                        "agent".to_owned(),
+                        serde_json::to_value(agent).unwrap_or(Value::Null),
+                    );
+                }
+                Some(None) => {
+                    row.remove("agent");
+                }
+                None => {}
             }
         });
     }
     doc
+}
+
+/// The agent note of the row with `key`, if the document has a well-formed one.
+#[must_use]
+pub fn agent_of(doc: &Value, key: u64) -> Option<AgentRow> {
+    let mut found = None;
+    visit_rows(doc, &mut |row| {
+        if found.is_none() && row.get("key").and_then(Value::as_u64) == Some(key) {
+            found = row
+                .get("agent")
+                .and_then(|a| serde_json::from_value::<AgentRow>(a.clone()).ok());
+        }
+    });
+    found
 }
 
 /// What a state file holds.
@@ -281,6 +329,13 @@ pub fn parse_file(bytes: &[u8]) -> Loaded {
         .and_then(|o| o.remove("mux"))
         .and_then(|m| serde_json::from_value::<MuxSection>(m).ok())
         .unwrap_or_default();
+    // Sessions ended on purpose resume no agent (D-SS-42): their notes are dropped here, so no
+    // later write or restore can see them.
+    if mux.ended {
+        visit_rows_mut(&mut doc, &mut |row| {
+            row.remove("agent");
+        });
+    }
     let keys = referenced_keys(&doc);
     let next_key = mux
         .next_key
@@ -297,8 +352,8 @@ pub fn parse_file(bytes: &[u8]) -> Loaded {
             rev: 0,
             doc,
             tombstones,
-            // A loaded file's `ended` is read by the agent resume (WP-SS9); this server's
-            // sessions are new, so its own writes start without it.
+            // A loaded file's `ended` dropped its agent notes above; this server's sessions are
+            // new, so its own writes start without it.
             ended: false,
         },
         next_key,
@@ -372,8 +427,11 @@ mod tests {
                 signal: None,
             },
         );
-        let cwds = BTreeMap::from([(3, "/new".to_owned()), (42, "/gone".to_owned())]);
-        let bytes = m.file_bytes(&cwds, 9);
+        let overlay = Overlay {
+            cwds: BTreeMap::from([(3, "/new".to_owned()), (42, "/gone".to_owned())]),
+            ..Overlay::default()
+        };
+        let bytes = m.file_bytes(&overlay, 9);
         let v: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["windows"][0]["tabs"][0]["layout"]["cwd"], "/new");
         assert_eq!(v["windows"][0]["extra_app_field"], json!([1, 2]));
@@ -413,5 +471,60 @@ mod tests {
         };
         assert!(m.tombstones.is_empty());
         assert_eq!(next, 4);
+    }
+
+    fn note() -> AgentRow {
+        AgentRow {
+            name: "claude".into(),
+            session_id: "0123abcd-0000-4000-8000-00000000beef".into(),
+            cwd: Some("/work".into()),
+        }
+    }
+
+    #[test]
+    fn agent_notes_are_overlaid_by_key_removed_for_live_panes_without_one_and_read_back() {
+        let mut m = Model::default();
+        let mut d = doc();
+        d["windows"][0]["tabs"][1]["layout"]["children"][0]["agent"] =
+            serde_json::to_value(note()).unwrap();
+        m.put(0, d).unwrap();
+        let overlay = Overlay {
+            agents: BTreeMap::from([(3, Some(note())), (7, None)]),
+            ..Overlay::default()
+        };
+        let bytes = m.file_bytes(&overlay, 9);
+        let Loaded::Model(back, _) = parse_file(&bytes) else {
+            panic!("loads");
+        };
+        assert_eq!(agent_of(&back.doc, 3), Some(note()));
+        assert_eq!(
+            agent_of(&back.doc, 7),
+            None,
+            "a live pane without a note drops it"
+        );
+        // A key without a live pane keeps the document's note.
+        let mut m = Model::default();
+        let mut d = doc();
+        d["windows"][0]["tabs"][1]["layout"]["children"][0]["agent"] =
+            serde_json::to_value(note()).unwrap();
+        m.put(0, d).unwrap();
+        let back = overlaid(&m.doc, &Overlay::default());
+        assert_eq!(agent_of(&back, 7), Some(note()));
+    }
+
+    #[test]
+    fn an_ended_file_loads_without_agent_notes() {
+        let mut d = doc();
+        d["windows"][0]["tabs"][0]["layout"]["agent"] = serde_json::to_value(note()).unwrap();
+        d["mux"] = json!({ "next_key": 9, "ended": true });
+        let Loaded::Model(m, _) = parse_file(&serde_json::to_vec(&d).unwrap()) else {
+            panic!("loads");
+        };
+        assert_eq!(agent_of(&m.doc, 3), None);
+        d["mux"] = json!({ "next_key": 9 });
+        let Loaded::Model(m, _) = parse_file(&serde_json::to_vec(&d).unwrap()) else {
+            panic!("loads");
+        };
+        assert_eq!(agent_of(&m.doc, 3), Some(note()));
     }
 }

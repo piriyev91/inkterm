@@ -127,6 +127,31 @@ pub fn ensure_dir(dir: &Path, uid: u32) -> Result<(), DirError> {
     Ok(())
 }
 
+/// Checks an existing server directory without creating or changing it (the note shim,
+/// D-SS-49): a real directory (never through a symlink) owned by `uid` with no group or other
+/// access (D-SS-24).
+///
+/// # Errors
+/// [`DirError::UnsafeDir`] for anything else, I/O errors (a missing directory) as they are.
+pub fn check_dir(dir: &Path, uid: u32) -> Result<(), DirError> {
+    let handle = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(dir)
+    {
+        Ok(f) => f,
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
+            return Err(DirError::UnsafeDir(dir.to_path_buf()));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let meta = handle.metadata()?;
+    if !meta.file_type().is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(DirError::UnsafeDir(dir.to_path_buf()));
+    }
+    Ok(())
+}
+
 /// Result of [`claim_lock`].
 #[derive(Debug)]
 pub enum Claim {

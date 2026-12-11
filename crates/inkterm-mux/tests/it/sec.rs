@@ -139,6 +139,7 @@ fn a_new_pane_token_is_random_and_a_note_client_may_send_agent_note_only() {
         .expect("token");
     assert_ne!(token, token2, "two panes share a token");
 
+    let folder = work.to_string_lossy().into_owned();
     let note = |c: &mut Ctl, pane: u64, token: &str| {
         c.request(|id| Control::AgentNote {
             id,
@@ -146,16 +147,14 @@ fn a_new_pane_token_is_random_and_a_note_client_may_send_agent_note_only() {
             token: Redacted::new(token.to_owned()),
             agent: "claude".into(),
             event: "SessionStart".into(),
-            session_id: None,
-            cwd: None,
+            session_id: Some("0123abcd-0000-4000-8000-00000000beef".into()),
+            cwd: Some(folder.clone()),
         })
     };
     let (mut n, _) = Ctl::welcome(h.socket_path(), ClientKind::Note);
-    // The right token is recognised (the note itself arrives with WP-SS9a); wrong tokens, the
-    // other pane's token and an unknown pane are rejected.
-    assert!(
-        matches!(note(&mut n, key, &token), Control::Err { ref code, .. } if code == ErrCode::UNSUPPORTED)
-    );
+    // The right token is accepted (WP-SS9a); wrong tokens, the other pane's token and an
+    // unknown pane are rejected.
+    assert!(matches!(note(&mut n, key, &token), Control::Ok { .. }));
     assert!(
         matches!(note(&mut n, key, "0".repeat(32).as_str()), Control::Err { ref code, .. } if code == ErrCode::BAD_REQUEST)
     );

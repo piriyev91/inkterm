@@ -58,8 +58,10 @@ pub trait RemoteSink: Send + Sync {
     fn input(&self, bytes: &[u8]) -> bool;
     /// The pane gained or lost the keyboard focus (the server writes the mode-1004 report).
     fn focus(&self, focused: bool);
-    /// The pane was reflowed to `size` locally; the server reflows too (D-SS-69).
-    fn resize(&self, size: TermSize);
+    /// The pane was reflowed to `size` locally; the server reflows too (D-SS-69). `false` when
+    /// the request was merged into one not sent yet (coalesced, D-SS-79): no new `Sized` will
+    /// answer it.
+    fn resize(&self, size: TermSize) -> bool;
     /// Palette or policy change (`Pane.Config`).
     fn config(&self, config: &TerminalConfig);
 }
@@ -103,10 +105,10 @@ impl MirrorFeed {
         mirror_end_replay(&self.shared, &self.state);
     }
 
-    /// See [`Terminal::sized`].
+    /// See [`Terminal::sized_with`].
     #[must_use]
-    pub fn sized(&self, cols: u16, rows: u16) -> SizedVerdict {
-        mirror_sized(&self.shared, &self.state, cols, rows)
+    pub fn sized(&self, cols: u16, rows: u16, digest: Option<u64>) -> SizedVerdict {
+        mirror_sized(&self.shared, &self.state, cols, rows, digest)
     }
 
     /// The server reported that the child ended (`Exit`): the pane reports it as a PTY pane
@@ -200,13 +202,31 @@ fn mirror_end_replay(shared: &Shared, state: &MirrorState) {
     shared.wake();
 }
 
-fn mirror_sized(shared: &Shared, state: &MirrorState, cols: u16, rows: u16) -> SizedVerdict {
+fn mirror_sized(
+    shared: &Shared,
+    state: &MirrorState,
+    cols: u16,
+    rows: u16,
+    digest: Option<u64>,
+) -> SizedVerdict {
     let mut sync = state.sync.lock();
     let asked = sync.in_flight > 0;
     sync.in_flight = sync.in_flight.saturating_sub(1);
     sync.server = Some((cols, rows));
-    let local = shared.engine.lock().size();
+    let engine = shared.engine.lock();
+    let local = engine.size();
     let same_size = (local.cols, local.rows) == (cols, rows);
+    // Resync avoidance (D-SS-73 b, D-SS-79): at the same size and stream position, equal digests
+    // mean equal grids, whatever the reflow path or the bytes parsed in between.
+    if same_size && let Some(theirs) = digest {
+        if engine.grid_digest() == Some(theirs) {
+            sync.steps = 0;
+            sync.diverged = false;
+            return SizedVerdict::Confirmed;
+        }
+        return SizedVerdict::Resync;
+    }
+    drop(engine);
     if sync.diverged || !asked {
         return SizedVerdict::Resync;
     }
@@ -576,10 +596,24 @@ impl Terminal {
     /// still be the same.
     #[must_use]
     pub fn sized(&self, cols: u16, rows: u16) -> SizedVerdict {
+        self.sized_with(cols, rows, None)
+    }
+
+    /// [`Terminal::sized`] with the server's grid digest of that stream position (D-SS-79): at
+    /// the same size, equal digests confirm and different ones ask for a resync, whatever
+    /// happened in between.
+    #[must_use]
+    pub fn sized_with(&self, cols: u16, rows: u16, digest: Option<u64>) -> SizedVerdict {
         match &self.backend {
-            Backend::Mirror { state, .. } => mirror_sized(&self.shared, state, cols, rows),
+            Backend::Mirror { state, .. } => mirror_sized(&self.shared, state, cols, rows, digest),
             _ => SizedVerdict::Confirmed,
         }
+    }
+
+    /// The grid digest of this pane (D-SS-79); `None` on the alternate screen.
+    #[must_use]
+    pub fn grid_digest(&self) -> Option<u64> {
+        self.shared.engine.lock().grid_digest()
     }
 
     /// Current grid size, columns and rows (the cell size is the last one given).
@@ -672,8 +706,9 @@ impl Terminal {
         } = &self.backend
         {
             self.resize_local(size);
-            sink.resize(size.sanitized());
-            self.resize_sent();
+            if sink.resize(size.sanitized()) {
+                self.resize_sent();
+            }
             return;
         }
         self.resize_engine(size);
@@ -686,7 +721,7 @@ impl Terminal {
             engine.resize(size);
             // Same stream position as the reflow (session server, D-SS-69).
             if let Some(tap) = &self.shared.tap {
-                tap.resized(size.cols, size.rows);
+                tap.resized(size.cols, size.rows, &|| engine.grid_digest());
             }
         }
         if let Backend::Pty { master, .. } = &self.backend {

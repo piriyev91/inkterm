@@ -34,5 +34,10 @@ serde_json.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+# T-BENCH ss_resize (WP-SS5c): drag under a flood, session vs monolithic; prints, never fails.
+[[bench]]
+name = "ss_resize"
+harness = false
+
 [lints]
 workspace = true

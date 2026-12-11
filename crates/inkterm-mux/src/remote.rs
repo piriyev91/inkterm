@@ -10,6 +10,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -187,15 +188,18 @@ impl Remote {
             .name(format!("mux-in-{key}"))
             .spawn(move || write_loop(writer, &out))?;
         let out = Arc::clone(&outbox);
+        let resyncs = Arc::new(AtomicU32::new(0));
+        let count = Arc::clone(&resyncs);
         std::thread::Builder::new()
             .name(format!("mux-out-{key}"))
-            .spawn(move || read_loop(reader, &feed, &out))?;
+            .spawn(move || read_loop(reader, &feed, &out, &count))?;
         Ok((
             term,
             RemotePane {
                 key,
                 control: Arc::clone(&self.control),
                 stream,
+                resyncs,
             },
         ))
     }
@@ -217,6 +221,7 @@ pub struct RemotePane {
     key: u64,
     control: Arc<ControlClient>,
     stream: UnixStream,
+    resyncs: Arc<AtomicU32>,
 }
 
 impl fmt::Debug for RemotePane {
@@ -232,6 +237,13 @@ impl RemotePane {
     #[must_use]
     pub fn key(&self) -> u64 {
         self.key
+    }
+
+    /// How many resync images this pane received after the first attach (D-SS-70; logged and
+    /// measured, D-SS-79).
+    #[must_use]
+    pub fn resyncs(&self) -> u32 {
+        self.resyncs.load(Ordering::Relaxed)
     }
 
     /// Hangs the pane up in the server (`Pane.Kill`): the explicit close paths, and every exited
@@ -280,6 +292,24 @@ impl Outbox {
             q.items.push_back(out);
             self.cv.notify_one();
         }
+    }
+
+    /// A resize; merged into the last queued item when that is a resize not sent yet (a live
+    /// drag sends only the newest size, D-SS-79). `true` when it is a new frame.
+    fn resize(&self, r: Resize) -> bool {
+        let Ok(mut q) = self.q.lock() else {
+            return false;
+        };
+        if q.closed {
+            return false;
+        }
+        if let Some(Out::Resize(last)) = q.items.back_mut() {
+            *last = r;
+            return false;
+        }
+        q.items.push_back(Out::Resize(r));
+        self.cv.notify_one();
+        true
     }
 
     /// Input, whole or not at all. A closed connection takes it (the pane is gone; there is
@@ -342,16 +372,16 @@ impl RemoteSink for DataSink {
         self.outbox.push(Out::Focus(focused));
     }
 
-    fn resize(&self, size: TermSize) {
+    fn resize(&self, size: TermSize) -> bool {
         let px = Px {
             w: u32::from(size.cols) * u32::from(size.cell_width),
             h: u32::from(size.rows) * u32::from(size.cell_height),
         };
-        self.outbox.push(Out::Resize(Resize {
+        self.outbox.resize(Resize {
             cols: size.cols,
             rows: size.rows,
             px: Some(px),
-        }));
+        })
     }
 
     fn config(&self, config: &TerminalConfig) {
@@ -395,7 +425,7 @@ fn write_loop(mut stream: UnixStream, outbox: &Outbox) {
 
 /// Applies the server's frames to the mirror until the connection ends. After `Exit` it keeps
 /// reading: a later resize still brings `Sized` or a resync (WP-SS5b).
-fn read_loop(mut stream: UnixStream, feed: &MirrorFeed, outbox: &Outbox) {
+fn read_loop(mut stream: UnixStream, feed: &MirrorFeed, outbox: &Outbox, resyncs: &AtomicU32) {
     let mut dec = Decoder::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut started = false;
@@ -406,7 +436,7 @@ fn read_loop(mut stream: UnixStream, feed: &MirrorFeed, outbox: &Outbox) {
                     let Ok(data) = DataFrame::from_frame(&frame) else {
                         break 'conn;
                     };
-                    apply(data, feed, outbox, &mut started);
+                    apply(data, feed, outbox, &mut started, resyncs);
                 }
                 Ok(None) => break,
                 Err(_) => break 'conn,
@@ -423,13 +453,22 @@ fn read_loop(mut stream: UnixStream, feed: &MirrorFeed, outbox: &Outbox) {
     feed.exited(None);
 }
 
-fn apply(data: DataFrame, feed: &MirrorFeed, outbox: &Outbox, started: &mut bool) {
+fn apply(
+    data: DataFrame,
+    feed: &MirrorFeed,
+    outbox: &Outbox,
+    started: &mut bool,
+    resyncs: &AtomicU32,
+) {
     match data {
         DataFrame::Sized(s) => {
+            if s.resync {
+                resyncs.fetch_add(1, Ordering::Relaxed);
+            }
             if !*started || s.resync {
                 *started = true;
                 feed.begin_replay(TermSize::new(s.rows, s.cols));
-            } else if feed.sized(s.cols, s.rows) == SizedVerdict::Resync {
+            } else if feed.sized(s.cols, s.rows, s.digest) == SizedVerdict::Resync {
                 outbox.push(Out::Resync);
             }
         }

@@ -193,11 +193,13 @@ fn all_data() -> Vec<DataFrame> {
             cols: 100,
             rows: 30,
             resync: false,
+            digest: None,
         }),
         DataFrame::Sized(SizedMarker {
             cols: 100,
             rows: 30,
             resync: true,
+            digest: None,
         }),
         DataFrame::Resync,
         DataFrame::Replay(vec![0, 1, 2, 255]),
@@ -448,7 +450,8 @@ fn unknown_fields_are_ignored() {
         DataFrame::Sized(SizedMarker {
             cols: 3,
             rows: 4,
-            resync: false
+            resync: false,
+            digest: None,
         })
     );
 }
@@ -711,7 +714,8 @@ fn sized_resync_field_is_optional_and_skipped_when_false() {
         DataFrame::Sized(SizedMarker {
             cols: 100,
             rows: 30,
-            resync: false
+            resync: false,
+            digest: None,
         })
     );
     // resync = false encodes byte-identically to the old form; true is written.
@@ -719,17 +723,32 @@ fn sized_resync_field_is_optional_and_skipped_when_false() {
         cols: 100,
         rows: 30,
         resync: false,
+        digest: None,
     });
     assert_eq!(plain.to_frame().unwrap().payload, old.payload);
     let marked = DataFrame::Sized(SizedMarker {
         cols: 100,
         rows: 30,
         resync: true,
+        digest: None,
     });
     assert_eq!(
         marked.to_frame().unwrap().payload,
         br#"{"cols":100,"rows":30,"resync":true}"#
     );
+    // D-SS-79: the digest round-trips as a JSON integer, all 64 bits.
+    let digested = DataFrame::Sized(SizedMarker {
+        cols: 100,
+        rows: 30,
+        resync: false,
+        digest: Some(u64::MAX),
+    });
+    let wire = digested.to_frame().unwrap();
+    assert_eq!(
+        wire.payload,
+        format!(r#"{{"cols":100,"rows":30,"digest":{}}}"#, u64::MAX).as_bytes()
+    );
+    assert_eq!(DataFrame::from_frame(&wire).unwrap(), digested);
 }
 
 #[test]

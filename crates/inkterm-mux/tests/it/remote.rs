@@ -201,3 +201,39 @@ fn a_server_without_its_socket_file_still_stops() {
         "the server never stopped"
     );
 }
+
+/// WP-SS5c (D-SS-79, AC-3.4 through the client): a live drag of an idle pane is coalesced and
+/// every answer is confirmed by the grid digest, so it ends at the last size without a resync,
+/// with the server's grid equal to the mirror's.
+#[test]
+fn a_drag_ends_at_the_last_size_without_a_resync() {
+    let td = TestDir::new();
+    let work = td.scratch();
+    let h = start_inproc(td.path());
+    let r = remote(h.socket_path());
+    let (t, pane) = r
+        .spawn(
+            TermSize::new(24, 80),
+            TerminalConfig::default(),
+            &sh_options(
+                "i=0; while [ $i -lt 40 ]; do echo line-$i-of-a-text-long-enough-to-wrap-when-the-window-gets-narrow; i=$((i+1)); done; echo DONE; sleep 600",
+                &work,
+            ),
+            || {},
+        )
+        .expect("spawn");
+    assert!(shows(&t, "DONE"));
+    for cols in (40..=100).chain((60..100).rev()) {
+        t.resize(TermSize::new(24, cols));
+    }
+    let server = h.pane(pane.key()).unwrap();
+    assert!(wait_for(patience(), || {
+        let s = server.terminal().size();
+        (s.cols, s.rows) == (60, 24)
+    }));
+    // The last `Sized` is read and checked.
+    assert!(wait_for(patience(), || t.grid_digest()
+        == server.terminal().grid_digest()));
+    assert_eq!(pane.resyncs(), 0, "a resync during an idle drag");
+    pane.kill();
+}

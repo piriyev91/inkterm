@@ -294,6 +294,12 @@ bench-sidebar:
 bench-session-prov:
     cargo bench -p inkterm-term --bench session_provisional --locked --offline
 
+# T-BENCH ss_resize (WP-SS5c, D-SS-79): a live drag under an output flood on the real client path minus the
+# window (remote pane over the server socket) against a monolithic PTY pane; A/B rounds with the load and core
+# count; prints PASS/MISS for the flood resize gate and the resync frame gate, NOT VERIFIED when load >= cores/2.
+bench-ss-resize:
+    cargo bench -p inkterm-mux --bench ss_resize --locked --offline
+
 # T-BENCH wan_cpu (FR-WAN-8): CPU of one appearance (5 rounds, median, hidden RELEASE binary with the
 # e2e hook minus a no-hook baseline) against the D192 budgets (12% over the appearance, 1.5% over 60 s hard); needs a GUI session.
 bench-wanderer:

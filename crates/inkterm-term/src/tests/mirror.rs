@@ -1001,7 +1001,8 @@ fn a_replay_of_a_ten_thousand_line_pane_equals_the_server() {
 #[derive(Debug)]
 enum Frame {
     Bytes(Vec<u8>),
-    Sized(u16, u16),
+    /// Columns, rows, and the server's grid digest when the run uses them (D-SS-79).
+    Sized(u16, u16, Option<u64>),
     Replay(Vec<u8>),
     Live,
 }
@@ -1032,11 +1033,17 @@ fn step(rows: u16, cols: u16) -> impl Strategy<Value = Step> {
 /// `Resize` and writes `Sized` after the bytes it parsed at the old size; the mirror reflows at
 /// once, confirms at `Sized` or asks for a resync (the server then sends `Sized`, `Replay`,
 /// `Live`); at the end the mirror equals the server, no frame was blank or of the wrong size.
+fn resize_schedule(rows: u16, cols: u16, steps: &[Step]) -> u32 {
+    resize_schedule_with(rows, cols, steps, false)
+}
+
+/// [`resize_schedule`]; `digest` puts the server's grid digest into every answering `Sized`
+/// (D-SS-79). Returns the number of resyncs.
 #[allow(
     clippy::too_many_lines,
     reason = "the schedule driver reads top to bottom"
 )]
-fn resize_schedule(rows: u16, cols: u16, steps: &[Step]) {
+fn resize_schedule_with(rows: u16, cols: u16, steps: &[Step], digest: bool) -> u32 {
     let s = server(rows, cols, 200);
     let (m, rec) = mirror(rows, cols, 200);
     let mut wire: std::collections::VecDeque<Frame> = std::collections::VecDeque::new();
@@ -1066,7 +1073,11 @@ fn resize_schedule(rows: u16, cols: u16, steps: &[Step]) {
                         wire: &mut std::collections::VecDeque<Frame>| {
         if let Some((c, r)) = up.pop_front() {
             s.resize(TermSize::new(r, c));
-            wire.push_back(Frame::Sized(c, r));
+            wire.push_back(Frame::Sized(
+                c,
+                r,
+                digest.then(|| s.grid_digest()).flatten(),
+            ));
         }
     };
     let read = |m: &Terminal,
@@ -1077,15 +1088,15 @@ fn resize_schedule(rows: u16, cols: u16, steps: &[Step]) {
         let Some(f) = wire.pop_front() else { return };
         match f {
             Frame::Bytes(b) | Frame::Replay(b) => m.feed(&b),
-            Frame::Sized(c, r) => {
-                let v = m.sized(c, r);
+            Frame::Sized(c, r, d) => {
+                let v = m.sized_with(c, r, d);
                 if v == SizedVerdict::Resync {
                     // The server drops what it has queued and sends the image of now.
                     *resyncs += 1;
                     wire.clear();
                     let size = s.size();
                     s.replay_with(|bytes| {
-                        wire.push_back(Frame::Sized(size.cols, size.rows));
+                        wire.push_back(Frame::Sized(size.cols, size.rows, None));
                         for chunk in bytes.chunks(1000) {
                             wire.push_back(Frame::Replay(chunk.to_vec()));
                         }
@@ -1118,7 +1129,7 @@ fn resize_schedule(rows: u16, cols: u16, steps: &[Step]) {
                 // A `Sized` read as the head of a resync starts the replay on the mirror.
                 if matches!(wire.front(), Some(Frame::Sized(..)))
                     && matches!(wire.get(1), Some(Frame::Replay(_) | Frame::Live))
-                    && let Some(Frame::Sized(c, r)) = wire.pop_front()
+                    && let Some(Frame::Sized(c, r, _)) = wire.pop_front()
                 {
                     m.begin_replay(TermSize::new(r, c));
                 } else {
@@ -1134,7 +1145,7 @@ fn resize_schedule(rows: u16, cols: u16, steps: &[Step]) {
         apply_server(&s, &mut up, &mut wire);
         if matches!(wire.front(), Some(Frame::Sized(..)))
             && matches!(wire.get(1), Some(Frame::Replay(_) | Frame::Live))
-            && let Some(Frame::Sized(c, r)) = wire.pop_front()
+            && let Some(Frame::Sized(c, r, _)) = wire.pop_front()
         {
             m.begin_replay(TermSize::new(r, c));
         } else {
@@ -1161,7 +1172,7 @@ fn resize_schedule(rows: u16, cols: u16, steps: &[Step]) {
             apply_server(&s, &mut up, &mut wire);
             if matches!(wire.front(), Some(Frame::Sized(..)))
                 && matches!(wire.get(1), Some(Frame::Replay(_) | Frame::Live))
-                && let Some(Frame::Sized(c, r)) = wire.pop_front()
+                && let Some(Frame::Sized(c, r, _)) = wire.pop_front()
             {
                 m.begin_replay(TermSize::new(r, c));
             } else {
@@ -1172,7 +1183,7 @@ fn resize_schedule(rows: u16, cols: u16, steps: &[Step]) {
     }
     let (mut a, mut b) = (dump(&s), dump(&m));
     if a.cursor.2 && a.cursor.1 + 1 != a.cols || a.orphan_last || a.anchor_wrap {
-        return;
+        return resyncs;
     }
     // Marks are not compared here: where a reflow puts a mark is the existing engine's
     // (`logical.rs`), and a replay places the marks where the rows are now; the marks of a
@@ -1202,7 +1213,7 @@ fn resize_schedule(rows: u16, cols: u16, steps: &[Step]) {
             || (alt && restore)
             || a.cols < 4
         {
-            return;
+            return resyncs;
         }
         let (r, rec2) = replayed(&s, 200, 4096);
         let (a, mut b) = (dump(&s), dump(&r));
@@ -1215,6 +1226,7 @@ fn resize_schedule(rows: u16, cols: u16, steps: &[Step]) {
         assert_same("after the schedule", &a, &b);
     }
     assert!(rec.0.lock().is_empty(), "the mirror wrote a reply");
+    resyncs
 }
 
 proptest! {
@@ -1230,6 +1242,44 @@ proptest! {
     ) {
         resize_schedule(rows, cols, &steps);
     }
+
+    /// T-SS-RESIZE with grid digests (D-SS-79): the same schedules end in the same state, and
+    /// the mirror's own grid ends equal to the server's (a resync after a replay-built engine
+    /// reflowed differently is asked for, not missed).
+    #[test]
+    fn random_resizes_with_digests_end_with_the_mirror_equal_to_the_server(
+        (rows, cols, steps) in (3_u16..14, 6_u16..40).prop_flat_map(|(r, c)| {
+            (Just(r), Just(c), prop::collection::vec(step(r, c), 1..60))
+        }),
+    ) {
+        resize_schedule_with(rows, cols, &steps, true);
+    }
+}
+
+/// D-SS-79: a drag whose middle size was merged into the next request (it never reached the
+/// server) took more reflow steps on the mirror than on the server. Without a digest that is a
+/// resync; with it the equal grids are confirmed.
+#[test]
+fn a_coalesced_drag_is_confirmed_by_the_digest_without_a_resync() {
+    let text = b"hello world, a line that wraps at twelve\r\n$ ";
+    let drag = |digest: bool| {
+        let s = server(6, 12, 200);
+        let (m, _rec) = mirror(6, 12, 200);
+        s.feed(text);
+        m.feed(text);
+        m.resize_local(TermSize::new(6, 20));
+        m.resize_sent();
+        m.resize_local(TermSize::new(6, 16));
+        m.resize_local(TermSize::new(6, 14));
+        m.resize_sent();
+        s.resize(TermSize::new(6, 20));
+        let d20 = digest.then(|| s.grid_digest()).flatten();
+        s.resize(TermSize::new(6, 14));
+        let d14 = digest.then(|| s.grid_digest()).flatten();
+        (m.sized_with(20, 6, d20), m.sized_with(14, 6, d14))
+    };
+    assert_eq!(drag(true), (SizedVerdict::Ahead, SizedVerdict::Confirmed));
+    assert_eq!(drag(false), (SizedVerdict::Ahead, SizedVerdict::Resync));
 }
 
 // ------------------------------------------------------------------------ wire forms

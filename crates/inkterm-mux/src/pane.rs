@@ -35,7 +35,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Debug)]
 enum Item {
     Bytes(Vec<u8>),
-    Sized(u16, u16),
+    Sized(u16, u16, Option<u64>),
 }
 
 // Independent flags of one small state record, not a state machine.
@@ -103,7 +103,7 @@ impl Sub {
         self.cv.notify_one();
     }
 
-    fn push_sized(&self, cols: u16, rows: u16) {
+    fn push_sized(&self, cols: u16, rows: u16, digest: Option<u64>) {
         let mut q = lock(&self.q);
         if q.stale || q.closed {
             return;
@@ -111,7 +111,7 @@ impl Sub {
         if q.bytes + q.inflight > SIZED_BACKLOG {
             q.overflow();
         } else {
-            q.items.push_back(Item::Sized(cols, rows));
+            q.items.push_back(Item::Sized(cols, rows, digest));
         }
         drop(q);
         self.cv.notify_one();
@@ -239,11 +239,15 @@ impl OutputTap for Hub {
         }
     }
 
-    fn resized(&self, cols: u16, rows: u16) {
+    fn resized(&self, cols: u16, rows: u16, digest: &dyn Fn() -> Option<u64>) {
         let mut inner = lock(&self.inner);
         inner.size = (cols, rows);
+        if inner.subs.is_empty() {
+            return;
+        }
+        let digest = digest();
         for sub in &inner.subs {
-            sub.push_sized(cols, rows);
+            sub.push_sized(cols, rows, digest);
         }
     }
 }
@@ -475,11 +479,14 @@ pub fn run_writer(sub: &Arc<Sub>, pane: &Pane, stream: &UnixStream) -> io::Resul
                 for item in items {
                     match item {
                         Item::Bytes(v) => out.raw(FrameType::Bytes, &v)?,
-                        Item::Sized(cols, rows) => out.frame(&DataFrame::Sized(SizedMarker {
-                            cols,
-                            rows,
-                            resync: false,
-                        }))?,
+                        Item::Sized(cols, rows, digest) => {
+                            out.frame(&DataFrame::Sized(SizedMarker {
+                                cols,
+                                rows,
+                                resync: false,
+                                digest,
+                            }))?;
+                        }
                     }
                 }
                 out.flush()?;
@@ -494,6 +501,7 @@ pub fn run_writer(sub: &Arc<Sub>, pane: &Pane, stream: &UnixStream) -> io::Resul
                     cols,
                     rows,
                     resync: !first,
+                    digest: None,
                 }))?;
                 out.raw(FrameType::Replay, &image)?;
                 drop(image);
@@ -587,14 +595,14 @@ mod tests {
     fn a_sized_behind_a_big_backlog_becomes_a_resync() {
         let s = live();
         s.push_bytes(&vec![0u8; SIZED_BACKLOG]);
-        s.push_sized(10, 5);
+        s.push_sized(10, 5, None);
         assert!(
-            matches!(lock(&s.q).items.back(), Some(Item::Sized(10, 5))),
+            matches!(lock(&s.q).items.back(), Some(Item::Sized(10, 5, _))),
             "at the threshold the marker is queued"
         );
         assert!(!queued(&s).1);
         s.push_bytes(b"z");
-        s.push_sized(11, 6);
+        s.push_sized(11, 6, None);
         assert!(
             queued(&s).1,
             "above 256 KiB the marker is replaced by a resync"
@@ -605,7 +613,7 @@ mod tests {
     fn a_sized_is_ordered_with_the_bytes_around_it() {
         let s = live();
         s.push_bytes(b"ab");
-        s.push_sized(7, 3);
+        s.push_sized(7, 3, None);
         s.push_bytes(b"cd");
         let q = lock(&s.q);
         let kinds: Vec<String> = q
@@ -613,7 +621,7 @@ mod tests {
             .iter()
             .map(|i| match i {
                 Item::Bytes(v) => String::from_utf8_lossy(v).into_owned(),
-                Item::Sized(c, r) => format!("{c}x{r}"),
+                Item::Sized(c, r, _) => format!("{c}x{r}"),
             })
             .collect();
         assert_eq!(kinds, ["ab", "7x3", "cd"]);

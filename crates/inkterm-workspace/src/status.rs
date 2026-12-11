@@ -6,6 +6,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::ids::PaneRef;
 
 /// Exit statuses that mean "no result" (D198): 130 (Ctrl+C), 146 and 148.
@@ -115,7 +117,9 @@ impl PaneStatus {
         }
     }
 
-    fn apply(&mut self, event: Event, now: Duration, seen: bool) {
+    /// Applies one event; `seen` as in [`StatusTracker::apply`]. Public for the session server,
+    /// which keeps one status per pane without a tracker (D-SS-11).
+    pub fn apply(&mut self, event: Event, now: Duration, seen: bool) {
         match event {
             Event::CommandRunning { running: true } if self.running_since.is_some() => {
                 // Already running: the start time and the result state stay as they are (D280).
@@ -151,10 +155,72 @@ impl PaneStatus {
         }
     }
 
-    fn mark_seen(&mut self) {
+    /// Clears the bell, output and unseen-result flags.
+    pub fn mark_seen(&mut self) {
         self.bell_unseen = false;
         self.output_unseen = false;
         self.result_unseen = false;
+    }
+}
+
+/// The wire and file form of a [`PaneStatus`] (session server, D-SS-11): the running start is
+/// carried as an age, since the two processes have different clock origins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StatusSnapshot {
+    /// How long the running command has run, in milliseconds; absent when none runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_for_ms: Option<u64>,
+    /// The last result: 0 for success, else the failed exit status; absent when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<i32>,
+    /// The last result arrived while unseen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub result_unseen: bool,
+    /// A bell arrived while unseen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bell_unseen: bool,
+    /// Output arrived while unseen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub output_unseen: bool,
+}
+
+impl PaneStatus {
+    /// The snapshot of this status at `now` (the caller's clock origin).
+    #[must_use]
+    pub fn snapshot(&self, now: Duration) -> StatusSnapshot {
+        StatusSnapshot {
+            running_for_ms: self.running_since.map(|since| {
+                u64::try_from(now.saturating_sub(since).as_millis()).unwrap_or(u64::MAX)
+            }),
+            result: match self.result {
+                Some(Mark::Ok) => Some(0),
+                Some(Mark::Failed(code)) => Some(code),
+                _ => None,
+            },
+            result_unseen: self.result_unseen,
+            bell_unseen: self.bell_unseen,
+            output_unseen: self.output_unseen,
+        }
+    }
+
+    /// Rebuilds a status from a snapshot taken by another process, at `now` on this caller's
+    /// clock origin. A result of 0 is success; a status in [`NO_RESULT_STATUSES`] is no result.
+    #[must_use]
+    pub fn from_snapshot(snap: StatusSnapshot, now: Duration) -> Self {
+        let result = match snap.result {
+            Some(0) => Some(Mark::Ok),
+            Some(code) if !NO_RESULT_STATUSES.contains(&code) => Some(Mark::Failed(code)),
+            _ => None,
+        };
+        Self {
+            running_since: snap
+                .running_for_ms
+                .map(|ms| now.saturating_sub(Duration::from_millis(ms))),
+            result,
+            result_unseen: snap.result_unseen && result.is_some(),
+            bell_unseen: snap.bell_unseen,
+            output_unseen: snap.output_unseen,
+        }
     }
 }
 
@@ -275,6 +341,43 @@ impl StatusTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_snapshot_round_trips_across_clock_origins() {
+        let mut s = PaneStatus::default();
+        s.apply(
+            Event::CommandRunning { running: true },
+            Duration::from_secs(10),
+            false,
+        );
+        s.apply(Event::Bell, Duration::from_secs(11), false);
+        let snap = s.snapshot(Duration::from_secs(15));
+        assert_eq!(snap.running_for_ms, Some(5000));
+        // Another process whose clock reads 100 s now: the command started at 95 s.
+        let back = PaneStatus::from_snapshot(snap, Duration::from_secs(100));
+        assert_eq!(back.running_since(), Some(Duration::from_secs(95)));
+        assert!(back.bell_unseen());
+        assert_eq!(back.mark(), Some(Mark::Bell));
+
+        let mut f = PaneStatus::default();
+        f.apply(
+            Event::CommandFinished {
+                ran: true,
+                status: Some(2),
+            },
+            Duration::ZERO,
+            false,
+        );
+        let snap = f.snapshot(Duration::ZERO);
+        assert_eq!((snap.result, snap.result_unseen), (Some(2), true));
+        let json = serde_json::to_string(&snap).unwrap();
+        assert_eq!(json, r#"{"result":2,"result_unseen":true}"#);
+        assert_eq!(PaneStatus::from_snapshot(snap, Duration::ZERO), f);
+        assert_eq!(
+            serde_json::to_string(&StatusSnapshot::default()).unwrap(),
+            "{}"
+        );
+    }
 
     #[test]
     fn elapsed_text_matches_the_spec_examples() {

@@ -28,6 +28,7 @@ fn all_controls() -> Vec<Control> {
         cwd: Some("/tmp".into()),
         foreground: Some("vim".into()),
         agent_note: Some(false),
+        status: Some(serde_json::json!({ "result": 0 })),
     };
     vec![
         Control::Hello {
@@ -149,7 +150,10 @@ fn all_controls() -> Vec<Control> {
         },
         Control::PaneEvent {
             key: 1,
-            event: PaneEventKind::CommandFinished { exit: Some(2) },
+            event: PaneEventKind::CommandFinished {
+                exit: Some(2),
+                ran: true,
+            },
         },
         Control::PaneEvent {
             key: 1,

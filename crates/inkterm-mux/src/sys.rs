@@ -223,6 +223,42 @@ pub fn install_signal_handlers() -> io::Result<UnixStream> {
     Ok(read)
 }
 
+/// Current directory of a process (`proc_pidinfo`, `PROC_PIDVNODEPATHINFO`; the app's
+/// `inkterm_macos::macos::process_cwd`, which this crate cannot depend on, AC-1.5); `None` if
+/// it is gone or the call is refused.
+#[must_use]
+pub fn process_cwd(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let pid = libc::c_int::try_from(pid).ok()?;
+    // SAFETY: an all-zero `proc_vnodepathinfo` is a valid value (integers and byte arrays).
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_vnodepathinfo>()).ok()?;
+    // SAFETY: `info` is a writable buffer of exactly `size` bytes, as `proc_pidinfo` requires
+    // for `PROC_PIDVNODEPATHINFO`; the call only writes inside it.
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            std::ptr::addr_of_mut!(info).cast(),
+            size,
+        )
+    };
+    if got != size {
+        return None;
+    }
+    let bytes: Vec<u8> = info
+        .pvi_cdir
+        .vip_path
+        .iter()
+        .flatten()
+        .take_while(|c| **c != 0)
+        .map(|c| *c as u8)
+        .collect();
+    let path = PathBuf::from(std::ffi::OsStr::from_bytes(&bytes));
+    path.is_absolute().then_some(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

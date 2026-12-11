@@ -232,7 +232,9 @@ fn env_isolation_a_polluted_client_and_a_minimal_one_give_the_same_pane_environm
     }
     let strip = |v: &[String]| -> Vec<String> {
         v.iter()
-            .filter(|l| !l.starts_with("INKTERM_PANE_TOKEN="))
+            // The second server continues the first one's keys (state file, D-SS-31), so the
+            // pane id differs too; AC-1.6 exempts both.
+            .filter(|l| !l.starts_with("INKTERM_PANE_TOKEN=") && !l.starts_with("INKTERM_PANE_ID="))
             .cloned()
             .collect()
     };
@@ -404,9 +406,9 @@ fn the_newest_gui_takes_over_and_every_pane_keeps_running() {
     // `first` stays silent, as a stopped process would.
     let (second, server_pid) = Ctl::welcome(&td.sock(), ClientKind::Gui);
     assert_eq!(server_pid, server.pid());
-    assert!(matches!(first.recv(), Some(Control::Bye { reason }) if reason == "replaced"));
+    assert!(matches!(first.recv_reply(), Some(Control::Bye { reason }) if reason == "replaced"));
     assert!(
-        first.recv().is_none(),
+        first.recv_reply().is_none(),
         "the old control connection must be closed"
     );
     assert!(
@@ -465,7 +467,7 @@ fn sigterm_hangs_up_every_pane_tells_the_client_and_removes_the_socket() {
         rustix::process::Signal::TERM,
     )
     .expect("kill");
-    assert!(matches!(ctl.recv(), Some(Control::Bye { reason }) if reason == "shutdown"));
+    assert!(matches!(ctl.recv_reply(), Some(Control::Bye { reason }) if reason == "shutdown"));
     assert!(
         server
             .wait_exit(Duration::from_secs(5))

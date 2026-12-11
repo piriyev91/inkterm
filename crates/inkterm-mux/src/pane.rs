@@ -16,6 +16,7 @@ use inkterm_mux_proto::{
     DataFrame, ExitStatus, FrameType, MAX_DATA_PAYLOAD, SizedMarker, encode_frame,
 };
 use inkterm_term::{OutputTap, Terminal};
+use inkterm_workspace::PaneStatus;
 
 /// Server-side queue of one subscriber: more than this and it is dropped and resynced (D-SS-20).
 pub const QUEUE_LIMIT: usize = 8 << 20;
@@ -149,23 +150,51 @@ struct HubInner {
     exit: Option<(ExitStatus, bool)>,
 }
 
+/// Called (from the PTY reader, pane lock held) on the first output since the last re-arm.
+type Notify = Box<dyn Fn() + Send + Sync>;
+
 /// The PTY output tap of a pane (D-SS-73 gap 4): fans the parsed stream out to the subscribers.
-#[derive(Debug)]
 pub struct Hub {
     inner: Mutex<HubInner>,
+    /// The next output reports `Output` (edge-triggered until `Pane.Seen`, D-SS-11).
+    armed: AtomicBool,
+    notify: Notify,
+}
+
+impl std::fmt::Debug for Hub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hub")
+            .field("inner", &self.inner)
+            .field("armed", &self.armed)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Hub {
     /// A hub for a pane of the given size.
     #[must_use]
     pub fn new(cols: u16, rows: u16) -> Arc<Self> {
+        Self::with_notify(cols, rows, Box::new(|| {}))
+    }
+
+    /// A hub that calls `notify` on the first output after each re-arm (and on the first output
+    /// at all). `notify` must not block or take a pane lock.
+    #[must_use]
+    pub fn with_notify(cols: u16, rows: u16, notify: Notify) -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(HubInner {
                 subs: Vec::new(),
                 size: (cols, rows),
                 exit: None,
             }),
+            armed: AtomicBool::new(true),
+            notify,
         })
+    }
+
+    /// The next output reports again (`Pane.Seen`).
+    pub fn rearm_output(&self) {
+        self.armed.store(true, Ordering::Release);
     }
 
     /// Registers a subscriber. It receives nothing until its writer takes the attach image
@@ -202,6 +231,9 @@ impl Hub {
 
 impl OutputTap for Hub {
     fn bytes(&self, data: &[u8]) {
+        if !data.is_empty() && self.armed.swap(false, Ordering::AcqRel) {
+            (self.notify)();
+        }
         for sub in &lock(&self.inner).subs {
             sub.push_bytes(data);
         }
@@ -226,6 +258,12 @@ pub struct Pane {
     token: String,
     /// Set once the child ended or the pane faulted.
     dead: AtomicBool,
+    /// Last known working directory (OSC 7, else the process's, D-SS-34).
+    pub(crate) cwd: Mutex<Option<String>>,
+    /// The server's status of the pane (D-SS-11); times on the server's epoch.
+    pub(crate) status: Mutex<PaneStatus>,
+    /// How the child ended, once it did.
+    pub(crate) exit: Mutex<Option<ExitStatus>>,
 }
 
 impl std::fmt::Debug for Pane {
@@ -238,14 +276,35 @@ impl std::fmt::Debug for Pane {
 }
 
 impl Pane {
-    pub(crate) fn new(key: u64, terminal: Terminal, hub: Arc<Hub>, token: String) -> Self {
+    pub(crate) fn new(
+        key: u64,
+        terminal: Terminal,
+        hub: Arc<Hub>,
+        token: String,
+        cwd: Option<String>,
+    ) -> Self {
         Self {
             key,
             terminal,
             hub,
             token,
             dead: AtomicBool::new(false),
+            cwd: Mutex::new(cwd),
+            status: Mutex::new(PaneStatus::default()),
+            exit: Mutex::new(None),
         }
+    }
+
+    /// Last known working directory.
+    #[must_use]
+    pub fn cwd(&self) -> Option<String> {
+        lock(&self.cwd).clone()
+    }
+
+    /// The server's status of the pane.
+    #[must_use]
+    pub fn status(&self) -> PaneStatus {
+        *lock(&self.status)
     }
 
     /// The token the pane's environment carries; compare it in constant time.

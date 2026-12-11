@@ -23,6 +23,9 @@ test = false
 # D-SS-1: wire protocol and terminal core only; no winit, wgpu or AppKit crate (AC-1.5).
 inkterm-mux-proto = { path = "../inkterm-mux-proto" }
 inkterm-term.workspace = true
+# The per-pane status machine (D-SS-11); serde-only crate, no GUI dependency.
+inkterm-workspace = { path = "../inkterm-workspace" }
+serde = { workspace = true, features = ["derive"] }
 libc.workspace = true
 # `flock` (fs) has a safe wrapper; `process` is used by the tests (signal probes by pid).
 rustix = { workspace = true, features = ["fs", "process"] }

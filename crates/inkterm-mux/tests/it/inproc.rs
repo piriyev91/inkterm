@@ -357,6 +357,7 @@ fn a_failing_spawn_is_a_fault_with_a_fixed_code_and_never_a_panic() {
                 Terminal::spawn_tapped(req.size, req.config, &req.options, req.wakeup, req.tap)
             },
         )),
+        state: None,
     })
     .expect("start")
     {

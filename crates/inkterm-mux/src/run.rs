@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use crate::dir::{LOG_NAME, resolve_dir};
 use crate::env::{allow_list, launchd_getenv};
 use crate::server::{Config, Start, StopReason, start};
+use crate::state::StatePaths;
 use crate::sys;
 
 /// Runs the server in this process: exit 0 when another server already runs or after a clean
@@ -56,12 +57,16 @@ pub fn run_main() -> ExitCode {
     } else {
         account.home.join("Library/Logs/Inkterm").join(LOG_NAME)
     };
+    // The default directory imports the monolithic file beside it once (D-SS-61); an
+    // overridden or temp-dir server imports nothing.
+    let state = StatePaths::for_dir(&dir, !overridden && dir.ends_with("Inkterm/mux"));
     let config = Config {
         dir,
         allowed_uid: uid,
         idle_grace,
         log_path: Some(log_path),
         spawner: None,
+        state: Some(state),
     };
     let handle = match start(config) {
         Ok(Start::Running) => return ExitCode::SUCCESS,

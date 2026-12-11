@@ -3,5 +3,6 @@
 
 mod common;
 mod inproc;
+mod model;
 mod mux_real;
 mod sec;

@@ -1088,3 +1088,82 @@ fn a_reboot_resumes_the_agent_row_unless_resume_agents_is_off() {
         }
     }
 }
+
+/// The pid of the older server, from the GUI's warning (D-SS-88).
+fn old_server_pid(log: &str) -> Option<u32> {
+    let line = log
+        .lines()
+        .find(|l| l.contains("an older Inkterm's server runs"))?;
+    let v = line.split("pid=").nth(1)?;
+    v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// AC-8.2 (D-SS-39, D-SS-88) through the real GUI: a server of an older protocol runs (a real
+/// `inkterm-mux` playing protocol 0). The GUI asks; **Later** ends nothing (the older server
+/// still runs after the GUI quit, the window ran in-app), **Restart Sessions** stops it and the
+/// GUI attaches to a new server of this build.
+#[test]
+#[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
+fn an_older_server_is_kept_on_later_and_replaced_on_restart() {
+    let exe = mux_exe();
+    let tmp = tempfile::Builder::new()
+        .prefix("ik-ss-e2e-")
+        .tempdir()
+        .unwrap();
+    for answer in ["later", "restart"] {
+        let mux = mux_root();
+        let started = Command::new(&exe)
+            .arg("--detach")
+            .env_clear()
+            .env("INKTERM_MUX_DIR", mux.path())
+            .env("INKTERM_MUX_TEST_PROTO", "0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(started.success());
+        let sock = mux.path().join("mux.sock");
+        let end = Instant::now() + Duration::from_secs(10);
+        while std::os::unix::net::UnixStream::connect(&sock).is_err() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let home = Home::new(tmp.path(), answer);
+        let mut run = Scripted::start_env(
+            &home,
+            mux.path(),
+            &exe,
+            "session-report",
+            &[("INKTERM_E2E_OLD_SERVER", Path::new(answer))],
+        );
+        let _ = run.report("restored");
+        let asked = run
+            .seen
+            .iter()
+            .any(|l| l == &format!("window e2e: old server prompt answer={answer}"));
+        let seen = run.seen.clone();
+        let status = run.wait();
+        let log = home.log();
+        let old = old_server_pid(&log);
+        let new = server_pid(&log);
+        let old_alive = old.is_some_and(alive);
+        if let Some(p) = old {
+            kill(p);
+        }
+        if let Some(p) = new {
+            kill(p);
+        }
+        assert_eq!(status.code(), Some(0), "{log}");
+        assert!(asked, "no prompt: {seen:?}\n{log}");
+        assert!(old.is_some(), "the older server was not named: {log}");
+        if answer == "later" {
+            assert!(old_alive, "Later ended the older server: {log}");
+            assert!(new.is_none(), "Later attached somewhere: {log}");
+            assert!(log.contains("older sessions kept (Later)"), "{log}");
+        } else {
+            assert!(!old_alive, "Restart left the older server running: {log}");
+            assert!(log.contains("the older server ended"), "{log}");
+            assert!(new.is_some_and(|n| Some(n) != old), "no new server: {log}");
+        }
+    }
+}

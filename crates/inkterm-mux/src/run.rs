@@ -10,6 +10,37 @@ use crate::server::{Config, Start, StopReason, start};
 use crate::state::StatePaths;
 use crate::sys;
 
+/// Only no argument (a foreground server, the tests) and `--detach` start a server; any other
+/// argument must never start one in the user's directory by accident. `Some` is the exit code
+/// of a run that is not a server: `--version`, or the usage (2).
+fn not_a_server(args: &[std::ffi::OsString]) -> Option<ExitCode> {
+    match args.first().and_then(|a| a.to_str()) {
+        None | Some("--detach") if args.len() <= 1 => None,
+        Some("--version") if args.len() == 1 => {
+            println!("inkterm-mux {}", crate::server::BUILD);
+            Some(ExitCode::SUCCESS)
+        }
+        _ => {
+            eprintln!(
+                "usage: inkterm-mux [--detach | --version]\n(the Inkterm session server; Inkterm starts it)"
+            );
+            Some(ExitCode::from(2))
+        }
+    }
+}
+
+/// Test only, debug builds: play a server of an older protocol (WP-SS10). Read before the
+/// environment is cleared.
+fn test_proto() {
+    #[cfg(debug_assertions)]
+    if let Some(p) = std::env::var("INKTERM_MUX_TEST_PROTO")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+    {
+        crate::server::set_test_proto(p);
+    }
+}
+
 /// Runs the server in this process: exit 0 when another server already runs or after a clean
 /// stop, 1 when it cannot start.
 ///
@@ -21,8 +52,12 @@ pub fn run_main() -> ExitCode {
     if crate::agent::is_shim_invocation(&std::env::args_os().collect::<Vec<_>>()) {
         return crate::agent::shim_main();
     }
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(code) = not_a_server(&args) {
+        return code;
+    }
     // `--detach`: started by a GUI (D-SS-2, D-SS-56); the parent of this fork reports to it.
-    let ready = if std::env::args_os().nth(1).is_some_and(|a| a == "--detach") {
+    let ready = if args.first().is_some_and(|a| a == "--detach") {
         match sys::detach() {
             Ok(w) => Some(w),
             Err(e) => {
@@ -46,6 +81,7 @@ pub fn run_main() -> ExitCode {
             crate::server::DEFAULT_IDLE_GRACE,
             std::time::Duration::from_millis,
         );
+    test_proto();
     let Some(account) = sys::account(uid) else {
         eprintln!("inkterm-mux: no account record for uid {uid}");
         return ExitCode::FAILURE;

@@ -4,6 +4,7 @@
 mod agent;
 mod client;
 mod common;
+mod compat;
 mod inproc;
 mod model;
 mod mux_real;

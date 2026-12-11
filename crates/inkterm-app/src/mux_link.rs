@@ -434,6 +434,14 @@ pub(crate) fn spawn_terminal(
 
 /// D-SS-5 notice, one per window after the panes started again.
 pub(crate) const RESTARTED: &str = "The session server stopped; sessions were restarted.";
+/// The banner while sessions of an older Inkterm keep running (D-SS-39, D-SS-88).
+pub(crate) const OLD_SERVER: &str =
+    "Sessions are running on an older Inkterm. Restart them to finish the update.";
+/// Restart Sessions could not stop the older server.
+pub(crate) const OLD_SERVER_STAYS: &str =
+    "The older sessions could not be stopped; this window runs without them.";
+/// How long Restart Sessions waits for the older server to end.
+const OLD_STOP_WAIT: Duration = Duration::from_secs(5);
 
 /// The next spawn starts the server's pane `key` cold, under its old key (D-SS-5, D-SS-35).
 pub(crate) fn plan_cold(key: u64) {
@@ -565,6 +573,9 @@ pub(crate) enum Outcome {
     Recover(&'static str),
     /// A newer GUI took over: quit without ending anything (D-SS-54).
     Quit,
+    /// A server of an older Inkterm runs (D-SS-39): nothing is ended; the app asks Restart
+    /// Sessions or Later ([`Link::restart_old`]) and runs without the server meanwhile.
+    OldServer,
     /// What happened to the server's pane `key` (D-SS-11): the GUI's status source.
     Pane {
         key: u64,
@@ -600,6 +611,8 @@ pub(crate) struct Link {
     /// every window (D-SS-5, WP-SS8).
     lost: bool,
     off: bool,
+    /// The pid of a running server of an older Inkterm (D-SS-39).
+    old: Option<i32>,
 }
 
 impl std::fmt::Debug for Link {
@@ -627,6 +640,7 @@ impl Link {
             replaced: false,
             lost: false,
             off: false,
+            old: None,
         };
         let mut link = link;
         link.attempt();
@@ -753,6 +767,17 @@ impl Link {
                 }
                 self.recovered(Outcome::None, RESTARTED)
             }
+            Err(ConnectError::OldServer { pid, proto_max }) => {
+                tracing::warn!(
+                    pid,
+                    proto_max,
+                    "session server: an older Inkterm's server runs; in-app panes until restart"
+                );
+                self.off = true;
+                self.old = Some(pid);
+                self.lost = false;
+                Outcome::OldServer
+            }
             Err(ConnectError::Exhausted) => {
                 tracing::warn!("session server: {KEEPS_STOPPING}");
                 self.off = true;
@@ -764,6 +789,26 @@ impl Link {
                 self.recovered(Outcome::None, RESTARTED)
             }
         }
+    }
+
+    /// Restart Sessions (D-SS-88): stops the older server (`SIGTERM`: its panes end, its state
+    /// stays for a cold restore with agent resume) and connects again, which starts a server
+    /// of this build. `false` when there was none or it did not end.
+    pub(crate) fn restart_old(&mut self) -> bool {
+        let Some(pid) = self.old.take() else {
+            return false;
+        };
+        if !inkterm_mux::client::stop_old_server(pid, OLD_STOP_WAIT) {
+            tracing::warn!(pid, "session server: the older server did not end");
+            return false;
+        }
+        tracing::info!(
+            pid,
+            "session server: the older server ended; starting this build's"
+        );
+        self.off = false;
+        self.attempt();
+        true
     }
 
     /// After a lost connection the windows start their panes again, wherever this run keeps

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use inkterm_mux_proto::{
     ClientKind, Control, Decoder, Facts, Incoming, PROTO_MAX, PROTO_MIN, PaneEventKind,
-    decode_control,
+    RefuseReason, decode_control,
 };
 
 use crate::dir::{DirError, SOCKET_NAME, resolve_dir};
@@ -167,6 +167,14 @@ pub enum ConnectError {
     Exhausted,
     /// The server refused the handshake (`Refuse { reason }`).
     Refused(String),
+    /// A server of an older Inkterm runs: its protocols all lie below this build's (D-SS-39).
+    /// `pid` is the socket peer's (0 when unknown).
+    OldServer {
+        /// The server's pid.
+        pid: i32,
+        /// The newest protocol it speaks.
+        proto_max: u32,
+    },
     /// The socket belongs to another user.
     ForeignPeer(u32),
     /// The server closed or sent something else than `Welcome` / `Refuse`.
@@ -182,6 +190,10 @@ impl fmt::Display for ConnectError {
         match self {
             Self::Exhausted => write!(f, "the session server keeps stopping"),
             Self::Refused(r) => write!(f, "the session server refused this client: {r}"),
+            Self::OldServer { pid, proto_max } => write!(
+                f,
+                "the session server (pid {pid}, protocol {proto_max}) is from an older Inkterm"
+            ),
             Self::ForeignPeer(uid) => write!(f, "the session socket belongs to uid {uid}"),
             Self::Protocol(m) => write!(f, "session server protocol: {m}"),
             Self::Dir(e) => write!(f, "{e}"),
@@ -257,6 +269,8 @@ pub fn handshake(
     if peer != sys::own_uid() {
         return Err(ConnectError::ForeignPeer(peer));
     }
+    // Read now: after a `Refuse` the server closes, and macOS then fails socket options.
+    let peer_pid = sys::peer_pid(&stream).unwrap_or(0);
     write_control(
         &mut stream,
         &Control::Hello {
@@ -269,7 +283,9 @@ pub fn handshake(
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let mut decoder = Decoder::new();
     let first = read_control(&mut stream, &mut decoder)?;
-    stream.set_read_timeout(None)?;
+    if matches!(first, Some(Control::Welcome { .. })) {
+        stream.set_read_timeout(None)?;
+    }
     match first {
         Some(Control::Welcome {
             proto,
@@ -288,12 +304,47 @@ pub fn handshake(
             },
             decoder,
         }),
-        Some(Control::Refuse { reason, .. }) => Err(ConnectError::Refused(reason)),
+        Some(Control::Refuse {
+            reason, proto_max, ..
+        }) => Err(refused(peer_pid, reason, proto_max)),
         Some(other) => Err(ConnectError::Protocol(format!(
             "expected Welcome, got {other:?}"
         ))),
         None => Err(ConnectError::Protocol("closed before Welcome".into())),
     }
+}
+
+/// A `Refuse`: [`ConnectError::OldServer`] when the server speaks only protocols older than
+/// this build's, else [`ConnectError::Refused`].
+fn refused(pid: i32, reason: String, proto_max: u32) -> ConnectError {
+    if reason == RefuseReason::NoCommonProtocol.as_str() && proto_max < PROTO_MIN {
+        ConnectError::OldServer { pid, proto_max }
+    } else {
+        ConnectError::Refused(reason)
+    }
+}
+
+/// Restart Sessions (D-SS-39, D-SS-88): `SIGTERM` to the old server `pid` (what a logout does:
+/// panes hung up, the state kept for a cold restore), then waits up to `wait` for it to end.
+/// `true` when it is gone.
+#[must_use]
+pub fn stop_old_server(pid: i32, wait: Duration) -> bool {
+    if pid <= 1 || u32::try_from(pid).is_ok_and(|p| p == std::process::id()) {
+        return false;
+    }
+    match sys::terminate(pid) {
+        Ok(true) => {}
+        Ok(false) => return true,
+        Err(_) => return false,
+    }
+    let end = Instant::now() + wait;
+    while Instant::now() < end {
+        if !sys::exists(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
 }
 
 /// One request on a fresh connection of `kind`, without starting a server (the note shim,

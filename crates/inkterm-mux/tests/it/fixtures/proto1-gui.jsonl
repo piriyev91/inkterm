@@ -1,0 +1,10 @@
+{"msg":"Hello","proto_min":1,"proto_max":1,"build":"recorded-proto1","kind":"gui"}
+{"msg":"Model.Get","id":1}
+{"msg":"Pane.Spawn","id":2,"key":null,"options":{"command":["/bin/sh","-c","printf 'recorded\\n'; sleep 30"],"cwd":"/"},"env":{"LANG":"en_US.UTF-8"},"config":null,"size":{"cols":80,"rows":24}}
+{"msg":"Pane.Config","id":3,"key":1,"config":{}}
+{"msg":"Pane.Seen","id":4,"key":1}
+{"msg":"Pane.Procs","id":5,"keys":[1]}
+{"msg":"Model.Put","id":6,"rev":0,"doc":{"version":1,"windows":[]}}
+{"msg":"Pane.Kill","id":7,"keys":[1]}
+{"msg":"Some.FutureRequest","id":8,"new_field":true}
+{"msg":"Server.Shutdown","id":9,"end_sessions":false}

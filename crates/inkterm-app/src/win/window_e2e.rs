@@ -250,6 +250,21 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
             (200, Report("closed")),
             (30_000, Exit),
         ],
+        // AC-2.3 (WP-SS6b): the second tab starts a command that fails and rings 6 s later,
+        // then the first tab is shown again and the state reaches the server (the test kills
+        // the GUI after `saved`).
+        "session-hidden-finish" => vec![
+            (1500, NewTab),
+            (
+                300,
+                Type(b"printf '\\033]133;C\\007'; sleep 6; printf '\\033]133;D;1\\007\\007'\r"),
+            ),
+            (300, Act(Action::GotoTab1)),
+            (2000, Report("saved")),
+            (30_000, Exit),
+        ],
+        // AC-2.3: a relaunch that waits for the hidden tab's command to finish.
+        "session-report-late" => vec![(7000, Report("restored")), (100, Exit)],
         // AC-2.5 (WP-SS6): two tabs reach the server; the second tab's shell exits 2 s later,
         // after the GUI is killed.
         "session-exit-detached" => vec![
@@ -619,11 +634,25 @@ impl Win {
             );
             (snap.display_offset, sel)
         };
+        // Per pane: its sidebar mark (`-`: none), the server's status source (AC-2.3).
+        let marks: Vec<String> = self
+            .model
+            .all_panes()
+            .into_iter()
+            .map(|id| {
+                let st = self
+                    .model
+                    .sidebar
+                    .status()
+                    .pane(crate::layout::space::pane_ref(id));
+                format!("{}:{:?}", id.0, st.mark()).replace(' ', "")
+            })
+            .collect();
         format!(
             "frame={frame} zoomed={zoomed} mini={mini} tabs={} active={} order={} titles={} \
              rename={} editor={} panes={} shown={} focused={} tab_zoomed={} hold={} \
              sidebar={:.0} ghost={} sizes={} band={} band_actions={} dbl={} autoscroll={} \
-             scroll={scroll} sel={sel} toast={}",
+             scroll={scroll} sel={sel} toast={} mirrors={} bells={} marks={}",
             tabs.len(),
             self.model.active_index(),
             order.join(","),
@@ -647,6 +676,9 @@ impl Win {
             } else {
                 "none"
             },
+            inkterm_mux::remote::mirrors_subscribed(),
+            super::BELLS.load(std::sync::atomic::Ordering::Relaxed),
+            marks.join(","),
         )
     }
 

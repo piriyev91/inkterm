@@ -778,6 +778,8 @@ impl App {
             }
             // The installed sidebar starts not key and not visible: send the window's state.
             r.sidebar_sync_window();
+            // The marks the server kept for the restored panes (AC-2.3).
+            r.import_server_status();
         }
         // Grid notes (B-005) join the configuration notes in the banner.
         let grid_notes = std::mem::take(&mut r.grid_notes);
@@ -2760,6 +2762,14 @@ impl App {
                 tracing::info!("session server: a newer Inkterm took over; quitting");
                 el.exit();
             }
+            Outcome::Pane { key, event } => {
+                for w in self.wins.values_mut() {
+                    if let Some(id) = w.pane_of_key(key) {
+                        w.server_event(id, &event);
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -2802,6 +2812,7 @@ impl App {
             win.new_tab_at(None);
             crate::mux_link::clear_plan();
         }
+        win.import_server_status();
     }
 
     /// Shows a waiting link notice once a window exists.

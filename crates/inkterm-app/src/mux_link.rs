@@ -42,6 +42,8 @@ struct ModelState {
     live: BTreeMap<u64, bool>,
     /// Keys the server has a tombstone for (D-SS-53), with how the pane ended.
     ended: BTreeMap<u64, Option<i32>>,
+    /// The server's sidebar status of each pane it holds (D-SS-76), taken once by the restore.
+    status: BTreeMap<u64, inkterm_workspace::StatusSnapshot>,
     /// Keys a restore attached to: the rest of `live` are orphans (D-SS-10).
     claimed: BTreeSet<u64>,
 }
@@ -104,9 +106,24 @@ pub(crate) fn plan_placeholder() {
     }
 }
 
+/// Tells the server the GUI's sidebar marked pane `key` seen (D-SS-11): its unseen flags clear
+/// and its next output is reported again.
+pub(crate) fn pane_seen(key: u64) {
+    if let Some(remote) = current_remote() {
+        remote
+            .control()
+            .send_request(|id| Control::PaneSeen { id, key });
+    }
+}
+
 /// Drops a plan no spawn used (the spawn site failed before it started a pane).
 pub(crate) fn clear_plan() {
     NEXT.with(|n| n.set(None));
+}
+
+/// The server's status of pane `key` as this run found it, once (AC-2.3).
+pub(crate) fn status_of(key: u64) -> Option<inkterm_workspace::StatusSnapshot> {
+    MODEL.lock().ok()?.as_mut()?.status.remove(&key)
 }
 
 /// The server's document to restore, once (`None`: none, or no server).
@@ -217,6 +234,9 @@ fn model_from(data: &serde_json::Value) -> ModelState {
         let alive = f["alive"] == serde_json::Value::Bool(true);
         if f["status"].is_object() || alive {
             m.live.insert(key, alive);
+            if let Ok(snap) = serde_json::from_value(f["status"].clone()) {
+                m.status.insert(key, snap);
+            }
         } else {
             // D-SS-80: a pane the GUI closed (`Pane.Kill`: hung up, no code) ends as a clean
             // exit, so the restore closes it as the user did; any other end keeps its code.
@@ -279,13 +299,10 @@ pub(crate) fn spawn_terminal(
     if let Some(remote) = current_remote() {
         let w = Arc::clone(&wakeup);
         if let Some(Plan::Attach(key)) = plan {
-            match remote.reattach(key, size, config.clone(), move || w()) {
-                Ok((term, pane)) => {
-                    tracing::info!(key, "remote pane attached");
-                    return Ok((term, Some(pane)));
-                }
-                Err(e) => tracing::warn!(key, "session server: attach failed: {e}"),
-            }
+            // Subscribed when its tab is first shown (D-SS-12, `Win::subscribe_shown`).
+            let (term, pane) = remote.prepare(key, size, config, move || w());
+            tracing::info!(key, "remote pane attached");
+            return Ok((term, Some(pane)));
         }
         let key = match plan {
             Some(Plan::Cold(k)) => Some(k),
@@ -433,6 +450,11 @@ pub(crate) enum Outcome {
     Notice(&'static str),
     /// A newer GUI took over: quit without ending anything (D-SS-54).
     Quit,
+    /// What happened to the server's pane `key` (D-SS-11): the GUI's status source.
+    Pane {
+        key: u64,
+        event: inkterm_mux_proto::PaneEventKind,
+    },
 }
 
 type Post = Arc<dyn Fn(MuxSignal) + Send + Sync>;
@@ -568,8 +590,9 @@ impl Link {
                 self.attempt();
                 Outcome::None
             }
-            // Pane events and facts are consumed by the remote panes (WP-SS5b, WP-SS6).
-            MuxSignal::Push(_) => Outcome::None,
+            MuxSignal::Push(Push::Event { key, event }) => Outcome::Pane { key, event },
+            // Facts are read once at attach (`Model.Get`, WP-SS6a).
+            MuxSignal::Push(Push::Facts { .. }) => Outcome::None,
         }
     }
 

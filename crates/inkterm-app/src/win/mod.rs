@@ -28,6 +28,7 @@ mod mark;
 mod pace;
 mod panes;
 mod quickbar;
+mod remote_glue;
 mod shell_e2e;
 pub(crate) mod sidebar;
 #[cfg(feature = "e2e-hooks")]
@@ -87,6 +88,9 @@ const TOAST_FOR: Duration = Duration::from_millis(inkterm_render::chrome::TOAST_
 const BEEP_EVERY: Duration = Duration::from_millis(150);
 /// Length of the visual bell pulse (SPEC 3.9, D-FIX-03).
 const BELL_PULSE: Duration = Duration::from_millis(120);
+/// Bells this process handled (the bell sound's e2e counter, AC-2.3).
+pub(crate) static BELLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// The Dock badge of the bells rung while the app is inactive (D-FIX-18), one for the app.
 static BELL_BADGE: std::sync::Mutex<BellBadge> = std::sync::Mutex::new(BellBadge { count: 0 });
 
@@ -1355,6 +1359,7 @@ impl Win {
     /// rate-limited; the system beep when no audio engine could be made) and a Dock bounce
     /// when inactive (BEL-3).
     pub(crate) fn bell(&mut self) {
+        BELLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let now = Instant::now();
         // Dock badge while the app is inactive (D-FIX-18); every BEL counts.
         let badge = BELL_BADGE

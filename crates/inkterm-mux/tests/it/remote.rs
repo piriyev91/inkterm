@@ -159,6 +159,46 @@ fn a_dropped_handle_detaches_and_a_new_mirror_finds_the_pane() {
     pane2.kill();
 }
 
+/// D-SS-12 (WP-SS6b): a prepared mirror opens no data connection and shows nothing until it
+/// subscribes; input typed before then waits in its queue; the subscribe replays what the pane
+/// wrote meanwhile.
+#[test]
+fn a_prepared_mirror_subscribes_only_when_asked() {
+    let td = TestDir::new();
+    let work = td.scratch();
+    let h = start_inproc(td.path());
+    let r = remote(h.socket_path());
+    let (t, pane) = r
+        .spawn(
+            TermSize::new(24, 80),
+            TerminalConfig::default(),
+            &sh_options("echo EARLY; read l; echo LATE-$l; sleep 600", &work),
+            || {},
+        )
+        .expect("spawn");
+    assert!(shows(&t, "EARLY"));
+    let key = pane.key();
+    drop(pane);
+    drop(t);
+    // A process-wide counter: other tests subscribe too, so only its growth is checked.
+    let before = inkterm_mux::remote::mirrors_subscribed();
+    let (t2, pane2) = r.prepare(key, TermSize::new(24, 80), TerminalConfig::default(), || {});
+    assert!(!pane2.is_subscribed());
+    t2.write_input(b"queued\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!rows_text(&t2).contains("EARLY"), "{}", rows_text(&t2));
+    assert!(pane2.subscribe(TermSize::new(24, 80)).unwrap());
+    assert!(pane2.is_subscribed());
+    assert!(
+        !pane2.subscribe(TermSize::new(24, 80)).unwrap(),
+        "only once"
+    );
+    assert!(shows(&t2, "EARLY"), "{}", rows_text(&t2));
+    assert!(shows(&t2, "LATE-queued"), "{}", rows_text(&t2));
+    assert!(inkterm_mux::remote::mirrors_subscribed() > before);
+    pane2.kill();
+}
+
 /// `Pane.Config` (deferred from WP-SS3): answered for a live pane, refused for an unknown one
 /// or a malformed configuration.
 #[test]

@@ -347,6 +347,10 @@ fn field(line: &str, key: &str) -> String {
 /// A crash run, then a relaunch that reports what it restored: the log of the relaunch only,
 /// its `restored` report line, and the server pid.
 fn crash_then_relaunch(scenario: &str, label: &str, pause: Duration) -> (String, String, u32) {
+    crash_then(scenario, label, pause, "session-report")
+}
+
+fn crash_then(scenario: &str, label: &str, pause: Duration, report: &str) -> (String, String, u32) {
     let exe = mux_exe();
     let tmp = tempfile::Builder::new()
         .prefix("ik-ss-e2e-")
@@ -360,7 +364,7 @@ fn crash_then_relaunch(scenario: &str, label: &str, pause: Duration) -> (String,
     let pid = server_pid(&home.log()).expect("the first GUI never attached");
     std::thread::sleep(pause);
     let before = home.log().len();
-    let mut second = Scripted::start(&home, mux.path(), &exe, "session-report");
+    let mut second = Scripted::start(&home, mux.path(), &exe, report);
     let restored = second.report("restored");
     let status = second.wait();
     let log = home.log()[before..].to_owned();
@@ -422,6 +426,29 @@ fn a_shell_that_exits_while_detached_is_not_restarted() {
         Duration::from_millis(3000),
     );
     assert_eq!(field(&restored, "tabs"), "1", "{restored}\n{log}");
+    assert!(
+        !log.contains("remote pane started"),
+        "a pane restarted\n{log}"
+    );
+}
+
+/// AC-2.3 (WP-SS6b, D-SS-11, D-SS-12): a command that fails and rings in a tab the relaunch never
+/// shows sets that pane's sidebar mark and rings the bell, with no mirror made for the pane.
+#[test]
+#[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
+fn a_command_in_a_never_shown_tab_sets_its_mark_without_a_mirror() {
+    let (log, restored, _) = crash_then(
+        "session-hidden-finish",
+        "saved",
+        Duration::from_millis(200),
+        "session-report-late",
+    );
+    assert_eq!(field(&restored, "tabs"), "2", "{restored}\n{log}");
+    assert_eq!(field(&restored, "active"), "0", "{restored}\n{log}");
+    assert_eq!(field(&restored, "mirrors"), "1", "{restored}\n{log}");
+    let marks = field(&restored, "marks");
+    assert!(marks.contains("Some(Bell)"), "{restored}\n{log}");
+    assert_ne!(field(&restored, "bells"), "0", "{restored}\n{log}");
     assert!(
         !log.contains("remote pane started"),
         "a pane restarted\n{log}"

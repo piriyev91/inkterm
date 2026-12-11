@@ -211,6 +211,7 @@ e2e-mark:
 # deadline recomputes over 5 s idle with the sidebar shown, no view built while it is hidden, and a long-running
 # child that keeps its pid when its tab moves to another window (needs a GUI session).
 e2e-sidebar:
+    cargo build --locked --offline -p inkterm-mux
     cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 sidebar_e2e::
 
 # Dock reopen (D-APP-REOPEN-1): the real binary, hidden, closes its last window the way the red X does and

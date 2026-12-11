@@ -151,6 +151,10 @@ pub enum PaneEventKind {
         /// Whether this closes a command that ran (D197); an older server omits it: `true`.
         #[serde(default = "yes")]
         ran: bool,
+        /// How long the command ran, in ms (the GUI's notification policy, WP-SS6b); an older
+        /// server omits it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
     },
     /// First output since `Pane.Seen` (edge-triggered).
     Output,

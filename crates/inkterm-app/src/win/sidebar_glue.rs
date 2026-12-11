@@ -259,7 +259,9 @@ impl Win {
 
     /// Sends a window input or a status change to the sidebar. Returns whether it changed.
     pub(crate) fn sidebar_send(&mut self, command: Command) -> bool {
-        self.sidebar.apply(&mut self.model.sidebar, command)
+        let changed = self.sidebar.apply(&mut self.model.sidebar, command);
+        self.settle_seen();
+        changed
     }
 
     /// The inputs of the sidebar's view and deadline for this window at `now` (FR-SB-5). The

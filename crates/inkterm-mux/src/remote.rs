@@ -10,7 +10,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -174,50 +174,41 @@ impl Remote {
         wakeup: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<(Terminal, RemotePane)> {
         let size = size.sanitized();
-        let mut stream = UnixStream::connect(&self.socket)?;
-        write_data(
-            &mut stream,
-            &DataFrame::Subscribe(Subscribe {
-                key,
-                cols: size.cols,
-                rows: size.rows,
-            }),
-        )?;
+        let (term, pane) = self.prepare(key, size, config, wakeup);
+        pane.subscribe(size)?;
+        Ok((term, pane))
+    }
+
+    /// A mirror of the server's pane `key` that is not subscribed yet (D-SS-12, lazy mirrors):
+    /// no data connection and no replay until [`RemotePane::subscribe`]. Input, focus and resizes
+    /// made before then wait in its queue.
+    #[must_use]
+    pub fn prepare(
+        self: &Arc<Self>,
+        key: u64,
+        size: TermSize,
+        config: TerminalConfig,
+        wakeup: impl Fn() + Send + Sync + 'static,
+    ) -> (Terminal, RemotePane) {
         let outbox = Arc::new(Outbox::default());
         let sink = Arc::new(DataSink {
             key,
             outbox: Arc::clone(&outbox),
             control: Arc::clone(&self.control),
         });
-        let term = Terminal::remote(size, config, sink, wakeup);
-        let feed = term
-            .mirror_feed()
-            .ok_or_else(|| io::Error::other("a remote terminal has a mirror feed"))?;
-        let writer = stream.try_clone()?;
-        let reader = stream.try_clone()?;
-        if let Ok(mut open) = self.open.lock() {
-            open.retain(|s| s.peer_addr().is_ok());
-            open.push(stream.try_clone()?);
-        }
-        let out = Arc::clone(&outbox);
-        std::thread::Builder::new()
-            .name(format!("mux-in-{key}"))
-            .spawn(move || write_loop(writer, &out))?;
-        let out = Arc::clone(&outbox);
-        let resyncs = Arc::new(AtomicU32::new(0));
-        let count = Arc::clone(&resyncs);
-        std::thread::Builder::new()
-            .name(format!("mux-out-{key}"))
-            .spawn(move || read_loop(reader, &feed, &out, &count))?;
-        Ok((
+        let term = Terminal::remote(size.sanitized(), config, sink, wakeup);
+        let feed = term.mirror_feed();
+        (
             term,
             RemotePane {
                 key,
-                control: Arc::clone(&self.control),
-                stream,
-                resyncs,
+                remote: Arc::clone(self),
+                stream: Mutex::new(None),
+                pending: Mutex::new(feed.map(|feed| Pending { feed, outbox })),
+                subscribed: AtomicBool::new(false),
+                resyncs: Arc::new(AtomicU32::new(0)),
             },
-        ))
+        )
     }
 
     /// Attaches to a pane that outlived an earlier GUI and asks for this window's size at once:
@@ -237,6 +228,14 @@ impl Remote {
         Ok((term, pane))
     }
 
+    fn track(&self, stream: &UnixStream) -> io::Result<()> {
+        if let Ok(mut open) = self.open.lock() {
+            open.retain(|s| s.peer_addr().is_ok());
+            open.push(stream.try_clone()?);
+        }
+        Ok(())
+    }
+
     /// Ends every data connection (the control connection was lost): their threads stop and
     /// their mirrors report the end.
     pub fn close_all(&self) {
@@ -252,9 +251,29 @@ impl Remote {
 /// pane running in the server (detach); [`RemotePane::kill`] ends it.
 pub struct RemotePane {
     key: u64,
-    control: Arc<ControlClient>,
-    stream: UnixStream,
+    remote: Arc<Remote>,
+    /// The data connection, once subscribed.
+    stream: Mutex<Option<UnixStream>>,
+    /// The mirror's feed and queue until the first subscribe (D-SS-12).
+    pending: Mutex<Option<Pending>>,
+    /// Set once the first subscribe took the pending feed (read per frame without a lock).
+    subscribed: AtomicBool,
     resyncs: Arc<AtomicU32>,
+}
+
+/// What a prepared pane needs to subscribe.
+struct Pending {
+    feed: MirrorFeed,
+    outbox: Arc<Outbox>,
+}
+
+/// Mirrors subscribed in this process (the `mirrors` hook counter of AC-2.3).
+static SUBSCRIBED: AtomicU32 = AtomicU32::new(0);
+
+/// How many mirrors this process has subscribed (D-SS-12, AC-2.3).
+#[must_use]
+pub fn mirrors_subscribed() -> u32 {
+    SUBSCRIBED.load(Ordering::Relaxed)
 }
 
 impl fmt::Debug for RemotePane {
@@ -282,16 +301,79 @@ impl RemotePane {
     /// Hangs the pane up in the server (`Pane.Kill`): the explicit close paths, and every exited
     /// pane the GUI drops (it stays in the server's map until killed, D-SS-74.18).
     pub fn kill(&self) {
-        self.control.send_request(|id| Control::PaneKill {
+        self.remote.control.send_request(|id| Control::PaneKill {
             id,
             keys: vec![self.key],
         });
+    }
+
+    /// Whether the mirror is subscribed (or its subscribe failed and it reported the end).
+    #[must_use]
+    pub fn is_subscribed(&self) -> bool {
+        self.subscribed.load(Ordering::Acquire)
+    }
+
+    /// Opens the data connection at `size`: the server answers with `Sized` and the replay
+    /// (D-SS-18). Returns `true` when this call subscribed, `false` when it already was. A
+    /// connection that cannot be opened reports the pane as ended.
+    ///
+    /// # Errors
+    /// The data connection could not be opened.
+    pub fn subscribe(&self, size: TermSize) -> io::Result<bool> {
+        let Some(Pending { feed, outbox }) = self.pending.lock().ok().and_then(|mut p| p.take())
+        else {
+            return Ok(false);
+        };
+        self.subscribed.store(true, Ordering::Release);
+        let size = size.sanitized();
+        let key = self.key;
+        let open = || -> io::Result<UnixStream> {
+            let mut stream = UnixStream::connect(&self.remote.socket)?;
+            write_data(
+                &mut stream,
+                &DataFrame::Subscribe(Subscribe {
+                    key,
+                    cols: size.cols,
+                    rows: size.rows,
+                }),
+            )?;
+            self.remote.track(&stream)?;
+            Ok(stream)
+        };
+        let stream = match open() {
+            Ok(s) => s,
+            Err(e) => {
+                feed.exited(None);
+                return Err(e);
+            }
+        };
+        let writer = stream.try_clone()?;
+        let reader = stream.try_clone()?;
+        let out = Arc::clone(&outbox);
+        std::thread::Builder::new()
+            .name(format!("mux-in-{key}"))
+            .spawn(move || write_loop(writer, &out))?;
+        let count = Arc::clone(&self.resyncs);
+        std::thread::Builder::new()
+            .name(format!("mux-out-{key}"))
+            .spawn(move || read_loop(reader, &feed, &outbox, &count))?;
+        if let Ok(mut s) = self.stream.lock() {
+            *s = Some(stream);
+        }
+        SUBSCRIBED.fetch_add(1, Ordering::Relaxed);
+        Ok(true)
     }
 }
 
 impl Drop for RemotePane {
     fn drop(&mut self) {
-        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        if let Some(s) = self.stream.lock().ok().and_then(|mut s| s.take()) {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+        // A pane never subscribed: its queue is closed so nothing waits on it.
+        if let Some(p) = self.pending.lock().ok().and_then(|mut p| p.take()) {
+            p.outbox.close();
+        }
     }
 }
 

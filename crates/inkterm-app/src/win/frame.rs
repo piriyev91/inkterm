@@ -767,6 +767,8 @@ impl Win {
     pub(crate) fn redraw(&mut self) {
         #[cfg(feature = "e2e-hooks")]
         let t_frame = Instant::now();
+        // A tab shown for the first time subscribes its panes, occluded or not (D-SS-12).
+        self.subscribe_shown();
         if self.occluded && !self.render_occluded {
             // Output still reaches the sidebar through the gated feed (D-SB-al); nothing is drawn.
             self.occluded_output();

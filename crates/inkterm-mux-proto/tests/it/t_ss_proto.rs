@@ -153,6 +153,7 @@ fn all_controls() -> Vec<Control> {
             event: PaneEventKind::CommandFinished {
                 exit: Some(2),
                 ran: true,
+                duration_ms: Some(1_500),
             },
         },
         Control::PaneEvent {

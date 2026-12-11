@@ -45,6 +45,23 @@ fn zsh_script() -> PathBuf {
 
 /// Runs the real binary on a scratch HOME and returns its stderr.
 fn run(r: &Run<'_>) -> String {
+    run_with(r, false)
+}
+
+/// The `inkterm-mux` binary beside the test binary (`cargo build -p inkterm-mux` first).
+fn mux_exe() -> PathBuf {
+    let exe = Path::new(BIN).with_file_name("inkterm-mux");
+    assert!(
+        exe.exists(),
+        "{} is missing: run `cargo build -p inkterm-mux` first",
+        exe.display()
+    );
+    exe
+}
+
+/// [`run`]; with `session`, the panes run in a session server of the run's own (WP-SS6b, the
+/// session case of T-SB-E2E), which is stopped after the run.
+fn run_with(r: &Run<'_>, session: bool) -> String {
     let tmp = tempfile::Builder::new()
         .prefix(&format!("ik-sb-e2e-{}-", r.scenario))
         .tempdir()
@@ -68,11 +85,24 @@ fn run(r: &Run<'_>) -> String {
     std::fs::write(
         dir.join("cfg/inkterm.toml"),
         format!(
-            "[sidebar]\nmode = \"{}\"\n[shell_integration]\ninject = false\n",
-            r.mode
+            "[sidebar]\nmode = \"{}\"\n[shell_integration]\ninject = false\n{}",
+            r.mode,
+            if session {
+                // The server's panes get a defined environment (D-SS-46), not this process's:
+                // the test's zsh folder and home come through the profile's additions.
+                format!(
+                    "[session]\npersistent = true\n[profiles.default]\nenv = {{ ZDOTDIR = \"{}\", HOME = \"{}\" }}\n",
+                    dir.join("zdot").display(),
+                    dir.join("home").display()
+                )
+            } else {
+                String::new()
+            }
         ),
     )
     .unwrap();
+    // A short private directory for the server socket (103-byte limit).
+    let mux = tempfile::Builder::new().prefix("mxs").tempdir().unwrap();
     let mut cmd = Command::new(BIN);
     cmd.current_dir(dir.join("work"))
         .env_clear()
@@ -96,6 +126,11 @@ fn run(r: &Run<'_>) -> String {
             "--cursor-blink",
             "off",
         ]);
+    if session {
+        cmd.env("INKTERM_SESSION_E2E", "1")
+            .env("INKTERM_MUX_EXE", mux_exe())
+            .env("INKTERM_MUX_DIR", mux.path());
+    }
     if let Some(script) = r.command {
         cmd.args(["-e", "/bin/sh", "-c", script]);
     }
@@ -106,6 +141,22 @@ fn run(r: &Run<'_>) -> String {
         .output()
         .expect("start inkterm");
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    if session {
+        let log = std::fs::read_to_string(dir.join("home/Library/Logs/Inkterm/inkterm.log"))
+            .unwrap_or_default();
+        let pid = server_pid(&log);
+        if let Some(pid) = pid {
+            stop(pid);
+        }
+        assert!(
+            pid.is_some(),
+            "the run did not use the session server\n{log}"
+        );
+        assert!(
+            log.contains("remote pane started"),
+            "the panes did not run in the server\n{log}"
+        );
+    }
     assert!(
         out.status.signal().is_none() && out.status.code() == Some(0),
         "inkterm ended with {:?} (signal {:?})\n{stderr}",
@@ -114,6 +165,34 @@ fn run(r: &Run<'_>) -> String {
     );
     assert!(!stderr.contains("panicked"), "panic\n{stderr}");
     stderr
+}
+
+/// The server pid of the run's `session server: attached` log line.
+fn server_pid(log: &str) -> Option<u32> {
+    let line = log
+        .lines()
+        .find(|l| l.contains("session server: attached"))?;
+    let v = line.split("server_pid=").nth(1)?;
+    v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// Stops the run's server and waits until it is gone.
+fn stop(pid: u32) {
+    let alive = || {
+        Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    let _ = Command::new("/bin/kill")
+        .arg(pid.to_string())
+        .stderr(Stdio::null())
+        .status();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while alive() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 /// The `sidebar e2e: <kind> ...` lines of a run, without the prefix.
@@ -151,16 +230,31 @@ fn have_zsh() -> bool {
 #[test]
 #[ignore = "needs a GUI session (a hidden window): just e2e-sidebar"]
 fn sidebar_statuses_elapsed_switch_and_idle() {
+    statuses_elapsed_switch_and_idle(false);
+}
+
+/// The session case (WP-SS6b, D-SS-11): the same scenario with every pane in the session
+/// server, so every mark comes from the server's events, and idle still costs nothing.
+#[test]
+#[ignore = "needs a GUI session (a hidden window) and the inkterm-mux binary: just e2e-sidebar"]
+fn sidebar_statuses_through_the_session_server() {
+    statuses_elapsed_switch_and_idle(true);
+}
+
+fn statuses_elapsed_switch_and_idle(session: bool) {
     if !have_zsh() {
         eprintln!("sidebar_e2e: skipped (no /bin/zsh)");
         return;
     }
-    let err = run(&Run {
-        scenario: "status",
-        mode: "always",
-        exit_after_ms: 17_000,
-        command: None,
-    });
+    let err = run_with(
+        &Run {
+            scenario: "status",
+            mode: "always",
+            exit_after_ms: 17_000,
+            command: None,
+        },
+        session,
+    );
     assert!(
         err.contains("sidebar e2e: workspaces=3 tabs=3"),
         "three workspaces were not created\n{err}"

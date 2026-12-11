@@ -1267,9 +1267,14 @@ pub fn map_event(event: &TermEvent) -> Option<PaneEventKind> {
         TermEvent::CommandRunning { running } => {
             PaneEventKind::CommandRunning { running: *running }
         }
-        TermEvent::CommandFinished { status, ran, .. } => PaneEventKind::CommandFinished {
+        TermEvent::CommandFinished {
+            status,
+            ran,
+            duration,
+        } => PaneEventKind::CommandFinished {
             exit: *status,
             ran: *ran,
+            duration_ms: Some(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
         },
         // TODO(D-SS-74 item 13, owning WP not assigned): reap the child ourselves to learn the
         // exit signal; the terminal event carries only a code.

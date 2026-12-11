@@ -763,7 +763,7 @@ uses of these chords are unverified:
 # collapsed = "strip"    # what Cmd+B collapses to: "strip" (40 pt status rail) or "hidden"
 # width = 220            # points, 160..400; dragging the edge changes the window's own width
 # detail = "standard"    # "standard" or "minimal" (marks only)
-# elapsed = true         # running time beside running commands
+# elapsed = false        # running time beside running commands (D-SB-bf)
 ```
 
 - Applies live (FR-CFG-1). Out-of-range `width` clamps with a diagnostic; unknown strings are
@@ -1194,6 +1194,7 @@ minutes (unverified).
 | D-SB-bc | FR-SB-10, 5 T-SB-MODEL, 5.1 | B-009 closed: cross-window tab move by slot transfer (PTY moved by value, never dropped); target = active workspace of the target window; tear-off into a new window via a no-shell `Win` constructor; a window's only tab may be moved (tombstone headless pane; the emptied source window closes without a confirmation); the drop target is picked in logical points per window scale, skipping occluded and minimised windows, preferring the key window. | Closes B-009 (D-SB-z) without losing a process. | Coordinator 2026-11-25 (Amendment 6); placeholder, renumber at D267+ merge |
 | D-SB-bd | FR-SB-2, 5 T-SB-MODEL | Close dialog scope comes from the target tab's own workspace: `Scope::Window` if it is the window's only tab, `Scope::Workspace` if it is its workspace's only tab, else `Scope::Tab`; closing the workspace row of the window's only workspace uses `Scope::Window`. | The dialog names what will really close. | Coordinator 2026-11-25 (Amendment 6); placeholder, renumber at D267+ merge |
 | D-SB-be | FR-SB-4, FR-SB-13, FR-SB-16 R5 | Settings rows (WP-SB9) as built: General > Sidebar group (mode select, collapse-to, width slider 160..400 step 10 with live preview, detail, show running time), the dimming rules, the `window.tab_bar` hint "Hidden while the sidebar is open"; a change of `sidebar.mode` or `sidebar.width` through Settings clears per-window overrides like a reload (D-SB-ab); the bench row "settings sidebar.width" gates relayouts >= 1. | Settings and the config file behave the same. | Coordinator 2026-11-25 (Amendment 6); placeholder, renumber at D267+ merge |
+| D-SB-bf | FR-SB-5, FR-SB-6, FR-SB-7, FR-SB-13 | Sidebar v2 look (owner-approved mockup, 2026-12-11): panel a shade darker than the sheet (paper 0.94, night 0.80); 2 pt unlit ink rule plus a 3-strip soft shadow at the sheet edge and a 2 pt unlit rule between workspaces, so both read on any theme; uppercase WORKSPACES header with a tinted `+`; workspace rows carry a coloured letter tile (colour from a hash of the name), a bold name and a tab-count pill (a collapsed workspace shows its status dot instead); tab rows use an inset rounded pill with the accent bar inside; status is one unlit dot (green with halo running, red failed, blue unseen, hollow ring idle; bell keeps its badge); a `user@host:path` title shows only its last folder unless the tab is renamed; `elapsed` defaults to false; holding Cmd 400 ms shows Cmd+1..9 chips on the shown workspace's tabs, Cmd+Ctrl shows workspace chips. Amends D279 (marks), D289 (`elapsed` default) and D296 (rules, tiles and dots are unlit). | Owner: "bu dizayni deyishek" + "Yes, build v2"; Raycast/Warp/macOS sidebar research. | Owner (2026-12-11) |
 
 ---
 

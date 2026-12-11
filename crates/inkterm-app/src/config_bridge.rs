@@ -1207,7 +1207,7 @@ mod tests {
         assert_eq!(state.sidebar_settings(), SidebarConfig::default());
         state.apply(inkterm_config::parse(
             "[sidebar]\nmode = \"never\"\ncollapsed = \"hidden\"\nwidth = 300\n\
-             detail = \"minimal\"\nelapsed = false\n",
+             detail = \"minimal\"\nelapsed = true\n",
             Some(&file),
         ));
         let s = state.sidebar_settings();
@@ -1215,7 +1215,7 @@ mod tests {
         assert_eq!(s.collapsed, Collapse::Hidden);
         assert!((s.width_pt - 300.0).abs() < f64::EPSILON);
         assert_eq!(s.detail, Detail::Minimal);
-        assert!(!s.elapsed);
+        assert!(s.elapsed);
     }
 
     #[test]

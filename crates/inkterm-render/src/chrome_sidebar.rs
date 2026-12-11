@@ -18,15 +18,48 @@ use crate::window::{Chrome, ChromeText, ContrastFloor};
 
 /// Secondary ink density over the pill (FR-SB-6); full ink with Increase Contrast.
 pub const SECONDARY_DENSITY: f32 = 0.92;
-/// Separator alpha on the sheet side (FR-SB-6: 1 px ink at 12%; 40% with Increase Contrast).
-const SEPARATOR_ALPHA: f32 = 0.12;
-const SEPARATOR_ALPHA_CONTRAST: f32 = 0.40;
-/// Group separator above a workspace row: ink at 12% (20% with Increase Contrast, unlit).
-const DIVIDER_ALPHA: f32 = 0.12;
-const DIVIDER_ALPHA_CONTRAST: f32 = 0.20;
-/// Thickness of the group separator and its inset from both row edges, in points.
-const DIVIDER_PT: f32 = 1.0;
-const DIVIDER_INSET_PT: f32 = 8.0;
+/// Separator on the sheet side: 2 pt of unlit ink at 42% (60% with Increase Contrast), so it
+/// reads on any theme, lamp or daylight (sidebar v2).
+const SEPARATOR_ALPHA: f32 = 0.42;
+const SEPARATOR_ALPHA_CONTRAST: f32 = 0.60;
+const SEPARATOR_PT: f32 = 2.0;
+/// The soft shadow the sidebar casts on the sheet: three 2 pt strips of black.
+const SHADOW_STRIP_PT: f32 = 2.0;
+const SHADOW_ALPHAS: [f32; 3] = [0.16, 0.09, 0.04];
+/// Group separator above a workspace row: 2 pt of unlit ink at 38% (60% with Increase
+/// Contrast), the full sidebar width.
+const DIVIDER_ALPHA: f32 = 0.38;
+const DIVIDER_ALPHA_CONTRAST: f32 = 0.60;
+const DIVIDER_PT: f32 = 2.0;
+/// The panel tone against the bar tone: a shade darker than the sheet on both schemes.
+const PANEL_PAPER_K: f32 = 0.94;
+const PANEL_NIGHT_K: f32 = 0.80;
+/// The header title's ink and the tint behind the header's `+` and the count pills.
+const HEADER_ALPHA: f32 = 0.6;
+const TINT_ALPHA: f32 = 0.12;
+/// The selection pill: inset from the row's indent and the right edge, rounded (macOS source
+/// list); the accent bar sits inside it.
+const PILL_LEFT_PT: f32 = 4.0;
+const PILL_RIGHT_PT: f32 = 6.0;
+const PILL_V_PT: f32 = 1.0;
+const ROUND_PILL_PT: f32 = 7.0;
+const ACCENT_INSET_PT: f32 = 3.0;
+const ACCENT_V_PT: f32 = 5.0;
+/// A workspace's letter tile: a rounded square in a fixed colour picked from the name.
+const TILE_PT: f32 = 16.0;
+const TILE_RADIUS_PT: f32 = 4.5;
+const TILE_COLOURS: [u32; 6] = [
+    0x5B_7B_D5, 0xC9_81_3E, 0x4E_9F_6B, 0x8E_6B_C9, 0x3E_9A_A8, 0xC9_5B_7B,
+];
+/// The status dot of a tab or pane row, its running halo and the hollow idle ring.
+const DOT_PT: f32 = 7.0;
+const HALO_PT: f32 = 13.0;
+const HALO_ALPHA: f32 = 0.25;
+const IDLE_ALPHA: f32 = 0.5;
+const IDLE_WIDTH_PT: f32 = 1.5;
+/// Horizontal padding inside a count pill or a shortcut chip, and the chip's vertical inset.
+const CHIP_PAD_PT: f32 = 4.0;
+const CHIP_V_PT: f32 = 5.0;
 /// Gap between a text run and its neighbour, in points.
 const GAP_PT: f32 = 6.0;
 /// Disclosure box width, in points (FR-SB-5).
@@ -37,8 +70,6 @@ const MARK_SLOT_PT: f32 = 9.0;
 const LABEL_INDENT_PT: f32 = DISCLOSURE_PT + MARK_SLOT_PT + GAP_PT;
 /// Disclosure triangle size inside its box, in points.
 const TRIANGLE_PT: f32 = 8.0;
-/// Right padding of a row's content, in points.
-const RIGHT_PAD_PT: f32 = 8.0;
 /// Pill corner radius, in points (the tab bar's).
 const PILL_RADIUS_PT: f32 = 6.0;
 /// Status mark sizes, in points (FR-SB-7).
@@ -48,7 +79,6 @@ const SQUARE_PT: f32 = 7.0;
 const SQUARE_RADIUS_PT: f32 = 1.5;
 const OK_DOT_PT: f32 = 5.0;
 const BADGE_PT: f32 = 9.0;
-const UNSEEN_DOT_PT: f32 = 4.0;
 /// Selected pill factor on paper (the hover tint is 0.88).
 const SELECTED_PAPER_FACTOR: f32 = 0.80;
 /// Width of the selected row's accent bar, in points.
@@ -110,6 +140,12 @@ pub struct SidebarRow {
     pub current: bool,
     /// A group separator at the row's top (a space row after the first).
     pub divider: bool,
+    /// A workspace row's letter tile (the first letter of its name); `None` on tab and pane rows.
+    pub tile: Option<char>,
+    /// The number of tabs of a workspace row, in a pill at the right end.
+    pub count: Option<usize>,
+    /// The shortcut chip shown while Command is held (`⌘1`), at the right end.
+    pub chip: Option<String>,
 }
 
 /// The header row: the title and the `+` box.
@@ -213,6 +249,22 @@ fn cols_between(m: &Metrics, x0: f32, x1: f32) -> usize {
     ((x1 - x0) / m.cell_w).floor().max(0.0) as usize
 }
 
+/// The panel tone factor against the bar tone (`spec.paper`).
+fn panel_k(scheme: Scheme) -> f32 {
+    match scheme {
+        Scheme::Paper => PANEL_PAPER_K,
+        Scheme::Night => PANEL_NIGHT_K,
+    }
+}
+
+/// The tile colour of a workspace name: stable for the same name.
+fn tile_colour(name: &str) -> u32 {
+    let h = name.bytes().fold(0x811C_9DC5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    TILE_COLOURS[h as usize % TILE_COLOURS.len()]
+}
+
 fn ink(spec: &SidebarSpec, alpha: f32) -> [f32; 4] {
     colour(spec.ink, 1.0, alpha)
 }
@@ -235,20 +287,37 @@ fn secondary(spec: &SidebarSpec) -> [f32; 4] {
 /// Adds the sidebar to `ch` (FR-SB-5, FR-SB-6). Every item is lit (D296).
 pub fn sidebar(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec) {
     let bar = px(m, &spec.rect);
-    chrome::fill(ch, bar, 0.0, colour(spec.paper, 1.0, 1.0), true);
-    // The separator on the sheet side (FR-SB-6): a 1 px rule in ink.
+    chrome::fill(
+        ch,
+        bar,
+        0.0,
+        colour(spec.paper, panel_k(spec.scheme), 1.0),
+        true,
+    );
+    // The separator on the sheet side: 2 pt of unlit ink, then a soft shadow on the sheet.
     let alpha = if spec.increase_contrast {
         SEPARATOR_ALPHA_CONTRAST
     } else {
         SEPARATOR_ALPHA
     };
+    let sep = m.pt(SEPARATOR_PT).round().max(1.0);
     chrome::fill(
         ch,
-        chrome::rect(bar.x1 - 1.0, bar.y0, 1.0, bar.h()),
+        chrome::rect(bar.x1 - sep, bar.y0, sep, bar.h()),
         0.0,
         ink(spec, alpha),
-        true,
+        false,
     );
+    let strip = m.pt(SHADOW_STRIP_PT);
+    for (i, a) in SHADOW_ALPHAS.iter().enumerate() {
+        chrome::fill(
+            ch,
+            chrome::rect(bar.x1 + i as f32 * strip, bar.y0, strip, bar.h()),
+            0.0,
+            [0.0, 0.0, 0.0, *a],
+            false,
+        );
+    }
     match &spec.body {
         SidebarBody::Expanded {
             header,
@@ -283,16 +352,35 @@ pub fn sidebar(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec) {
 fn header_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, header: &SidebarHeader) {
     let r = px(m, &header.rect);
     let plus = px(m, &header.plus);
-    let x = r.x0 + m.pt(LABEL_INDENT_PT);
+    let x = r.x0 + m.pt(DIVIDER_PT + 2.0 * GAP_PT);
     let ty = (r.y0 + (r.h() - m.cell_h) / 2.0).round();
+    let alpha = if spec.increase_contrast {
+        1.0
+    } else {
+        HEADER_ALPHA
+    };
     text(
         ch,
         x,
         ty,
-        &header.title,
-        secondary(spec),
+        &header.title.to_uppercase(),
+        ink(spec, alpha),
         true,
         Some(cols_between(m, x, plus.x0 - m.pt(GAP_PT))),
+    );
+    // The `+` sits on a rounded tint, a button rather than a bare glyph.
+    let side = plus.w().min(plus.h());
+    chrome::fill(
+        ch,
+        centred(
+            plus.x0 + plus.w() / 2.0,
+            plus.y0 + plus.h() / 2.0,
+            side,
+            side,
+        ),
+        m.pt(TILE_RADIUS_PT),
+        ink(spec, TINT_ALPHA),
+        true,
     );
     text_centred(ch, m, &plus, "+", secondary(spec), true);
 }
@@ -300,7 +388,8 @@ fn header_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, header: &Sidebar
 fn list_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, row: &SidebarRow, hovered: bool) {
     let (_, hover_k, _) = tab_factors(spec.scheme);
     let r = px(m, &row.rect);
-    // The pill: the selected row always, the hover tint unless Increase Contrast is on.
+    // The pill: the selected row always, the hover tint unless Increase Contrast is on. It is
+    // inset from the row's indent and the right edge and rounded, as a macOS source list.
     let pill_k = if row.active {
         Some(selected_factor(spec.scheme))
     } else if hovered && !spec.increase_contrast {
@@ -308,32 +397,44 @@ fn list_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, row: &SidebarRow, 
     } else {
         None
     };
-    let bg_k = pill_k.unwrap_or(1.0);
+    let bg_k = pill_k.unwrap_or_else(|| panel_k(spec.scheme));
+    let pill = Rect {
+        x0: r.x0 + m.pt(row.indent + PILL_LEFT_PT),
+        y0: r.y0 + m.pt(PILL_V_PT),
+        x1: r.x1 - m.pt(PILL_RIGHT_PT),
+        y1: r.y1 - m.pt(PILL_V_PT),
+    };
+    if row.divider {
+        row_divider(ch, m, spec, &r);
+    }
     if let Some(k) = pill_k {
         chrome::fill(
             ch,
-            r,
-            m.pt(PILL_RADIUS_PT),
+            pill,
+            m.pt(ROUND_PILL_PT),
             colour(spec.paper, k, 1.0),
             true,
         );
     }
     if row.active && spec.increase_contrast {
-        outline(ch, &r, ink(spec, 1.0));
+        outline(ch, &pill, ink(spec, 1.0));
     }
     if row.active {
-        // The selected row's accent: a 2 pt ribbon-red bar on its left edge (never on hover),
-        // floored on night against the selected pill it sits on.
+        // The selected row's accent: a rounded ribbon-red bar inside the pill's left end (never
+        // on hover), floored on night against the selected pill it sits on.
+        let w = m.pt(ACCENT_PT);
         lit_shape(
             ch,
-            chrome::rect(r.x0, r.y0, m.pt(ACCENT_PT), r.h()),
-            0.0,
+            Rect {
+                x0: pill.x0 + m.pt(ACCENT_INSET_PT),
+                y0: r.y0 + m.pt(ACCENT_V_PT),
+                x1: pill.x0 + m.pt(ACCENT_INSET_PT) + w,
+                y1: r.y1 - m.pt(ACCENT_V_PT),
+            },
+            w / 2.0,
             colour(mark_ink(spec.scheme, RED), 1.0, 1.0),
             mark_floor(spec, selected_factor(spec.scheme)),
         );
-    }
-    if row.divider {
-        row_divider(ch, m, spec, &r);
     }
 
     let cy = r.y0 + r.h() / 2.0;
@@ -341,42 +442,42 @@ fn list_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, row: &SidebarRow, 
     if let Some((draw, expanded)) = row.disclosure {
         triangle(ch, m, &px(m, &draw), expanded, ink(spec, 1.0));
     }
-    let mark_cx = slot_x + m.pt(DISCLOSURE_PT) + m.pt(MARK_SLOT_PT) / 2.0;
-    if let Some(mark) = row.mark {
-        status_mark(ch, m, spec, mark, mark_cx, cy, bg_k);
-    }
+    let label_x = if let Some(letter) = row.tile {
+        // A workspace row: the letter tile in its fixed colour, white letter, then the name.
+        let tile = centred(
+            slot_x + m.pt(DISCLOSURE_PT + TILE_PT / 2.0),
+            cy,
+            m.pt(TILE_PT),
+            m.pt(TILE_PT),
+        );
+        chrome::fill(
+            ch,
+            tile,
+            m.pt(TILE_RADIUS_PT),
+            colour(tile_colour(&row.label), 1.0, 1.0),
+            false,
+        );
+        let mut buf = [0_u8; 4];
+        let white = colour(0xFF_FF_FF, 1.0, 1.0);
+        text_centred(ch, m, &tile, letter.encode_utf8(&mut buf), white, false);
+        slot_x + m.pt(DISCLOSURE_PT + TILE_PT + GAP_PT)
+    } else {
+        let mark_cx = slot_x + m.pt(DISCLOSURE_PT) + m.pt(MARK_SLOT_PT) / 2.0;
+        status_dot(ch, m, spec, row.mark, row.unseen, mark_cx, cy, bg_k);
+        slot_x + m.pt(LABEL_INDENT_PT)
+    };
 
-    let label_x = slot_x + m.pt(LABEL_INDENT_PT);
     let ty = (r.y0 + (r.h() - m.cell_h) / 2.0).round();
     // The buttons take the right end on hover; the texts sit to their left.
     let close = px(m, &row.close);
     let plus = row.plus.map(|p| px(m, &p));
-    let mut right = if hovered {
+    let right = if hovered {
         let left = plus.map_or(close.x0, |p| p.x0.min(close.x0));
         left - m.pt(GAP_PT)
     } else {
-        r.x1 - m.pt(RIGHT_PAD_PT)
+        pill.x1 - m.pt(CHIP_PAD_PT)
     };
-    if let Some(s) = &row.exit_text {
-        right = right_text(ch, m, s, right, label_x, ty, secondary(spec));
-    } else if let Some(s) = &row.elapsed {
-        right = right_text(ch, m, s, right, label_x, ty, secondary(spec));
-    }
-    if row.unseen {
-        let d = m.pt(UNSEEN_DOT_PT);
-        disc_shape(
-            ch,
-            right - d / 2.0,
-            cy,
-            d,
-            ink(spec, 1.0),
-            mark_floor(spec, bg_k),
-        );
-        right = right - d - m.pt(GAP_PT);
-    }
-    if let Some(s) = &row.secondary {
-        right = right_text(ch, m, s, right, label_x, ty, secondary(spec));
-    }
+    let right = right_items(ch, m, spec, row, hovered, right, label_x, &r, bg_k);
     // The selected label is bold, as the active tab label (D295).
     ch.text(ChromeText {
         x: label_x,
@@ -384,7 +485,7 @@ fn list_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, row: &SidebarRow, 
         text: row.label.clone(),
         colour: ink(spec, 1.0),
         lit: true,
-        bold: row.active || row.current,
+        bold: row.active || row.current || row.tile.is_some(),
         max_cols: Some(cols_between(m, label_x, right)),
     });
 
@@ -396,23 +497,158 @@ fn list_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, row: &SidebarRow, 
     }
 }
 
-/// The group separator above a row (a workspace after the first): 1 pt of ink, inset 8 pt from
-/// both row edges, unlit so it reads as a rule and not as a glow.
+/// The items at a row's right end, right to left: the shortcut chip, or a workspace's tab
+/// count (its status dot when collapsed), then the exit status or running time and the
+/// secondary text. Returns the x where the label must end.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the row, its place and its background"
+)]
+fn right_items(
+    ch: &mut Chrome,
+    m: &Metrics,
+    spec: &SidebarSpec,
+    row: &SidebarRow,
+    hovered: bool,
+    mut right: f32,
+    label_x: f32,
+    r: &Rect,
+    bg_k: f32,
+) -> f32 {
+    let cy = r.y0 + r.h() / 2.0;
+    let ty = (r.y0 + (r.h() - m.cell_h) / 2.0).round();
+    if !hovered {
+        if let Some(chip) = &row.chip {
+            right = right_pill(ch, m, spec, chip, right, label_x, r, secondary(spec));
+        } else if row.tile.is_some() {
+            // A collapsed workspace shows its status instead of its count.
+            if row.disclosure.is_some_and(|(_, expanded)| !expanded)
+                && (row.mark.is_some() || row.unseen)
+            {
+                let cx = right - m.pt(DOT_PT) / 2.0;
+                status_dot(ch, m, spec, row.mark, row.unseen, cx, cy, bg_k);
+                right = cx - m.pt(DOT_PT) / 2.0 - m.pt(GAP_PT);
+            } else if let Some(n) = row.count {
+                let tint = ink(
+                    spec,
+                    if spec.increase_contrast {
+                        1.0
+                    } else {
+                        HEADER_ALPHA
+                    },
+                );
+                right = right_pill(ch, m, spec, &n.to_string(), right, label_x, r, tint);
+            }
+        }
+    }
+    if let Some(s) = &row.exit_text {
+        right = right_text(ch, m, s, right, label_x, ty, secondary(spec));
+    } else if let Some(s) = &row.elapsed {
+        right = right_text(ch, m, s, right, label_x, ty, secondary(spec));
+    }
+    if let Some(s) = &row.secondary {
+        right = right_text(ch, m, s, right, label_x, ty, secondary(spec));
+    }
+    right
+}
+
+/// A small rounded pill holding `s` (a tab count or a shortcut chip), right-aligned at `right`
+/// on the row `r`. Returns the x where the next item to its left must end; draws nothing when
+/// the label column would be overrun.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one pill: text, place, row and colour"
+)]
+fn right_pill(
+    ch: &mut Chrome,
+    m: &Metrics,
+    spec: &SidebarSpec,
+    s: &str,
+    right: f32,
+    floor_x: f32,
+    r: &Rect,
+    col: [f32; 4],
+) -> f32 {
+    let n = s.chars().count() as f32;
+    let w = n * m.cell_w + 2.0 * m.pt(CHIP_PAD_PT);
+    let x0 = right - w;
+    if x0 <= floor_x + m.cell_w {
+        return right;
+    }
+    let box_ = Rect {
+        x0,
+        y0: r.y0 + m.pt(CHIP_V_PT),
+        x1: right,
+        y1: r.y1 - m.pt(CHIP_V_PT),
+    };
+    chrome::fill(ch, box_, box_.h() / 2.0, ink(spec, TINT_ALPHA), true);
+    let ty = (r.y0 + (r.h() - m.cell_h) / 2.0).round();
+    text(ch, x0 + m.pt(CHIP_PAD_PT), ty, s, col, true, None);
+    x0 - m.pt(GAP_PT)
+}
+
+/// The status dot of a tab or pane row (after Warp's tab badges): a bell badge, a green dot with
+/// a halo while running, red after a failure, blue for unseen output, else a hollow ring.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the dot's state, place and background"
+)]
+fn status_dot(
+    ch: &mut Chrome,
+    m: &Metrics,
+    spec: &SidebarSpec,
+    mark: Option<StatusMark>,
+    unseen: bool,
+    cx: f32,
+    cy: f32,
+    bg_k: f32,
+) {
+    // The coloured dots are unlit: they keep their colour in the lamp's shadow, as the tiles.
+    let d = m.pt(DOT_PT);
+    let dot = |ch: &mut Chrome, index: usize| {
+        chrome::fill(
+            ch,
+            centred(cx, cy, d, d),
+            d / 2.0,
+            colour(mark_ink(spec.scheme, index), 1.0, 1.0),
+            false,
+        );
+    };
+    match mark {
+        Some(StatusMark::Bell) => status_mark(ch, m, spec, StatusMark::Bell, cx, cy, bg_k),
+        Some(StatusMark::Running) => {
+            let halo = m.pt(HALO_PT);
+            chrome::fill(
+                ch,
+                centred(cx, cy, halo, halo),
+                halo / 2.0,
+                colour(mark_ink(spec.scheme, GREEN), 1.0, HALO_ALPHA),
+                false,
+            );
+            dot(ch, GREEN);
+        }
+        Some(StatusMark::Failed(_)) => dot(ch, RED),
+        _ if unseen => dot(ch, BLUE),
+        _ => {
+            chrome::disc_lit(ch, cx, cy, d, ink(spec, IDLE_ALPHA));
+            let inner = (d - 2.0 * m.pt(IDLE_WIDTH_PT)).max(1.0);
+            chrome::disc_lit(ch, cx, cy, inner, colour(spec.paper, bg_k, 1.0));
+        }
+    }
+}
+
+/// The group separator above a row (a workspace after the first): 2 pt of unlit ink across the
+/// full sidebar width.
 fn row_divider(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, r: &Rect) {
     let alpha = if spec.increase_contrast {
         DIVIDER_ALPHA_CONTRAST
     } else {
         DIVIDER_ALPHA
     };
-    let inset = m.pt(DIVIDER_INSET_PT);
+    let h = m.pt(DIVIDER_PT).round().max(1.0);
     chrome::fill(
         ch,
-        chrome::rect(
-            r.x0 + inset,
-            r.y0,
-            (r.w() - 2.0 * inset).max(0.0),
-            m.pt(DIVIDER_PT),
-        ),
+        chrome::rect(r.x0, r.y0, r.w(), h),
         0.0,
         ink(spec, alpha),
         false,
@@ -652,6 +888,9 @@ mod tests {
             active,
             current: false,
             divider: false,
+            tile: None,
+            count: None,
+            chip: None,
         }
     }
 
@@ -708,6 +947,8 @@ mod tests {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
     }
 
+    /// Every item is lit (D296) except the rules and the shadow at the sheet side, which are
+    /// unlit so they read on any theme (sidebar v2).
     #[test]
     fn every_item_is_lit_d296() {
         let mut marked = row("api", 25.0, false);
@@ -728,7 +969,18 @@ mod tests {
             SidebarBody::Strip { cells },
         ] {
             let ch = draw(&spec(Scheme::Paper, body));
-            assert!(rects(&ch).iter().all(|r| r.lit));
+            let dots: Vec<[f32; 4]> = [RED, GREEN, BLUE]
+                .iter()
+                .map(|&i| colour(INK_PALETTE[i], 1.0, 1.0))
+                .collect();
+            assert!(
+                rects(&ch)
+                    .iter()
+                    .filter(|r| !r.lit)
+                    .all(|r| r.rect.x0 >= 440.0 - M.pt(SEPARATOR_PT)
+                        || r.rect.w() >= M.pt(HALO_PT) - 0.01
+                        || dots.iter().any(|c| same(*c, r.colour)))
+            );
             assert!(texts(&ch).iter().all(|t| t.lit));
         }
     }
@@ -738,14 +990,16 @@ mod tests {
         let s = spec(Scheme::Paper, expanded(vec![row("zsh", 40.0, true)], None));
         let ch = draw(&s);
         let rs = rects(&ch);
-        // The bar, the separator, then the pill of the row (full width, 40..65 pt).
+        // The panel a shade darker than the bar tone, then the pill of the row: inset 4 pt from
+        // the indent, 6 pt from the right and 1 pt from the row's top and bottom.
         assert_eq!(rs[0].rect, chrome::rect(0.0, 0.0, 440.0, 1200.0));
-        assert!(same(rs[0].colour, colour(LAMP_PAPER, 1.0, 1.0)));
+        assert!(same(rs[0].colour, colour(LAMP_PAPER, PANEL_PAPER_K, 1.0)));
         let pill = rs
             .iter()
-            .find(|r| r.rect.y0 == 80.0)
+            .find(|r| r.rect.y0 == 82.0)
             .expect("selected pill");
-        assert_eq!(pill.rect, chrome::rect(0.0, 80.0, 440.0, 50.0));
+        assert_eq!(pill.rect, chrome::rect(8.0, 82.0, 420.0, 46.0));
+        assert_eq!(pill.radius, M.pt(ROUND_PILL_PT));
         assert!(same(
             pill.colour,
             colour(LAMP_PAPER, SELECTED_PAPER_FACTOR, 1.0)
@@ -790,39 +1044,113 @@ mod tests {
         // Disclosure 16 pt + mark 9 pt + gap 6 pt = 31 pt = 62 px.
         assert_eq!(label.x, 62.0);
         let exit = ts.iter().find(|t| t.text == "127").expect("exit");
-        // Right padding 8 pt (16 px), so the text ends at 440 - 16 = 424 px.
-        assert_eq!(exit.x, 424.0 - 3.0 * M.cell_w);
+        // The pill's right inset 6 pt plus the 4 pt padding: the text ends at 440 - 20 px.
+        assert_eq!(exit.x, 420.0 - 3.0 * M.cell_w);
         assert!(label.max_cols.unwrap() > 0);
-        // The unseen dot (4 pt = 8 px) sits left of the exit text with a 6 pt gap.
+        // The status dot on the left is red: a failure outranks unseen output.
+        let red = colour(INK_PALETTE[RED], 1.0, 1.0);
         let dot = rects(&ch)
             .into_iter()
-            .find(|r| r.rect.w() == 8.0 && r.rect.h() == 8.0)
-            .expect("unseen dot");
-        assert_eq!(dot.rect.x1, exit.x - 12.0);
+            .find(|r| same(r.colour, red) && r.rect.w() == M.pt(DOT_PT))
+            .expect("red dot");
+        assert!(dot.rect.x1 < label.x);
     }
 
     #[test]
-    fn running_mark_is_a_blue_ring_over_the_row_tone() {
+    fn running_dot_is_green_with_a_halo_and_idle_is_a_hollow_ring() {
         let mut running = row("api", 25.0, true);
         running.mark = Some(StatusMark::Running);
-        running.elapsed = Some("1:02".to_owned());
-        let ch = draw(&spec(Scheme::Paper, expanded(vec![running], None)));
+        let idle = row("web", 50.0, false);
+        let mut fresh = row("doc", 75.0, false);
+        fresh.unseen = true;
+        let ch = draw(&spec(
+            Scheme::Paper,
+            expanded(vec![running, idle, fresh], None),
+        ));
         let rs = rects(&ch);
-        let blue = colour(INK_PALETTE[BLUE], 1.0, 1.0);
-        let ring = rs.iter().find(|r| same(r.colour, blue)).expect("ring");
-        assert_eq!(ring.rect.w(), M.pt(RING_PT));
-        // The hole takes the selected pill's tone, so the ring reads as a ring.
-        let hole = rs
-            .iter()
-            .find(|r| {
-                same(r.colour, colour(LAMP_PAPER, SELECTED_PAPER_FACTOR, 1.0))
-                    && r.rect.w() == M.pt(4.0)
-            })
-            .expect("hole");
-        assert_eq!(
-            hole.rect.x0 + hole.rect.w() / 2.0,
-            ring.rect.x0 + ring.rect.w() / 2.0
+        let green = colour(INK_PALETTE[GREEN], 1.0, 1.0);
+        let dot = rs.iter().find(|r| same(r.colour, green)).expect("dot");
+        assert_eq!(dot.rect.w(), M.pt(DOT_PT));
+        let halo = colour(INK_PALETTE[GREEN], 1.0, HALO_ALPHA);
+        assert!(
+            rs.iter()
+                .any(|r| same(r.colour, halo) && r.rect.w() == M.pt(HALO_PT))
         );
+        // Idle: an ink ring with the panel tone inside it.
+        let ring = colour(INK, 1.0, IDLE_ALPHA);
+        assert!(
+            rs.iter()
+                .any(|r| same(r.colour, ring) && r.rect.w() == M.pt(DOT_PT))
+        );
+        let hole = colour(LAMP_PAPER, PANEL_PAPER_K, 1.0);
+        assert!(
+            rs.iter()
+                .any(|r| same(r.colour, hole) && r.rect.w() == M.pt(4.0))
+        );
+        // Unseen output: a blue dot.
+        let blue = colour(INK_PALETTE[BLUE], 1.0, 1.0);
+        assert!(
+            rs.iter()
+                .any(|r| same(r.colour, blue) && r.rect.w() == M.pt(DOT_PT))
+        );
+    }
+
+    #[test]
+    fn workspace_row_has_a_letter_tile_a_bold_name_and_a_tab_count() {
+        let mut ws = row("work", 25.0, false);
+        ws.tile = Some('W');
+        ws.count = Some(3);
+        ws.disclosure = Some((r(0.0, 29.0, 16.0, 46.0), true));
+        let ch = draw(&spec(Scheme::Paper, expanded(vec![ws.clone()], None)));
+        let tile = rects(&ch)
+            .into_iter()
+            .find(|r| same(r.colour, colour(tile_colour("work"), 1.0, 1.0)))
+            .expect("tile");
+        assert_eq!(tile.rect.w(), M.pt(TILE_PT));
+        assert!(!tile.lit, "the tile keeps its colour in the dark");
+        let ts = texts(&ch);
+        let letter = ts.iter().find(|t| t.text == "W").expect("letter");
+        assert!(same(letter.colour, colour(0xFF_FF_FF, 1.0, 1.0)));
+        let name = ts.iter().find(|t| t.text == "work").expect("name");
+        assert!(name.bold);
+        assert!(name.x >= tile.rect.x1);
+        assert!(ts.iter().any(|t| t.text == "3"), "the tab count");
+        // Collapsed with a running tab: the status dot replaces the count.
+        ws.disclosure = Some((r(0.0, 29.0, 16.0, 46.0), false));
+        ws.mark = Some(StatusMark::Running);
+        let ch = draw(&spec(Scheme::Paper, expanded(vec![ws], None)));
+        assert!(!texts(&ch).iter().any(|t| t.text == "3"));
+        let green = colour(INK_PALETTE[GREEN], 1.0, 1.0);
+        assert!(rects(&ch).iter().any(|r| same(r.colour, green)));
+    }
+
+    #[test]
+    fn shortcut_chip_sits_at_the_right_end_and_hides_on_hover() {
+        let mut tab = row("api", 25.0, false);
+        tab.chip = Some("\u{2318}1".to_owned());
+        let ch = draw(&spec(Scheme::Paper, expanded(vec![tab.clone()], None)));
+        let chip = texts(&ch)
+            .into_iter()
+            .find(|t| t.text == "\u{2318}1")
+            .expect("chip");
+        let label = texts(&ch)
+            .into_iter()
+            .find(|t| t.text == "api")
+            .expect("label");
+        assert!(chip.x > label.x);
+        let hover = draw(&spec(Scheme::Paper, expanded(vec![tab], Some(0))));
+        assert!(!texts(&hover).iter().any(|t| t.text == "\u{2318}1"));
+    }
+
+    #[test]
+    fn tile_colour_is_stable_and_from_the_set() {
+        assert_eq!(tile_colour("work"), tile_colour("work"));
+        assert!(TILE_COLOURS.contains(&tile_colour("inkterm")));
+        let distinct: std::collections::HashSet<u32> = ["a", "b", "c", "d", "e", "f", "g", "h"]
+            .iter()
+            .map(|n| tile_colour(n))
+            .collect();
+        assert!(distinct.len() >= 3, "names spread over the colours");
     }
 
     #[test]
@@ -842,7 +1170,7 @@ mod tests {
     #[test]
     fn night_uses_the_night_palette_and_night_factors() {
         let mut ok = row("api", 25.0, true);
-        ok.mark = Some(StatusMark::Ok);
+        ok.mark = Some(StatusMark::Running);
         let mut s = spec(Scheme::Night, expanded(vec![ok], None));
         s.paper = crate::model::look::NIGHT_PAPER;
         s.ink = crate::model::look::NIGHT_INK;
@@ -925,7 +1253,7 @@ mod tests {
         // The header title is drawn before the clip opens.
         let title_at = items
             .iter()
-            .position(|i| matches!(i, ChromeItem::Text(t) if t.text == "Workspaces"))
+            .position(|i| matches!(i, ChromeItem::Text(t) if t.text == "WORKSPACES"))
             .expect("title");
         assert!(title_at < clip_at);
         // The clip starts at the header's bottom edge: 25 pt = 50 px.
@@ -933,7 +1261,7 @@ mod tests {
         // The straddling pill starts above the clip edge (it would overdraw the header).
         let pill = rects(&ch)
             .into_iter()
-            .find(|r| r.rect.h() == 50.0)
+            .find(|r| r.rect.h() == 46.0)
             .expect("pill");
         assert!(pill.rect.y0 < clip.y0);
         // The clip scope closes after the rows.
@@ -943,10 +1271,15 @@ mod tests {
     #[test]
     fn expanded_sidebar_draws_the_separator_on_the_sheet_side() {
         let ch = draw(&spec(Scheme::Paper, expanded(vec![], None)));
+        // 2 pt of unlit ink at the sidebar's right edge, then the shadow on the sheet.
         let sep = rects(&ch)[1];
-        assert_eq!(sep.rect.x0, 439.0);
-        assert_eq!(sep.rect.w(), 1.0);
+        assert_eq!(sep.rect.x0, 436.0);
+        assert_eq!(sep.rect.w(), 4.0);
+        assert!(!sep.lit);
         assert!(same(sep.colour, colour(INK, 1.0, SEPARATOR_ALPHA)));
+        let shadow = rects(&ch)[2];
+        assert_eq!(shadow.rect.x0, 440.0);
+        assert!(same(shadow.colour, [0.0, 0.0, 0.0, SHADOW_ALPHAS[0]]));
     }
 
     #[test]
@@ -1010,9 +1343,10 @@ mod tests {
             .into_iter()
             .find(|r| same(r.colour, colour(INK_PALETTE[RED], 1.0, 1.0)))
             .expect("accent");
-        assert_eq!(accent.rect.x0, 0.0);
+        // Inside the pill: 4 pt inset plus 3 pt, 5 pt from the row's top.
+        assert_eq!(accent.rect.x0, M.pt(PILL_LEFT_PT + ACCENT_INSET_PT));
         assert_eq!(accent.rect.w(), M.pt(ACCENT_PT));
-        assert_eq!(accent.rect.y0, 50.0);
+        assert_eq!(accent.rect.y0, 50.0 + M.pt(ACCENT_V_PT));
         // Only one accent: the hovered row never gets one.
         let accents = rects(&ch)
             .into_iter()
@@ -1047,8 +1381,9 @@ mod tests {
 
     #[test]
     fn night_marks_carry_a_light_floor_and_paper_marks_do_not() {
-        let mut ok = row("api", 25.0, false);
-        ok.mark = Some(StatusMark::Ok);
+        // The accent bar of the selected row is floored on night (the dots are unlit).
+        let mut ok = row("api", 25.0, true);
+        ok.mark = Some(StatusMark::Failed(1));
         let mut night = spec(Scheme::Night, expanded(vec![ok.clone()], None));
         night.paper = crate::model::look::NIGHT_PAPER;
         night.ink = crate::model::look::NIGHT_INK;

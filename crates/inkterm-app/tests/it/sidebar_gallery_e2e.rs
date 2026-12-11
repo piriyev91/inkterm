@@ -76,6 +76,20 @@ const SHOTS: &[Shot] = &[
         extra_tabs: 0,
     },
     Shot {
+        name: "paper-chips",
+        scheme: "paper",
+        pointer: "chips",
+        cols: None,
+        extra_tabs: 0,
+    },
+    Shot {
+        name: "night-chips",
+        scheme: "night",
+        pointer: "chips",
+        cols: None,
+        extra_tabs: 0,
+    },
+    Shot {
         name: "night-many-narrow",
         scheme: "night",
         pointer: "rows",

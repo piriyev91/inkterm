@@ -207,6 +207,7 @@ impl Remote {
                 pending: Mutex::new(feed.map(|feed| Pending { feed, outbox })),
                 subscribed: AtomicBool::new(false),
                 resyncs: Arc::new(AtomicU32::new(0)),
+                lost: Arc::new(AtomicBool::new(false)),
             },
         )
     }
@@ -259,6 +260,8 @@ pub struct RemotePane {
     /// Set once the first subscribe took the pending feed (read per frame without a lock).
     subscribed: AtomicBool,
     resyncs: Arc<AtomicU32>,
+    /// The data connection ended without the pane's `Exit` (the server went away, D-SS-5).
+    lost: Arc<AtomicBool>,
 }
 
 /// What a prepared pane needs to subscribe.
@@ -285,6 +288,13 @@ impl fmt::Debug for RemotePane {
 }
 
 impl RemotePane {
+    /// Whether the data connection ended without the pane's `Exit`: the server went away, so
+    /// the end the mirror reports is not the pane's (D-SS-5, WP-SS8).
+    #[must_use]
+    pub fn lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
+
     /// The server's key of the pane.
     #[must_use]
     pub fn key(&self) -> u64 {
@@ -354,9 +364,10 @@ impl RemotePane {
             .name(format!("mux-in-{key}"))
             .spawn(move || write_loop(writer, &out))?;
         let count = Arc::clone(&self.resyncs);
+        let lost = Arc::clone(&self.lost);
         std::thread::Builder::new()
             .name(format!("mux-out-{key}"))
-            .spawn(move || read_loop(reader, &feed, &outbox, &count))?;
+            .spawn(move || read_loop(reader, &feed, &outbox, &count, &lost))?;
         if let Ok(mut s) = self.stream.lock() {
             *s = Some(stream);
         }
@@ -571,10 +582,17 @@ pub fn inert_terminal(
 
 /// Applies the server's frames to the mirror until the connection ends. After `Exit` it keeps
 /// reading: a later resize still brings `Sized` or a resync (WP-SS5b).
-fn read_loop(mut stream: UnixStream, feed: &MirrorFeed, outbox: &Outbox, resyncs: &AtomicU32) {
+fn read_loop(
+    mut stream: UnixStream,
+    feed: &MirrorFeed,
+    outbox: &Outbox,
+    resyncs: &AtomicU32,
+    lost: &AtomicBool,
+) {
     let mut dec = Decoder::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut started = false;
+    let mut exited = false;
     'conn: loop {
         loop {
             match dec.next_frame() {
@@ -582,6 +600,7 @@ fn read_loop(mut stream: UnixStream, feed: &MirrorFeed, outbox: &Outbox, resyncs
                     let Ok(data) = DataFrame::from_frame(&frame) else {
                         break 'conn;
                     };
+                    exited |= matches!(data, DataFrame::Exit(_));
                     apply(data, feed, outbox, &mut started, resyncs);
                 }
                 Ok(None) => break,
@@ -595,7 +614,11 @@ fn read_loop(mut stream: UnixStream, feed: &MirrorFeed, outbox: &Outbox, resyncs
     }
     outbox.close();
     let _ = stream.shutdown(std::net::Shutdown::Both);
-    // A connection that ends without `Exit` (server gone, detach) shows the pane as ended.
+    // A connection that ends without `Exit` (server gone, detach) shows the pane as ended; the
+    // GUI learns from `lost` that the end is the connection's, not the pane's.
+    if !exited {
+        lost.store(true, Ordering::Release);
+    }
     feed.exited(None);
 }
 

@@ -299,3 +299,36 @@ fn a_shutdown_ends_every_pane_writes_ended_and_stops() {
         );
     }
 }
+
+/// AC-6.2 (D-SS-32): a state file of a newer version is kept as `session.json.v99.bak`, byte
+/// for byte, and the server writes a fresh state of its own version.
+#[test]
+fn a_newer_version_file_is_kept_as_bak_and_a_fresh_state_is_written() {
+    let td = TestDir::new();
+    let work = td.scratch();
+    let newer = br#"{"version":99,"windows":[{"future":true}]}"#;
+    std::fs::write(td.path().join("session.json"), newer).unwrap();
+    let h = start_inproc_state(td.path());
+    let mut ctl = Ctl::gui(h.socket_path());
+    let snap = get(&mut ctl);
+    assert_eq!(
+        snap.doc["windows"].as_array().map_or(0, Vec::len),
+        0,
+        "the newer file was loaded: {}",
+        snap.doc
+    );
+    let a = ctl.spawn(shell(&work), 80, 24);
+    assert!(matches!(
+        put(&mut ctl, snap.rev, doc(&[a])),
+        Control::Ok { .. }
+    ));
+    assert!(
+        wait_for(Duration::from_secs(5), || file(td.path())
+            .is_some_and(|f| f["version"] == json!(1))),
+        "no fresh state file"
+    );
+    assert_eq!(
+        std::fs::read(td.path().join("session.json.v99.bak")).unwrap(),
+        newer
+    );
+}

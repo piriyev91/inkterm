@@ -319,6 +319,21 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
             (100, Step::QuitEvent(None)),
             (30_000, Exit),
         ],
+        // AC-1.4 (WP-SS8): a split and a second tab; the test kills the server after `saved`,
+        // the windows come back within 2 s with new shells in the same layout.
+        "session-server-crash" => vec![
+            // The test shell has no shell integration: the folder is reported by hand (OSC 7),
+            // as the integration's prompt hook does.
+            (
+                1500,
+                Type(b"cd /usr/bin; printf '\\033]7;file://localhost/usr/bin\\a'\r"),
+            ),
+            (300, Act(Action::SplitRight)),
+            (800, NewTab),
+            (1500, Report("saved")),
+            (2500, Report("recovered")),
+            (100, Exit),
+        ],
         // AC-9.2 (WP-SS7b): a program runs, the red X hides the window with no dialog, the
         // Dock click shows it again with its program still running.
         "session-hide" => vec![
@@ -705,6 +720,33 @@ impl Win {
             );
             (snap.display_offset, sel)
         };
+        // The workspaces by name (`-`: unnamed) and each pane's name in flat order (AC-6.4).
+        let spaces: Vec<String> = self
+            .model
+            .sidebar
+            .workspaces()
+            .spaces()
+            .iter()
+            .map(|sp| {
+                let n = sp.display_name();
+                if n.is_empty() {
+                    "-".to_owned()
+                } else {
+                    n.replace(' ', "_")
+                }
+            })
+            .collect();
+        let names: Vec<String> = self
+            .model
+            .all_panes()
+            .into_iter()
+            .map(|id| {
+                self.panes
+                    .get(id)
+                    .and_then(|s| s.pane.name.clone())
+                    .map_or_else(|| "-".to_owned(), |n| n.replace(' ', "_"))
+            })
+            .collect();
         // Per pane: its sidebar mark (`-`: none), the server's status source (AC-2.3).
         let marks: Vec<String> = self
             .model
@@ -724,7 +766,7 @@ impl Win {
              rename={} editor={} panes={} shown={} focused={} tab_zoomed={} hold={} \
              sidebar={:.0} ghost={} sizes={} band={} band_actions={} dbl={} autoscroll={} \
              scroll={scroll} sel={sel} toast={} mirrors={} bells={} marks={} visible={} \
-             hidden={}",
+             hidden={} spaces={} names={}",
             tabs.len(),
             self.model.active_index(),
             order.join(","),
@@ -753,6 +795,8 @@ impl Win {
             marks.join(","),
             self.window.is_visible().unwrap_or(true),
             self.hidden,
+            spaces.join(","),
+            names.join(","),
         )
     }
 

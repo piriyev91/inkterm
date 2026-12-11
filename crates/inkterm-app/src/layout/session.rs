@@ -161,6 +161,27 @@ impl WindowState {
     }
 }
 
+impl Session {
+    /// The saved folder of the pane row with server key `key` (D-SS-5: a pane started again
+    /// after a server crash falls back to it when the GUI knows no folder).
+    #[must_use]
+    pub fn row_cwd(&self, key: u64) -> Option<&str> {
+        fn walk(node: &NodeState, key: u64, depth: usize) -> Option<&str> {
+            match node {
+                NodeState::Pane(p) => (p.key == Some(key)).then_some(p.cwd.as_deref()).flatten(),
+                NodeState::Split { children, .. } if depth < MAX_DEPTH => {
+                    children.iter().find_map(|c| walk(c, key, depth + 1))
+                }
+                NodeState::Split { .. } => None,
+            }
+        }
+        self.windows
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .find_map(|t| walk(&t.layout, key, 0))
+    }
+}
+
 fn count_panes(node: &NodeState, depth: usize) -> Option<usize> {
     match node {
         NodeState::Pane(_) => Some(1),
@@ -630,6 +651,48 @@ mod tests {
                     .collect(),
             },
         }
+    }
+
+    /// D-SS-5: a pane started again after a server crash finds its saved folder by key, in a
+    /// nested split of any window.
+    #[test]
+    fn a_row_folder_is_found_by_key_in_nested_splits() {
+        let pane = |key: u64, cwd: Option<&str>| {
+            NodeState::Pane(PaneState {
+                key: Some(key),
+                cwd: cwd.map(str::to_owned),
+                ..PaneState::default()
+            })
+        };
+        let mut tab = row(1);
+        tab.layout = NodeState::Split {
+            axis: Axis::X,
+            ratios: vec![0.5, 0.5],
+            children: vec![
+                pane(1, Some("/a")),
+                NodeState::Split {
+                    axis: Axis::Y,
+                    ratios: vec![0.5, 0.5],
+                    children: vec![pane(2, None), pane(3, Some("/c"))],
+                },
+            ],
+        };
+        let window = |tabs| WindowState {
+            frame: None,
+            fullscreen: false,
+            hidden: false,
+            active_tab: 0,
+            spaces: SpacesSession::default(),
+            tabs,
+        };
+        let s = Session {
+            version: SESSION_VERSION,
+            windows: vec![window(vec![row(1)]), window(vec![tab])],
+        };
+        assert_eq!(s.row_cwd(1), Some("/a"));
+        assert_eq!(s.row_cwd(3), Some("/c"));
+        assert_eq!(s.row_cwd(2), None);
+        assert_eq!(s.row_cwd(9), None);
     }
 
     #[test]

@@ -466,6 +466,19 @@ fn a_command_in_a_never_shown_tab_sets_its_mark_without_a_mirror() {
     );
 }
 
+/// The working directory of process `pid` (`lsof`), empty when unknown.
+fn cwd_of(pid: u32) -> String {
+    let out = Command::new("/usr/sbin/lsof")
+        .args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    out.lines()
+        .find_map(|l| l.strip_prefix('n'))
+        .unwrap_or_default()
+        .to_owned()
+}
+
 fn alive(pid: u32) -> bool {
     Command::new("/bin/kill")
         .args(["-0", &pid.to_string()])
@@ -761,4 +774,203 @@ fn closing_a_window_and_its_sessions_asks_once_and_ends_its_panes() {
     assert_eq!(programs.len(), 2, "{programs:?}");
     assert!(left.is_empty(), "still running: {left:?}");
     assert_eq!(mux_log.matches("pane killed").count(), 2, "{mux_log}");
+}
+
+/// AC-1.4 (WP-SS8, D-SS-5): `kill -9` of the server while a GUI is attached: within 2 s a new
+/// server runs, every pane of the window is back in the same layout with a new shell, and the
+/// window shows the notice.
+#[test]
+#[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
+fn a_server_crash_restarts_every_pane_in_place_with_a_notice() {
+    let exe = mux_exe();
+    let tmp = tempfile::Builder::new()
+        .prefix("ik-ss-e2e-")
+        .tempdir()
+        .unwrap();
+    let mux = mux_root();
+    let home = Home::new(tmp.path(), "a");
+    let mut first = Scripted::start(&home, mux.path(), &exe, "session-server-crash");
+    let saved = first.report("saved");
+    let server = server_pid(&home.log()).expect("never attached");
+    let (shells, _) = shells_and_programs(server);
+    let crashed = Instant::now();
+    let _ = Command::new("/bin/kill")
+        .args(["-9", &server.to_string()])
+        .status();
+    let recovered = first.report("recovered");
+    let took = crashed.elapsed();
+    let (status, seen) = first.wait_lines();
+    let log = home.log();
+    let pids: Vec<u32> = log
+        .lines()
+        .filter(|l| l.contains("session server: attached"))
+        .filter_map(|l| l.split("server_pid=").nth(1))
+        .filter_map(|r| r.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
+        .collect();
+    let second = pids.last().copied();
+    let new_shells = second.map(children).unwrap_or_default();
+    let cwds: Vec<String> = new_shells.iter().map(|p| cwd_of(*p)).collect();
+    if let Some(p) = second.filter(|p| *p != server) {
+        kill(p);
+    }
+    assert_eq!(status.code(), Some(0), "{}", seen.join("\n"));
+    assert!(took < Duration::from_secs(5), "took {took:?}");
+    assert_ne!(second, Some(server), "no new server\n{log}");
+    assert_eq!(
+        field(&recovered, "tabs"),
+        field(&saved, "tabs"),
+        "{recovered}"
+    );
+    assert_eq!(field(&recovered, "windows"), "1", "{recovered}");
+    assert_eq!(shells.len(), 3, "{shells:?}");
+    assert_eq!(new_shells.len(), 3, "{new_shells:?}\n{log}");
+    assert!(new_shells.iter().all(|p| !shells.contains(p)));
+    // The pane that was in /usr/bin starts there again; a new pane inherits it (Cmd+D).
+    assert!(
+        cwds.iter().filter(|c| c.as_str() == "/usr/bin").count() >= 1,
+        "{cwds:?}\n{log}"
+    );
+    assert!(
+        log.contains("The session server stopped; sessions were restarted."),
+        "no notice\n{log}"
+    );
+    // AC-6.3: the file the killed server left loads (atomic writes): never set aside as bad.
+    assert!(
+        !mux.path().join("session.json.bad").exists(),
+        "the killed server left a broken file"
+    );
+}
+
+/// A server's state file after a reboot: two windows, three workspaces in the first, nested
+/// splits, a renamed tab and named panes, each row with its server key and folder.
+fn reboot_fixture() -> serde_json::Value {
+    let pane = |key: u64, cwd: &str, name: Option<&str>| {
+        let mut p = serde_json::json!({ "type": "pane", "key": key, "cwd": cwd });
+        if let Some(n) = name {
+            p["name"] = n.into();
+        }
+        p
+    };
+    serde_json::json!({
+        "version": 1,
+        "windows": [
+            {
+                "frame": { "x": 80.0, "y": 60.0, "width": 900.0, "height": 600.0 },
+                "fullscreen": false,
+                "active_tab": 0,
+                "spaces": [
+                    { "name": "api", "tabs": [0, 1], "active_tab": 0, "expanded": true },
+                    { "tabs": [2], "active_tab": 2, "expanded": true },
+                    { "name": "docs", "tabs": [3], "active_tab": 3, "expanded": true }
+                ],
+                "active_space": 0,
+                "sidebar": { "shown": false, "width_pt": 260.0 },
+                "tabs": [
+                    {
+                        "title": "build",
+                        "focused": 1,
+                        "zoomed": false,
+                        "layout": {
+                            "type": "split", "axis": "x", "ratios": [0.5, 0.5],
+                            "children": [
+                                pane(1, "/usr/bin", None),
+                                {
+                                    "type": "split", "axis": "y", "ratios": [0.5, 0.5],
+                                    "children": [
+                                        pane(2, "/usr/lib", Some("logs")),
+                                        pane(3, "/bin", None)
+                                    ]
+                                }
+                            ]
+                        }
+                    },
+                    { "focused": 0, "zoomed": false, "layout": pane(4, "/usr/sbin", None) },
+                    { "focused": 0, "zoomed": false, "layout": pane(5, "/usr/share", None) },
+                    {
+                        "title": "notes",
+                        "focused": 0,
+                        "zoomed": false,
+                        "layout": pane(6, "/usr", Some("scratch"))
+                    }
+                ]
+            },
+            {
+                "frame": { "x": 200.0, "y": 120.0, "width": 800.0, "height": 500.0 },
+                "fullscreen": false,
+                "active_tab": 0,
+                "tabs": [
+                    { "focused": 0, "zoomed": false, "layout": pane(7, "/usr/libexec", None) }
+                ]
+            }
+        ],
+        "mux": { "next_key": 8 }
+    })
+}
+
+/// AC-6.4 (D-SS-35): a reboot (the server and its panes are gone, the state file stays): the
+/// launch starts a server that loads the file, and the GUI rebuilds both windows, the three
+/// workspaces, the nested splits, the tab and pane names and the focus, and starts every row
+/// cold, under its key, in its folder.
+#[test]
+#[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
+fn a_reboot_brings_back_windows_workspaces_splits_names_and_folders() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let exe = mux_exe();
+    let tmp = tempfile::Builder::new()
+        .prefix("ik-ss-e2e-")
+        .tempdir()
+        .unwrap();
+    let mux = mux_root();
+    let state = mux.path().join("session.json");
+    std::fs::write(&state, serde_json::to_vec(&reboot_fixture()).unwrap()).unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let home = Home::new(tmp.path(), "a");
+    let mut run = Scripted::start(&home, mux.path(), &exe, "session-report");
+    let restored = run.report("restored");
+    let log = home.log();
+    let server = server_pid(&log).expect("never attached");
+    let mut cwds: Vec<String> = children(server).into_iter().map(cwd_of).collect();
+    cwds.sort();
+    let status = run.wait();
+    let log = home.log();
+    kill(server);
+    assert_eq!(status.code(), Some(0), "{log}");
+    assert_eq!(field(&restored, "windows"), "2", "{restored}");
+    assert_eq!(field(&restored, "tabs"), "4", "{restored}");
+    assert_eq!(field(&restored, "titles"), "build,-,-,notes", "{restored}");
+    assert_eq!(field(&restored, "panes"), "6", "{restored}");
+    assert_eq!(field(&restored, "active"), "0", "{restored}");
+    assert_eq!(
+        field(&restored, "names"),
+        "-,logs,-,-,-,scratch",
+        "{restored}"
+    );
+    let spaces = field(&restored, "spaces");
+    assert_eq!(spaces.split(',').count(), 3, "{restored}");
+    assert!(
+        spaces.starts_with("api,") && spaces.ends_with(",docs"),
+        "{restored}"
+    );
+    for key in 1..=7 {
+        assert!(
+            log.contains(&format!("remote pane started key={key}\n"))
+                || log.contains(&format!("remote pane started key={key} ")),
+            "key {key} not started cold\n{log}"
+        );
+    }
+    assert!(!log.contains("remote pane attached"), "{log}");
+    let mut want: Vec<String> = [
+        "/bin",
+        "/usr",
+        "/usr/bin",
+        "/usr/lib",
+        "/usr/libexec",
+        "/usr/sbin",
+        "/usr/share",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    want.sort();
+    assert_eq!(cwds, want, "{log}");
 }

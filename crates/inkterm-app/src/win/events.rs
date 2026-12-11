@@ -129,6 +129,19 @@ impl Win {
                         self.bell();
                     }
                 }
+                TermEvent::ChildExit(_)
+                    if self
+                        .panes
+                        .at(id)
+                        .pane
+                        .remote
+                        .as_ref()
+                        .is_some_and(inkterm_mux::remote::RemotePane::lost) =>
+                {
+                    // The server went away, not the pane: the window starts it again once a
+                    // server is back (D-SS-5); no on-exit rule.
+                    tracing::info!(pane = id.0, "session server: a pane lost its server");
+                }
                 TermEvent::ChildExit(status) => {
                     tracing::info!(?status, pane = id.0, "child exited");
                     if !remote {

@@ -900,6 +900,61 @@ impl Win {
             .collect()
     }
 
+    /// Starts every server pane of this window again in place after the server went away
+    /// (D-SS-5): same pane, size, name and profile, the folder it was in (home when gone),
+    /// cold under its old key in the new server, or in the app when there is none; the folder
+    /// falls back to the row of `saved` (the new server's document). A pane that
+    /// had really ended (held) stays as it is. Returns how many started.
+    pub(crate) fn recover_remote_panes(
+        &mut self,
+        saved: Option<&crate::layout::session::Session>,
+    ) -> usize {
+        let hosts: Vec<String> = macos::host_name().into_iter().collect();
+        let lost: Vec<(PaneId, u64, TermSize, PaneState)> = self
+            .panes
+            .each()
+            .filter(|(_, s)| s.pane.hold.is_none())
+            .filter_map(|(id, s)| {
+                let key = s.pane.remote.as_ref()?.key();
+                Some((id, key, s.pane.term.size(), pane_state(&s.pane, &hosts)))
+            })
+            .collect();
+        let mut started = 0;
+        for (id, key, size, state) in lost {
+            crate::mux_link::plan_cold(key);
+            // The GUI's folder (OSC 7), else the one the server saved for the row.
+            let folder = state
+                .cwd
+                .as_deref()
+                .or_else(|| saved.and_then(|d| d.row_cwd(key)));
+            let cwd = crate::session_glue::restore_cwd(folder);
+            match self.spawn_slot(id, cwd, size) {
+                Ok(mut slot) => {
+                    slot.pane.name = state.name;
+                    slot.pane.profile = state.profile;
+                    self.panes.insert(id, slot);
+                    started += 1;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        pane = id.0,
+                        "session server: a pane did not start again: {e}"
+                    );
+                    self.panes.at_mut(id).pane.hold = Some("[session server stopped]".to_owned());
+                }
+            }
+        }
+        crate::mux_link::clear_plan();
+        if started > 0 {
+            self.relayout_panes();
+            self.subscribe_shown();
+            self.force_frame = true;
+            self.window.request_redraw();
+        }
+        tracing::info!(started, "session server: panes started again");
+        started
+    }
+
     /// `(PTY master fd, shell pid)` of every pane that is not held.
     pub(crate) fn pty_list(&self) -> Vec<(i32, u32)> {
         self.all_panes()

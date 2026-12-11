@@ -2932,6 +2932,17 @@ impl App {
                 self.mux_notice = Some(text);
                 self.flush_mux_notice();
             }
+            Outcome::Recover(text) => {
+                // The new server's document only names folders here: the windows are already
+                // open, so it is taken and never restored as new windows.
+                let saved = crate::mux_link::take_restore_doc();
+                for w in self.wins.values_mut() {
+                    w.recover_remote_panes(saved.as_ref());
+                }
+                tracing::info!(notice = text, "session server: windows recovered");
+                self.mux_notice = Some(text);
+                self.flush_mux_notice();
+            }
             Outcome::Quit => {
                 // D-SS-54: a newer GUI owns the sessions now; nothing is ended here.
                 tracing::info!("session server: a newer Inkterm took over; quitting");

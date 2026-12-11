@@ -400,6 +400,14 @@ pub(crate) fn spawn_terminal(
         .map_err(|e| format!("cannot start the child process: {e}"))
 }
 
+/// D-SS-5 notice, one per window after the panes started again.
+pub(crate) const RESTARTED: &str = "The session server stopped; sessions were restarted.";
+
+/// The next spawn starts the server's pane `key` cold, under its old key (D-SS-5, D-SS-35).
+pub(crate) fn plan_cold(key: u64) {
+    NEXT.with(|n| n.set(Some(Plan::Cold(key))));
+}
+
 /// D-SS-57 notice.
 pub(crate) const KEEPS_STOPPING: &str =
     "The session server keeps stopping; this run uses in-app sessions.";
@@ -520,6 +528,9 @@ pub(crate) enum Outcome {
     None,
     /// Show this notice in every window (or the first one to open).
     Notice(&'static str),
+    /// The server went away (D-SS-5): every window starts its server panes again in place
+    /// (cold, under their keys, in a new server or in the app), then shows this notice.
+    Recover(&'static str),
     /// A newer GUI took over: quit without ending anything (D-SS-54).
     Quit,
     /// What happened to the server's pane `key` (D-SS-11): the GUI's status source.
@@ -539,6 +550,10 @@ struct Slot {
 }
 
 /// The link of one run.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the link (attempt running, off, replaced, lost), not a mode"
+)]
 pub(crate) struct Link {
     ep: Endpoint,
     build: String,
@@ -549,6 +564,9 @@ pub(crate) struct Link {
     pending: bool,
     remote: Option<Arc<Remote>>,
     replaced: bool,
+    /// The connection to a server was lost: the next attach (or the cap) restarts the panes of
+    /// every window (D-SS-5, WP-SS8).
+    lost: bool,
     off: bool,
 }
 
@@ -575,6 +593,7 @@ impl Link {
             pending: false,
             remote: None,
             replaced: false,
+            lost: false,
             off: false,
         };
         let mut link = link;
@@ -656,9 +675,10 @@ impl Link {
                 if self.replaced || self.off || LEAVING.load(std::sync::atomic::Ordering::Acquire) {
                     return Outcome::None;
                 }
-                // D-SS-5: the server went away; a new one is started within the cap. The cold
-                // restore of the panes comes with WP-SS8.
+                // D-SS-5: the server went away; a new one is started within the cap, then the
+                // windows start their panes again (`Outcome::Recover`).
                 tracing::warn!("session server: connection lost; reconnecting");
+                self.lost = true;
                 self.attempt();
                 Outcome::None
             }
@@ -699,18 +719,28 @@ impl Link {
                         self.off = true;
                     }
                 }
-                Outcome::None
+                self.recovered(Outcome::None, RESTARTED)
             }
             Err(ConnectError::Exhausted) => {
                 tracing::warn!("session server: {KEEPS_STOPPING}");
                 self.off = true;
-                Outcome::Notice(KEEPS_STOPPING)
+                self.recovered(Outcome::Notice(KEEPS_STOPPING), KEEPS_STOPPING)
             }
             Err(e) => {
                 tracing::warn!("session server: {e}; in-app panes for this run");
                 self.off = true;
-                Outcome::None
+                self.recovered(Outcome::None, RESTARTED)
             }
+        }
+    }
+
+    /// After a lost connection the windows start their panes again, wherever this run keeps
+    /// them now, and show `notice`; otherwise `plain`.
+    fn recovered(&mut self, plain: Outcome, notice: &'static str) -> Outcome {
+        if std::mem::take(&mut self.lost) {
+            Outcome::Recover(notice)
+        } else {
+            plain
         }
     }
 }

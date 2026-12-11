@@ -27,7 +27,7 @@ use inkterm_workspace::Event as StatusEvent;
 
 use crate::dir::{self, Claim, DirError};
 use crate::log::Log;
-use crate::model::{Model, PutError};
+use crate::model::{AgentRow, Model, Overlay, PutError};
 use crate::pane::{Hub, Pane, Sub, run_writer};
 use crate::state::{self, StatePaths};
 use crate::sys;
@@ -378,6 +378,18 @@ pub fn start(config: Config) -> Result<Start, DirError> {
     }))
 }
 
+/// The live panes' folders and agent notes, for the file and `Model.Get` (D-SS-10, FR-SS-7).
+fn overlay_of(panes: &HashMap<u64, Arc<Pane>>) -> Overlay {
+    let mut overlay = Overlay::default();
+    for (&key, pane) in panes {
+        if let Some(cwd) = pane.cwd() {
+            overlay.cwds.insert(key, cwd);
+        }
+        overlay.agents.insert(key, pane.file_note());
+    }
+    overlay
+}
+
 fn real_spawn(req: SpawnRequest) -> io::Result<Terminal> {
     Terminal::spawn_tapped(req.size, req.config, &req.options, req.wakeup, req.tap)
 }
@@ -459,14 +471,9 @@ impl Inner {
     /// and the tombstones. Nothing while frozen (D-SS-45).
     fn write_state(&self) {
         let Some(paths) = &self.paths else { return };
-        let (cwds, next_key) = {
+        let (overlay, next_key) = {
             let st = lock(&self.state);
-            let cwds = st
-                .panes
-                .iter()
-                .filter_map(|(&k, p)| p.cwd().map(|c| (k, c)))
-                .collect::<std::collections::BTreeMap<_, _>>();
-            (cwds, st.next_key)
+            (overlay_of(&st.panes), st.next_key)
         };
         let bytes = {
             let mut ms = lock(&self.model);
@@ -474,7 +481,7 @@ impl Inner {
                 return;
             }
             ms.due = None;
-            ms.model.file_bytes(&cwds, next_key)
+            ms.model.file_bytes(&overlay, next_key)
         };
         let _guard = lock(&self.write_lock);
         if let Err(e) = state::write_atomic(&paths.file, &bytes) {
@@ -507,15 +514,11 @@ impl Inner {
     /// (`Model.Get`).
     fn snapshot(&self) -> ModelSnapshot {
         let now = self.now();
-        let (mut facts, cwds) = {
+        let (mut facts, overlay) = {
             let st = lock(&self.state);
             let mut facts = Vec::new();
-            let mut cwds = std::collections::BTreeMap::new();
             for (&key, pane) in &st.panes {
                 let cwd = pane.cwd();
-                if let Some(c) = &cwd {
-                    cwds.insert(key, c.clone());
-                }
                 facts.push(KeyedFacts {
                     key,
                     facts: Facts {
@@ -527,7 +530,7 @@ impl Inner {
                     },
                 });
             }
-            (facts, cwds)
+            (facts, overlay_of(&st.panes))
         };
         let ms = lock(&self.model);
         for (&key, &status) in &ms.model.tombstones {
@@ -545,7 +548,7 @@ impl Inner {
         facts.sort_by_key(|f| f.key);
         ModelSnapshot {
             rev: ms.model.rev,
-            doc: crate::model::overlaid(&ms.model.doc, &cwds),
+            doc: crate::model::overlaid(&ms.model.doc, &overlay),
             facts,
         }
     }
@@ -844,34 +847,93 @@ fn err(id: u64, code: &str) -> Control {
     }
 }
 
+/// Applies an `Agent.Note` from a pane whose token matched (D-SS-36..D-SS-37, D-SS-50,
+/// D-SS-52): a session end clears the note (in memory first, D-SS-44); any other event sets
+/// it. `Ok(true)` when the file must be written; `Err` names the failed check.
+fn agent_note(
+    pane: &Pane,
+    agent: &str,
+    event: &str,
+    session_id: Option<String>,
+    cwd: Option<String>,
+) -> Result<bool, &'static str> {
+    if !crate::agent::known_agent(agent) {
+        return Err("agent");
+    }
+    if event == crate::agent::SESSION_END {
+        pane.note_left();
+        return Ok(false);
+    }
+    let Some(session_id) = session_id.filter(|id| crate::agent::valid_session_id(id)) else {
+        return Err("id");
+    };
+    let Some(cwd) = cwd.filter(|c| crate::agent::valid_folder(c)) else {
+        return Err("cwd");
+    };
+    pane.set_note(AgentRow {
+        name: agent.to_owned(),
+        session_id,
+        cwd: Some(cwd),
+    });
+    Ok(true)
+}
+
+/// A `note` client's request: `Agent.Note` only (FR-SS-7); `false` closes the connection.
+fn note_request(inner: &Arc<Inner>, conn: &Arc<Conn>, msg: Control) -> bool {
+    // An interface limit (D-SS-26, FR-SS-7): a note client may send `Agent.Note` only.
+    match msg {
+        Control::AgentNote {
+            id,
+            pane,
+            token,
+            agent,
+            event,
+            session_id,
+            cwd,
+        } => {
+            let known = lock(&inner.state).panes.get(&pane).cloned();
+            let reply = match known {
+                Some(p) if token.matches(p.token()) && !p.is_dead() => {
+                    match agent_note(&p, &agent, &event, session_id, cwd) {
+                        Ok(write) => {
+                            inner
+                                .log
+                                .line(format_args!("agent note key={pane} write={write}"));
+                            if write {
+                                inner.mark_dirty();
+                            }
+                            ok(id)
+                        }
+                        Err(why) => {
+                            // Outcome only: never the id, the folder or the token (D-SS-28).
+                            inner.log.line(format_args!("agent note rejected: {why}"));
+                            err(id, ErrCode::BAD_REQUEST)
+                        }
+                    }
+                }
+                _ => {
+                    inner.log.line(format_args!("agent note rejected: token"));
+                    err(id, ErrCode::BAD_REQUEST)
+                }
+            };
+            conn.send(&reply)
+        }
+        other => {
+            inner
+                .log
+                .line(format_args!("note client sent another message: closed"));
+            if let Some(id) = other.id() {
+                conn.send(&err(id, ErrCode::BAD_REQUEST));
+            }
+            false
+        }
+    }
+}
+
 /// Answers one request; `false` closes the connection.
 fn handle_request(inner: &Arc<Inner>, conn: &Arc<Conn>, kind: ClientKind, msg: Control) -> bool {
     if kind == ClientKind::Note {
-        // An interface limit (D-SS-26, FR-SS-7): a note client may send `Agent.Note` only.
-        return match msg {
-            Control::AgentNote {
-                id, pane, token, ..
-            } => {
-                let known = lock(&inner.state).panes.get(&pane).cloned();
-                let reply = match known {
-                    Some(p) if token.matches(p.token()) => err(id, ErrCode::UNSUPPORTED),
-                    _ => {
-                        inner.log.line(format_args!("agent note rejected: token"));
-                        err(id, ErrCode::BAD_REQUEST)
-                    }
-                };
-                conn.send(&reply)
-            }
-            other => {
-                inner
-                    .log
-                    .line(format_args!("note client sent another message: closed"));
-                if let Some(id) = other.id() {
-                    conn.send(&err(id, ErrCode::BAD_REQUEST));
-                }
-                false
-            }
-        };
+        return note_request(inner, conn, msg);
     }
     match msg {
         Control::PaneSpawn {
@@ -1207,6 +1269,10 @@ fn data_session(
             };
             match data {
                 DataFrame::Input(bytes) => {
+                    // Typing is liveness evidence for a waiting note clear (D-SS-44).
+                    if pane.note_liveness() {
+                        inner.mark_dirty();
+                    }
                     // Input is never dropped (D-SS-74): while the PTY write queue is full this
                     // connection's thread stops reading, so the kernel socket buffer fills and the
                     // client's writes block. Only this connection waits.
@@ -1338,6 +1404,14 @@ fn handle_event(inner: &Arc<Inner>, pane: &Arc<Pane>, event: &TermEvent) {
             ));
         }
         TermEvent::Cwd { path, .. } => set_cwd(inner, pane, path.clone()),
+        // The shell is back in the foreground (D-SS-37), or runs the next command: liveness
+        // evidence for a waiting clear (D-SS-44).
+        TermEvent::CommandRunning { running: false } => pane.note_left(),
+        TermEvent::CommandRunning { running: true } => {
+            if pane.note_liveness() {
+                inner.mark_dirty();
+            }
+        }
         TermEvent::CommandFinished { .. } => {
             // The process folder, for shells that report none through OSC 7 (D-SS-34).
             let pid = pane

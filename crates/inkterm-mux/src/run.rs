@@ -17,6 +17,10 @@ use crate::sys;
 /// environment (D-SS-46).
 #[must_use]
 pub fn run_main() -> ExitCode {
+    // The note shim (D-SS-49) is this binary too; it never becomes a server.
+    if crate::agent::is_shim_invocation(&std::env::args_os().collect::<Vec<_>>()) {
+        return crate::agent::shim_main();
+    }
     // `--detach`: started by a GUI (D-SS-2, D-SS-56); the parent of this fork reports to it.
     let ready = if std::env::args_os().nth(1).is_some_and(|a| a == "--detach") {
         match sys::detach() {

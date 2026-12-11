@@ -296,6 +296,26 @@ pub fn handshake(
     }
 }
 
+/// One request on a fresh connection of `kind`, without starting a server (the note shim,
+/// D-SS-49): connect, handshake, send `msg`, read one reply. `timeout` bounds each read and
+/// write.
+///
+/// # Errors
+/// See [`ConnectError`].
+pub fn send_once(
+    socket: &Path,
+    kind: ClientKind,
+    msg: &Control,
+    timeout: Duration,
+) -> Result<Option<Control>, ConnectError> {
+    let stream = UnixStream::connect(socket)?;
+    stream.set_write_timeout(Some(timeout))?;
+    let mut w = handshake(stream, crate::server::BUILD, kind)?;
+    w.stream.set_read_timeout(Some(timeout))?;
+    write_control(&mut w.stream, msg)?;
+    Ok(read_control(&mut w.stream, &mut w.decoder)?)
+}
+
 fn write_control(stream: &mut UnixStream, msg: &Control) -> io::Result<()> {
     let mut buf = Vec::new();
     msg.to_frame()

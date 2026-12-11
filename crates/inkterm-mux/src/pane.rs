@@ -18,6 +18,8 @@ use inkterm_mux_proto::{
 use inkterm_term::{OutputTap, Terminal};
 use inkterm_workspace::PaneStatus;
 
+use crate::model::AgentRow;
+
 /// Server-side queue of one subscriber: more than this and it is dropped and resynced (D-SS-20).
 pub const QUEUE_LIMIT: usize = 8 << 20;
 /// A `Sized` that would queue behind more than this becomes a resync (D-SS-19, D-SS-70).
@@ -268,6 +270,20 @@ pub struct Pane {
     pub(crate) status: Mutex<PaneStatus>,
     /// How the child ended, once it did.
     pub(crate) exit: Mutex<Option<ExitStatus>>,
+    /// The agent note (FR-SS-7, D-SS-37, D-SS-44).
+    note: Mutex<Note>,
+    /// A clear waits for liveness evidence (D-SS-44); read on every `Input` without the lock.
+    clear_pending: AtomicBool,
+}
+
+/// A pane's agent note: what the file keeps and whether the agent still runs.
+#[derive(Debug, Default)]
+struct Note {
+    /// The note the state file writes for this pane.
+    file: Option<AgentRow>,
+    /// The agent is believed to be the pane's foreground program. `false` with a `file` note
+    /// is a clear that waits for liveness evidence (D-SS-44).
+    live: bool,
 }
 
 impl std::fmt::Debug for Pane {
@@ -296,7 +312,49 @@ impl Pane {
             cwd: Mutex::new(cwd),
             status: Mutex::new(PaneStatus::default()),
             exit: Mutex::new(None),
+            note: Mutex::new(Note::default()),
+            clear_pending: AtomicBool::new(false),
         }
+    }
+
+    /// A new note from the agent's hook, or the resume note of a cold agent row: the newest
+    /// wins and is written at once (D-SS-37).
+    pub(crate) fn set_note(&self, row: AgentRow) {
+        let mut n = lock(&self.note);
+        n.file = Some(row);
+        n.live = true;
+        self.clear_pending.store(false, Ordering::Release);
+    }
+
+    /// The agent's session ended or the shell is back in the foreground (D-SS-37): the note is
+    /// cleared in memory, but the file keeps it until [`Pane::note_liveness`] (D-SS-44), since
+    /// at logout these can be the last events before the final write.
+    pub(crate) fn note_left(&self) {
+        let mut n = lock(&self.note);
+        if n.file.is_some() && n.live {
+            n.live = false;
+            self.clear_pending.store(true, Ordering::Release);
+        }
+    }
+
+    /// Liveness evidence (the next `CommandRunning true`, or client `Input`): a waiting clear
+    /// is applied. `true` when the file must be written again.
+    pub(crate) fn note_liveness(&self) -> bool {
+        if !self.clear_pending.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut n = lock(&self.note);
+        self.clear_pending.store(false, Ordering::Release);
+        if n.file.is_some() && !n.live {
+            n.file = None;
+            return true;
+        }
+        false
+    }
+
+    /// The note the state file writes for this pane.
+    pub(crate) fn file_note(&self) -> Option<AgentRow> {
+        lock(&self.note).file.clone()
     }
 
     /// Last known working directory.

@@ -301,6 +301,31 @@ bench-session-prov:
 bench-ss-resize:
     cargo bench -p inkterm-mux --bench ss_resize --locked --offline
 
+# T-BENCH session gates (WP-SS11, D-SS-73 d): `ss_resize` on the client path (flood resize delta and
+# absolute p95, resync frame p95). FAIL on a MISS measured on a quiet machine; a MISS under load
+# (>= cores/2) is NOT VERIFIED and reported, exit 0. The other FR-SS-4 rows are not automated yet.
+bench-session:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out="$(cargo bench -p inkterm-mux --bench ss_resize --locked --offline 2>&1)"
+    printf '%s\n' "$out"
+    verdicts="$(printf '%s\n' "$out" | grep -E '^ss_resize (flood|resync)' || true)"
+    [ "$(printf '%s\n' "$verdicts" | grep -c .)" -eq 2 ] || { echo "bench-session: no verdict lines"; exit 1; }
+    if printf '%s\n' "$verdicts" | grep -v 'NOT VERIFIED' | grep -q ' MISS'; then echo "bench-session: a hard gate missed on a quiet machine (D-SS-73 d)"; exit 1; fi
+    if printf '%s\n' "$verdicts" | grep -q 'NOT VERIFIED'; then echo "bench-session: NOT VERIFIED (load >= cores/2)"; else echo "bench-session: PASS"; fi
+
+# AC-1.5 (FR-SS-1, ci stage `mux-guard`): no GUI crate in the server's dependency tree; the release
+# `inkterm-mux` links no GUI framework and carries no test hook.
+mux-guard:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if cargo tree --locked --offline -p inkterm-mux -e normal,build --prefix none | grep -Eq '^(winit|wgpu|objc2-app-kit|objc2-metal|objc2-quartz-core|objc2-web-kit|inkterm-render|inkterm-macos|inkterm-app) '; then echo "mux-guard: a GUI crate is in the inkterm-mux tree (AC-1.5)"; exit 1; fi
+    cargo build --release --locked --offline -p inkterm-mux
+    bin=target/release/inkterm-mux
+    if otool -L "$bin" | grep -Eq 'AppKit|Metal|WebKit|QuartzCore'; then echo "mux-guard: inkterm-mux links a GUI framework (AC-1.5)"; exit 1; fi
+    if grep -aq 'INKTERM_MUX_TEST_PROTO' "$bin"; then echo "mux-guard: the release inkterm-mux carries a test hook"; exit 1; fi
+    echo "mux-guard: PASS"
+
 # T-BENCH wan_cpu (FR-WAN-8): CPU of one appearance (5 rounds, median, hidden RELEASE binary with the
 # e2e hook minus a no-hook baseline) against the D192 budgets (12% over the appearance, 1.5% over 60 s hard); needs a GUI session.
 bench-wanderer:
@@ -371,7 +396,7 @@ run *ARGS:
 bundle:
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo build --release --locked -p inkterm-app
+    cargo build --release --locked -p inkterm-app -p inkterm-mux
     just sparkle
     version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
     app=target/release/Inkterm.app
@@ -381,6 +406,8 @@ bundle:
     plutil -lint -s "$app/Contents/Info.plist"
     printf 'APPL????' > "$app/Contents/PkgInfo"
     cp target/release/inkterm "$app/Contents/MacOS/inkterm"
+    # The session server beside the GUI (D-SS-71: the GUI starts `sibling_exe`).
+    cp target/release/inkterm-mux "$app/Contents/MacOS/inkterm-mux"
     cp assets/macos/Inkterm.icns "$app/Contents/Resources/Inkterm.icns"
     # Licences ship with the app (the OFL requires the font licence to travel with the font).
     install -m 0644 NOTICE LICENSE-MIT LICENSE-APACHE "$app/Contents/Resources/"
@@ -407,8 +434,10 @@ bundle:
     mkdir -p "$app/Contents/Frameworks"
     ditto target/sparkle/Sparkle.framework "$app/Contents/Frameworks/Sparkle.framework"
     install -m 0644 target/sparkle/LICENSE "$app/Contents/Resources/Sparkle-LICENSE"
+    # Inside out: the nested server first, then the bundle (its seal covers the signed server).
+    codesign --force --sign - --identifier dev.inkterm.Inkterm.mux --timestamp=none "$app/Contents/MacOS/inkterm-mux"
     codesign --force --sign - --timestamp=none "$app"
-    codesign --verify --strict "$app"
+    codesign --verify --deep --strict "$app"
     echo "bundle: $app $version ($(lipo -archs "$app/Contents/MacOS/inkterm"))"
 
 # D104, D110, SPEC 5.8: universal (arm64 + x86_64) Inkterm.app and a compressed DMG in target/dist-pkg/.
@@ -448,7 +477,7 @@ dist:
     # D124: no home or workspace path ships in the binary (panic locations, file!()).
     export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo/registry/src=/cargo --remap-path-prefix=$(pwd -P)=/inkterm"
     for t in aarch64-apple-darwin x86_64-apple-darwin; do
-        cargo +{{dist_toolchain}} build --profile dist --locked --offline -p inkterm-app --target "$t"
+        cargo +{{dist_toolchain}} build --profile dist --locked --offline -p inkterm-app -p inkterm-mux --target "$t"
     done
     version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
     out=target/dist-pkg
@@ -459,6 +488,9 @@ dist:
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     lipo -create -output "$app/Contents/MacOS/inkterm" \
         target/aarch64-apple-darwin/dist/inkterm target/x86_64-apple-darwin/dist/inkterm
+    # The session server beside the GUI (D-SS-71: the GUI starts `sibling_exe`).
+    lipo -create -output "$app/Contents/MacOS/inkterm-mux" \
+        target/aarch64-apple-darwin/dist/inkterm-mux target/x86_64-apple-darwin/dist/inkterm-mux
     sed "s/@VERSION@/$version/g" assets/macos/Info.plist > "$app/Contents/Info.plist"
     plutil -lint -s "$app/Contents/Info.plist"
     printf 'APPL????' > "$app/Contents/PkgInfo"
@@ -488,10 +520,16 @@ dist:
     mkdir -p "$app/Contents/Frameworks"
     ditto target/sparkle/Sparkle.framework "$app/Contents/Frameworks/Sparkle.framework"
     install -m 0644 target/sparkle/LICENSE "$app/Contents/Resources/Sparkle-LICENSE"
+    # Inside out: the nested server first (hardened runtime, no entitlements: it loads no
+    # framework and needs no exception), then the bundle.
+    codesign --force --sign - --options runtime --identifier dev.inkterm.Inkterm.mux --timestamp=none "$app/Contents/MacOS/inkterm-mux"
     codesign --force --sign - --options runtime --entitlements assets/macos/Inkterm.entitlements --timestamp=none "$app"
     codesign --verify --deep --strict "$app"
     # D162 / SEC-7: the Settings window is native controls, no web view: WebKit is not linked.
     if otool -L "$app/Contents/MacOS/inkterm" | grep -q "WebKit"; then echo "dist: the binary links WebKit (SEC-7, D162)"; exit 1; fi
+    # AC-1.5 / mux-guard: the server links no GUI framework and carries no test hook.
+    if otool -L "$app/Contents/MacOS/inkterm-mux" | grep -Eq "AppKit|Metal|WebKit|QuartzCore"; then echo "dist: inkterm-mux links a GUI framework (AC-1.5)"; exit 1; fi
+    if grep -aq "INKTERM_MUX_TEST_PROTO" "$app/Contents/MacOS/inkterm-mux"; then echo "dist: inkterm-mux carries a test hook"; exit 1; fi
     stage="$out/dmg-stage"
     rm -rf "$stage"
     mkdir -p "$stage"

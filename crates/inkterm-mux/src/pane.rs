@@ -18,6 +18,8 @@ use inkterm_mux_proto::{
 use inkterm_term::{OutputTap, Terminal};
 use inkterm_workspace::PaneStatus;
 
+use crate::model::AgentRow;
+
 /// Server-side queue of one subscriber: more than this and it is dropped and resynced (D-SS-20).
 pub const QUEUE_LIMIT: usize = 8 << 20;
 /// A `Sized` that would queue behind more than this becomes a resync (D-SS-19, D-SS-70).
@@ -268,6 +270,135 @@ pub struct Pane {
     pub(crate) status: Mutex<PaneStatus>,
     /// How the child ended, once it did.
     pub(crate) exit: Mutex<Option<ExitStatus>>,
+    /// The agent note (FR-SS-7, D-SS-37, D-SS-44).
+    note: Mutex<Note>,
+    /// A clear waits for liveness evidence (D-SS-44); read on every `Input` without the lock.
+    clear_pending: AtomicBool,
+    /// The resume line waits for the shell's first prompt, and client input is held meanwhile
+    /// (D-SS-38, D-SS-51).
+    resume: ResumeSlot,
+}
+
+/// Held client input is capped like the PTY input queue (D-SS-51); beyond it keys are dropped.
+pub const MAX_HELD_INPUT: usize = 16 * 1024 * 1024;
+/// Largest single write of a draining resume.
+const DRAIN_CHUNK: usize = 64 * 1024;
+
+/// Where client input went while a resume may be pending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hold {
+    /// No resume pending: write it to the PTY.
+    Direct,
+    /// Held behind the resume line.
+    Held,
+    /// The draining hold is full: wait and offer it again.
+    Full,
+}
+
+/// The resume line waits for the shell's first prompt, and client input is held meanwhile
+/// (D-SS-38, D-SS-51).
+#[derive(Debug, Default)]
+pub(crate) struct ResumeSlot {
+    wait: Mutex<Option<ResumeWait>>,
+    /// `wait` is set; read on every `Input` without the lock.
+    armed: AtomicBool,
+}
+
+impl ResumeSlot {
+    /// Waits to type `line` and Enter at the shell's first prompt (D-SS-38).
+    pub(crate) fn arm(&self, line: &str) {
+        let mut bytes = line.as_bytes().to_vec();
+        bytes.push(b'\r');
+        *lock(&self.wait) = Some(ResumeWait {
+            line: bytes,
+            held: Vec::new(),
+            flushing: false,
+        });
+        self.armed.store(true, Ordering::Release);
+    }
+
+    /// Input while a resume is pending: held in order behind the resume line (D-SS-51).
+    /// Before the prompt, past [`MAX_HELD_INPUT`] keys are dropped (as the spec says); while the
+    /// writer drains, a full hold is [`Hold::Full`] and the caller waits (D-SS-74).
+    pub(crate) fn hold(&self, bytes: &[u8]) -> Hold {
+        if !self.armed.load(Ordering::Acquire) {
+            return Hold::Direct;
+        }
+        let mut r = lock(&self.wait);
+        let Some(wait) = r.as_mut() else {
+            return Hold::Direct;
+        };
+        if wait.held.len() + bytes.len() <= MAX_HELD_INPUT {
+            wait.held.extend_from_slice(bytes);
+        } else if wait.flushing {
+            return Hold::Full;
+        }
+        Hold::Held
+    }
+
+    /// Ends a waiting resume: the resume line (when `typed`) goes in front of the held input.
+    /// `false` when nothing waited or another caller ended it. The caller then runs
+    /// [`Self::drain`] on a thread of its own, never the event thread (a full PTY queue
+    /// must not stall other panes' events, D-SS-74).
+    pub(crate) fn finish(&self, typed: bool) -> bool {
+        let mut r = lock(&self.wait);
+        let Some(wait) = r.as_mut() else {
+            return false;
+        };
+        if wait.flushing {
+            return false;
+        }
+        wait.flushing = true;
+        if typed {
+            let held = std::mem::take(&mut wait.held);
+            wait.held = std::mem::take(&mut wait.line);
+            wait.held.extend_from_slice(&held);
+        }
+        true
+    }
+
+    /// Writes what an ended resume holds, and what arrives meanwhile, in order; then input goes
+    /// straight to the PTY again. `write` may block (a full queue).
+    pub(crate) fn drain(&self, mut write: impl FnMut(&[u8])) {
+        loop {
+            let bytes = {
+                let mut r = lock(&self.wait);
+                match r.as_mut() {
+                    Some(w) if !w.held.is_empty() => std::mem::take(&mut w.held),
+                    _ => {
+                        *r = None;
+                        self.armed.store(false, Ordering::Release);
+                        return;
+                    }
+                }
+            };
+            // Bounded writes: the PTY queue takes a write whole or not at all, and the hold may
+            // be as large as that queue.
+            for chunk in bytes.chunks(DRAIN_CHUNK) {
+                write(chunk);
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ResumeWait {
+    /// The resume line and Enter.
+    line: Vec<u8>,
+    /// Client input that arrived before the line was written, in order.
+    held: Vec<u8>,
+    /// The wait ended: a writer thread is draining `held` (input keeps queueing behind it).
+    flushing: bool,
+}
+
+/// A pane's agent note: what the file keeps and whether the agent still runs.
+#[derive(Debug, Default)]
+struct Note {
+    /// The note the state file writes for this pane.
+    file: Option<AgentRow>,
+    /// The agent is believed to be the pane's foreground program. `false` with a `file` note
+    /// is a clear that waits for liveness evidence (D-SS-44).
+    live: bool,
 }
 
 impl std::fmt::Debug for Pane {
@@ -296,7 +427,70 @@ impl Pane {
             cwd: Mutex::new(cwd),
             status: Mutex::new(PaneStatus::default()),
             exit: Mutex::new(None),
+            note: Mutex::new(Note::default()),
+            clear_pending: AtomicBool::new(false),
+            resume: ResumeSlot::default(),
         }
+    }
+
+    /// Waits to type `line` and Enter at the shell's first prompt (D-SS-38).
+    pub(crate) fn arm_resume(&self, line: &str) {
+        self.resume.arm(line);
+    }
+
+    /// See [`ResumeSlot::hold`].
+    pub(crate) fn hold_input(&self, bytes: &[u8]) -> Hold {
+        self.resume.hold(bytes)
+    }
+
+    /// See [`ResumeSlot::finish`].
+    pub(crate) fn finish_resume(&self, typed: bool) -> bool {
+        self.resume.finish(typed)
+    }
+
+    /// See [`ResumeSlot::drain`].
+    pub(crate) fn drain_resume(&self, write: impl FnMut(&[u8])) {
+        self.resume.drain(write);
+    }
+
+    /// A new note from the agent's hook, or the resume note of a cold agent row: the newest
+    /// wins and is written at once (D-SS-37).
+    pub(crate) fn set_note(&self, row: AgentRow) {
+        let mut n = lock(&self.note);
+        n.file = Some(row);
+        n.live = true;
+        self.clear_pending.store(false, Ordering::Release);
+    }
+
+    /// The agent's session ended or the shell is back in the foreground (D-SS-37): the note is
+    /// cleared in memory, but the file keeps it until [`Pane::note_liveness`] (D-SS-44), since
+    /// at logout these can be the last events before the final write.
+    pub(crate) fn note_left(&self) {
+        let mut n = lock(&self.note);
+        if n.file.is_some() && n.live {
+            n.live = false;
+            self.clear_pending.store(true, Ordering::Release);
+        }
+    }
+
+    /// Liveness evidence (the next `CommandRunning true`, or client `Input`): a waiting clear
+    /// is applied. `true` when the file must be written again.
+    pub(crate) fn note_liveness(&self) -> bool {
+        if !self.clear_pending.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut n = lock(&self.note);
+        self.clear_pending.store(false, Ordering::Release);
+        if n.file.is_some() && !n.live {
+            n.file = None;
+            return true;
+        }
+        false
+    }
+
+    /// The note the state file writes for this pane.
+    pub(crate) fn file_note(&self) -> Option<AgentRow> {
+        lock(&self.note).file.clone()
     }
 
     /// Last known working directory.
@@ -516,6 +710,60 @@ pub fn run_writer(sub: &Arc<Sub>, pane: &Pane, stream: &UnixStream) -> io::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A resume drain writes in bounded pieces, in order, line first: a hold as large as the PTY
+    /// queue never becomes one write that can never fit (D-SS-89).
+    #[test]
+    fn a_full_hold_drains_in_bounded_writes_line_first() {
+        let slot = ResumeSlot::default();
+        slot.arm("claude --resume 'x'");
+        let chunk = vec![b'a'; 64 * 1024];
+        while slot.hold(&chunk) == Hold::Held
+            && lock(&slot.wait).as_ref().unwrap().held.len() < MAX_HELD_INPUT
+        {}
+        assert!(slot.finish(true));
+        assert!(!slot.finish(false), "a second finisher");
+        let mut out = Vec::new();
+        let mut biggest = 0;
+        slot.drain(|b| {
+            biggest = biggest.max(b.len());
+            out.extend_from_slice(b);
+        });
+        assert!(biggest <= DRAIN_CHUNK);
+        assert!(out.starts_with(b"claude --resume 'x'\r"));
+        assert_eq!(out.len(), "claude --resume 'x'\r".len() + MAX_HELD_INPUT);
+        assert_eq!(
+            slot.hold(b"k"),
+            Hold::Direct,
+            "input goes straight to the PTY again"
+        );
+    }
+
+    /// Before the prompt keys past the cap are dropped (D-SS-51); while draining a full hold
+    /// asks the caller to wait (D-SS-74), and what it then holds follows the drained bytes.
+    #[test]
+    fn a_full_hold_drops_before_the_prompt_and_waits_while_draining() {
+        let slot = ResumeSlot::default();
+        slot.arm("x");
+        let big = vec![b'a'; MAX_HELD_INPUT];
+        assert_eq!(slot.hold(&big), Hold::Held);
+        assert_eq!(slot.hold(b"dropped"), Hold::Held);
+        assert!(slot.finish(false));
+        assert_eq!(slot.hold(b"late"), Hold::Full);
+        let mut out = Vec::new();
+        let mut offered = false;
+        slot.drain(|b| {
+            out.extend_from_slice(b);
+            if !offered {
+                offered = true;
+                // The drainer took the hold: the waiting caller's retry fits now.
+                assert_eq!(slot.hold(b"late"), Hold::Held);
+            }
+        });
+        assert_eq!(out.len(), MAX_HELD_INPUT + 4);
+        assert!(out.ends_with(b"late"));
+        assert!(!out.windows(7).any(|w| w == b"dropped"));
+    }
 
     fn queued(sub: &Sub) -> (usize, bool) {
         let q = lock(&sub.q);

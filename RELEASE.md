@@ -24,8 +24,12 @@ yet. Placeholders: `<GITHUB_USER>`, `<REPO>`, `<TAP>`, `<AUTHOR_NAME>`.
 3. The `release` workflow runs `just dist` and creates a **draft** release `Inkterm <version>`
    holding `Inkterm-<version>.dmg` and `Inkterm-<version>.dmg.sha256`.
 4. Review the draft: download the DMG, check `shasum -a 256 -c Inkterm-<version>.dmg.sha256`,
-   `lipo -archs` (arm64 and x86_64), `codesign --verify --deep --strict`, mount it and start the
-   app (Gatekeeper steps in `README.md`), edit the notes.
+   `lipo -archs` (arm64 and x86_64) of both `Contents/MacOS/inkterm` and
+   `Contents/MacOS/inkterm-mux` (the session server; signed first, identifier
+   `dev.inkterm.Inkterm.mux`), `codesign --verify --deep --strict`, mount it and start the
+   app (Gatekeeper steps in `README.md`), edit the notes. An update replaces the bundle with
+   `ditto` or an `mv` swap, never `cp` over the binary (D-SS-71): a running server survives
+   either way, but `cp` makes every new launch of the path die with SIGKILL.
 5. Publish the draft in the GitHub UI (or `gh release edit v<version> --draft=false`).
 6. Update the tap `<GITHUB_USER>/<TAP>`: copy `packaging/homebrew/inkterm.rb` to
    `Casks/inkterm.rb`, set `version`, replace `<GITHUB_USER>` and `<REPO>`, put the DMG's

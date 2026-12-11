@@ -1751,6 +1751,7 @@ impl App {
                 play_sample: Box::new(move |pack, volume| sounds.play_sample(pack, volume)),
                 suspend_hotkey: suspend,
                 confirm_kitty: Box::new(move |w, done| crate::settings::kitty_sheet(mtm, w, done)),
+                claude_resume: Box::new(crate::claude_hooks::settings_action),
                 post: Some(post),
             };
             self.settings = Some(crate::settings::SettingsWindow::new(mtm, deps));
@@ -2944,6 +2945,12 @@ impl App {
                 self.mux_notice = Some(text);
                 self.flush_mux_notice();
             }
+            Outcome::OldServer => {
+                // Found after the windows opened: they run without the server; the banner
+                // says how to finish (the next launch asks).
+                self.mux_notice = Some(crate::mux_link::OLD_SERVER);
+                self.flush_mux_notice();
+            }
             Outcome::Quit => {
                 // D-SS-54: a newer GUI owns the sessions now; nothing is ended here.
                 tracing::info!("session server: a newer Inkterm took over; quitting");
@@ -2965,8 +2972,25 @@ impl App {
         let Some(link) = self.mux.as_mut() else {
             return;
         };
-        if let crate::mux_link::Outcome::Notice(text) = link.settle(crate::mux_link::SETTLE_WAIT) {
-            self.mux_notice = Some(text);
+        match link.settle(crate::mux_link::SETTLE_WAIT) {
+            crate::mux_link::Outcome::Notice(text) => self.mux_notice = Some(text),
+            // D-SS-39 / D-SS-88: before the first window, so that a restart opens it on the
+            // new server with the older sessions' windows restored.
+            crate::mux_link::Outcome::OldServer => {
+                if !session_glue::ask_restart_old_sessions() {
+                    tracing::info!("session server: older sessions kept (Later)");
+                    self.mux_notice = Some(crate::mux_link::OLD_SERVER);
+                } else if link.restart_old() {
+                    if let crate::mux_link::Outcome::Notice(text) =
+                        link.settle(crate::mux_link::SETTLE_WAIT)
+                    {
+                        self.mux_notice = Some(text);
+                    }
+                } else {
+                    self.mux_notice = Some(crate::mux_link::OLD_SERVER_STAYS);
+                }
+            }
+            _ => {}
         }
         if crate::mux_link::model_in_server() {
             self.saver.use_server();

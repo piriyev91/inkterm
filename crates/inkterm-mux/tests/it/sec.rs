@@ -139,6 +139,7 @@ fn a_new_pane_token_is_random_and_a_note_client_may_send_agent_note_only() {
         .expect("token");
     assert_ne!(token, token2, "two panes share a token");
 
+    let folder = work.to_string_lossy().into_owned();
     let note = |c: &mut Ctl, pane: u64, token: &str| {
         c.request(|id| Control::AgentNote {
             id,
@@ -146,16 +147,14 @@ fn a_new_pane_token_is_random_and_a_note_client_may_send_agent_note_only() {
             token: Redacted::new(token.to_owned()),
             agent: "claude".into(),
             event: "SessionStart".into(),
-            session_id: None,
-            cwd: None,
+            session_id: Some("0123abcd-0000-4000-8000-00000000beef".into()),
+            cwd: Some(folder.clone()),
         })
     };
     let (mut n, _) = Ctl::welcome(h.socket_path(), ClientKind::Note);
-    // The right token is recognised (the note itself arrives with WP-SS9a); wrong tokens, the
-    // other pane's token and an unknown pane are rejected.
-    assert!(
-        matches!(note(&mut n, key, &token), Control::Err { ref code, .. } if code == ErrCode::UNSUPPORTED)
-    );
+    // The right token is accepted (WP-SS9a); wrong tokens, the other pane's token and an
+    // unknown pane are rejected.
+    assert!(matches!(note(&mut n, key, &token), Control::Ok { .. }));
     assert!(
         matches!(note(&mut n, key, "0".repeat(32).as_str()), Control::Err { ref code, .. } if code == ErrCode::BAD_REQUEST)
     );
@@ -482,4 +481,43 @@ fn the_server_end_of_a_data_connection_hangs_up_when_the_pane_is_unknown() {
     raw.write_all(&[0, 0, 0, 1, 0x06]).expect("write");
     let mut buf = [0u8; 1];
     assert!(matches!(raw.read(&mut buf), Ok(0) | Err(_)));
+}
+
+/// D-SS-27: the server owns `INKTERM_PANE_ID`, `INKTERM_PANE_TOKEN` and `INKTERM_MUX_SOCKET`
+/// also when a client puts them inside `options.env` (a profile's env).
+#[test]
+fn the_server_owned_variables_win_over_options_env() {
+    let td = TestDir::new();
+    let work = td.scratch();
+    let h = start_inproc(td.path());
+    let mut gui = Ctl::gui(h.socket_path());
+    let mut opts = shell(&work);
+    opts["env"] = serde_json::json!([
+        ["INKTERM_PANE_ID", "999"],
+        ["INKTERM_PANE_TOKEN", "00000000000000000000000000000000"],
+        ["INKTERM_MUX_SOCKET", "/tmp/elsewhere.sock"],
+        ["KEEP_ME", "yes"]
+    ]);
+    let key = gui.spawn(opts, 200, 24);
+    let mut data = DataClient::subscribe(h.socket_path(), key, 200, 24);
+    data.input("echo V=$INKTERM_PANE_ID:$INKTERM_PANE_TOKEN:$INKTERM_MUX_SOCKET:$KEEP_ME END\n");
+    assert!(data.pump_until(|c| {
+        c.text()
+            .lines()
+            .any(|l| l.starts_with("V=") && l.contains(" END"))
+    }));
+    let line = data
+        .text()
+        .lines()
+        .find(|l| l.starts_with("V=") && l.contains(" END"))
+        .unwrap()
+        .trim_end()
+        .to_owned();
+    let v: Vec<&str> = line["V=".len()..line.len() - " END".len()]
+        .split(':')
+        .collect();
+    assert_eq!(v[0], key.to_string(), "{line}");
+    assert_ne!(v[1], "00000000000000000000000000000000", "{line}");
+    assert_eq!(v[2], h.socket_path().to_str().unwrap(), "{line}");
+    assert_eq!(v[3], "yes", "{line}");
 }

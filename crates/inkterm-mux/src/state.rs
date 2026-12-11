@@ -92,6 +92,12 @@ pub fn load(paths: &StatePaths, log: &Log) -> (Model, u64) {
             }
         },
         Ok(None) => {}
+        // Too large: set aside like a corrupt file, never overwritten by the first save.
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            let r = set_aside(&paths.file, &format!("{STATE_NAME}.bad"));
+            log.line(format_args!("state too large: set aside ok={}", r.is_ok()));
+            return (Model::default(), 1);
+        }
         Err(e) => {
             log.line(format_args!("state read failed: {}", e.kind()));
             return (Model::default(), 1);
@@ -198,6 +204,19 @@ mod tests {
         fs::write(&p.file, b"{ cut").unwrap();
         let _ = load(&p, &Log::none());
         assert!(p.file.with_file_name("session.json.bad").exists());
+
+        // Too large to read: set aside too, so the first save cannot overwrite it.
+        let big = usize::try_from(MAX_FILE_BYTES).unwrap() + 1;
+        fs::write(&p.file, vec![b' '; big]).unwrap();
+        let (m, next) = load(&p, &Log::none());
+        assert_eq!((m, next), (Model::default(), 1));
+        assert!(!p.file.exists());
+        assert_eq!(
+            fs::metadata(p.file.with_file_name("session.json.bad"))
+                .unwrap()
+                .len(),
+            MAX_FILE_BYTES + 1
+        );
     }
 
     #[test]

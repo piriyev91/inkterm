@@ -18,17 +18,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use inkterm_mux_proto::{
     ClientKind, Control, DataFrame, Decoder, ErrCode, ExitStatus, Frame, FrameType, Incoming,
-    PROTO_MAX, PROTO_MIN, PaneEventKind, Size, answer_hello, decode_control,
+    PROTO_MAX, PROTO_MIN, PaneEventKind, Resume, Size, answer_hello, decode_control,
 };
-use inkterm_term::{OutputTap, PtyOptions, TermEvent, TermSize, Terminal, TerminalConfig};
+use inkterm_term::{
+    OutputTap, PromptMarkKind, PtyOptions, TermEvent, TermSize, Terminal, TerminalConfig,
+};
 
 use inkterm_mux_proto::{Facts, KeyedFacts, ModelSnapshot};
 use inkterm_workspace::Event as StatusEvent;
 
 use crate::dir::{self, Claim, DirError};
 use crate::log::Log;
-use crate::model::{Model, PutError};
-use crate::pane::{Hub, Pane, Sub, run_writer};
+use crate::model::{AgentRow, Model, Overlay, PutError};
+use crate::pane::{Hold, Hub, Pane, Sub, run_writer};
 use crate::state::{self, StatePaths};
 use crate::sys;
 
@@ -55,6 +57,8 @@ const ACCEPT_POLL: Duration = Duration::from_millis(500);
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 /// Pause between retries while a pane's input queue is full (only while blocked).
 const INPUT_RETRY: Duration = Duration::from_millis(5);
+/// How long a resume line waits for the shell's first prompt (D-SS-51).
+pub const RESUME_WAIT: Duration = Duration::from_secs(5);
 /// Default idle grace (D-SS-74).
 pub const DEFAULT_IDLE_GRACE: Duration = Duration::from_secs(30);
 /// Sentinel key, never a pane key.
@@ -176,6 +180,23 @@ impl Handle {
     /// Writes the state file now (tests and diagnostics); nothing while frozen.
     pub fn write_state(&self) {
         self.inner.write_state();
+    }
+}
+
+/// Test only (debug builds): the one protocol this server claims, to play an older server
+/// (WP-SS10). `u32::MAX`: the build's own range.
+static TEST_PROTO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// Debug builds: makes this server speak only protocol `proto` (an older server, WP-SS10).
+pub fn set_test_proto(proto: u32) {
+    TEST_PROTO.store(proto, Ordering::Relaxed);
+}
+
+/// The protocols this server answers `Hello` with.
+fn proto_range() -> (u32, u32) {
+    match TEST_PROTO.load(Ordering::Relaxed) {
+        u32::MAX => (PROTO_MIN, PROTO_MAX),
+        p => (p, p),
     }
 }
 
@@ -378,6 +399,18 @@ pub fn start(config: Config) -> Result<Start, DirError> {
     }))
 }
 
+/// The live panes' folders and agent notes, for the file and `Model.Get` (D-SS-10, FR-SS-7).
+fn overlay_of(panes: &HashMap<u64, Arc<Pane>>) -> Overlay {
+    let mut overlay = Overlay::default();
+    for (&key, pane) in panes {
+        if let Some(cwd) = pane.cwd() {
+            overlay.cwds.insert(key, cwd);
+        }
+        overlay.agents.insert(key, pane.file_note());
+    }
+    overlay
+}
+
 fn real_spawn(req: SpawnRequest) -> io::Result<Terminal> {
     Terminal::spawn_tapped(req.size, req.config, &req.options, req.wakeup, req.tap)
 }
@@ -459,14 +492,9 @@ impl Inner {
     /// and the tombstones. Nothing while frozen (D-SS-45).
     fn write_state(&self) {
         let Some(paths) = &self.paths else { return };
-        let (cwds, next_key) = {
+        let (overlay, next_key) = {
             let st = lock(&self.state);
-            let cwds = st
-                .panes
-                .iter()
-                .filter_map(|(&k, p)| p.cwd().map(|c| (k, c)))
-                .collect::<std::collections::BTreeMap<_, _>>();
-            (cwds, st.next_key)
+            (overlay_of(&st.panes), st.next_key)
         };
         let bytes = {
             let mut ms = lock(&self.model);
@@ -474,8 +502,16 @@ impl Inner {
                 return;
             }
             ms.due = None;
-            ms.model.file_bytes(&cwds, next_key)
+            ms.model.file_bytes(&overlay, next_key)
         };
+        // Never a file the next start could not read: the last good one stays.
+        if bytes.len() as u64 > crate::model::MAX_FILE_BYTES {
+            self.log.line(format_args!(
+                "state write skipped: too large bytes={}",
+                bytes.len()
+            ));
+            return;
+        }
         let _guard = lock(&self.write_lock);
         if let Err(e) = state::write_atomic(&paths.file, &bytes) {
             self.log
@@ -507,15 +543,11 @@ impl Inner {
     /// (`Model.Get`).
     fn snapshot(&self) -> ModelSnapshot {
         let now = self.now();
-        let (mut facts, cwds) = {
+        let (mut facts, overlay) = {
             let st = lock(&self.state);
             let mut facts = Vec::new();
-            let mut cwds = std::collections::BTreeMap::new();
             for (&key, pane) in &st.panes {
                 let cwd = pane.cwd();
-                if let Some(c) = &cwd {
-                    cwds.insert(key, c.clone());
-                }
                 facts.push(KeyedFacts {
                     key,
                     facts: Facts {
@@ -527,7 +559,7 @@ impl Inner {
                     },
                 });
             }
-            (facts, cwds)
+            (facts, overlay_of(&st.panes))
         };
         let ms = lock(&self.model);
         for (&key, &status) in &ms.model.tombstones {
@@ -545,7 +577,7 @@ impl Inner {
         facts.sort_by_key(|f| f.key);
         ModelSnapshot {
             rev: ms.model.rev,
-            doc: crate::model::overlaid(&ms.model.doc, &cwds),
+            doc: crate::model::overlaid(&ms.model.doc, &overlay),
             facts,
         }
     }
@@ -768,10 +800,11 @@ fn control_session(
         return false;
     };
     let kind = *kind;
+    let (proto_min, proto_max) = proto_range();
     let answer = answer_hello(
         &hello,
-        PROTO_MIN,
-        PROTO_MAX,
+        proto_min,
+        proto_max,
         BUILD,
         std::process::id(),
         inner.started,
@@ -844,34 +877,93 @@ fn err(id: u64, code: &str) -> Control {
     }
 }
 
+/// Applies an `Agent.Note` from a pane whose token matched (D-SS-36..D-SS-37, D-SS-50,
+/// D-SS-52): a session end clears the note (in memory first, D-SS-44); any other event sets
+/// it. `Ok(true)` when the file must be written; `Err` names the failed check.
+fn agent_note(
+    pane: &Pane,
+    agent: &str,
+    event: &str,
+    session_id: Option<String>,
+    cwd: Option<String>,
+) -> Result<bool, &'static str> {
+    if !crate::agent::known_agent(agent) {
+        return Err("agent");
+    }
+    if event == crate::agent::SESSION_END {
+        pane.note_left();
+        return Ok(false);
+    }
+    let Some(session_id) = session_id.filter(|id| crate::agent::valid_session_id(id)) else {
+        return Err("id");
+    };
+    let Some(cwd) = cwd.filter(|c| crate::agent::valid_folder(c)) else {
+        return Err("cwd");
+    };
+    pane.set_note(AgentRow {
+        name: agent.to_owned(),
+        session_id,
+        cwd: Some(cwd),
+    });
+    Ok(true)
+}
+
+/// A `note` client's request: `Agent.Note` only (FR-SS-7); `false` closes the connection.
+fn note_request(inner: &Arc<Inner>, conn: &Arc<Conn>, msg: Control) -> bool {
+    // An interface limit (D-SS-26, FR-SS-7): a note client may send `Agent.Note` only.
+    match msg {
+        Control::AgentNote {
+            id,
+            pane,
+            token,
+            agent,
+            event,
+            session_id,
+            cwd,
+        } => {
+            let known = lock(&inner.state).panes.get(&pane).cloned();
+            let reply = match known {
+                Some(p) if token.matches(p.token()) && !p.is_dead() => {
+                    match agent_note(&p, &agent, &event, session_id, cwd) {
+                        Ok(write) => {
+                            inner
+                                .log
+                                .line(format_args!("agent note key={pane} write={write}"));
+                            if write {
+                                inner.mark_dirty();
+                            }
+                            ok(id)
+                        }
+                        Err(why) => {
+                            // Outcome only: never the id, the folder or the token (D-SS-28).
+                            inner.log.line(format_args!("agent note rejected: {why}"));
+                            err(id, ErrCode::BAD_REQUEST)
+                        }
+                    }
+                }
+                _ => {
+                    inner.log.line(format_args!("agent note rejected: token"));
+                    err(id, ErrCode::BAD_REQUEST)
+                }
+            };
+            conn.send(&reply)
+        }
+        other => {
+            inner
+                .log
+                .line(format_args!("note client sent another message: closed"));
+            if let Some(id) = other.id() {
+                conn.send(&err(id, ErrCode::BAD_REQUEST));
+            }
+            false
+        }
+    }
+}
+
 /// Answers one request; `false` closes the connection.
 fn handle_request(inner: &Arc<Inner>, conn: &Arc<Conn>, kind: ClientKind, msg: Control) -> bool {
     if kind == ClientKind::Note {
-        // An interface limit (D-SS-26, FR-SS-7): a note client may send `Agent.Note` only.
-        return match msg {
-            Control::AgentNote {
-                id, pane, token, ..
-            } => {
-                let known = lock(&inner.state).panes.get(&pane).cloned();
-                let reply = match known {
-                    Some(p) if token.matches(p.token()) => err(id, ErrCode::UNSUPPORTED),
-                    _ => {
-                        inner.log.line(format_args!("agent note rejected: token"));
-                        err(id, ErrCode::BAD_REQUEST)
-                    }
-                };
-                conn.send(&reply)
-            }
-            other => {
-                inner
-                    .log
-                    .line(format_args!("note client sent another message: closed"));
-                if let Some(id) = other.id() {
-                    conn.send(&err(id, ErrCode::BAD_REQUEST));
-                }
-                false
-            }
-        };
+        return note_request(inner, conn, msg);
     }
     match msg {
         Control::PaneSpawn {
@@ -881,9 +973,28 @@ fn handle_request(inner: &Arc<Inner>, conn: &Arc<Conn>, kind: ClientKind, msg: C
             env,
             config,
             size,
-            ..
+            resume,
         } => {
-            let (reply, fault) = spawn_pane(inner, id, key, &options, &env.0, &config, size);
+            let resume = resume.and_then(|r| match checked_resume(&r) {
+                Ok(line) => Some((r, line)),
+                Err(why) => {
+                    // A hand-edited file (D-SS-52): one warning, by outcome only.
+                    inner.log.line(format_args!("agent resume rejected: {why}"));
+                    None
+                }
+            });
+            let (reply, fault) = spawn_pane(
+                inner,
+                id,
+                SpawnArgs {
+                    key,
+                    options: &options,
+                    env: &env.0,
+                    config: &config,
+                    size,
+                    resume,
+                },
+            );
             let sent = conn.send(&reply);
             // The fault follows the reply, so the client knows the key first (D-SS-74.4).
             if let Some((key, code)) = fault {
@@ -1043,25 +1154,57 @@ pub fn parse_spawn(
         }
         opts.env.push((k.clone(), v.clone()));
     }
+    // ... also inside `options` (profile env, D-SS-78).
+    opts.env.retain(|(k, _)| {
+        !matches!(
+            k.as_str(),
+            "INKTERM_PANE_ID" | "INKTERM_PANE_TOKEN" | "INKTERM_MUX_SOCKET"
+        )
+    });
     Ok((opts, cfg, TermSize::new(size.rows, size.cols)))
+}
+
+/// A `Pane.Spawn`'s arguments.
+struct SpawnArgs<'a> {
+    key: Option<u64>,
+    options: &'a serde_json::Value,
+    env: &'a std::collections::BTreeMap<String, String>,
+    config: &'a serde_json::Value,
+    size: Size,
+    /// A checked agent resume and its line (D-SS-38).
+    resume: Option<(Resume, String)>,
+}
+
+/// D-SS-38, D-SS-50, D-SS-52: the resume line of a cold agent row, built from the built-in
+/// template only; `Err` names the failed check.
+fn checked_resume(r: &Resume) -> Result<String, &'static str> {
+    if !crate::agent::known_agent(&r.agent) {
+        return Err("agent");
+    }
+    if !r.cwd.as_deref().is_some_and(crate::agent::valid_folder) {
+        return Err("cwd");
+    }
+    crate::agent::resume_line(&r.agent, &r.session_id).ok_or("id")
 }
 
 fn spawn_pane(
     inner: &Arc<Inner>,
     id: u64,
-    key: Option<u64>,
-    options: &serde_json::Value,
-    env: &std::collections::BTreeMap<String, String>,
-    config: &serde_json::Value,
-    size: Size,
+    args: SpawnArgs<'_>,
 ) -> (Control, Option<(u64, &'static str)>) {
-    let Ok((opts, cfg, term_size)) = parse_spawn(options, config, env, size) else {
+    let Ok((mut opts, cfg, term_size)) =
+        parse_spawn(args.options, args.config, args.env, args.size)
+    else {
         return (err(id, ErrCode::BAD_REQUEST), None);
     };
+    // The resumed agent's shell starts in the agent's folder (D-SS-38, D-SS-50).
+    if let Some(cwd) = args.resume.as_ref().and_then(|(r, _)| r.cwd.as_ref()) {
+        opts.cwd = Some(PathBuf::from(cwd));
+    }
     let key = {
         let mut st = lock(&inner.state);
         let live = st.panes.len() + st.reserved.len();
-        let key = key.unwrap_or(st.next_key);
+        let key = args.key.unwrap_or(st.next_key);
         if live >= MAX_PANES
             || key == 0
             || key == STOP_EVENTS
@@ -1073,7 +1216,7 @@ fn spawn_pane(
         st.next_key = st.next_key.max(key.saturating_add(1));
         key
     };
-    let result = spawn_reserved(inner, id, key, opts, cfg, term_size);
+    let result = spawn_reserved(inner, id, key, opts, cfg, term_size, args.resume);
     lock(&inner.state).reserved.remove(&key);
     result
 }
@@ -1087,6 +1230,7 @@ fn spawn_reserved(
     mut opts: PtyOptions,
     cfg: TerminalConfig,
     term_size: TermSize,
+    resume: Option<(Resume, String)>,
 ) -> (Control, Option<(u64, &'static str)>) {
     let reply = Control::Ok {
         id,
@@ -1133,11 +1277,47 @@ fn spawn_reserved(
         return fault(ErrCode::FAULT_SPAWN_FAILED);
     };
     let pane = Arc::new(Pane::new(key, terminal, hub, token, cwd));
+    if let Some((r, line)) = resume {
+        // The note is the resumed agent's from the start (D-SS-37); the line waits for the
+        // first prompt, at most `RESUME_WAIT` (D-SS-51).
+        pane.set_note(AgentRow {
+            name: r.agent,
+            session_id: r.session_id,
+            cwd: r.cwd,
+        });
+        pane.arm_resume(&line);
+        let (p, i) = (Arc::clone(&pane), Arc::clone(inner));
+        let _ = std::thread::Builder::new()
+            .name(format!("mux-resume-{key}"))
+            .spawn(move || {
+                std::thread::sleep(RESUME_WAIT);
+                if p.finish_resume(false) {
+                    p.drain_resume(|b| write_input_all(&p, b));
+                    p.note_left();
+                    i.log
+                        .line(format_args!("agent resume: no prompt key={}", p.key));
+                    i.broadcast_gui(&Control::PaneEvent {
+                        key: p.key,
+                        event: PaneEventKind::Notice {
+                            code: ErrCode::NOTICE_RESUME_NO_PROMPT.to_owned(),
+                        },
+                    });
+                }
+            });
+    }
     lock(&inner.state).panes.insert(key, pane);
     // A key started again is no longer ended.
     lock(&inner.model).model.tombstones.remove(&key);
     inner.log.line(format_args!("pane spawned key={key}"));
     (reply, None)
+}
+
+/// Writes `bytes` to the pane's PTY, waiting while its input queue is full (never dropped,
+/// D-SS-74); gives up when the pane ends.
+fn write_input_all(pane: &Pane, bytes: &[u8]) {
+    while !pane.is_dead() && pane.terminal.write_input(bytes).is_err() {
+        std::thread::sleep(INPUT_RETRY);
+    }
 }
 
 /// Hangs a pane up and removes it; `false` when there is no such pane.
@@ -1207,6 +1387,23 @@ fn data_session(
             };
             match data {
                 DataFrame::Input(bytes) => {
+                    // Held, in order, while a resume line waits for its prompt (D-SS-51); while
+                    // its writer drains, a full hold makes this connection wait (D-SS-74).
+                    let direct = loop {
+                        match pane.hold_input(&bytes) {
+                            Hold::Held => break false,
+                            Hold::Direct => break true,
+                            Hold::Full if pane.is_dead() || conn.is_closed() => break false,
+                            Hold::Full => std::thread::sleep(INPUT_RETRY),
+                        }
+                    };
+                    if !direct {
+                        continue;
+                    }
+                    // Typing is liveness evidence for a waiting note clear (D-SS-44).
+                    if pane.note_liveness() {
+                        inner.mark_dirty();
+                    }
                     // Input is never dropped (D-SS-74): while the PTY write queue is full this
                     // connection's thread stops reading, so the kernel socket buffer fills and the
                     // client's writes block. Only this connection waits.
@@ -1338,6 +1535,30 @@ fn handle_event(inner: &Arc<Inner>, pane: &Arc<Pane>, event: &TermEvent) {
             ));
         }
         TermEvent::Cwd { path, .. } => set_cwd(inner, pane, path.clone()),
+        // The shell is back in the foreground (D-SS-37), or runs the next command: liveness
+        // evidence for a waiting clear (D-SS-44).
+        TermEvent::CommandRunning { running: false } => pane.note_left(),
+        // The shell's first prompt: the waiting resume line is typed (D-SS-38).
+        TermEvent::PromptMark(m) if m.kind == PromptMarkKind::PromptStart => {
+            if pane.finish_resume(true) {
+                inner
+                    .log
+                    .line(format_args!("agent resumed key={}", pane.key));
+                // Off the event thread: the writes may wait on a full PTY queue.
+                let p = Arc::clone(pane);
+                let spawned = std::thread::Builder::new()
+                    .name(format!("mux-resume-write-{}", pane.key))
+                    .spawn(move || p.drain_resume(|b| write_input_all(&p, b)));
+                if spawned.is_err() {
+                    pane.drain_resume(|b| write_input_all(pane, b));
+                }
+            }
+        }
+        TermEvent::CommandRunning { running: true } => {
+            if pane.note_liveness() {
+                inner.mark_dirty();
+            }
+        }
         TermEvent::CommandFinished { .. } => {
             // The process folder, for shells that report none through OSC 7 (D-SS-34).
             let pid = pane
@@ -1596,11 +1817,14 @@ mod tests {
                     spawn_pane(
                         &inner,
                         1,
-                        Some(77),
-                        &opts,
-                        &BTreeMap::new(),
-                        &serde_json::Value::Null,
-                        size(80, 24),
+                        SpawnArgs {
+                            key: Some(77),
+                            options: &opts,
+                            env: &BTreeMap::new(),
+                            config: &serde_json::Value::Null,
+                            size: size(80, 24),
+                            resume: None,
+                        },
                     )
                     .0
                 })

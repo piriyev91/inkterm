@@ -14,6 +14,7 @@ mod arch_rules;
 #[cfg(test)]
 mod audit_b_tests;
 mod carry;
+mod claude_hooks;
 mod cli;
 mod close;
 mod config_bridge;
@@ -202,6 +203,8 @@ pub fn run() -> ExitCode {
     let proxy = event_loop.create_proxy();
     // Session server (WP-SS5a): connecting (and starting it when none answers) runs on a thread
     // while the windows and the GPU come up (D-SS-2).
+    mux_link::set_resume_agents(effective.session_resume_agents);
+    claude_hooks::refresh_installed_shim();
     let mux = match mux_link::choose(&mux_link::Choice::of(&effective)) {
         mux_link::Mode::Monolithic(why) => {
             tracing::info!(why, "session server not used");

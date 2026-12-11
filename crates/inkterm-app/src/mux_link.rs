@@ -46,9 +46,30 @@ struct ModelState {
     status: BTreeMap<u64, inkterm_workspace::StatusSnapshot>,
     /// Keys a restore attached to: the rest of `live` are orphans (D-SS-10).
     claimed: BTreeSet<u64>,
+    /// The agent notes of the document's rows (FR-SS-7), taken by the cold start of each row;
+    /// empty with `session.resume_agents = "off"`.
+    agents: BTreeMap<u64, inkterm_mux::model::AgentRow>,
 }
 
 static MODEL: Mutex<Option<ModelState>> = Mutex::new(None);
+
+/// `session.resume_agents` of this run (D-SS-38); read at each attach.
+static RESUME_AGENTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Sets `session.resume_agents` for this run (launch only).
+pub(crate) fn set_resume_agents(on: bool) {
+    RESUME_AGENTS.store(on, std::sync::atomic::Ordering::Release);
+}
+
+/// The agent resume of the row `key`, taken once (D-SS-38, D-SS-65).
+fn take_resume(key: u64) -> Option<inkterm_mux_proto::Resume> {
+    let row = MODEL.lock().ok()?.as_mut()?.agents.remove(&key)?;
+    Some(inkterm_mux_proto::Resume {
+        agent: row.name,
+        session_id: row.session_id,
+        cwd: row.cwd,
+    })
+}
 
 /// How the next pane spawn on this thread is made (restore and orphan tabs, D-SS-10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +236,9 @@ fn model_from(data: &serde_json::Value) -> ModelState {
         ..ModelState::default()
     };
     if !data["doc"].is_null() {
+        if RESUME_AGENTS.load(std::sync::atomic::Ordering::Acquire) {
+            m.agents = inkterm_mux::model::agents_of(&data["doc"]);
+        }
         match serde_json::from_value::<Session>(data["doc"].clone()) {
             Ok(s) if s.version == crate::layout::session::SESSION_VERSION => m.doc = Some(s),
             Ok(s) => tracing::warn!(
@@ -380,12 +404,20 @@ pub(crate) fn spawn_terminal(
             Some(Plan::Cold(k)) => Some(k),
             _ => None,
         };
+        let resume = key.and_then(take_resume);
         let w = Arc::clone(&wakeup);
-        let mut started = remote.spawn_keyed(key, size, config.clone(), options, move || w());
+        let mut started = remote.spawn_keyed(
+            key,
+            resume.clone(),
+            size,
+            config.clone(),
+            options,
+            move || w(),
+        );
         if key.is_some() && matches!(started, Err(RemoteError::Refused(_))) {
             // The old key is taken: the row starts under a new one.
             let w = Arc::clone(&wakeup);
-            started = remote.spawn_keyed(None, size, config.clone(), options, move || w());
+            started = remote.spawn_keyed(None, resume, size, config.clone(), options, move || w());
         }
         match started {
             Ok((term, pane)) => {
@@ -402,6 +434,14 @@ pub(crate) fn spawn_terminal(
 
 /// D-SS-5 notice, one per window after the panes started again.
 pub(crate) const RESTARTED: &str = "The session server stopped; sessions were restarted.";
+/// The banner while sessions of an older Inkterm keep running (D-SS-39, D-SS-88).
+pub(crate) const OLD_SERVER: &str =
+    "Sessions are running on an older Inkterm. Restart them to finish the update.";
+/// Restart Sessions could not stop the older server.
+pub(crate) const OLD_SERVER_STAYS: &str =
+    "The older sessions could not be stopped; this window runs without them.";
+/// How long Restart Sessions waits for the older server to end.
+const OLD_STOP_WAIT: Duration = Duration::from_secs(5);
 
 /// The next spawn starts the server's pane `key` cold, under its old key (D-SS-5, D-SS-35).
 pub(crate) fn plan_cold(key: u64) {
@@ -533,6 +573,9 @@ pub(crate) enum Outcome {
     Recover(&'static str),
     /// A newer GUI took over: quit without ending anything (D-SS-54).
     Quit,
+    /// A server of an older Inkterm runs (D-SS-39): nothing is ended; the app asks Restart
+    /// Sessions or Later ([`Link::restart_old`]) and runs without the server meanwhile.
+    OldServer,
     /// What happened to the server's pane `key` (D-SS-11): the GUI's status source.
     Pane {
         key: u64,
@@ -568,6 +611,8 @@ pub(crate) struct Link {
     /// every window (D-SS-5, WP-SS8).
     lost: bool,
     off: bool,
+    /// The pid of a running server of an older Inkterm (D-SS-39).
+    old: Option<i32>,
 }
 
 impl std::fmt::Debug for Link {
@@ -595,6 +640,7 @@ impl Link {
             replaced: false,
             lost: false,
             off: false,
+            old: None,
         };
         let mut link = link;
         link.attempt();
@@ -721,6 +767,17 @@ impl Link {
                 }
                 self.recovered(Outcome::None, RESTARTED)
             }
+            Err(ConnectError::OldServer { pid, proto_max }) => {
+                tracing::warn!(
+                    pid,
+                    proto_max,
+                    "session server: an older Inkterm's server runs; in-app panes until restart"
+                );
+                self.off = true;
+                self.old = Some(pid);
+                self.lost = false;
+                Outcome::OldServer
+            }
             Err(ConnectError::Exhausted) => {
                 tracing::warn!("session server: {KEEPS_STOPPING}");
                 self.off = true;
@@ -732,6 +789,26 @@ impl Link {
                 self.recovered(Outcome::None, RESTARTED)
             }
         }
+    }
+
+    /// Restart Sessions (D-SS-88): stops the older server (`SIGTERM`: its panes end, its state
+    /// stays for a cold restore with agent resume) and connects again, which starts a server
+    /// of this build. `false` when there was none or it did not end.
+    pub(crate) fn restart_old(&mut self) -> bool {
+        let Some(pid) = self.old.take() else {
+            return false;
+        };
+        if !inkterm_mux::client::stop_old_server(pid, OLD_STOP_WAIT) {
+            tracing::warn!(pid, "session server: the older server did not end");
+            return false;
+        }
+        tracing::info!(
+            pid,
+            "session server: the older server ended; starting this build's"
+        );
+        self.off = false;
+        self.attempt();
+        true
     }
 
     /// After a lost connection the windows start their panes again, wherever this run keeps

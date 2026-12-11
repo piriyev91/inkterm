@@ -168,6 +168,14 @@ pub enum PaneEventKind {
         /// One of the `ErrCode::FAULT_*` codes.
         code: String,
     },
+    /// A one-line notice for the pane's window; fixed code, never free text (WP-SS9b).
+    Notice {
+        /// One of the `ErrCode::NOTICE_*` codes.
+        code: String,
+    },
+    /// An event kind of a newer peer: ignored (additive protocol, D-SS-17).
+    #[serde(other)]
+    Other,
 }
 
 const fn yes() -> bool {
@@ -180,6 +188,8 @@ pub struct ErrCode;
 impl ErrCode {
     /// Unknown message kind (never fatal).
     pub const UNSUPPORTED: &'static str = "unsupported";
+    /// `Notice`: an agent row was not resumed because the shell showed no prompt (D-SS-51).
+    pub const NOTICE_RESUME_NO_PROMPT: &'static str = "resume_no_prompt";
     /// `Model.Put` with a stale revision.
     pub const STALE_REV: &'static str = "stale_rev";
     /// No pane with that key.

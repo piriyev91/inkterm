@@ -34,6 +34,56 @@ pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     }
 }
 
+/// The pid of the process at the other end of a connected Unix socket (`LOCAL_PEERPID`).
+///
+/// # Errors
+/// The `getsockopt` failure.
+pub fn peer_pid(stream: &UnixStream) -> io::Result<i32> {
+    let mut pid: libc::pid_t = 0;
+    let mut len = libc::socklen_t::try_from(std::mem::size_of::<libc::pid_t>()).unwrap_or(4);
+    // SAFETY: the descriptor is a connected Unix socket owned by `stream`; `pid` and `len` are
+    // valid out-pointers of the sizes passed.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&raw mut pid).cast(),
+            &raw mut len,
+        )
+    };
+    if rc == 0 {
+        Ok(pid)
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Sends `SIGTERM` to `pid`; `Ok(false)` when no such process exists.
+///
+/// # Errors
+/// The `kill` failure other than `ESRCH` (`EPERM`: not this user's process).
+pub fn terminate(pid: i32) -> io::Result<bool> {
+    // SAFETY: `kill` has no memory preconditions.
+    if unsafe { libc::kill(pid, libc::SIGTERM) } == 0 {
+        return Ok(true);
+    }
+    let e = io::Error::last_os_error();
+    if e.raw_os_error() == Some(libc::ESRCH) {
+        Ok(false)
+    } else {
+        Err(e)
+    }
+}
+
+/// Whether a process `pid` exists (signal 0).
+#[must_use]
+pub fn exists(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    let rc = unsafe { libc::kill(pid, 0) };
+    rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
 /// The account record of a uid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {

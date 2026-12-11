@@ -307,6 +307,16 @@ config_enum! {
 }
 
 config_enum! {
+    /// `session.resume_agents` (FR-SS-7).
+    ResumeAgents default Auto {
+        /// Coding agents start again in their panes after a reboot.
+        Auto = "auto",
+        /// Agent panes come back as plain shells.
+        Off = "off",
+    }
+}
+
+config_enum! {
     /// `window.new_tab_cwd`.
     NewTabCwd default Inherit {
         /// The focused pane's working directory.
@@ -1040,6 +1050,8 @@ pub struct Session {
     /// Panes live in the session server and survive a quit (`false`: in-app panes, D-SS-6).
     /// Read at launch only.
     pub persistent: bool,
+    /// Resume coding agents in their panes on a cold restore (FR-SS-7, D-SS-38).
+    pub resume_agents: ResumeAgents,
 }
 
 /// `[hotkey_window]` (FR-HK).
@@ -1588,6 +1600,8 @@ pub static FIELDS: &[Field] = &[
         "Profile of its panes."),
     field!("session"."persistent" => session.persistent: Kind::Bool,
         "Keep shells running in the session server after Inkterm quits."),
+    field!("session"."resume_agents" => session.resume_agents: Kind::Enum(ResumeAgents::NAMES),
+        "Start coding agents again in their panes after a reboot."),
 ];
 
 /// The field `section.key`.

@@ -147,6 +147,8 @@ pub enum ButtonAction {
     PlaySample,
     /// Opens the file in the default editor (`open_config_file`).
     OpenConfig,
+    /// Enables or removes Claude resume: Inkterm's hooks in `~/.claude/settings.json` (D-SS-63).
+    ClaudeResume,
 }
 
 /// The control of a row (FR-SET-2).
@@ -462,6 +464,22 @@ pub static ROWS: &[Row] = &[
         Toggle,
     )
     .hint("Shells keep running in the session server. Applies at the next launch."),
+    Row::new(
+        General,
+        "",
+        "Resume agents after a reboot",
+        "session.resume_agents",
+        Segmented(&[("Auto", "auto"), ("Off", "off")]),
+    )
+    .hint("Coding agents start again in their panes, with Claude resume enabled."),
+    Row::new(
+        General,
+        "",
+        "Claude resume",
+        "",
+        Button(ButtonAction::ClaudeResume),
+    )
+    .hint("Adds Inkterm's hooks to ~/.claude/settings.json; a backup is kept."),
     Row::new(General, "", "Quick bar", "window.quick_bar", Toggle),
     Row::new(
         General,

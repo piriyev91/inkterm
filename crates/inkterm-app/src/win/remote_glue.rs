@@ -114,7 +114,13 @@ impl Win {
                     self.force_frame = true;
                 }
             }
-            PaneEventKind::Cwd { .. } | PaneEventKind::Fault { .. } => {}
+            PaneEventKind::Notice { code } => {
+                if let Some(text) = notice_text(code) {
+                    tracing::info!(code = %code, "session server: pane notice");
+                    self.show_notice(id, &format!(" {text} "));
+                }
+            }
+            PaneEventKind::Cwd { .. } | PaneEventKind::Fault { .. } | PaneEventKind::Other => {}
         }
     }
 
@@ -182,3 +188,11 @@ impl Win {
         }
     }
 }
+
+/// The text of a server `Notice` code; `None` for a code this build does not know.
+fn notice_text(code: &str) -> Option<&'static str> {
+    (code == inkterm_mux_proto::ErrCode::NOTICE_RESUME_NO_PROMPT).then_some(RESUME_NO_PROMPT)
+}
+
+/// D-SS-51 notice.
+pub(crate) const RESUME_NO_PROMPT: &str = "Agent not resumed: the shell showed no prompt.";

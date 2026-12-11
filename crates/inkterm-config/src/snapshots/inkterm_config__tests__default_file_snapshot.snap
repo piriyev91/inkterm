@@ -355,6 +355,8 @@ profile = "default"
 [session]
 # Keep shells running in the session server after Inkterm quits.
 persistent = false
+# Start coding agents again in their panes after a reboot. One of: auto | off.
+resume_agents = "auto"
 
 # Key bindings: "chord" = "action" (SPEC 6). Modifiers cmd, ctrl, opt, shift; keys are
 # characters or names (enter, tab, escape, space, backspace, delete, up, down, left,

@@ -423,7 +423,7 @@ fn fingerprint(o: &Options) -> Vec<(&'static str, String)> {
         show: command, profile, working_directory, given, cwd, env, keybindings, scrollback,
             osc52_read, osc52_write, osc52_max_bytes, blink_half_period, tuning, carry,
             option_as_meta, color_policy, paste_confirm, confirm_close_running, restore,
-            session_persistent, no_session,
+            session_persistent, session_resume_agents, no_session,
             new_tab_home, font, font_size, font_files, font_weight, font_embolden, cols, rows,
             on_exit, bench_cat, shot, exit_after, render_occluded, bench_hidden, preset, theme,
             plain, ink_style, colors, cursor_skin, select, copy_on_select, bell_audio,

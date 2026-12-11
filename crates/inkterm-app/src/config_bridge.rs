@@ -240,6 +240,7 @@ pub(crate) fn derive_options(base: &Options, r: &Resolved, inherit_command: bool
     o.confirm_close_running = c.general.confirm_close_running;
     o.restore = c.window.restore;
     o.session_persistent = c.session.persistent;
+    o.session_resume_agents = c.session.resume_agents == schema::ResumeAgents::Auto;
     o.new_tab_home = c.window.new_tab_cwd == schema::NewTabCwd::Home;
     o.scrollback = usize::try_from(c.scrollback.lines)
         .unwrap_or(usize::MAX)

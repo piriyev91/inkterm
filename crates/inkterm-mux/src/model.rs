@@ -285,6 +285,22 @@ pub fn overlaid(doc: &Value, overlay: &Overlay) -> Value {
     doc
 }
 
+/// Every well-formed agent note of the document, by row key.
+#[must_use]
+pub fn agents_of(doc: &Value) -> BTreeMap<u64, AgentRow> {
+    let mut out = BTreeMap::new();
+    visit_rows(doc, &mut |row| {
+        if let (Some(key), Some(agent)) = (
+            row.get("key").and_then(Value::as_u64),
+            row.get("agent")
+                .and_then(|a| serde_json::from_value::<AgentRow>(a.clone()).ok()),
+        ) {
+            out.insert(key, agent);
+        }
+    });
+    out
+}
+
 /// The agent note of the row with `key`, if the document has a well-formed one.
 #[must_use]
 pub fn agent_of(doc: &Value, key: u64) -> Option<AgentRow> {

@@ -283,7 +283,21 @@ struct Scripted {
 
 impl Scripted {
     fn start(home: &Home, mux: &Path, exe: &Path, scenario: &str) -> Self {
+        Self::start_env(home, mux, exe, scenario, &[])
+    }
+
+    /// [`Scripted::start`] with extra environment (it wins over the defaults).
+    fn start_env(
+        home: &Home,
+        mux: &Path,
+        exe: &Path,
+        scenario: &str,
+        env: &[(&str, &Path)],
+    ) -> Self {
         let mut cmd = home.command(mux, 60_000);
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
         cmd.env("INKTERM_MUX_EXE", exe)
             .env("INKTERM_WINDOW_E2E", scenario)
             // A close dialog is answered "Close" and reported (a hidden run cannot click).
@@ -973,4 +987,104 @@ fn a_reboot_brings_back_windows_workspaces_splits_names_and_folders() {
     .collect();
     want.sort();
     assert_eq!(cwds, want, "{log}");
+}
+
+/// D-SS-38, D-SS-65, AC-7.1 and AC-7.2 through the real GUI: a reboot fixture whose row 4 (a
+/// tab not shown at launch) carries an agent note. With the default `resume_agents = "auto"`
+/// the GUI starts that row cold with its resume, and the server types `claude --resume <id>`
+/// at the first prompt, in the note's folder; with `"off"` the stub never runs.
+#[test]
+#[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
+fn a_reboot_resumes_the_agent_row_unless_resume_agents_is_off() {
+    use std::os::unix::fs::PermissionsExt as _;
+    const ID: &str = "0123abcd-0000-4000-8000-00000000beef";
+    let exe = mux_exe();
+    let tmp = tempfile::Builder::new()
+        .prefix("ik-ss-e2e-")
+        .tempdir()
+        .unwrap();
+    let proj = tmp.path().join("proj");
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let stub_log = tmp.path().join("stub.log");
+    let exec = |path: &Path, body: String| {
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    exec(
+        &bin.join("claude"),
+        format!(
+            "#!/bin/sh\necho \"ARGS=$*|CWD=$(pwd)\" >> '{}'\nexec sleep 30\n",
+            stub_log.display()
+        ),
+    );
+    // The test shell with the stub on PATH and an OSC 133 `A` prompt (shell integration).
+    let shell = tmp.path().join("shell.sh");
+    exec(
+        &shell,
+        format!(
+            "#!/bin/sh\nexport PATH='{}':/usr/bin:/bin\nexport PS1=\"$(printf '\\033]133;A\\007')$ \"\nexec /bin/sh -i\n",
+            bin.display()
+        ),
+    );
+    let mut fixture = reboot_fixture();
+    fixture["windows"][0]["tabs"][1]["layout"]["agent"] = serde_json::json!({
+        "name": "claude", "session_id": ID, "cwd": proj.to_string_lossy()
+    });
+    for (name, off) in [("auto", false), ("off", true)] {
+        let _ = std::fs::remove_file(&stub_log);
+        let mux = mux_root();
+        let state = mux.path().join("session.json");
+        std::fs::write(&state, serde_json::to_vec(&fixture).unwrap()).unwrap();
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let home = Home::new(tmp.path(), name);
+        if off {
+            std::fs::write(
+                home.dir.join("cfg/inkterm.toml"),
+                "[shell_integration]\ninject = false\n\n[session]\npersistent = true\nresume_agents = \"off\"\n",
+            )
+            .unwrap();
+        }
+        let mut run = Scripted::start_env(
+            &home,
+            mux.path(),
+            &exe,
+            "session-report",
+            &[("INKTERM_TEST_SHELL", shell.as_path())],
+        );
+        let _ = run.report("restored");
+        let end = Instant::now() + Duration::from_secs(if off { 4 } else { 15 });
+        while Instant::now() < end && !stub_log.exists() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let status = run.wait();
+        let log = home.log();
+        if let Some(server) = server_pid(&log) {
+            kill(server);
+        }
+        assert_eq!(status.code(), Some(0), "{log}");
+        let lines = std::fs::read_to_string(&stub_log).unwrap_or_default();
+        if off {
+            assert!(
+                lines.is_empty(),
+                "resume_agents = off still resumed: {lines}"
+            );
+        } else {
+            let line = lines
+                .lines()
+                .next()
+                .unwrap_or_else(|| panic!("not resumed\n{log}"));
+            assert_eq!(lines.lines().count(), 1, "{lines}");
+            assert!(
+                line.starts_with(&format!("ARGS=--resume {ID}|CWD=")),
+                "{line}"
+            );
+            let cwd = line.split("|CWD=").nth(1).unwrap();
+            assert_eq!(
+                Path::new(cwd).canonicalize().unwrap(),
+                proj.canonicalize().unwrap()
+            );
+        }
+    }
 }

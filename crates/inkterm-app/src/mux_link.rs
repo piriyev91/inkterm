@@ -46,9 +46,30 @@ struct ModelState {
     status: BTreeMap<u64, inkterm_workspace::StatusSnapshot>,
     /// Keys a restore attached to: the rest of `live` are orphans (D-SS-10).
     claimed: BTreeSet<u64>,
+    /// The agent notes of the document's rows (FR-SS-7), taken by the cold start of each row;
+    /// empty with `session.resume_agents = "off"`.
+    agents: BTreeMap<u64, inkterm_mux::model::AgentRow>,
 }
 
 static MODEL: Mutex<Option<ModelState>> = Mutex::new(None);
+
+/// `session.resume_agents` of this run (D-SS-38); read at each attach.
+static RESUME_AGENTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Sets `session.resume_agents` for this run (launch only).
+pub(crate) fn set_resume_agents(on: bool) {
+    RESUME_AGENTS.store(on, std::sync::atomic::Ordering::Release);
+}
+
+/// The agent resume of the row `key`, taken once (D-SS-38, D-SS-65).
+fn take_resume(key: u64) -> Option<inkterm_mux_proto::Resume> {
+    let row = MODEL.lock().ok()?.as_mut()?.agents.remove(&key)?;
+    Some(inkterm_mux_proto::Resume {
+        agent: row.name,
+        session_id: row.session_id,
+        cwd: row.cwd,
+    })
+}
 
 /// How the next pane spawn on this thread is made (restore and orphan tabs, D-SS-10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +236,9 @@ fn model_from(data: &serde_json::Value) -> ModelState {
         ..ModelState::default()
     };
     if !data["doc"].is_null() {
+        if RESUME_AGENTS.load(std::sync::atomic::Ordering::Acquire) {
+            m.agents = inkterm_mux::model::agents_of(&data["doc"]);
+        }
         match serde_json::from_value::<Session>(data["doc"].clone()) {
             Ok(s) if s.version == crate::layout::session::SESSION_VERSION => m.doc = Some(s),
             Ok(s) => tracing::warn!(
@@ -380,12 +404,20 @@ pub(crate) fn spawn_terminal(
             Some(Plan::Cold(k)) => Some(k),
             _ => None,
         };
+        let resume = key.and_then(take_resume);
         let w = Arc::clone(&wakeup);
-        let mut started = remote.spawn_keyed(key, size, config.clone(), options, move || w());
+        let mut started = remote.spawn_keyed(
+            key,
+            resume.clone(),
+            size,
+            config.clone(),
+            options,
+            move || w(),
+        );
         if key.is_some() && matches!(started, Err(RemoteError::Refused(_))) {
             // The old key is taken: the row starts under a new one.
             let w = Arc::clone(&wakeup);
-            started = remote.spawn_keyed(None, size, config.clone(), options, move || w());
+            started = remote.spawn_keyed(None, resume, size, config.clone(), options, move || w());
         }
         match started {
             Ok((term, pane)) => {

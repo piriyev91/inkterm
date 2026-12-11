@@ -79,18 +79,26 @@ pub fn start_inproc_state(dir: &Path) -> Handle {
 }
 
 fn start_inproc_with(dir: &Path, state: Option<inkterm_mux::state::StatePaths>) -> Handle {
-    match start(Config {
-        dir: dir.to_path_buf(),
-        allowed_uid: sys::own_uid(),
-        idle_grace: inkterm_mux::server::DEFAULT_IDLE_GRACE,
-        log_path: Some(dir.join("mux.log")),
-        spawner: None,
-        state,
-    })
-    .expect("start")
-    {
-        Start::Started(h) => h,
-        Start::Running => panic!("a server already holds the lock"),
+    // A server of this directory that just stopped can hold its lock a moment longer: a child
+    // forked by a parallel test shares the descriptor until it execs. Retry briefly.
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        match start(Config {
+            dir: dir.to_path_buf(),
+            allowed_uid: sys::own_uid(),
+            idle_grace: inkterm_mux::server::DEFAULT_IDLE_GRACE,
+            log_path: Some(dir.join("mux.log")),
+            spawner: None,
+            state: state.clone(),
+        })
+        .expect("start")
+        {
+            Start::Started(h) => return h,
+            Start::Running if Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Start::Running => panic!("a server already holds the lock"),
+        }
     }
 }
 

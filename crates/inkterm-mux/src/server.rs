@@ -18,9 +18,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use inkterm_mux_proto::{
     ClientKind, Control, DataFrame, Decoder, ErrCode, ExitStatus, Frame, FrameType, Incoming,
-    PROTO_MAX, PROTO_MIN, PaneEventKind, Size, answer_hello, decode_control,
+    PROTO_MAX, PROTO_MIN, PaneEventKind, Resume, Size, answer_hello, decode_control,
 };
-use inkterm_term::{OutputTap, PtyOptions, TermEvent, TermSize, Terminal, TerminalConfig};
+use inkterm_term::{
+    OutputTap, PromptMarkKind, PtyOptions, TermEvent, TermSize, Terminal, TerminalConfig,
+};
 
 use inkterm_mux_proto::{Facts, KeyedFacts, ModelSnapshot};
 use inkterm_workspace::Event as StatusEvent;
@@ -55,6 +57,8 @@ const ACCEPT_POLL: Duration = Duration::from_millis(500);
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 /// Pause between retries while a pane's input queue is full (only while blocked).
 const INPUT_RETRY: Duration = Duration::from_millis(5);
+/// How long a resume line waits for the shell's first prompt (D-SS-51).
+pub const RESUME_WAIT: Duration = Duration::from_secs(5);
 /// Default idle grace (D-SS-74).
 pub const DEFAULT_IDLE_GRACE: Duration = Duration::from_secs(30);
 /// Sentinel key, never a pane key.
@@ -943,9 +947,28 @@ fn handle_request(inner: &Arc<Inner>, conn: &Arc<Conn>, kind: ClientKind, msg: C
             env,
             config,
             size,
-            ..
+            resume,
         } => {
-            let (reply, fault) = spawn_pane(inner, id, key, &options, &env.0, &config, size);
+            let resume = resume.and_then(|r| match checked_resume(&r) {
+                Ok(line) => Some((r, line)),
+                Err(why) => {
+                    // A hand-edited file (D-SS-52): one warning, by outcome only.
+                    inner.log.line(format_args!("agent resume rejected: {why}"));
+                    None
+                }
+            });
+            let (reply, fault) = spawn_pane(
+                inner,
+                id,
+                SpawnArgs {
+                    key,
+                    options: &options,
+                    env: &env.0,
+                    config: &config,
+                    size,
+                    resume,
+                },
+            );
             let sent = conn.send(&reply);
             // The fault follows the reply, so the client knows the key first (D-SS-74.4).
             if let Some((key, code)) = fault {
@@ -1108,22 +1131,47 @@ pub fn parse_spawn(
     Ok((opts, cfg, TermSize::new(size.rows, size.cols)))
 }
 
+/// A `Pane.Spawn`'s arguments.
+struct SpawnArgs<'a> {
+    key: Option<u64>,
+    options: &'a serde_json::Value,
+    env: &'a std::collections::BTreeMap<String, String>,
+    config: &'a serde_json::Value,
+    size: Size,
+    /// A checked agent resume and its line (D-SS-38).
+    resume: Option<(Resume, String)>,
+}
+
+/// D-SS-38, D-SS-50, D-SS-52: the resume line of a cold agent row, built from the built-in
+/// template only; `Err` names the failed check.
+fn checked_resume(r: &Resume) -> Result<String, &'static str> {
+    if !crate::agent::known_agent(&r.agent) {
+        return Err("agent");
+    }
+    if !r.cwd.as_deref().is_some_and(crate::agent::valid_folder) {
+        return Err("cwd");
+    }
+    crate::agent::resume_line(&r.agent, &r.session_id).ok_or("id")
+}
+
 fn spawn_pane(
     inner: &Arc<Inner>,
     id: u64,
-    key: Option<u64>,
-    options: &serde_json::Value,
-    env: &std::collections::BTreeMap<String, String>,
-    config: &serde_json::Value,
-    size: Size,
+    args: SpawnArgs<'_>,
 ) -> (Control, Option<(u64, &'static str)>) {
-    let Ok((opts, cfg, term_size)) = parse_spawn(options, config, env, size) else {
+    let Ok((mut opts, cfg, term_size)) =
+        parse_spawn(args.options, args.config, args.env, args.size)
+    else {
         return (err(id, ErrCode::BAD_REQUEST), None);
     };
+    // The resumed agent's shell starts in the agent's folder (D-SS-38, D-SS-50).
+    if let Some(cwd) = args.resume.as_ref().and_then(|(r, _)| r.cwd.as_ref()) {
+        opts.cwd = Some(PathBuf::from(cwd));
+    }
     let key = {
         let mut st = lock(&inner.state);
         let live = st.panes.len() + st.reserved.len();
-        let key = key.unwrap_or(st.next_key);
+        let key = args.key.unwrap_or(st.next_key);
         if live >= MAX_PANES
             || key == 0
             || key == STOP_EVENTS
@@ -1135,7 +1183,7 @@ fn spawn_pane(
         st.next_key = st.next_key.max(key.saturating_add(1));
         key
     };
-    let result = spawn_reserved(inner, id, key, opts, cfg, term_size);
+    let result = spawn_reserved(inner, id, key, opts, cfg, term_size, args.resume);
     lock(&inner.state).reserved.remove(&key);
     result
 }
@@ -1149,6 +1197,7 @@ fn spawn_reserved(
     mut opts: PtyOptions,
     cfg: TerminalConfig,
     term_size: TermSize,
+    resume: Option<(Resume, String)>,
 ) -> (Control, Option<(u64, &'static str)>) {
     let reply = Control::Ok {
         id,
@@ -1195,11 +1244,46 @@ fn spawn_reserved(
         return fault(ErrCode::FAULT_SPAWN_FAILED);
     };
     let pane = Arc::new(Pane::new(key, terminal, hub, token, cwd));
+    if let Some((r, line)) = resume {
+        // The note is the resumed agent's from the start (D-SS-37); the line waits for the
+        // first prompt, at most `RESUME_WAIT` (D-SS-51).
+        pane.set_note(AgentRow {
+            name: r.agent,
+            session_id: r.session_id,
+            cwd: r.cwd,
+        });
+        pane.arm_resume(&line);
+        let (p, i) = (Arc::clone(&pane), Arc::clone(inner));
+        let _ = std::thread::Builder::new()
+            .name(format!("mux-resume-{key}"))
+            .spawn(move || {
+                std::thread::sleep(RESUME_WAIT);
+                if p.finish_resume(false, |b| write_input_all(&p, b)) {
+                    p.note_left();
+                    i.log
+                        .line(format_args!("agent resume: no prompt key={}", p.key));
+                    i.broadcast_gui(&Control::PaneEvent {
+                        key: p.key,
+                        event: PaneEventKind::Notice {
+                            code: ErrCode::NOTICE_RESUME_NO_PROMPT.to_owned(),
+                        },
+                    });
+                }
+            });
+    }
     lock(&inner.state).panes.insert(key, pane);
     // A key started again is no longer ended.
     lock(&inner.model).model.tombstones.remove(&key);
     inner.log.line(format_args!("pane spawned key={key}"));
     (reply, None)
+}
+
+/// Writes `bytes` to the pane's PTY, waiting while its input queue is full (never dropped,
+/// D-SS-74); gives up when the pane ends.
+fn write_input_all(pane: &Pane, bytes: &[u8]) {
+    while !pane.is_dead() && pane.terminal.write_input(bytes).is_err() {
+        std::thread::sleep(INPUT_RETRY);
+    }
 }
 
 /// Hangs a pane up and removes it; `false` when there is no such pane.
@@ -1269,6 +1353,10 @@ fn data_session(
             };
             match data {
                 DataFrame::Input(bytes) => {
+                    // Held, in order, while a resume line waits for its prompt (D-SS-51).
+                    if pane.hold_input(&bytes) {
+                        continue;
+                    }
                     // Typing is liveness evidence for a waiting note clear (D-SS-44).
                     if pane.note_liveness() {
                         inner.mark_dirty();
@@ -1407,6 +1495,14 @@ fn handle_event(inner: &Arc<Inner>, pane: &Arc<Pane>, event: &TermEvent) {
         // The shell is back in the foreground (D-SS-37), or runs the next command: liveness
         // evidence for a waiting clear (D-SS-44).
         TermEvent::CommandRunning { running: false } => pane.note_left(),
+        // The shell's first prompt: the waiting resume line is typed (D-SS-38).
+        TermEvent::PromptMark(m) if m.kind == PromptMarkKind::PromptStart => {
+            if pane.finish_resume(true, |b| write_input_all(pane, b)) {
+                inner
+                    .log
+                    .line(format_args!("agent resumed key={}", pane.key));
+            }
+        }
         TermEvent::CommandRunning { running: true } => {
             if pane.note_liveness() {
                 inner.mark_dirty();
@@ -1670,11 +1766,14 @@ mod tests {
                     spawn_pane(
                         &inner,
                         1,
-                        Some(77),
-                        &opts,
-                        &BTreeMap::new(),
-                        &serde_json::Value::Null,
-                        size(80, 24),
+                        SpawnArgs {
+                            key: Some(77),
+                            options: &opts,
+                            env: &BTreeMap::new(),
+                            config: &serde_json::Value::Null,
+                            size: size(80, 24),
+                            resume: None,
+                        },
                     )
                     .0
                 })

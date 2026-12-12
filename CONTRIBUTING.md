@@ -68,10 +68,10 @@ repository is published, so nothing has been tested on a hosted runner.
   (`crates/inkterm-render/tests/it/common/mod.rs`); logic checks do not. `just` and `cargo-deny`
   are installed with `cargo install --locked --version` at the versions pinned in the
   workflow (`JUST_VERSION`, `CARGO_DENY_VERSION`).
-- `release.yml` (tag `v*` or manual run): runs `just dist` and creates a **draft** release with
-  the DMG and its SHA-256 file (D117). It never publishes. Steps for the owner: `RELEASE.md`.
-- Every action is pinned to a full commit SHA; the SHAs in the files are placeholders until
-  they are resolved (`RELEASE.md`, "Before the first run").
+- `release.yml` (push to `main`): release-plz opens or updates the release PR; merging it tags
+  `v<version>` and the `dist` job attaches the DMG and its SHA-256 file to the release. The
+  flow is in `docs/RELEASING.md`.
+- Every action is pinned to a full commit SHA; Dependabot updates the pins.
 
 ## Spec first
 

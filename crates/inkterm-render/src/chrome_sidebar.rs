@@ -34,8 +34,10 @@ const DIVIDER_PT: f32 = 2.0;
 /// The panel tone against the bar tone: a shade darker than the sheet on both schemes.
 const PANEL_PAPER_K: f32 = 0.94;
 const PANEL_NIGHT_K: f32 = 0.80;
-/// The header title's ink and the tint behind the header's `+` and the count pills.
-const HEADER_ALPHA: f32 = 0.6;
+/// The header title's ink and the tint behind the header's `+` and the count pills. The header
+/// is small text over the darker panel tone, so it keeps nearly full ink (0.92, the same
+/// density as an inactive tab label in D295): 0.60 measured 3.5:1 on the strict gates.
+const HEADER_ALPHA: f32 = 0.92;
 const TINT_ALPHA: f32 = 0.12;
 /// The selection pill: inset from the row's indent and the right edge, rounded (macOS source
 /// list); the accent bar sits inside it.

@@ -228,12 +228,13 @@ pub(crate) fn in_title_strip(y_pt: f64, strip_pt: f64, bar: bool, plain_window: 
 }
 
 impl Win {
-    /// Shows the window's title text only while no tab bar is shown: AppKit draws it in a text
-    /// field over the band, which took the presses meant for the tabs under it (bugfix-1
-    /// D-BF1-43).
+    /// Hides the window's title text: AppKit draws it in a text field over the band, and the
+    /// owner wants no text over the sheet there. The title itself (Window menu, Mission
+    /// Control, accessibility) is still set. The field also took the presses meant for the
+    /// tabs and the band under it (bugfix-1 D-BF1-43).
     pub(crate) fn sync_title_text(&self) {
         if let Some(window) = crate::hotkey_panel::ns_window(&self.window) {
-            inkterm_macos::titlebar::set_title_shown(&window, !self.model.tab_bar_visible());
+            inkterm_macos::titlebar::set_title_shown(&window, false);
         }
     }
 

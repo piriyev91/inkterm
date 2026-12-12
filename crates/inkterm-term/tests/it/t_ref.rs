@@ -125,8 +125,13 @@ fn replay(name: &str) -> std::io::Result<String> {
         s.rows, s.cols, s.cursor, s.history_size
     );
     let _ = writeln!(out, "modes {:?}", s.modes);
-    let replies = t.take_pty_output();
-    let _ = writeln!(out, "pty replies {:?}", String::from_utf8_lossy(&replies));
+    // The version is a build fact, not behaviour: masking it keeps this snapshot stable across
+    // a version bump (the DCS reply carries `inkterm_term::VERSION`).
+    let replies = String::from_utf8_lossy(&t.take_pty_output()).replace(
+        &format!("Inkterm {}", inkterm_term::VERSION),
+        "Inkterm <version>",
+    );
+    let _ = writeln!(out, "pty replies {replies:?}");
     let events: Vec<String> = t.take_events().iter().map(|e| format!("{e:?}")).collect();
     let _ = writeln!(out, "events {events:?}");
     dump_rows(&t, &s, &mut out, "screen");

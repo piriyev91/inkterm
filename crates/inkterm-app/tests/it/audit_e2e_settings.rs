@@ -259,7 +259,7 @@ const VISIBLE: &[(&str, &str)] = &[
     ("lamp.spill", "[lamp]\nspill = 0.3\n"),
     ("lamp.bottom.half_angle", "[lamp.bottom]\nhalf_angle = 30\n"),
     ("lamp.bottom.edge", "[lamp.bottom]\nedge = 30\n"),
-    ("lamp.bottom.gates", "[lamp.bottom]\ngates = \"strict\"\n"),
+    ("lamp.bottom.gates", "[lamp.bottom]\ngates = \"mock\"\n"),
     ("lamp.bottom.floor", "[lamp.bottom]\nfloor = 1.0\n"),
     (
         "lamp.bottom.colour",

@@ -478,8 +478,8 @@ fn hidden_the_title_strip_without_a_bar_is_the_title_bar() {
     let ran = start(&Run::hidden("strip-double"), |_| {});
     assert_eq!(
         ran.field("start", "title_text"),
-        "true",
-        "no bar: the title"
+        "false",
+        "the title text is never drawn"
     );
     band_double(&Run::hidden("strip-double"));
 }

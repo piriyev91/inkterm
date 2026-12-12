@@ -45,7 +45,8 @@ Changelog:
   `ink.style = "fresh"` (3.5, 7); `font.weight = "medium"` (3.7, 7, Q8 decided). Corner
   darkness (strict / midway / mock-exact) stays open for the owner (Q17).
 - 1.1 update: owner chose mock-exact corners (Q17, his choice "Maketin eyni"): new
-  `lamp.bottom.gates = "mock" | "midway" | "strict"` (default `"mock"`); with `"mock"` the
+  `lamp.bottom.gates = "mock" | "midway" | "strict"` (default `"strict"` since the readability
+  pass of 2026-12-09; `"mock"` remains the exact-mock option); with `"mock"` the
   bottom model's light floor is off, every cell is dark ink (emissive ink disabled in the
   bottom model) and the paper is not lightened, so the darkest text in the top corners is
   faint by design; the bottom gate becomes a measured regression floor recorded in
@@ -1049,10 +1050,11 @@ Palette entries, default fg/bg, cursor and selection colours are overridable per
   the title-bar strip is the top of the sheet: paper albedo x the lamp light evaluated there
   (same field, floor and vignette as the paper below it, lamp colour neutral when the lamp is
   off or in plain mode), so it follows the lamp and has no separate colour. No text cell lies
-  under the strip; the grid starts below it plus `window.padding`. The window title is drawn
-  in the default ink colour lit at that point (or the native title is used only if its colour
-  can be forced to a dark ink tone; the builder records which in `docs/STACK.md`), so it stays
-  legible on the paper tone. With `desk_margin` > 0 the strip is desk, as before.
+  under the strip; the grid starts below it plus `window.padding`. **2.0 update (owner,
+  2026-12-12):** the native title text is never drawn; the window title is still set for the
+  Window menu, Mission Control and accessibility. The window appearance follows the sheet
+  (dark for the night scheme, otherwise light, the system one with `appearance.follow_system`),
+  so the traffic lights stay legible. With `desk_margin` > 0 the strip is desk, as before.
 - Tab bar (custom drawn, top, 30 pt; hidden when a window has one tab, `window.tab_bar =
   "auto" | "always" | "never"`; close button on hover; `+` button at the right).
   **ASSUMPTION (1.1 update) derived from the owner's request to remove the black frame, not his

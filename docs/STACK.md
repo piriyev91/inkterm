@@ -1114,6 +1114,12 @@ change below). Variants (now): `mock` (default), `midway`, `strict`; images list
 "Default without a floor".
 `Look::default()` now uses ink style Fresh like the CLI.
 
+### Default is the strict gate (readability pass, 2026-12-09)
+
+The schema default of `lamp.bottom.gates` is `strict` (G1 7:1 / G2 4.5:1), the same value
+`LampBottom::default()` uses: the two had drifted apart, so the settings audit saw no effect when
+it set `strict`. `"mock"` (the Q17 exact-mock corners, below) stays selectable.
+
 ### Default without a floor (owner decision Q17, 2026-11-16)
 
 The bottom model's default is now `lamp.bottom.gates = "mock"` (no floor: corners as dark as

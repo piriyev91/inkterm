@@ -392,7 +392,7 @@ impl Default for Options {
             lamp_set: Vec::new(),
             lamp_candidate: LampCandidate::Default,
             lamp_model: None,
-            lamp_gates: Some(BottomGates::default()),
+            lamp_gates: None,
             lamp_floor: None,
             desk_margin: 0.0,
             lamp_soft: None,
@@ -490,8 +490,8 @@ S soft lamp, 1 / 2 / 9 / 0 lamp cone):
       --lamp-model bottom|fan    light field: fixture under the cursor column (default)
                                  or the cursor-anchored fan
       --lamp-gates G             bottom model contrast gates, the light floor follows:
-                                 mock (default: no floor, as dark as the design mock),
-                                 midway (4.5:1 / 3.0:1) or strict (7:1 / 4.5:1)
+                                 mock (no floor, as dark as the design mock),
+                                 midway (4.5:1 / 3.0:1) or strict (7:1 / 4.5:1, default)
       --lamp-floor F             explicit bottom model light floor 0..1 (debug)
       --desk-margin PT           desk frame around the sheet, 0..40 (default 0)
       --lamp-follow-ms MS        lamp follow time constant, 0..400 (default 60)

@@ -85,7 +85,7 @@ fn run_with(r: &Run<'_>, session: bool) -> String {
     std::fs::write(
         dir.join("cfg/inkterm.toml"),
         format!(
-            "[sidebar]\nmode = \"{}\"\n[shell_integration]\ninject = false\n{}",
+            "[sidebar]\nmode = \"{}\"\nelapsed = true\n[shell_integration]\ninject = false\n{}",
             r.mode,
             if session {
                 // The server's panes get a defined environment (D-SS-46), not this process's:

@@ -368,7 +368,7 @@ config_enum! {
 
 config_enum! {
     /// `lamp.bottom.gates` (SPEC 3.3.2, 3.11).
-    BottomGates default Mock {
+    BottomGates default Strict {
         /// No floor: corners as dark as the design mock (owner decision Q17).
         Mock = "mock",
         /// Floor from G1 4.5:1 / G2 3.0:1.

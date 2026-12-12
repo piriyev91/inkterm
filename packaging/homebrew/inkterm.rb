@@ -1,9 +1,9 @@
 # Homebrew cask template for the project's own tap (not homebrew/cask; SPEC 11 M6, D116).
 # Copy it to Casks/inkterm.rb in the tap repository <GITHUB_USER>/<TAP> and replace the
-# placeholders: <GITHUB_USER>, <REPO>, and the sha256 (the value in the release's
+# placeholders: <GITHUB_USER>, <REPO>, <VERSION> and the sha256 (the value in the release's
 # Inkterm-<version>.dmg.sha256 file). See RELEASE.md.
 cask "inkterm" do
-  version "0.1.0"
+  version "<VERSION>"
   sha256 "<SHA256_OF_THE_DMG>"
 
   url "https://github.com/<GITHUB_USER>/<REPO>/releases/download/v#{version}/Inkterm-#{version}.dmg"

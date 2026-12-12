@@ -814,6 +814,20 @@ fn theme_for(t: Option<Theme>) -> ThemeKind {
     }
 }
 
+/// The window appearance to ask AppKit for: `None` keeps the system one (`--follow-system`).
+/// The native title text and the traffic lights are painted from it, so the night sheet needs
+/// the dark appearance; the light one draws a near-black title on the dark paper.
+#[must_use]
+fn window_theme(follow_system: bool, night: bool) -> Option<Theme> {
+    if follow_system {
+        None
+    } else if night {
+        Some(Theme::Dark)
+    } else {
+        Some(Theme::Light)
+    }
+}
+
 impl Win {
     pub(crate) fn new(
         el: &ActiveEventLoop,
@@ -899,8 +913,8 @@ impl Win {
             .with_titlebar_transparent(true)
             .with_fullsize_content_view(true)
             .with_option_as_alt(option_as_alt(opts.option_as_meta));
-        if !opts.follow_system {
-            attrs = attrs.with_theme(Some(Theme::Light));
+        if let Some(theme) = window_theme(opts.follow_system, opts.tuning.night_in_effect()) {
+            attrs = attrs.with_theme(Some(theme));
         }
         if opts.bench_hidden {
             // D133: automation never shows a window.
@@ -1296,6 +1310,14 @@ impl Win {
             self.end_carry(self.panes.active_id());
         }
         let eff = self.eff();
+        // The native title and the traffic lights are painted from the window appearance, and
+        // AppKit keeps the old one after a live theme switch: the night sheet takes the dark
+        // appearance, so a title drawn for the light one cannot stay unreadable on it.
+        if let Some(theme) = window_theme(self.follow_system, eff.night)
+            && self.window.theme() != Some(theme)
+        {
+            self.window.set_theme(Some(theme));
+        }
         self.renderer.set_look(&eff, self.mode);
         self.each_skin(|s, _| s.settings_changed());
         self.force_frame = true;
@@ -1597,6 +1619,16 @@ mod notice_tests {
 #[cfg(test)]
 mod bell_tests {
     use super::*;
+
+    #[test]
+    fn the_window_appearance_follows_the_sheet() {
+        // The night sheet takes the dark appearance; AppKit's light one draws a near-black
+        // title on it. `--follow-system` keeps the owner's appearance on both.
+        assert_eq!(window_theme(false, true), Some(Theme::Dark));
+        assert_eq!(window_theme(false, false), Some(Theme::Light));
+        assert_eq!(window_theme(true, true), None);
+        assert_eq!(window_theme(true, false), None);
+    }
 
     #[test]
     fn bell_badge_counts_while_inactive_and_clears_on_activate() {

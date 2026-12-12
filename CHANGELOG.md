@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.11](https://github.com/piriyev91/inkterm/compare/v0.1.10...v0.1.11) - 2026-12-12
+
+### Fixed
+
+- a readable chrome and a green ci after the QA pass ([#40](https://github.com/piriyev91/inkterm/pull/40))
+
 ## [0.1.10](https://github.com/piriyev91/inkterm/compare/v0.1.9...v0.1.10) - 2026-12-11
 
 ### Added

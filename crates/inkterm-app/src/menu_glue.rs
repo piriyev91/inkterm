@@ -333,7 +333,7 @@ pub(crate) fn install(
     };
     let menu = AppMenu::build(&Shortcuts::new(keybindings), &state);
     menu.install();
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
         // Built-in items (Hide, Services, window list, ...) are AppKit's own.
         let Some(command) = menu::decode(&event.id.0) else {
             return;
@@ -345,7 +345,7 @@ pub(crate) fn install(
         {
             tracing::warn!("menu: the event loop is gone");
         }
-    }));
+    })));
     let effective = Bindings::new(keybindings);
     let shared = Rc::new(Shared {
         menu,

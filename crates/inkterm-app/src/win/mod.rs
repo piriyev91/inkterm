@@ -546,7 +546,7 @@ pub(crate) struct Win {
     pub(crate) motion: Box<dyn crate::fall::MotionPolicy>,
     /// [`Renderer::glyph_rebuilds`] as of the last frame.
     pub(crate) fall_rebuilds: u64,
-    /// The visitor in the dark corner of this window (`win/wanderer.rs`).
+    /// Father Frost in the dark corner of this window (`win/wanderer.rs`).
     pub(crate) wan: crate::wanderer::WandererDriver,
     /// The pane the appearance in progress is in.
     pub(crate) wan_pane: Option<PaneId>,

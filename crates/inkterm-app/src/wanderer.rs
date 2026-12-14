@@ -1,7 +1,8 @@
-//! The visitor in the dark corner, application side (`docs/specs/wanderer.md` FR-WAN-4, 5, 8):
+//! Father Frost in the dark corner, application side (`docs/specs/wanderer.md` FR-WAN-4, 5, 8):
 //! one [`WandererDriver`] per window beside the [`crate::fall::FallDriver`], owning the pure
-//! [`Scheduler`], the appearance in progress and its rasteriser. Reduce Motion comes in
-//! through the same [`crate::fall::MotionPolicy`] seam as the letter fall.
+//! [`Scheduler`], the appearance in progress (its simulated [`Santa`]) and its rasteriser.
+//! Reduce Motion comes in through the same [`crate::fall::MotionPolicy`] seam as the letter
+//! fall; the season (December to February) through [`season_now`], read when a start is due.
 //!
 //! Pure of AppKit, winit and wgpu: the window passes in the clock (seconds on its own origin),
 //! the conditions and the geometry, and takes out the bitmap to upload. The window glue is in
@@ -12,18 +13,45 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use inkterm_render::wanderer::sched::{APP_GAP, Action, Conditions, Scheduler};
-use inkterm_render::wanderer::{self, FPS};
+use inkterm_render::wanderer::{self, Anchor, FPS, Santa};
 
 use crate::layout::tab::TabId;
 
 /// Length of the fast fade-out (s): pane switch, resize, switch-off (FR-WAN-5).
 pub(crate) const FADE: f64 = 0.15;
 
+/// Time constant (s) of the floor following the snow as it grows or melts under him.
+pub(crate) const FLOOR_EASE: f64 = 0.2;
+
 thread_local! {
     /// When the last appearance of the application started, in any window (the UI thread owns
     /// every window): starts are at least [`APP_GAP`] apart app-wide (FR-WAN-4, D195). A start
     /// that is cut short still counts.
     static LAST_START: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// The local month (1..=12) of the wall clock now, `None` when it cannot be read.
+fn local_month() -> Option<u32> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    let secs = libc::time_t::try_from(now.as_secs()).ok()?;
+    // SAFETY: `localtime_r` reads `secs` and fills the zeroed `tm` it is given (both valid for
+    // the call); it returns null on failure and touches no other memory.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&raw const secs, &raw mut tm).is_null() {
+            return None;
+        }
+        tm
+    };
+    u32::try_from(tm.tm_mon + 1).ok()
+}
+
+/// Father Frost's season now (local date): December, January or February. The one place that
+/// reads the clock for it; an unreadable clock is out of season.
+pub(crate) fn season_now() -> bool {
+    local_month().is_some_and(wanderer::in_season)
 }
 
 /// An appearance started at `at`.
@@ -104,9 +132,13 @@ pub(crate) enum Out<'a> {
 struct Live {
     start: f64,
     ctx: Ctx,
+    /// The motion and the simulated state of the latest frame (rebuilt when the anchor moves).
+    santa: Option<Santa>,
     raster: Raster,
     last: Option<u32>,
     fade_from: Option<f64>,
+    /// The floor's shift onto the weather's snow (pt, down) and when it was last eased.
+    floor: Option<(f64, f64)>,
 }
 
 /// The switches that gate the feature.
@@ -222,6 +254,8 @@ impl WandererDriver {
                 Some(Live {
                     start: now,
                     ctx,
+                    santa: None,
+                    floor: None,
                     raster: Raster::new(f64::from(ctx.scale))?,
                     last: None,
                     fade_from: None,
@@ -267,15 +301,20 @@ impl WandererDriver {
         }
     }
 
-    /// One frame step. `ctx` is the scene now (`None`: the pane is gone); `right` / `bottom` are
-    /// the sheet edges in points. Applies the FR-WAN-5 rules, then renders the latest due frame
-    /// (24 fps, skipped under load, never interpolated).
+    /// One frame step. `ctx` is the scene now (`None`: the pane is gone); `anchor` holds the
+    /// sheet edges in points; `ground` gives the floor's shift (pt, down) onto the snow under a
+    /// window pt span ([`wanderer::snow_floor`]). Applies the FR-WAN-5 rules, then renders the
+    /// latest due frame (24 fps, skipped under load, never interpolated).
+    ///
+    /// The snow moves the whole figure down as one: the bitmap is the same as without snow and
+    /// only its origin is shifted (eased over [`FLOOR_EASE`]), so the cached simulation is never
+    /// rebuilt for it and the box keeps everything that is drawn.
     pub(crate) fn frame(
         &mut self,
         now: f64,
         ctx: Option<&Ctx>,
-        right: f64,
-        bottom: f64,
+        anchor: Anchor,
+        ground: impl Fn([f64; 2]) -> f64,
     ) -> Out<'_> {
         enum Verdict {
             End,
@@ -318,12 +357,28 @@ impl WandererDriver {
         let Some(live) = &mut self.live else {
             return Out::Idle;
         };
-        let fig = wanderer::figure(wanderer::frame_time(n), right, bottom);
+        let santa = match &mut live.santa {
+            Some(s) if s.anchor() == anchor => s,
+            slot => slot.insert(Santa::new(anchor)),
+        };
+        let Some(fig) = santa.frame(n) else {
+            return Out::Idle;
+        };
         let scale = f64::from(live.ctx.scale);
-        let origin = raster::box_origin_px(right + fig.pose.x, bottom, scale);
+        let target = ground(fig.ground_span(&anchor));
+        let target = if target.is_finite() { target } else { 0.0 };
+        let dy = match live.floor {
+            None => target,
+            Some((cur, at)) => {
+                cur + (target - cur) * (1.0 - (-(now - at).max(0.0) / FLOOR_EASE).exp())
+            }
+        };
+        live.floor = Some((dy, now));
+        let mut origin = raster::box_origin_px(fig.box_pt, scale);
         let size = live.raster.size();
         self.frames += 1;
         let (rgba, dirty) = live.raster.render(&fig, origin, opacity);
+        origin[1] += (dy * scale).round() as i32;
         Out::Draw {
             pane: live.ctx.pane,
             origin,
@@ -349,8 +404,15 @@ impl WandererDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use inkterm_render::wanderer::DURATION;
     use inkterm_render::wanderer::sched::{GAP_MAX, GAP_MIN, Skip};
+    use inkterm_render::wanderer::{DURATION, FRAMES};
+
+    /// The sheet of [`ctx`] in points (scale 2).
+    const ANCHOR: Anchor = Anchor {
+        right: 750.0,
+        bottom: 400.0,
+        top: 12.0,
+    };
 
     fn ctx() -> Ctx {
         Ctx {
@@ -367,6 +429,7 @@ mod tests {
     fn ok() -> Conditions {
         Conditions {
             enabled: true,
+            season: true,
             plain: false,
             daylight: false,
             reduce_motion: false,
@@ -389,7 +452,7 @@ mod tests {
     }
 
     fn step(d: &mut WandererDriver, t: f64, c: &Ctx) -> &'static str {
-        match d.frame(t, Some(c), 750.0, 400.0) {
+        match d.frame(t, Some(c), ANCHOR, |_| 0.0) {
             Out::Idle => "idle",
             Out::Draw { .. } => "draw",
             Out::End => "end",
@@ -444,9 +507,9 @@ mod tests {
             Out::Draw { rgba, .. } => rgba.iter().map(|&b| u64::from(b)).sum::<u64>(),
             _ => 0,
         };
-        let full = sum(d.frame(t0 + 0.05, Some(&ctx()), 750.0, 400.0));
-        let _ = d.frame(t0 + 0.06, Some(&c), 750.0, 400.0); // the fade starts here
-        let half = sum(d.frame(t0 + 0.06 + FADE / 2.0, Some(&c), 750.0, 400.0));
+        let full = sum(d.frame(t0 + 0.05, Some(&ctx()), ANCHOR, |_| 0.0));
+        let _ = d.frame(t0 + 0.06, Some(&c), ANCHOR, |_| 0.0); // the fade starts here
+        let half = sum(d.frame(t0 + 0.06 + FADE / 2.0, Some(&c), ANCHOR, |_| 0.0));
         assert!(
             full > 0 && half > 0 && half < full * 3 / 4,
             "{half} vs {full}"
@@ -472,7 +535,7 @@ mod tests {
         }
         // Pane closed: no context at all.
         let mut d = running();
-        assert!(matches!(d.frame(101.0, None, 750.0, 400.0), Out::End));
+        assert!(matches!(d.frame(101.0, None, ANCHOR, |_| 0.0), Out::End));
         assert!(!d.running());
         // Window loses key status, is occluded or hidden: the glue calls `end_now`.
         let mut d = running();
@@ -563,9 +626,9 @@ mod tests {
                 // Window k is the key window in alternating 5 s slots.
                 let mine = ((t / 5.0) as usize) % 2 == k;
                 if d.running() {
-                    // Frames run for 8.4 s (or until the key window changes).
+                    // Frames run for the appearance (or until the key window changes).
                     let s = d.live.as_ref().unwrap().start;
-                    if t >= s + 8.4 || !mine {
+                    if t >= s + DURATION || !mine {
                         assert!(d.end_now(t));
                     }
                     continue;
@@ -634,12 +697,12 @@ mod tests {
         let mut t = t0;
         // Frames at 24 fps for the whole appearance.
         while t < t0 + DURATION + 0.2 {
-            if matches!(d.frame(t, Some(&ctx()), 750.0, 400.0), Out::Draw { .. }) {
+            if matches!(d.frame(t, Some(&ctx()), ANCHOR, |_| 0.0), Out::Draw { .. }) {
                 drawn += 1;
             }
             t += 1.0 / FPS;
         }
-        assert_eq!(drawn, 202, "n = 0 ..= 201");
+        assert_eq!(drawn, FRAMES, "n = 0 .. FRAMES");
         assert!(!d.running());
         assert_eq!(d.bytes(), 0, "bitmap released");
         // 5 s after the end: no frame, and the only deadline is the scheduler's one-shot.
@@ -649,10 +712,100 @@ mod tests {
         assert!(due >= end - 0.2 + GAP_MIN - 1e-6);
         let mut k = 0.0;
         while k < 5.0 {
-            assert_eq!(d.frame(end + k, Some(&ctx()), 750.0, 400.0), Out::Idle);
+            assert_eq!(d.frame(end + k, Some(&ctx()), ANCHOR, |_| 0.0), Out::Idle);
             k += 1.0 / FPS;
         }
         assert_eq!(d.frames, frames);
+    }
+
+    #[test]
+    fn wan_season_reads_the_local_month() {
+        let m = local_month().expect("the local month");
+        assert!((1..=12).contains(&m));
+        assert_eq!(season_now(), wanderer::in_season(m));
+    }
+
+    #[test]
+    fn wan_off_season_skips_without_frames() {
+        let mut d = WandererDriver::new(true, 2, 0.0, Instant::now());
+        let due = d.deadline().unwrap();
+        let mut c = ok();
+        c.season = false;
+        assert_eq!(
+            d.tick(due, Some(ctx()), || c),
+            Action::Skipped(Skip::OffSeason)
+        );
+        assert!(!d.running());
+        assert!(d.deadline().unwrap() > due + GAP_MIN - 1e-9, "a new gap");
+        assert_eq!(d.frames, 0);
+    }
+
+    #[test]
+    fn wan_frame_follows_the_anchor() {
+        // A new anchor (the sheet moved) rebuilds the appearance at the same frame: the box
+        // moves with the sheet's right edge.
+        let mut d = running();
+        // Standing still (dusting off): the hip and the box do not move between frames.
+        let t0 = d.live.as_ref().unwrap().start + 8.0;
+        let origin = |o: Out<'_>| match o {
+            Out::Draw { origin, .. } => origin,
+            o => panic!("{o:?}"),
+        };
+        let a = origin(d.frame(t0, Some(&ctx()), ANCHOR, |_| 0.0));
+        let moved = Anchor {
+            right: ANCHOR.right - 50.0,
+            ..ANCHOR
+        };
+        let b = origin(d.frame(t0 + 0.05, Some(&ctx()), moved, |_| 0.0));
+        assert_eq!((a[0] - b[0], a[1] - b[1]), (100, 0), "{a:?} -> {b:?}");
+    }
+
+    #[test]
+    fn wan_floor_stands_on_the_snow_and_eases() {
+        let origin = |o: Out<'_>| match o {
+            Out::Draw { origin, .. } => origin,
+            o => panic!("{o:?}"),
+        };
+        // Standing still (dusting off), scale 2: the same frame without and with snow.
+        let mut bare = running();
+        let mut snowy = running();
+        let t0 = bare.live.as_ref().unwrap().start + 8.0;
+        let draw = |o: Out<'_>| match o {
+            Out::Draw { origin, rgba, .. } => (origin, rgba.to_vec()),
+            o => panic!("{o:?}"),
+        };
+        let (a, pa) = draw(bare.frame(t0, Some(&ctx()), ANCHOR, |_| 0.0));
+        // The first frame stands on the snow at once (also the landing target), 12 pt down.
+        let (b, pb) = draw(snowy.frame(t0, Some(&ctx()), ANCHOR, |_| 12.0));
+        assert_eq!((b[0] - a[0], b[1] - a[1]), (0, 24), "{a:?} -> {b:?}");
+        // The bitmap is the same: the shift is the origin only.
+        assert!(pa == pb, "same pixels");
+        // The snow melts to 4 pt: the floor follows in small steps, never a jump.
+        let mut last = b[1];
+        let mut t = t0;
+        for _ in 0..30 {
+            t += 1.0 / 24.0;
+            let o = origin(snowy.frame(t, Some(&ctx()), ANCHOR, |_| 4.0));
+            assert!(o[1] <= last && last - o[1] <= 4, "{last} -> {}", o[1]);
+            last = o[1];
+        }
+        let base = origin(bare.frame(t, Some(&ctx()), ANCHOR, |_| 0.0));
+        assert!(
+            (last - base[1] - 8).abs() <= 1,
+            "settled on 4 pt: {last} vs {}",
+            base[1]
+        );
+        // The span asked for is under him (around the hip, the standing figure).
+        let seen = std::cell::Cell::new([0.0; 2]);
+        let _ = snowy.frame(t + 1.0 / 24.0, Some(&ctx()), ANCHOR, |sp| {
+            seen.set(sp);
+            0.0
+        });
+        let sp = seen.get();
+        assert!(
+            sp[0] > ANCHOR.right - 200.0 && sp[1] < ANCHOR.right - 100.0,
+            "{sp:?}"
+        );
     }
 
     #[test]

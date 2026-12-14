@@ -1592,30 +1592,31 @@ frame and take input at once. Full detail (physics table, delivery, lifecycle):
   occlusion, minimise, pane close, font zoom and scale change end falls at once; a clear in a
   pane that is not drawn is instant; falls are never session state and never terminal content.
 
-**Wanderer.** About once a minute a white line-art man (side profile, about 120 pt tall) walks
-into the unlit bottom-right corner of the focused pane's sheet, stops, thinks (hand on chin,
-"..." dots), blinks, turns and walks out to the right. Purely decorative. Full detail (timeline
-table, geometry port, tests): `docs/specs/wanderer.md`. Decisions D183..D193.
+**Wanderer (Father Frost).** In December, January and February, about once a minute Father Frost
+(full colour, about 120 pt tall) falls into the unlit bottom-right corner of the focused pane's
+sheet, lands on his back, gets up, dusts himself off, straightens his hat and walks out to the
+right. Purely decorative. Full detail (timeline, port, box, tests): `docs/specs/wanderer.md`.
+Decisions D183..D195 (D183..D186 superseded), D316..D319.
 
-- **FR-WAN-1** Figure and timeline (D183, D184): a faithful port of the owner-approved
-  prototype's `drawMan()` with `head/cap/shoe/hand/pt/ease` (`drawStick()` not ported), scale
-  `S = 0.625`, 1 prototype unit = 1 pt, height 112..128 pt; white strokes alpha 0.94, round caps
-  and joins, line widths in figure units under the full transform. Anchored to the sheet's right
-  edge `R` and bottom edge `B`: walk in from `R + 70` to `R - 180` (0..2.6 s, ease-out), stand and
-  think (2.6..5.8 s; up to 3 thought dots in pt, unscaled), blink 3.9..4.0 s, turn 5.8..6.0 s,
-  walk out to `R + 90` (6.0..8.3 s, ease-in), over at 8.4 s; floor at `B - 24`; clipped to the
-  pane sheet.
-- **FR-WAN-2** Frames (D185): 24 fps, `T = n / 24`, `n = 0 ..= 201`; the wall clock selects the
-  latest due `n`, frames are skipped under load, never interpolated; no line boil, so the same
-  `n` always gives the same stroke list; blink on frames 94 and 95 only.
-- **FR-WAN-3** Where (D186): only the focused pane of the key window's active tab, and only if
-  the box `[R - 215, R - 140] x [B - 165, B - 20]` has `LampField::light * vignette`
+- **FR-WAN-1** Figure and timeline (D316): a faithful port of the owner's prototype
+  (`fallPose`, Hermite ground keys with leg IK, planted-foot walk, hat-tail spring, snow flakes;
+  no camera shake), 1 prototype unit = 1 pt, standing height 112..128 pt. Anchored to the
+  sheet's right `R`, bottom `B` and top edges: falls from above the top edge and lands at
+  `R - 160` on the floor `B - 24` at 1.2 s whatever the pane height, lies, sits up, gets up,
+  dusts off (5.45..7.05 s after landing), straightens his hat, walks out past `R`; over at
+  13.1 s; clipped to the pane sheet.
+- **FR-WAN-2** Frames (D317): 24 fps, `T = n / 24`, `n = 0 .. 315`; the wall clock selects the
+  latest due `n`, frames are skipped under load, never interpolated; spring and flakes simulated
+  at 1/120 s with a fixed seed from `T = 0` and cached, so the same `n` always gives the same
+  figure.
+- **FR-WAN-3** Where (D186, D318): only the focused pane of the key window's active tab, and only
+  if the region `[R - 250, R - 125] x [B - 150, B - 24]` has `LampField::light * vignette`
   (unflickered, before the bottom-model floor) `<= 0.25` on a 6 x 6 grid at that moment's lamp
   pose; lamp off fails; panes narrower than 300 pt never qualify; a failed check skips the cycle.
 - **FR-WAN-4** Scheduler (D187): gap `U(45, 60)` s after enable (launch included) and after each
   appearance ends or is skipped; app-wide, starts are at least 60 s apart, an earlier start is
-  deferred to the minute's end (D195). Hard conditions skip the cycle: `effects.wanderer` on, not plain
-  mode, theme not `daylight`, Reduce Motion off (`MotionPolicy` seam of FR-FX-7), key window
+  deferred to the minute's end (D195). Hard conditions skip the cycle: `effects.wanderer` on, in season (local month 12, 1 or 2,
+  D319), not plain mode, theme not `daylight`, Reduce Motion off (`MotionPolicy` seam of FR-FX-7), key window
   visible, not minimised or occluded, not the hotkey window, FR-WAN-3 passes. Soft conditions
   defer the start to `max(last_input, last_output) + 3 s` (input or content-changing output in
   the focused pane within 3 s), at most 60 s, then skip. One one-shot deadline through
@@ -1626,18 +1627,19 @@ table, geometry port, tests): `docs/specs/wanderer.md`. Decisions D183..D193.
   fade him out over 150 ms; tab switch, pane or window close, font zoom, scale change, loss of
   key status, occlusion, minimise, hide end him at once; lamp moves do not affect him; he is
   never terminal content (selection, search, Export Text, Print ignore him).
-- **FR-WAN-6** Rendering (D189, D190): pass B composite above the paper and below the ink
-  (`paper = paper * (1 - w.a) + w.rgb`, premultiplied, unlit; 5.6), from `@binding(6)
-  wanderer_tex` and a `Post.wan` box plus `wan_pane`; pass A is never re-rendered. The figure is
-  stroked on the CPU with `tiny-skia` 0.11.4 into a premultiplied bitmap of a fixed box per
-  appearance (at least 80 x 150 pt plus a 6 pt glow margin, device scale) that follows his x;
-  glow = 3-pass box blur, radius 2 pt, alpha 0.4 under the strokes; scissored to the pane sheet.
+- **FR-WAN-6** Rendering (D189, D190, D316): pass B composite above the paper and below the ink
+  (`paper * (1 - a) + rgb`, premultiplied linear, unlit) from region 0 of the figure atlas. The
+  figure is filled and stroked on the CPU with `tiny-skia` 0.11.4 in full colour (red coat and
+  hat, white fur and beard, black boots, gold buckle; no glow) into a fixed 218 x 168 pt box at
+  device scale that follows him in x and y; shapes are clipped to the box; scissored to the pane
+  sheet.
 - **FR-WAN-7** Configuration (D191): `effects.wanderer = true` (7), global, live, independent of
-  `effects.enabled`; Settings Appearance > Motion toggle "A visitor in the dark corner" below the
-  letter-fall row; no accessibility element.
+  `effects.enabled`; Settings Appearance > Motion toggle "Father Frost in the dark corner" (hint
+  "December to February; off while Reduce Motion is on") below the letter-fall row; no
+  accessibility element.
 - **FR-WAN-8** Cost (D192): 0 frames and only the one scheduler deadline while idle; during an
-  appearance 24 fps, CPU <= 12% of one core averaged over 8.4 s and <= 1.5% over any 60 s window (hard gate), rasterise + upload <= 1.0 ms
-  per frame at 2x; back to 0 frames within one frame of `T = 8.4`; one bitmap and texture per
+  appearance 24 fps, CPU <= 12% of one core averaged over the 13.1 s and <= 1.5% over any 60 s window (hard gate), rasterise + upload <= 1.0 ms
+  per frame at 2x; back to 0 frames within one frame of `T = 13.1`; one bitmap and texture per
   window, released at the end (9). **M9 WP2** moves the drawing onto the GPU stroke layer
   (FR-WGPU-1..6, D209..D214, `docs/specs/result-mark.md` Part B): rasterisation becomes CPU
   flattening plus GPU capsule/fan drawing into atlas region 0, the tiny-skia path is removed in
@@ -2383,7 +2385,7 @@ to run it and how to update snapshots.
 | T-FALL | Clear-screen letter fall: trigger rules (real PTY ED 2, `clear` as one trigger, alt screen, partial clears, ED 3, RIS, arming, storm guard, scrolled back), snapshot content, 2026 hold delivery, deterministic and analytic physics, bounds, cap, lifecycle, Reduce Motion seam, sound gating and user-caused ticks, a T-GOLD mid-fall frame, idle after the end; list in `docs/specs/clear-fall.md` section 5 | 4.12 |
 | T-SET | Settings window: every key placed, format-preserving edits, value format, atomic write, symlink kept, refusal of unsafe or unparseable files, external-edit rebase, one reload per write, drag coalescing, effective-value notes, shortcut recorder, kitty transfer confirmation, validation, profile read-only, menu and actions, no WebKit, offscreen window writes, offscreen section renders; list in `docs/specs/settings-window.md` section 2 | 4.13 |
 | T-SND | Sound packs (additions): typewriter unchanged, mechanical class mapping and call site, key-up pairing, repeat-only rate limit, up gain, voice priority, live pack switch, `Land` uses the pack, asset format, size and provenance, latency with the mechanical pack (T-BENCH), Settings sound-pack row; list in `docs/specs/sound-pack.md` section 5 | 4.10 |
-| T-WAN | Wanderer: timeline values, deterministic frames (`insta`), geometry port against vectors recorded from the prototype (`scripts/wanderer-vectors.mjs`, within 1e-3 pt; height 112..128 pt), T-GOLD frames (walk, think, leave; below-ink check; split clip), scheduler gap and suppression (fake clock, one timer, no idle frames), unlit-area check, lifecycle, idle after the end, per-frame cost (T-BENCH), a hidden real-path e2e (`just e2e-wanderer`), Settings row; list in `docs/specs/wanderer.md` section 3 | 4.12 Wanderer |
+| T-WAN | Wanderer (Father Frost): phases and poses, season months, deterministic frames (`insta`), motion port against poses recorded from the prototype (`scripts/santa-vectors.mjs`, within 1e-6; height 112..128 pt), box containment and full colour, T-GOLD frames (fall, lying, dusting, walking; below-ink check; split clip), scheduler gap and suppression (fake clock, one timer, no idle frames), unlit-area check, lifecycle, idle after the end, per-frame cost (T-BENCH), a hidden real-path e2e (`just e2e-wanderer`), Settings row; list in `docs/specs/wanderer.md` section 3 | 4.12 Wanderer |
 | T-MARK | Result mark: OSC 133 cycle and `ran`, exit-status table, real PTY with zsh, bash 3.2 and (when installed) bash >= 4.4 and fish (exit 0 -> OK, 1 -> X, 130 -> none, empty Enter -> none), debounce, lifecycle, layout property test (visible bounds, drawing box, band >= 18 pt rule, 7 pt edge), clip checks (velato parse, no `x`/`ef`, bounds, per-slot buffer maxima, geometry hash), the fail-clip bake check (skipped without the uncommitted source), the contrast table, stroke-layer unit tests, T-GOLD marks, hidden real-path idle e2e (`just e2e-mark`), `mark_gpu` and `mark_cpu` benches; the wanderer GPU additions to T-WAN (equivalence, GPU goldens, ink-over, counts, `wan_gpu`, tiny-skia audit); list in `docs/specs/result-mark.md` sections 3 and 6 | 4.12 Result mark, FR-WGPU |
 | T-CI | The test tooling itself: `just ci` fixture profile (pass, fail, listed and unlisted recipe skip, silent skip in the bare and the libtest-prefixed form, no tests, declared skip, timeout, crash, temp-dir leak, environment, line cap) against a golden `last.txt` and exit codes, retention, lock, interrupt, `ci-meta` findings, the git hooks in a scratch repository; acceptance runs: live state untouched, IPC tests 200 times under load, no leaks, timings, no rebuild on a second run; list in `docs/specs/ci.md` section 11 | 10 `just ci` (D250..D260) |
 

@@ -202,6 +202,24 @@ impl Sky {
         area.y1 - scale - h * scale
     }
 
+    /// The mean snow height (pt) over the window px span `[x0, x1]` of `area`, the layer as it is
+    /// drawn (0 where there is none, outside the area included): what the wanderer stands on.
+    #[must_use]
+    pub(crate) fn depth(&self, area: &Rect, scale: f32, x0: f32, x1: f32) -> f32 {
+        let col = COL_PT * scale;
+        if !(col > 0.0 && x1 > x0) || self.pile.is_empty() {
+            return 0.0;
+        }
+        let first = ((x0 - area.x0) / col).floor() as isize;
+        let last = ((x1 - area.x0) / col).ceil() as isize;
+        let n = (last - first).max(1);
+        let sum: f32 = (first..last)
+            .filter_map(|i| usize::try_from(i).ok().and_then(|i| self.pile.get(i)))
+            .filter(|h| **h > 0.05)
+            .sum();
+        sum / n as f32
+    }
+
     /// Moves the weather on by `dt` seconds over `area` (window px, `scale` px per pt):
     /// new particles for `weather`, falls, splashes, the layer settling and melting.
     pub(crate) fn step(&mut self, weather: Weather, area: &Rect, scale: f32, dt: f32) {
@@ -677,6 +695,57 @@ mod tests {
         for _ in 0..(secs * 60.0) as usize {
             sky.step(w, &a, 2.0, 1.0 / 60.0);
         }
+    }
+
+    #[test]
+    fn the_wanderer_floor_follows_a_given_pile() {
+        use inkterm_render::wanderer::{self, Anchor, FLOOR, SNOW_RIM, SNOW_SINK};
+        let a = area();
+        let scale = 2.0;
+        let mut sky = Sky::new(1);
+        sky.pile = vec![0.0; 800];
+        // His sheet ends at the area's bottom edge (a bottom pane).
+        let anchor = Anchor {
+            right: 800.0,
+            bottom: f64::from(a.y1 / scale),
+            top: f64::from(a.y0 / scale),
+        };
+        let floor = |sky: &Sky, span: [f64; 2]| {
+            let d = sky.depth(
+                &a,
+                scale,
+                (span[0] * f64::from(scale)) as f32,
+                (span[1] * f64::from(scale)) as f32,
+            );
+            wanderer::snow_floor(&anchor, f64::from(d), f64::from(a.y1 / scale))
+        };
+        let span = [620.0, 660.0];
+        assert!(floor(&sky, span).abs() < 1e-12, "no snow: the floor line");
+        // 12 pt of snow under his feet (columns 310..330 at 2 pt each), none elsewhere.
+        for h in &mut sky.pile[300..340] {
+            *h = 12.0;
+        }
+        let dy = floor(&sky, span);
+        let soles = anchor.bottom - FLOOR + dy;
+        let surface = anchor.bottom - 12.0 - SNOW_RIM;
+        assert!((soles - (surface + SNOW_SINK)).abs() < 1e-3, "{dy}");
+        // A bump under one foot only moves him by its share of the span (no column jitter).
+        sky.pile[312] = 18.0;
+        let bumped = floor(&sky, span);
+        assert!((bumped - dy).abs() < 0.5, "{bumped} vs {dy}");
+        // As the layer melts he goes down with it; a pile elsewhere does not count.
+        for h in &mut sky.pile[300..340] {
+            *h = 4.0;
+        }
+        assert!(floor(&sky, span) > dy);
+        assert!(floor(&sky, [100.0, 140.0]).abs() < 1e-12);
+        // A pane above another one (its sheet ends 300 pt above the snow): the floor line.
+        let upper = Anchor {
+            bottom: anchor.bottom - 300.0,
+            ..anchor
+        };
+        let d = sky.depth(&a, scale, 1240.0, 1320.0);
+        assert!(wanderer::snow_floor(&upper, f64::from(d), f64::from(a.y1 / scale)).abs() < 1e-12);
     }
 
     #[test]

@@ -23,6 +23,9 @@ pub const APP_GAP: f64 = 60.0;
 pub struct Conditions {
     /// `effects.wanderer`.
     pub enabled: bool,
+    /// Father Frost's season: the local month is December, January or February
+    /// ([`super::in_season`]).
+    pub season: bool,
     /// Plain mode.
     pub plain: bool,
     /// Daylight theme.
@@ -46,6 +49,8 @@ pub struct Conditions {
 pub enum Skip {
     /// `effects.wanderer` off.
     Disabled,
+    /// Not December, January or February.
+    OffSeason,
     /// Plain mode.
     Plain,
     /// Daylight theme.
@@ -68,6 +73,8 @@ impl Conditions {
     pub fn hard_failure(&self) -> Option<Skip> {
         if !self.enabled {
             Some(Skip::Disabled)
+        } else if !self.season {
+            Some(Skip::OffSeason)
         } else if self.plain {
             Some(Skip::Plain)
         } else if self.daylight {
@@ -305,6 +312,7 @@ mod tests {
 
     const OK: Conditions = Conditions {
         enabled: true,
+        season: true,
         plain: false,
         daylight: false,
         reduce_motion: false,
@@ -340,8 +348,8 @@ mod tests {
             gaps.push(d - now);
             now = d;
             assert_eq!(s.poll(now, &OK), Action::Start);
-            s.finished(now + 8.4);
-            now += 8.4;
+            s.finished(now + crate::wanderer::DURATION);
+            now += crate::wanderer::DURATION;
         }
         assert!(
             gaps.iter().all(|g| (GAP_MIN..GAP_MAX).contains(g)),
@@ -364,8 +372,9 @@ mod tests {
 
     #[test]
     fn wan_scheduler_suppression_hard() {
-        let cases: [Case; 7] = [
+        let cases: [Case; 8] = [
             (|c| c.enabled = false, Skip::Disabled),
+            (|c| c.season = false, Skip::OffSeason),
             (|c| c.plain = true, Skip::Plain),
             (|c| c.daylight = true, Skip::Daylight),
             (|c| c.reduce_motion = true, Skip::ReduceMotion),
@@ -512,9 +521,9 @@ mod tests {
         assert_eq!(s.poll(d, &OK), Action::Start);
         assert_eq!((s.deadline(), s.wants_frames()), (None, true));
         assert_eq!(s.poll(d + 1.0, &OK), Action::Idle);
-        s.finished(d + 8.4);
+        s.finished(d + crate::wanderer::DURATION);
         assert!(!s.wants_frames());
-        assert!(due(&s) >= d + 8.4 + GAP_MIN);
+        assert!(due(&s) >= d + crate::wanderer::DURATION + GAP_MIN);
         // Turning the feature off clears the timer; finished() of a running one does not re-arm.
         s.disarm();
         assert_eq!(s.deadline(), None);

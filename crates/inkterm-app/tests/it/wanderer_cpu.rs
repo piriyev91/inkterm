@@ -1,11 +1,12 @@
 //! T-BENCH `wan_cpu` (FR-WAN-8): the CPU the wanderer costs over one appearance. The real
 //! RELEASE binary runs hidden (`--bench-hidden`, no window is ever shown) with the e2e hook, once
 //! per round, and once more without the hook as the baseline (same run length, no appearance).
-//! The difference of user + sys CPU (the children's `getrusage`) over the appearance's 8.4 s is
+//! The difference of user + sys CPU (the children's `getrusage`) over the appearance's 13.1 s is
 //! the cost; five rounds, every round plus the median and the mean reported, the MEDIAN checked
 //! against the two budgets of D192: at most 12% of one core averaged over the appearance, and the
 //! appearance's CPU seconds divided by 60 s (the app-wide minimum between starts, D195) at most
-//! 1.5% of one core. The 60 s row is the HARD gate (energy); it binds first (0.9 s = 10.7%).
+//! 1.5% of one core. The 60 s row is the HARD gate (energy); it binds first (0.9 s = 6.9% over
+//! the 13.1 s appearance).
 //!
 //! Run it ALONE (`just bench-wanderer`, release, `--features e2e-hooks`, needs a GUI session for
 //! the hidden window): no parallel builds or tests, they distort the CPU times. Temporary HOME /
@@ -36,7 +37,10 @@ fn cpu_children() -> f64 {
     secs(ru.ru_utime) + secs(ru.ru_stime)
 }
 
-/// CPU seconds of one hidden run of 16 s, with or without the hook.
+/// Length of one appearance (s), `wanderer::DURATION`.
+const APPEARANCE: f64 = 13.1;
+
+/// CPU seconds of one hidden run of 21 s, with or without the hook.
 fn run(hook: bool, tag: &str) -> f64 {
     let tmp = tempfile::Builder::new()
         .prefix(&format!("ik-wan-cpu-{tag}-"))
@@ -55,14 +59,14 @@ fn run(hook: bool, tag: &str) -> f64 {
         .args([
             "--bench-hidden",
             "--exit-after",
-            "16000",
+            "21000",
             "--no-flicker",
             "--cursor-blink",
             "off",
             "-e",
             "/bin/sh",
             "-c",
-            "printf 'hello world\\n'; sleep 20",
+            "printf 'hello world\\n'; sleep 30",
         ]);
     if hook {
         cmd.env("INKTERM_WANDERER_E2E", "1");
@@ -93,8 +97,8 @@ fn wan_cpu() {
         let cost = with - base;
         eprintln!(
             "wan cpu round {round}: baseline {base:.3} s, with appearance {with:.3} s, \
-             cost {cost:.3} s = {:.2}% of one core over 8.4 s, {:.2}% over 60 s",
-            cost / 8.4 * 100.0,
+             cost {cost:.3} s = {:.2}% of one core over {APPEARANCE} s, {:.2}% over 60 s",
+            cost / APPEARANCE * 100.0,
             cost / 60.0 * 100.0
         );
         costs.push(cost);
@@ -103,13 +107,13 @@ fn wan_cpu() {
     let mut sorted = costs.clone();
     sorted.sort_by(f64::total_cmp);
     let median = sorted[sorted.len() / 2];
-    let (share, share_60) = (median / 8.4, median / 60.0);
+    let (share, share_60) = (median / APPEARANCE, median / 60.0);
     eprintln!(
         "wan cpu over {ROUNDS} rounds: median {median:.3} s = {:.2}% of one core over the \
          appearance, {:.2}% over a 60 s window; mean {mean:.3} s = {:.2}% / {:.2}%",
         share * 100.0,
         share_60 * 100.0,
-        mean / 8.4 * 100.0,
+        mean / APPEARANCE * 100.0,
         mean / 60.0 * 100.0
     );
     assert!(

@@ -1,16 +1,16 @@
-//! The visitor in the dark corner in the window (FR-WAN-3..6, 8): the sources of the
-//! scheduler (key status, occlusion, hotkey window, input and output stamps), the unlit check
-//! with the lamp's pose of the moment, the 24 fps frame that rasterises him and hands the bitmap
-//! to the renderer, and the lifecycle table. The logic is in
+//! Father Frost in the dark corner of the window (FR-WAN-3..6, 8): the sources of the
+//! scheduler (key status, occlusion, hotkey window, the season, input and output stamps), the
+//! unlit check with the lamp's pose of the moment, the 24 fps frame that rasterises him and
+//! hands the bitmap to the renderer, and the lifecycle table. The logic is in
 //! [`crate::wanderer::WandererDriver`]; this is the glue to the window's panes, renderer and
 //! clock.
 
 use super::{Win, rid};
-use crate::wanderer::{Ctx, Out, Switches, WandererDriver};
+use crate::wanderer::{Ctx, Out, Switches, WandererDriver, season_now};
 use inkterm_render::model::lamp::LampField;
 use inkterm_render::model::look::ThemeKind;
 use inkterm_render::wanderer::sched::{Action, Conditions};
-use inkterm_render::wanderer::unlit_ok;
+use inkterm_render::wanderer::{self, Anchor, unlit_ok};
 use std::time::{Duration, Instant};
 
 /// What a frame step asks of the window (as the fall's `Step`).
@@ -172,6 +172,7 @@ impl Win {
             );
         Conditions {
             enabled: self.opts_layout.effects.wanderer,
+            season: forced || season_now(),
             plain: self.look.plain,
             daylight: self.look.theme == ThemeKind::Daylight,
             reduce_motion: self.motion.reduce_motion(),
@@ -200,12 +201,23 @@ impl Win {
             return WanStep { draw: true };
         };
         let scale = f64::from(geo.scale.max(f32::EPSILON));
-        let (right, bottom) = (
-            f64::from(geo.sheet.x1) / scale,
-            f64::from(geo.sheet.y1) / scale,
-        );
+        let anchor = Anchor {
+            right: f64::from(geo.sheet.x1) / scale,
+            bottom: f64::from(geo.sheet.y1) / scale,
+            top: f64::from(geo.sheet.y0) / scale,
+        };
+        // The snow of the weather under him (window px area, the layer drawn above him).
+        let area = self.weather_area();
+        let sky = &self.sky;
+        let px = scale as f32;
+        let ground = |span: [f64; 2]| {
+            area.map_or(0.0, |a| {
+                let depth = sky.depth(&a, px, (span[0] * scale) as f32, (span[1] * scale) as f32);
+                wanderer::snow_floor(&anchor, f64::from(depth), f64::from(a.y1) / scale)
+            })
+        };
         let renderer = &mut self.renderer;
-        match self.wan.frame(t, ctx.as_ref(), right, bottom) {
+        match self.wan.frame(t, ctx.as_ref(), anchor, ground) {
             Out::Idle => WanStep::default(),
             Out::Draw {
                 pane,
@@ -248,7 +260,7 @@ impl Win {
 
 /// Hook `INKTERM_WANDERER_E2E` for `tests/wanderer_e2e.rs`: forces the next
 /// appearance due one second after start and treats the (hidden) window as visible with an unlit
-/// corner; reports start, end and the frames rendered to stderr. Everything else is the
+/// corner, in season whatever the date; reports start, end and the frames rendered to stderr. Everything else is the
 /// production path (scheduler deadline, 24 fps frames, release).
 #[cfg(feature = "e2e-hooks")]
 mod wan_e2e {

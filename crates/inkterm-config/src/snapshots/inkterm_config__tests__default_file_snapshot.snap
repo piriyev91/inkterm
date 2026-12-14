@@ -298,8 +298,8 @@ fade = 0.6
 max_glyphs = 4000
 # Landing ticks; only while sound.enabled = true.
 sound = true
-# A figure sometimes walks into the dark corner; off while macOS Reduce Motion is on, in plain
-# mode and in the daylight theme.
+# In December, January and February Father Frost sometimes falls into the dark corner; off
+# while macOS Reduce Motion is on, in plain mode and in the daylight theme.
 wanderer = true
 # A small mark at the top-right of a pane when a command finishes (OSC 133 shell integration);
 # off in plain mode.

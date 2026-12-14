@@ -1,10 +1,11 @@
-//! The visitor in the dark corner through the production path (T-WAN `wan_e2e`): the real debug
+//! Father Frost in the dark corner through the production path (T-WAN `wan_e2e`): the real debug
 //! binary runs HIDDEN (`--bench-hidden`, D133: no window is ever shown). The debug-only hook
 //! `INKTERM_WANDERER_E2E` makes the first appearance due one second after start and treats the
-//! hidden window as visible with an unlit corner; everything else is the real path (scheduler
-//! deadline, 24 fps frames, release). The test asserts that one appearance ran, that it
-//! rendered about 24 frames per second for 8.4 s, and that no further frame was rendered over
-//! the 5 s that follow (SPEC 9 idle row, `wan_idle_after_end`).
+//! hidden window as visible with an unlit corner and in season (whatever today's date);
+//! everything else is the real path (scheduler deadline, 24 fps frames, release). The test
+//! asserts that one appearance ran, that it rendered about 24 frames per second for 13.1 s
+//! (`wanderer::DURATION`, 315 frames), and that no further frame was rendered over the 5 s that
+//! follow (SPEC 9 idle row, `wan_idle_after_end`).
 //!
 //! Needs a logged-in GUI session (a hidden window still talks to the window server), so it is
 //! ignored by `cargo test` and run with `just e2e-wanderer` (needs the cargo feature `e2e-hooks`). Everything runs from `target/` with
@@ -43,16 +44,16 @@ fn one_appearance_runs_at_24_fps_and_then_nothing_renders() {
         .env("RUST_BACKTRACE", "1")
         .args([
             "--bench-hidden",
-            // Started after ~1 s, 8.4 s long, then more than 5 s of quiet.
+            // Started after ~1 s, 13.1 s long, then more than 5 s of quiet.
             "--exit-after",
-            "16500",
+            "21000",
             "--no-flicker",
             "--cursor-blink",
             "off",
             "-e",
             "/bin/sh",
             "-c",
-            "printf 'hello world\\n'; sleep 20",
+            "printf 'hello world\\n'; sleep 30",
         ])
         .output()
         .expect("start inkterm");
@@ -72,17 +73,18 @@ fn one_appearance_runs_at_24_fps_and_then_nothing_renders() {
         .unwrap_or_else(|| panic!("the appearance never ended\n{stderr}"));
     let ms = field(&stderr, "wanderer e2e: ended", "ms").expect("duration");
     let drawn = field(&stderr, "wanderer e2e: ended", "wanderer_frames").expect("wanderer frames");
+    eprintln!("wanderer e2e: {ms} ms, {drawn} wanderer frames, {frames} frames");
     assert!(
-        (8200..=9400).contains(&ms),
-        "the appearance lasts 8.4 s: {ms} ms\n{stderr}"
+        (12900..=14100).contains(&ms),
+        "the appearance lasts 13.1 s: {ms} ms\n{stderr}"
     );
-    // 202 frames at 24 fps; frames may be skipped under load, never invented.
+    // 315 frames at 24 fps; frames may be skipped under load, never invented.
     assert!(
-        (170..=202).contains(&drawn),
-        "about 24 fps for 8.4 s: {drawn} wanderer frames\n{stderr}"
+        (265..=315).contains(&drawn),
+        "about 24 fps for 13.1 s: {drawn} wanderer frames\n{stderr}"
     );
     assert!(
-        (170..=215).contains(&frames),
+        (265..=330).contains(&frames),
         "rendered frames follow the wanderer's: {frames}\n{stderr}"
     );
     let after = field(

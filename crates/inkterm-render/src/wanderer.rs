@@ -1,37 +1,93 @@
-//! The wanderer: a white line-art figure that sometimes walks into the dark corner (FR-WAN-1
-//! .. FR-WAN-4, D183 .. D187). Pure geometry and timing; no GPU, AppKit or rasteriser.
+//! The wanderer: in winter, Father Frost sometimes falls into the dark corner of the focused pane,
+//! lands on his back, gets up, dusts himself off, straightens his hat and walks out to the right
+//! (FR-WAN-1 .. FR-WAN-4). Pure geometry, timing and simulation; no GPU, AppKit or rasteriser.
 //!
-//! [`frame`] / [`figure`] return the figure as a list of strokes and fills: each [`Item`] holds
-//! its path in figure coordinates, the full canvas transform, the line width in **figure units**
-//! (stroked under that transform, so it squashes with the turn), and the alpha. The port is a
-//! faithful transcription of the prototype's `drawMan()` with its helpers; `drawStick()` is not
-//! ported, and there is no line boil. Everything is determined by `T` (and the anchor), so
-//! `tests::wan_geometry_port` can compare it against vectors recorded from the prototype
-//! (`scripts/wanderer-vectors.mjs`).
+//! The motion is a faithful port of the owner's prototype (`docs/specs/wanderer.md` section 1):
+//! a jointed figure whose pose is [`fall_pose`] while falling, Hermite keyframes ([`Keys`]) on
+//! the ground with two-bone leg IK ([`ik`]), and a walk with planted feet ([`Walk`]). The hat
+//! tail is a damped spring and the snow is a handful of particles; both are simulated with a
+//! fixed step from `T = 0` with a seeded generator ([`Santa`] caches the state), so every frame
+//! is fully determined by its index and the anchor.
 //!
-//! Coordinates: the prototype canvas is 920 x 600 pt. The figure is drawn at an anchor `(R, B)`,
-//! the sheet's right and bottom edges in points: prototype `(920, 600)` maps to `(R, B)`.
-//! [`sched`] holds the pure scheduler state machine.
+//! [`Santa::frame`] returns the figure as a list of filled and stroked [`Shape`]s in window
+//! points (sRGB colours, the rasteriser converts them) and the top-left of the fixed bitmap box
+//! that follows him ([`BOX_PT`]). Coordinates: the prototype's figure units are points at
+//! [`SCALE`]; its floor (`y = 0`) is [`FLOOR`] pt above the sheet's bottom edge and its landing
+//! x (`XL`) is [`LAND_X`] pt left of the sheet's right edge. [`sched`] holds the pure scheduler.
 
 pub mod raster;
 pub mod sched;
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
-/// Figure scale of the prototype (D183).
-pub const SCALE: f64 = 0.625;
-/// Frame rate of an appearance (D185).
+use crate::fall::splitmix64;
+
+/// Points per prototype figure unit: the standing figure is about 120 pt from sole to hat top.
+pub const SCALE: f64 = 1.0;
+/// Frame rate of an appearance.
 pub const FPS: f64 = 24.0;
-/// Number of frames of one appearance, `n = 0 ..= 201` (T = 8.375 is the last).
-pub const FRAMES: u32 = 202;
-/// Length of an appearance (s); nothing is drawn from here on.
-pub const DURATION: f64 = 8.4;
-/// Figure alpha of the stroke and fill colour.
-pub const COLOR_ALPHA: f64 = 0.94;
-/// Alpha of the thought dots.
-pub const DOT_ALPHA: f64 = 0.85;
-/// Prototype canvas size in points.
-pub const CANVAS: [f64; 2] = [920.0, 600.0];
+/// Length of the fall (s), fixed whatever the pane height: the gravity of each appearance is
+/// computed from its drop height.
+pub const FALL: f64 = 1.2;
+/// Time on the ground from the landing to the first step (s), the prototype's `TW`.
+pub const GROUND: f64 = 8.2;
+/// Length of an appearance (s); nothing is drawn from here on. The last frame shows him just
+/// past the sheet's right edge.
+pub const DURATION: f64 = 13.1;
+/// Time of the walk out (s): from the first step until he is past the right edge.
+pub const WALK: f64 = DURATION - FALL - GROUND;
+/// Number of frames of one appearance, `n = 0 .. FRAMES` (`T = n / 24`; the last is
+/// `T = 314 / 24 = 13.083`).
+pub const FRAMES: u32 = 315;
+/// Landing x left of the sheet's right edge (pt).
+pub const LAND_X: f64 = 160.0;
+/// Floor line above the sheet's bottom edge (pt).
+pub const FLOOR: f64 = 24.0;
+/// The hip starts this far above the sheet's top edge (pt): the whole figure is above it.
+pub const START_ABOVE: f64 = 70.0;
+/// Shortest drop of the hip (figure units), for very short panes.
+const MIN_DROP: f64 = 60.0;
+
+/// Content of the bitmap box (pt): the lying figure with the landing snow, the standing figure
+/// with its hat, and the falling figure in any rotation.
+pub const CONTENT_PT: [f64; 2] = [210.0, 160.0];
+/// Margin around the content (pt).
+pub const MARGIN_PT: f64 = 4.0;
+/// Box size (pt): the content plus the margin on every side.
+pub const BOX_PT: [f64; 2] = [
+    CONTENT_PT[0] + 2.0 * MARGIN_PT,
+    CONTENT_PT[1] + 2.0 * MARGIN_PT,
+];
+/// Content below the floor line (figure units): the soles and the resting snow sit on it, and
+/// a limb swings below it as he bounces on landing.
+const BOX_BELOW: f64 = 20.0;
+/// Content below the hip while falling (figure units).
+const BOX_BELOW_HIP: f64 = 60.0;
+/// Content left of the box's x reference (figure units).
+const BOX_LEFT: f64 = 105.0;
+
+// Prototype constants (figure units, seconds).
+/// Gravity of the snow particles.
+const GR: f64 = 530.0;
+/// Landing x of the hip.
+const XL: f64 = 200.0;
+/// Initial x of the near and far foot at the first step.
+const NX: f64 = XL + 18.0;
+const FX: f64 = XL + 12.0;
+/// Walk speed, step cycle and speed-up time constant.
+const V: f64 = 50.0;
+const TC: f64 = 1.05;
+const TR: f64 = 0.3;
+/// Hip y of the landing (the prototype's `-9`).
+const LAND_Y: f64 = -9.0;
+
+/// Simulation steps per frame: the spring and the particles run at 120 Hz.
+const SUBSTEPS: u32 = 5;
+/// Chance per 120 Hz step that a fast hand sheds a snow flake while he dusts himself off (the
+/// prototype's 0.6 per frame at 60 Hz).
+const DUST_CHANCE: f64 = 0.3;
+/// Seed of the particle generator: every appearance looks the same.
+const SEED: u64 = 0x5A17_A5F0_2026_1214;
 
 /// Time of frame `n` (s).
 #[must_use]
@@ -40,7 +96,7 @@ pub fn frame_time(n: u32) -> f64 {
 }
 
 /// The latest due frame at `elapsed` seconds since the appearance started: `None` before the
-/// start and from [`DURATION`] on (the last frame is n = 201, T = 8.375). Frames may be skipped under load, never interpolated.
+/// start and from [`DURATION`] on. Frames may be skipped under load, never interpolated.
 #[must_use]
 pub fn frame_at(elapsed: f64) -> Option<u32> {
     if !(0.0..DURATION).contains(&elapsed) {
@@ -50,73 +106,800 @@ pub fn frame_at(elapsed: f64) -> Option<u32> {
     (n < f64::from(FRAMES)).then_some(n as u32)
 }
 
-/// The smoothstep of the prototype's `ease`.
+/// Is Father Frost in season? Local month 1..=12: December, January and February.
 #[must_use]
-pub fn ease(x: f64) -> f64 {
-    let x = x.clamp(0.0, 1.0);
-    x * x * (3.0 - 2.0 * x)
+pub fn in_season(month: u32) -> bool {
+    matches!(month, 12 | 1 | 2)
 }
 
-/// Timeline state at one `T` (FR-WAN-1), before any drawing.
+fn clamp(v: f64, a: f64, b: f64) -> f64 {
+    v.max(a).min(b)
+}
+
+/// The prototype's smoothstep `sm`.
+#[must_use]
+pub fn smooth(t: f64) -> f64 {
+    let t = clamp(t, 0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+// ---------------------------------------------------------------------------------------
+// Pose
+
+/// Number of pose parameters.
+pub const N: usize = 18;
+
+/// Indices of the pose parameters (the prototype's `P` list): hip position, body rotation and
+/// joint angles in degrees, the torso squash, the eye opening and the hat tilt.
+#[allow(missing_docs, reason = "the names are the prototype's parameter names")]
+pub mod j {
+    pub const X: usize = 0;
+    pub const Y: usize = 1;
+    pub const ROT: usize = 2;
+    pub const TORSO: usize = 3;
+    pub const HEAD: usize = 4;
+    pub const SH_F: usize = 5;
+    pub const EL_F: usize = 6;
+    pub const SH_B: usize = 7;
+    pub const EL_B: usize = 8;
+    pub const HIP_F: usize = 9;
+    pub const KN_F: usize = 10;
+    pub const HIP_B: usize = 11;
+    pub const KN_B: usize = 12;
+    pub const FT_F: usize = 13;
+    pub const FT_B: usize = 14;
+    pub const SQ: usize = 15;
+    pub const EYE: usize = 16;
+    pub const HAT: usize = 17;
+}
+
+/// One pose: the parameters indexed by [`j`], in figure units (y down, the floor at 0).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Pose {
-    /// Figure x relative to the sheet's right edge `R` (pt).
-    pub x: f64,
-    /// Facing: -1 left, +1 right, in between during the turn.
-    pub facing: f64,
-    /// Walk amount 0..=1.
-    pub walking: f64,
-    /// Walk phase (rad).
-    pub ph: f64,
-    /// Think pose amount 0..=1.
-    pub think: f64,
-    /// Eyes closed.
-    pub blink: bool,
-    /// Thought dots shown (0..=3).
-    pub dots: u32,
+pub struct Pose(pub [f64; N]);
+
+impl std::ops::Index<usize> for Pose {
+    type Output = f64;
+    fn index(&self, k: usize) -> &f64 {
+        &self.0[k]
+    }
 }
 
-impl Pose {
-    /// The pose at `t` seconds from the appearance start (prototype formulas).
+impl std::ops::IndexMut<usize> for Pose {
+    fn index_mut(&mut self, k: usize) -> &mut f64 {
+        &mut self.0[k]
+    }
+}
+
+/// Two-bone leg IK (thigh and shin 20 units each) from the hip `(hx, hy)` to the ankle
+/// `(ax, ay)`: hip, knee and foot angles in degrees (the prototype's `ik`).
+#[must_use]
+pub fn ik(hx: f64, hy: f64, ax: f64, ay: f64, rot: f64, pitch: f64) -> [f64; 3] {
+    let (dx, dy) = (ax - hx, ay - hy);
+    let d = clamp(dx.hypot(dy), 4.0, 39.8);
+    let th = dx.atan2(dy).to_degrees();
+    let al = (d / 40.0).acos().to_degrees();
+    [th + al + rot, 2.0 * al, pitch + th - al]
+}
+
+/// Sets both legs of `p` by IK to the near ankle `n` and the far ankle `f` (`[x, y, pitch]`).
+fn legs(p: &mut Pose, n: [f64; 3], f: [f64; 3]) {
+    let a = ik(p[j::X], p[j::Y], n[0], n[1], p[j::ROT], n[2]);
+    (p[j::HIP_F], p[j::KN_F], p[j::FT_F]) = (a[0], a[1], a[2]);
+    let a = ik(p[j::X], p[j::Y], f[0], f[1], p[j::ROT], f[2]);
+    (p[j::HIP_B], p[j::KN_B], p[j::FT_B]) = (a[0], a[1], a[2]);
+}
+
+/// The fall of one appearance: the hip starts at `y0` and reaches the landing y after `tf`
+/// seconds under the gravity `g` (figure units).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fall {
+    /// Hip y at `T = 0`.
+    pub y0: f64,
+    /// Gravity.
+    pub g: f64,
+    /// Fall time.
+    pub tf: f64,
+}
+
+impl Fall {
+    /// The fall from `y0` that lands after `tf` seconds.
     #[must_use]
-    pub fn at(t: f64) -> Self {
-        const X0: f64 = 990.0;
-        const XS: f64 = 740.0;
-        let (x, facing, walking, ph);
-        if t < 2.6 {
-            let u = t / 2.6;
-            x = X0 + (XS - X0) * (1.0 - (1.0 - u) * (1.0 - u));
-            facing = -1.0;
-            walking = 1.0 - ease((t - 2.2) / 0.4);
-            ph = t * 7.2;
-        } else if t < 5.8 {
-            (x, facing, walking, ph) = (XS, -1.0, 0.0, 0.0);
-        } else if t < 6.0 {
-            (x, facing, walking, ph) = (XS, ease((t - 5.8) / 0.2) * 2.0 - 1.0, 0.0, 0.0);
-        } else {
-            let w = (t - 6.0) / 2.3;
-            x = XS + (X0 + 20.0 - XS) * w * w;
-            facing = 1.0;
-            walking = ease((t - 6.0) / 0.3);
-            ph = (t - 6.0) * 7.2;
-        }
-        let think = ease((t - 2.6) / 0.55) * (1.0 - ease((t - 5.3) / 0.45));
-        let dots = if think > 0.7 {
-            (((t - 3.0) / 0.45).floor() as i64 + 1).clamp(0, 3) as u32
-        } else {
-            0
-        };
+    pub fn new(y0: f64, tf: f64) -> Self {
         Self {
-            x: x - CANVAS[0],
-            facing,
-            walking,
-            ph,
-            think,
-            blink: t > 3.9 && t < 4.0,
-            dots,
+            y0,
+            g: 2.0 * (LAND_Y - y0) / (tf * tf),
+            tf,
         }
     }
 }
+
+/// The tumbling pose while falling (the prototype's `fallPose`).
+#[must_use]
+pub fn fall_pose(t: f64, f: &Fall) -> Pose {
+    let u = t / f.tf;
+    Pose([
+        XL - 12.0 + 12.0 * u,
+        f.y0 + 0.5 * f.g * t * t,
+        30.0 - 110.0 * u,
+        8.0 * (9.0 * t).sin(),
+        -10.0,
+        150.0 + 35.0 * (17.0 * t).sin(),
+        25.0 + 20.0 * (13.0 * t + 1.0).sin(),
+        160.0 + 30.0 * (15.0 * t + 2.0).sin(),
+        20.0 + 18.0 * (11.0 * t).sin(),
+        25.0 + 30.0 * (12.0 * t).sin(),
+        35.0 + 25.0 * (12.0 * t - 1.2).sin(),
+        20.0 - 30.0 * (12.0 * t).sin(),
+        35.0 - 25.0 * (12.0 * t - 1.2).sin(),
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0,
+    ])
+}
+
+/// The ground keyframes after the landing (the prototype's `build` list): time, the parameters
+/// that change. From [`IK_FROM`] on the legs follow the planted feet by IK.
+const RAW: &[(f64, &[(usize, f64)])] = {
+    use j::{
+        EL_B, EL_F, EYE, HAT, HEAD, HIP_B, HIP_F, KN_B, KN_F, ROT, SH_B, SH_F, SQ, TORSO, X, Y,
+    };
+    &[
+        (
+            0.07,
+            &[
+                (X, XL),
+                (Y, -9.0),
+                (ROT, -90.0),
+                (SQ, 0.88),
+                (TORSO, -4.0),
+                (HEAD, -15.0),
+                (SH_F, 60.0),
+                (EL_F, 20.0),
+                (SH_B, 120.0),
+                (EL_B, 20.0),
+                (HIP_F, 12.0),
+                (KN_F, 5.0),
+                (HIP_B, 18.0),
+                (KN_B, 8.0),
+                (EYE, 0.1),
+                (HAT, -28.0),
+            ],
+        ),
+        (
+            0.2,
+            &[
+                (Y, -14.0),
+                (SQ, 1.03),
+                (HIP_F, 30.0),
+                (KN_F, 25.0),
+                (HIP_B, 38.0),
+                (KN_B, 30.0),
+                (SH_F, 75.0),
+                (SH_B, 135.0),
+                (HEAD, 6.0),
+                (TORSO, 0.0),
+            ],
+        ),
+        (
+            0.36,
+            &[
+                (Y, -9.0),
+                (SQ, 0.96),
+                (HIP_F, 4.0),
+                (KN_F, 2.0),
+                (HIP_B, 8.0),
+                (KN_B, 10.0),
+                (SH_F, 22.0),
+                (EL_F, 6.0),
+                (SH_B, 162.0),
+                (EL_B, 10.0),
+                (HEAD, -10.0),
+            ],
+        ),
+        (0.46, &[(Y, -10.2), (SQ, 1.0)]),
+        (
+            0.56,
+            &[
+                (Y, -9.0),
+                (HIP_F, 0.0),
+                (KN_F, 0.0),
+                (HIP_B, 6.0),
+                (KN_B, 10.0),
+                (SH_F, 5.0),
+                (EL_F, 8.0),
+                (SH_B, 172.0),
+                (EL_B, 12.0),
+                (HEAD, -8.0),
+            ],
+        ),
+        (1.5, &[]),
+        (1.8, &[(EYE, 1.0), (HEAD, 14.0), (SH_B, 150.0)]),
+        (
+            2.15,
+            &[
+                (HEAD, 28.0),
+                (TORSO, 12.0),
+                (SH_B, 70.0),
+                (EL_B, 25.0),
+                (SH_F, 30.0),
+                (EL_F, 20.0),
+            ],
+        ),
+        (
+            2.8,
+            &[
+                (TORSO, 72.0),
+                (HEAD, 12.0),
+                (SH_F, 55.0),
+                (EL_F, 25.0),
+                (SH_B, 50.0),
+                (EL_B, 25.0),
+                (HIP_F, 22.0),
+                (KN_F, 50.0),
+                (HIP_B, 18.0),
+                (KN_B, 44.0),
+            ],
+        ),
+        (
+            3.3,
+            &[
+                (TORSO, 98.0),
+                (HEAD, 0.0),
+                (SH_F, 78.0),
+                (EL_F, 28.0),
+                (SH_B, 72.0),
+                (EL_B, 30.0),
+            ],
+        ),
+        (
+            3.85,
+            &[
+                (X, XL + 5.0),
+                (Y, -27.0),
+                (ROT, 15.0),
+                (TORSO, 30.0),
+                (HEAD, -25.0),
+                (SH_F, 48.0),
+                (EL_F, 45.0),
+                (SH_B, 44.0),
+                (EL_B, 45.0),
+            ],
+        ),
+        (
+            4.3,
+            &[
+                (X, XL + 10.0),
+                (Y, -36.0),
+                (ROT, 8.0),
+                (TORSO, 32.0),
+                (HEAD, -18.0),
+                (SH_F, 38.0),
+                (EL_F, 30.0),
+                (SH_B, 34.0),
+                (EL_B, 30.0),
+            ],
+        ),
+        (
+            4.85,
+            &[
+                (X, XL + 15.0),
+                (Y, -43.0),
+                (ROT, 0.0),
+                (TORSO, 2.0),
+                (HEAD, 0.0),
+                (SH_F, 4.0),
+                (EL_F, 10.0),
+                (SH_B, -4.0),
+                (EL_B, 10.0),
+            ],
+        ),
+        (5.1, &[(TORSO, -3.0), (Y, -43.3), (HEAD, 6.0)]),
+        (
+            5.4,
+            &[
+                (HEAD, 24.0),
+                (TORSO, 5.0),
+                (SH_F, -12.0),
+                (EL_F, 60.0),
+                (Y, -43.0),
+            ],
+        ),
+        (5.55, &[(SH_F, -15.0), (EL_F, 125.0)]),
+        (5.66, &[(SH_F, -10.0), (EL_F, 80.0)]),
+        (5.85, &[(SH_F, -15.0), (EL_F, 125.0)]),
+        (5.96, &[(SH_F, -10.0), (EL_F, 80.0)]),
+        (6.15, &[(SH_F, -15.0), (EL_F, 125.0)]),
+        (6.26, &[(SH_F, -10.0), (EL_F, 80.0)]),
+        (
+            6.5,
+            &[
+                (SH_B, 55.0),
+                (EL_B, 25.0),
+                (SH_F, 5.0),
+                (EL_F, 110.0),
+                (HEAD, 18.0),
+                (TORSO, 6.0),
+            ],
+        ),
+        (6.65, &[(SH_F, 35.0), (EL_F, 61.0)]),
+        (6.85, &[(SH_F, 5.0), (EL_F, 110.0)]),
+        (7.0, &[(SH_F, 35.0), (EL_F, 61.0)]),
+        (
+            7.35,
+            &[
+                (SH_F, 140.0),
+                (EL_F, 100.0),
+                (HEAD, 4.0),
+                (TORSO, 0.0),
+                (SH_B, 0.0),
+                (EL_B, 10.0),
+            ],
+        ),
+        (
+            7.55,
+            &[(HAT, 0.0), (SH_F, 136.0), (EL_F, 108.0), (HEAD, 9.0)],
+        ),
+        (7.75, &[(SH_F, 140.0), (EL_F, 100.0), (HEAD, 0.0)]),
+        (GROUND, &[(SH_F, 5.0), (EL_F, 12.0), (HEAD, -3.0)]),
+    ]
+};
+
+/// From this key time on the legs of the keys follow the planted feet by IK.
+const IK_FROM: f64 = 3.3;
+
+/// Ankle targets of the legs on the ground (planted feet, IK).
+const PLANTED: ([f64; 3], [f64; 3]) = ([NX, -5.0, 0.0], [FX, -5.0, 0.0]);
+
+/// One ground keyframe: its time, the pose, and whether its legs are solved by IK.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Key {
+    t: f64,
+    p: Pose,
+    ik: bool,
+}
+
+/// The ground keyframes of one appearance (the prototype's `build(k0)`), sampled by
+/// cubic Hermite interpolation ([`Keys::sample`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Keys(Vec<Key>);
+
+impl Keys {
+    /// The keys starting at the landing pose `k0` (`T = 0` on the ground).
+    #[must_use]
+    pub fn build(k0: Pose) -> Self {
+        let mut keys = vec![Key {
+            t: 0.0,
+            p: k0,
+            ik: false,
+        }];
+        let mut cur = k0;
+        for &(t, part) in RAW {
+            for &(k, v) in part {
+                cur[k] = v;
+            }
+            let mut p = cur;
+            let ik = t >= IK_FROM;
+            if ik {
+                legs(&mut p, PLANTED.0, PLANTED.1);
+            }
+            keys.push(Key { t, p, ik });
+        }
+        Self(keys)
+    }
+
+    /// The pose `tau` seconds after the landing (the prototype's `sample`).
+    #[must_use]
+    pub fn sample(&self, tau: f64) -> Pose {
+        let keys = &self.0;
+        let n = keys.len();
+        if tau >= keys[n - 1].t {
+            return keys[n - 1].p;
+        }
+        let mut i = 0;
+        while i < n - 2 && keys[i + 1].t <= tau {
+            i += 1;
+        }
+        let (a, b) = (&keys[i], &keys[i + 1]);
+        let (pa, pb) = (&keys[i.saturating_sub(1)], &keys[(i + 2).min(n - 1)]);
+        let dt = b.t - a.t;
+        let s = (tau - a.t) / dt;
+        let (s2, s3) = (s * s, s * s * s);
+        let h00 = 2.0 * s3 - 3.0 * s2 + 1.0;
+        let h10 = s3 - 2.0 * s2 + s;
+        let h01 = -2.0 * s3 + 3.0 * s2;
+        let h11 = s3 - s2;
+        let span = |d: f64| if d == 0.0 { dt } else { d };
+        let mut o = Pose([0.0; N]);
+        for k in 0..N {
+            let m0 = (b.p[k] - pa.p[k]) / span(b.t - pa.t);
+            let m1 = (pb.p[k] - a.p[k]) / span(pb.t - a.t);
+            o[k] = h00 * a.p[k] + h10 * dt * m0 + h01 * b.p[k] + h11 * dt * m1;
+        }
+        o[j::Y] = o[j::Y].min(-8.6);
+        o[j::EYE] = clamp(o[j::EYE], 0.1, 1.0);
+        if a.ik && b.ik {
+            legs(&mut o, PLANTED.0, PLANTED.1);
+        }
+        if tau > 0.6 && tau < 2.1 {
+            o[j::SQ] +=
+                0.018 * (tau * 4.4).sin() * smooth((tau - 0.6) / 0.3) * smooth((2.1 - tau) / 0.3);
+        }
+        o
+    }
+}
+
+/// The walk out: it starts from the last ground pose `b`, speeds up to 50 pt/s and plants the
+/// feet (the prototype's `walkPose` and `foot`, as pure functions of the walk time).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Walk {
+    b: Pose,
+}
+
+/// One foot of the walk: its phase at the walk start and its planted x before the first step.
+#[derive(Debug, Clone, Copy)]
+struct Foot {
+    p0: f64,
+    x0: f64,
+}
+
+impl Walk {
+    /// The walk that starts from the pose `b`.
+    #[must_use]
+    pub fn new(b: Pose) -> Self {
+        Self { b }
+    }
+
+    /// Hip x `t` seconds into the walk (`XW`).
+    fn xw(&self, t: f64) -> f64 {
+        self.b[j::X] + V * (t - TR * (1.0 - (-t / TR).exp()))
+    }
+
+    /// Hip speed `t` seconds into the walk (`VW`).
+    fn vw(t: f64) -> f64 {
+        V * (1.0 - (-t / TR).exp())
+    }
+
+    /// Where the step that ends at `tl` puts the foot down.
+    fn target(&self, tl: f64) -> f64 {
+        self.xw(tl) + 0.3 * Self::vw(tl) * TC
+    }
+
+    /// The ankle `[x, y, pitch]` of `foot` at phase `p` and walk time `t`. A step starts when
+    /// the phase reaches 0.6 and lasts 0.4 of a cycle; the foot is planted in between. The
+    /// prototype keeps this as state updated per frame; its values do not depend on the frame
+    /// times (a step's target only depends on when it ends), so here they are computed directly.
+    fn foot(&self, foot: Foot, p: f64, t: f64) -> [f64; 3] {
+        // First step start and the number of cycles since.
+        let t0 = (0.6 - foot.p0).rem_euclid(1.0) * TC;
+        let cycles = (t - t0) / TC;
+        let swing = p >= 0.6;
+        let since = if swing { p - 0.6 } else { p + 0.4 };
+        let k = (cycles - since).round();
+        let planted = |k: f64| {
+            if k < 0.0 {
+                foot.x0
+            } else {
+                self.target(t0 + k * TC + 0.4 * TC)
+            }
+        };
+        let (x, mut pitch, lift);
+        if swing {
+            let s = (p - 0.6) / 0.4;
+            let (sx, tx) = (planted(k - 1.0), planted(k));
+            x = sx + (tx - sx) * smooth(s);
+            pitch = 28.0 - 42.0 * smooth(s);
+            lift = 4.5 * (PI * s).sin();
+        } else {
+            x = planted(k);
+            pitch = if p < 0.1 {
+                -14.0 * (1.0 - p / 0.1)
+            } else if p > 0.42 {
+                28.0 * smooth((p - 0.42) / 0.18)
+            } else {
+                0.0
+            };
+            lift = 0.0;
+        }
+        pitch *= smooth(t / 0.3);
+        [x, -5.0 - lift - 0.1 * pitch.abs(), pitch]
+    }
+
+    /// The pose `t` seconds into the walk (the prototype's `walkPose`).
+    #[must_use]
+    pub fn pose(&self, t: f64) -> Pose {
+        let b = &self.b;
+        let pn = (0.6 + t / TC) % 1.0;
+        let pf = (pn + 0.5) % 1.0;
+        let k = smooth(t / 0.6);
+        let c = (2.0 * PI * pn).cos();
+        let w = (4.0 * PI * pn + 0.6).sin();
+        let yw = -39.5 - 2.2 * (1.0 - (4.0 * PI * pn).cos()) / 2.0;
+        let ease = |from: f64, to: f64| from + (to - from) * k;
+        let mut p = Pose([0.0; N]);
+        p[j::X] = self.xw(t);
+        p[j::Y] = b[j::Y] + (yw - b[j::Y]) * smooth(t / 0.45);
+        p[j::ROT] = 0.0;
+        p[j::TORSO] = ease(b[j::TORSO], 5.0 + 1.5 * w);
+        p[j::HEAD] = ease(b[j::HEAD], -2.0 - 1.2 * w);
+        p[j::SH_F] = ease(b[j::SH_F], -24.0 * c);
+        p[j::EL_F] = ease(b[j::EL_F], 22.0 - 10.0 * c);
+        p[j::SH_B] = ease(b[j::SH_B], 24.0 * c);
+        p[j::EL_B] = ease(b[j::EL_B], 22.0 + 10.0 * c);
+        p[j::SQ] = 1.0;
+        p[j::EYE] = 1.0;
+        p[j::HAT] = 0.0;
+        let near = self.foot(Foot { p0: 0.6, x0: NX }, pn, t);
+        let far = self.foot(Foot { p0: 0.1, x0: FX }, pf, t);
+        legs(&mut p, near, far);
+        p
+    }
+}
+
+/// The front hand's position (the prototype's `hand`), figure units.
+#[must_use]
+pub fn hand(p: &Pose) -> [f64; 2] {
+    let w = (p[j::ROT] + p[j::TORSO]).to_radians();
+    let sx = p[j::X] + 32.0 * p[j::SQ] * w.sin();
+    let sy = p[j::Y] - 32.0 * p[j::SQ] * w.cos();
+    let a = p[j::SH_F].to_radians() - w;
+    let a2 = a + p[j::EL_F].to_radians();
+    [
+        sx + 17.0 * a.sin() + 16.0 * a2.sin(),
+        sy + 17.0 * a.cos() + 16.0 * a2.cos(),
+    ]
+}
+
+// ---------------------------------------------------------------------------------------
+// Timeline
+
+/// The part of the appearance a time falls in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Falling from above the sheet.
+    Fall,
+    /// On the ground: lying, getting up, dusting off, the hat.
+    Ground,
+    /// Walking out past the right edge.
+    Walk,
+}
+
+/// The phase at `t` seconds.
+#[must_use]
+pub fn phase(t: f64) -> Phase {
+    if t < FALL {
+        Phase::Fall
+    } else if t < FALL + GROUND {
+        Phase::Ground
+    } else {
+        Phase::Walk
+    }
+}
+
+/// Where an appearance is drawn: the sheet's right, bottom and top edges (pt, window).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Anchor {
+    /// Right edge.
+    pub right: f64,
+    /// Bottom edge.
+    pub bottom: f64,
+    /// Top edge.
+    pub top: f64,
+}
+
+impl Anchor {
+    /// Figure units to window points: the floor is [`FLOOR`] above the bottom edge, the landing
+    /// x [`LAND_X`] left of the right edge.
+    #[must_use]
+    pub fn base(&self) -> Mat {
+        Mat([
+            SCALE,
+            0.0,
+            0.0,
+            SCALE,
+            self.right - LAND_X - SCALE * XL,
+            self.bottom - FLOOR,
+        ])
+    }
+
+    /// The fall that starts [`START_ABOVE`] pt above the top edge.
+    #[must_use]
+    pub fn fall(&self) -> Fall {
+        let y0 = (self.top - START_ABOVE - (self.bottom - FLOOR)) / SCALE;
+        Fall::new(y0.min(LAND_Y - MIN_DROP), FALL)
+    }
+}
+
+/// The pure (unsimulated) motion of one appearance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Motion {
+    fall: Fall,
+    keys: Keys,
+    walk: Walk,
+}
+
+impl Motion {
+    /// The motion with the fall `fall` (its time is the landing time).
+    #[must_use]
+    pub fn new(fall: Fall) -> Self {
+        let mut k0 = fall_pose(fall.tf, &fall);
+        k0[j::Y] = LAND_Y;
+        k0[j::X] = XL;
+        let keys = Keys::build(k0);
+        let walk = Walk::new(keys.sample(GROUND));
+        Self { fall, keys, walk }
+    }
+
+    /// The fall.
+    #[must_use]
+    pub fn fall(&self) -> &Fall {
+        &self.fall
+    }
+
+    /// The ground keys.
+    #[must_use]
+    pub fn keys(&self) -> &Keys {
+        &self.keys
+    }
+
+    /// The walk.
+    #[must_use]
+    pub fn walk(&self) -> &Walk {
+        &self.walk
+    }
+
+    /// The pose at `t` seconds from the appearance start.
+    #[must_use]
+    pub fn pose(&self, t: f64) -> Pose {
+        let tf = self.fall.tf;
+        if t < tf {
+            fall_pose(t, &self.fall)
+        } else if t < tf + GROUND {
+            self.keys.sample(t - tf)
+        } else {
+            self.walk.pose(t - tf - GROUND)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Simulation: the hat tail spring and the snow
+
+/// One snow flake (figure units, floor coordinates).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Particle {
+    x: f64,
+    y: f64,
+    vx: f64,
+    vy: f64,
+    r: f64,
+    kd: f64,
+    /// 1 while in the air, fading to 0 over 1.8 s once it rests on the floor.
+    life: f64,
+    rest: bool,
+}
+
+/// The simulated state after a whole number of 120 Hz steps.
+#[derive(Debug, Clone, PartialEq)]
+struct Sim {
+    /// Steps done: the state is at `T = steps / 120`.
+    steps: u64,
+    tail: f64,
+    tail_v: f64,
+    prev: [f64; 2],
+    prev_hand: Option<[f64; 2]>,
+    parts: Vec<Particle>,
+    rng: u64,
+    landed: bool,
+}
+
+impl Sim {
+    fn new(motion: &Motion) -> Self {
+        let p = motion.pose(0.0);
+        Self {
+            steps: 0,
+            tail: 0.0,
+            tail_v: 0.0,
+            prev: [p[j::X], p[j::Y]],
+            prev_hand: None,
+            parts: Vec::new(),
+            rng: SEED,
+            landed: false,
+        }
+    }
+
+    /// Uniform in `[0, 1)` (the prototype's `Math.random`).
+    fn random(&mut self) -> f64 {
+        self.rng = self.rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        (splitmix64(self.rng) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn emit(&mut self, x: f64, y: f64, v: [f64; 2], r: f64, kd: f64) {
+        self.parts.push(Particle {
+            x,
+            y,
+            vx: v[0],
+            vy: v[1],
+            r,
+            kd,
+            life: 1.0,
+            rest: false,
+        });
+    }
+
+    /// The landing puff (the prototype's `impact`).
+    fn impact(&mut self, x: f64) {
+        for _ in 0..26 {
+            let px = x - 45.0 + self.random() * 60.0;
+            let vx = (self.random() - 0.5) * 280.0;
+            let vy = -(20.0 + self.random() * 95.0);
+            let r = 0.8 + self.random() * 1.3;
+            self.emit(px, -2.0, [vx, vy], r, 2.5);
+        }
+    }
+
+    /// One 120 Hz step to `T = (steps + 1) / 120`, in the prototype's frame order: the landing,
+    /// the dust from the hand, the tail spring, then the particles.
+    fn step(&mut self, motion: &Motion) {
+        let dt = 1.0 / (FPS * f64::from(SUBSTEPS));
+        self.steps += 1;
+        let t = self.steps as f64 * dt;
+        let p = motion.pose(t);
+        let tf = motion.fall.tf;
+        if !self.landed && t >= tf {
+            self.landed = true;
+            self.impact(XL);
+        }
+        if (tf..tf + GROUND).contains(&t) {
+            let tau = t - tf;
+            let h = hand(&p);
+            if let Some(ph) = self.prev_hand
+                && tau > 5.45
+                && tau < 7.05
+            {
+                let sp = (h[0] - ph[0]).hypot(h[1] - ph[1]) / dt;
+                if sp > 70.0 && self.random() < DUST_CHANCE {
+                    let vx = (self.random() - 0.3) * 30.0;
+                    let vy = self.random() * 20.0;
+                    let r = 0.6 + self.random() * 0.6;
+                    self.emit(h[0] + 2.0, h[1], [vx, vy], r, 5.0);
+                }
+            }
+            self.prev_hand = Some(h);
+        }
+        // The hat tail: a damped spring towards hanging down, swung by the motion.
+        let (vx, vy) = ((p[j::X] - self.prev[0]) / dt, (p[j::Y] - self.prev[1]) / dt);
+        let wr = p[j::ROT] + p[j::TORSO] + p[j::HEAD] + p[j::HAT];
+        let tgt = clamp(
+            -wr - 20.0 + clamp(vy * 0.12, 0.0, 90.0) - vx * 0.25,
+            -70.0,
+            115.0,
+        );
+        self.tail_v += (120.0 * (tgt - self.tail) - 10.0 * self.tail_v) * dt;
+        self.tail += self.tail_v * dt;
+        self.prev = [p[j::X], p[j::Y]];
+        // The snow: falls with drag, rests on the floor and fades out.
+        self.parts.retain_mut(|q| {
+            if q.rest {
+                q.life -= dt / 1.8;
+            } else {
+                q.vy += (GR - q.kd * q.vy) * dt;
+                q.vx -= q.kd * q.vx * dt;
+                q.x += q.vx * dt;
+                q.y += q.vy * dt;
+                if q.y >= -q.r * 0.6 {
+                    q.y = -q.r * 0.6;
+                    q.rest = true;
+                }
+            }
+            q.life > 0.0
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Drawing
 
 /// Affine transform in canvas order: `x' = a x + c y + e`, `y' = b x + d y + f`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -126,7 +909,7 @@ impl Mat {
     /// The identity.
     pub const IDENTITY: Self = Self([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
 
-    /// `self * other` (`other` applied first), as canvas `transform` composition.
+    /// `self * other` (`other` applied first), as SVG transform composition.
     #[must_use]
     pub fn then(self, o: Self) -> Self {
         let (a, b) = (self.0, o.0);
@@ -140,6 +923,25 @@ impl Mat {
         ])
     }
 
+    /// Then translate by `(x, y)`.
+    #[must_use]
+    pub fn translate(self, x: f64, y: f64) -> Self {
+        self.then(Self([1.0, 0.0, 0.0, 1.0, x, y]))
+    }
+
+    /// Then rotate by `deg` degrees (clockwise on screen, as SVG `rotate`).
+    #[must_use]
+    pub fn rotate(self, deg: f64) -> Self {
+        let (s, c) = deg.to_radians().sin_cos();
+        self.then(Self([c, s, -s, c, 0.0, 0.0]))
+    }
+
+    /// Then scale.
+    #[must_use]
+    pub fn scale(self, x: f64, y: f64) -> Self {
+        self.then(Self([x, 0.0, 0.0, y, 0.0, 0.0]))
+    }
+
     /// Maps a point.
     #[must_use]
     pub fn apply(&self, p: [f64; 2]) -> [f64; 2] {
@@ -149,9 +951,16 @@ impl Mat {
             m[1] * p[0] + m[3] * p[1] + m[5],
         ]
     }
+
+    /// The largest stretch of a unit length.
+    #[must_use]
+    pub fn stretch(&self) -> f64 {
+        let m = &self.0;
+        m[0].hypot(m[1]).max(m[2].hypot(m[3]))
+    }
 }
 
-/// One path segment, in the coordinates of the item's transform.
+/// One path segment, in the coordinates of the shape's transform.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Seg {
     /// Start a subpath.
@@ -160,805 +969,570 @@ pub enum Seg {
     Line([f64; 2]),
     /// Quadratic curve: control point, end point.
     Quad([f64; 2], [f64; 2]),
-    /// Elliptical arc (canvas `arc` / `ellipse` without rotation): centre, radii, angles.
+    /// Cubic curve: two control points, end point.
+    Cubic([f64; 2], [f64; 2], [f64; 2]),
+    /// Elliptical arc without rotation, clockwise on screen from `a0` to `a1` (`a1 > a0`);
+    /// joined to the current point by a line, or starting a subpath.
     Arc {
         /// Centre.
         c: [f64; 2],
         /// Radii.
         r: [f64; 2],
-        /// Start angle.
+        /// Start angle (rad).
         a0: f64,
-        /// End angle.
+        /// End angle (rad).
         a1: f64,
     },
     /// Close the subpath.
     Close,
 }
 
-/// Segments of a flattened quadratic curve.
-pub const QUAD_STEPS: u32 = 16;
-/// Segments of a full flattened ellipse turn.
-pub const ARC_STEPS_PER_TURN: f64 = 32.0;
-
-/// Flattens a path to polylines in the coordinates given by `m` (the same rules as
-/// `scripts/wanderer-vectors.mjs`): quadratics in [`QUAD_STEPS`] steps, arcs in steps of
-/// 1/[`ARC_STEPS_PER_TURN`] turn, `Close` appends the subpath's first point.
-#[must_use]
-pub fn flatten(path: &[Seg], m: &Mat) -> Vec<Vec<[f64; 2]>> {
-    let mut out: Vec<Vec<[f64; 2]>> = Vec::new();
-    let mut cur: Vec<[f64; 2]> = Vec::new();
-    let flush = |cur: &mut Vec<[f64; 2]>, out: &mut Vec<Vec<[f64; 2]>>| {
-        if !cur.is_empty() {
-            out.push(std::mem::take(cur));
-        }
-    };
-    for seg in path {
-        match *seg {
-            Seg::Move(p) => {
-                flush(&mut cur, &mut out);
-                cur.push(m.apply(p));
-            }
-            Seg::Line(p) => cur.push(m.apply(p)),
-            Seg::Quad(c, e) => {
-                let (c, e) = (m.apply(c), m.apply(e));
-                if cur.is_empty() {
-                    cur.push(c);
-                }
-                let p0 = cur[cur.len() - 1];
-                for i in 1..=QUAD_STEPS {
-                    let t = f64::from(i) / f64::from(QUAD_STEPS);
-                    let u = 1.0 - t;
-                    cur.push([
-                        u * u * p0[0] + 2.0 * u * t * c[0] + t * t * e[0],
-                        u * u * p0[1] + 2.0 * u * t * c[1] + t * t * e[1],
-                    ]);
-                }
-            }
-            Seg::Arc { c, r, a0, a1 } => {
-                let sweep = (a1 - a0).min(2.0 * PI);
-                let n = ((sweep / (2.0 * PI) * ARC_STEPS_PER_TURN).ceil() as u32).max(1);
-                for i in 0..=n {
-                    let a = a0 + sweep * f64::from(i) / f64::from(n);
-                    cur.push(m.apply([c[0] + r[0] * a.cos(), c[1] + r[1] * a.sin()]));
-                }
-            }
-            Seg::Close => {
-                if let Some(&first) = cur.first() {
-                    cur.push(first);
-                    flush(&mut cur, &mut out);
-                }
-            }
-        }
-    }
-    flush(&mut cur, &mut out);
-    out
-}
-
-/// What an [`Item`] does with its path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a [`Shape`] does with its path.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Paint {
-    /// Stroke with round caps and joins, width `line_width` in figure units.
-    Stroke,
     /// Fill (non-zero).
     Fill,
+    /// Stroke with round caps and joins, `width` in the shape's units (under its transform).
+    Stroke {
+        /// Line width.
+        width: f64,
+    },
 }
 
-/// A path under a clip: the torso's check pattern is clipped to the torso outline.
+/// One filled or stroked shape of the figure.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Clip {
-    /// Outline, in the coordinates of `m`.
-    pub path: Vec<Seg>,
-    /// Transform at the time of the clip.
-    pub m: Mat,
-}
-
-/// One stroke or fill of the figure.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Item {
-    /// Stroke or fill.
+pub struct Shape {
+    /// Fill or stroke.
     pub paint: Paint,
-    /// Path in figure coordinates.
+    /// Path in the shape's coordinates.
     pub path: Vec<Seg>,
-    /// Full transform from figure to canvas (points): anchor, walk bob, scale, facing.
+    /// Transform to window points.
     pub m: Mat,
-    /// `lineWidth` in figure units (stroked under `m`).
-    pub line_width: f64,
-    /// `globalAlpha`; the colour's own alpha is [`COLOR_ALPHA`].
-    pub alpha: f64,
-    /// Index into [`Figure::clips`].
-    pub clip: Option<usize>,
-}
-
-impl Item {
-    /// The flattened path in canvas coordinates.
-    #[must_use]
-    pub fn canvas_polylines(&self) -> Vec<Vec<[f64; 2]>> {
-        flatten(&self.path, &self.m)
-    }
-}
-
-/// A thought dot: drawn in points, not scaled by [`SCALE`] and not moved by the walk bob.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Dot {
-    /// Centre in canvas coordinates (pt).
-    pub centre: [f64; 2],
-    /// Radius (pt).
-    pub radius: f64,
-    /// Alpha of the fill ([`DOT_ALPHA`]).
+    /// sRGB colour.
+    pub rgb: [u8; 3],
+    /// Opacity.
     pub alpha: f64,
 }
 
-impl Dot {
-    /// The dot as a one-arc path (centre and radius in the same coordinates as the path).
+impl Shape {
+    /// Conservative bounds `[x0, y0, x1, y1]` in window points: the control points and whole
+    /// ellipses of the arcs, widened by half the line width.
     #[must_use]
-    pub fn path(&self) -> Vec<Seg> {
-        vec![Seg::Arc {
-            c: self.centre,
-            r: [self.radius; 2],
-            a0: 0.0,
-            a1: 7.0,
-        }]
+    pub fn bounds(&self) -> Option<[f64; 4]> {
+        let pad = match self.paint {
+            Paint::Fill => 0.0,
+            Paint::Stroke { width } => width * 0.5 * self.m.stretch(),
+        };
+        let mut b: Option<[f64; 4]> = None;
+        let mut add = |p: [f64; 2]| {
+            let p = self.m.apply(p);
+            let bb = b.get_or_insert([p[0], p[1], p[0], p[1]]);
+            bb[0] = bb[0].min(p[0]);
+            bb[1] = bb[1].min(p[1]);
+            bb[2] = bb[2].max(p[0]);
+            bb[3] = bb[3].max(p[1]);
+        };
+        for seg in &self.path {
+            match *seg {
+                Seg::Move(p) | Seg::Line(p) => add(p),
+                Seg::Quad(c, e) => {
+                    add(c);
+                    add(e);
+                }
+                Seg::Cubic(c1, c2, e) => {
+                    add(c1);
+                    add(c2);
+                    add(e);
+                }
+                Seg::Arc { c, r, .. } => {
+                    for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                        add([c[0] + dx * r[0], c[1] + dy * r[1]]);
+                    }
+                }
+                Seg::Close => {}
+            }
+        }
+        b.map(|b| [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad])
     }
-}
-
-/// Joints of the front (thinking) arm in canvas points.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Joints {
-    /// Shoulder.
-    pub shoulder: [f64; 2],
-    /// Elbow.
-    pub elbow: [f64; 2],
-    /// Hand (wrist end of the forearm).
-    pub hand: [f64; 2],
 }
 
 /// One frame of the figure.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Figure {
-    /// The timeline state it was built from.
+    /// Frame time (s).
+    pub t: f64,
+    /// The part of the appearance.
+    pub phase: Phase,
+    /// The pose it was drawn from (figure units).
     pub pose: Pose,
-    /// Strokes and fills in paint order.
-    pub items: Vec<Item>,
-    /// Clip outlines the items refer to.
-    pub clips: Vec<Clip>,
-    /// Thought dots (above the figure, in paint order after it).
-    pub dots: Vec<Dot>,
-    /// The front arm's joints (the thinking arm).
-    pub front_arm: Joints,
+    /// The hat tail angle (degrees).
+    pub tail: f64,
+    /// Snow flakes alive.
+    pub particles: usize,
+    /// Shapes in paint order: the shadow, the figure, the snow.
+    pub shapes: Vec<Shape>,
+    /// Top-left of the bitmap box in window points ([`BOX_PT`] large).
+    pub box_pt: [f64; 2],
 }
 
 impl Figure {
-    /// Bounding box `[x0, y0, x1, y1]` of the flattened figure items (dots excluded; line
-    /// widths and glow not included), canvas points.
+    /// Bounds of every shape (window points), see [`Shape::bounds`].
     #[must_use]
-    pub fn extent(&self) -> Option<[f64; 4]> {
-        let mut b: Option<[f64; 4]> = None;
-        for it in &self.items {
-            for p in it.canvas_polylines().iter().flatten() {
-                let bb = b.get_or_insert([p[0], p[1], p[0], p[1]]);
-                bb[0] = bb[0].min(p[0]);
-                bb[1] = bb[1].min(p[1]);
-                bb[2] = bb[2].max(p[0]);
-                bb[3] = bb[3].max(p[1]);
-            }
-        }
-        b
-    }
-}
-
-/// The frame `n` (T = n / 24) at anchor `(right, bottom)`; `None` past the last frame.
-#[must_use]
-pub fn frame(n: u32, right: f64, bottom: f64) -> Option<Figure> {
-    (n < FRAMES).then(|| figure(frame_time(n), right, bottom))
-}
-
-/// The figure at `t` seconds for the sheet edges `(right, bottom)` (pt).
-#[must_use]
-pub fn figure(t: f64, right: f64, bottom: f64) -> Figure {
-    let pose = Pose::at(t);
-    let mut r = Rec::new(Mat([
-        1.0,
-        0.0,
-        0.0,
-        1.0,
-        right - CANVAS[0],
-        bottom - CANVAS[1],
-    ]));
-    let front_arm = draw_man(&mut r, t, &pose);
-    let (ox, oy) = (right - CANVAS[0], bottom - CANVAS[1]);
-    let dots = (0..pose.dots)
-        .map(|d| {
-            let d = f64::from(d);
-            Dot {
-                centre: [
-                    pose.x + CANVAS[0] - 16.0 - d * 8.0 + ox,
-                    576.0 - 122.0 - d * 6.0 + oy,
-                ],
-                radius: 1.4 + d * 0.8,
-                alpha: DOT_ALPHA,
-            }
+    pub fn bounds(&self) -> Option<[f64; 4]> {
+        self.shapes.iter().filter_map(Shape::bounds).reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
         })
-        .collect();
-    Figure {
-        pose,
-        items: r.items,
-        clips: r.clips,
-        dots,
-        front_arm,
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// Recorder: the subset of the canvas 2D context the prototype uses.
-
-#[derive(Clone, Copy)]
-struct State {
-    m: Mat,
-    alpha: f64,
-    line_width: f64,
-    clip: Option<usize>,
+/// Colours of the prototype (sRGB).
+mod rgb {
+    pub const LEG_B: [u8; 3] = [0x7c, 0x20, 0x1d];
+    pub const LEG_F: [u8; 3] = [0xa0, 0x2a, 0x26];
+    pub const FUR_B: [u8; 3] = [0xcf, 0xcb, 0xc2];
+    pub const FUR: [u8; 3] = [0xf1, 0xee, 0xe8];
+    pub const BOOT_B: [u8; 3] = [0x17, 0x14, 0x12];
+    pub const BOOT_F: [u8; 3] = [0x26, 0x21, 0x1d];
+    pub const ARM_B: [u8; 3] = [0x98, 0x27, 0x1f];
+    pub const ARM_F: [u8; 3] = [0xb1, 0x2e, 0x28];
+    pub const COAT: [u8; 3] = [0xc2, 0x33, 0x2d];
+    pub const BELT: [u8; 3] = [0x22, 0x1d, 0x1a];
+    pub const BUCKLE: [u8; 3] = [0xdf, 0xb0, 0x40];
+    pub const HAIR: [u8; 3] = [0xe9, 0xe5, 0xdd];
+    pub const SKIN: [u8; 3] = [0xee, 0xc4, 0xa0];
+    pub const MOUSTACHE: [u8; 3] = [0xfb, 0xf9, 0xf4];
+    pub const NOSE: [u8; 3] = [0xe2, 0xa0, 0x8c];
+    pub const EYE: [u8; 3] = [0x2a, 0x24, 0x20];
+    pub const POMPOM: [u8; 3] = [0xf6, 0xf3, 0xec];
+    pub const SHADOW: [u8; 3] = [0, 0, 0];
 }
 
-struct Rec {
-    st: State,
-    stack: Vec<State>,
-    path: Vec<Seg>,
-    items: Vec<Item>,
-    clips: Vec<Clip>,
+/// The red of the coat (sRGB), for tests that look for it.
+pub const COAT_RGB: [u8; 3] = rgb::COAT;
+
+/// Collects the shapes in paint order.
+struct Pen {
+    shapes: Vec<Shape>,
 }
 
-impl Rec {
-    fn new(base: Mat) -> Self {
-        Self {
-            st: State {
-                m: base,
-                alpha: 1.0,
-                line_width: 1.0,
-                clip: None,
-            },
-            stack: Vec::new(),
-            path: Vec::new(),
-            items: Vec::new(),
-            clips: Vec::new(),
-        }
-    }
-
-    fn save(&mut self) {
-        self.stack.push(self.st);
-    }
-    fn restore(&mut self) {
-        if let Some(s) = self.stack.pop() {
-            self.st = s;
-        }
-    }
-    fn translate(&mut self, x: f64, y: f64) {
-        self.st.m = self.st.m.then(Mat([1.0, 0.0, 0.0, 1.0, x, y]));
-    }
-    fn scale(&mut self, x: f64, y: f64) {
-        self.st.m = self.st.m.then(Mat([x, 0.0, 0.0, y, 0.0, 0.0]));
-    }
-    fn rotate(&mut self, a: f64) {
-        let (s, c) = a.sin_cos();
-        self.st.m = self.st.m.then(Mat([c, s, -s, c, 0.0, 0.0]));
-    }
-    fn begin(&mut self) {
-        self.path.clear();
-    }
-    fn mv(&mut self, x: f64, y: f64) {
-        self.path.push(Seg::Move([x, y]));
-    }
-    fn ln(&mut self, x: f64, y: f64) {
-        self.path.push(Seg::Line([x, y]));
-    }
-    fn qd(&mut self, cx: f64, cy: f64, x: f64, y: f64) {
-        self.path.push(Seg::Quad([cx, cy], [x, y]));
-    }
-    fn arc(&mut self, x: f64, y: f64, r: f64, a0: f64, a1: f64) {
-        self.ellipse(x, y, r, r, a0, a1);
-    }
-    fn ellipse(&mut self, x: f64, y: f64, rx: f64, ry: f64, a0: f64, a1: f64) {
-        self.path.push(Seg::Arc {
-            c: [x, y],
-            r: [rx, ry],
-            a0,
-            a1,
+impl Pen {
+    fn fill(&mut self, m: Mat, path: Vec<Seg>, rgb: [u8; 3], alpha: f64) {
+        self.shapes.push(Shape {
+            paint: Paint::Fill,
+            path,
+            m,
+            rgb,
+            alpha,
         });
     }
-    fn rect(&mut self, x: f64, y: f64, w: f64, h: f64) {
-        self.path.push(Seg::Move([x, y]));
-        self.path.push(Seg::Line([x + w, y]));
-        self.path.push(Seg::Line([x + w, y + h]));
-        self.path.push(Seg::Line([x, y + h]));
-        self.path.push(Seg::Close);
-    }
-    fn close(&mut self) {
-        self.path.push(Seg::Close);
-    }
-    fn push(&mut self, paint: Paint) {
-        self.items.push(Item {
-            paint,
-            path: self.path.clone(),
-            m: self.st.m,
-            line_width: self.st.line_width,
-            alpha: self.st.alpha,
-            clip: self.st.clip,
+
+    fn stroke(&mut self, m: Mat, path: Vec<Seg>, width: f64, rgb: [u8; 3]) {
+        self.shapes.push(Shape {
+            paint: Paint::Stroke { width },
+            path,
+            m,
+            rgb,
+            alpha: 1.0,
         });
     }
-    fn stroke(&mut self) {
-        self.push(Paint::Stroke);
-    }
-    fn fill(&mut self) {
-        self.push(Paint::Fill);
-    }
-    fn clip(&mut self) {
-        self.clips.push(Clip {
-            path: self.path.clone(),
-            m: self.st.m,
-        });
-        self.st.clip = Some(self.clips.len() - 1);
-    }
 }
 
-// ---------------------------------------------------------------------------------------
-// Port of the prototype's helpers.
+const QUARTER: f64 = PI / 2.0;
 
-type P = [f64; 2];
-
-fn pt(o: P, ang: f64, len: f64) -> P {
-    [o[0] + ang.sin() * len, o[1] + ang.cos() * len]
-}
-
-#[allow(clippy::many_single_char_names, clippy::similar_names)]
-fn cap(c: &mut Rec, a: P, b: P, wa: f64, wb: f64, bf: f64, bb: f64) {
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let len = dx.hypot(dy);
-    let len = if len == 0.0 { 1.0 } else { len };
-    let (nx, ny) = (-dy / len, dx / len);
-    let (mx, my) = (f64::midpoint(a[0], b[0]), f64::midpoint(a[1], b[1]));
-    let wm = f64::midpoint(wa, wb);
-    c.begin();
-    c.mv(a[0] + nx * wa, a[1] + ny * wa);
-    c.qd(
-        mx + nx * (wm + bf),
-        my + ny * (wm + bf),
-        b[0] + nx * wb,
-        b[1] + ny * wb,
-    );
-    c.mv(a[0] - nx * wa, a[1] - ny * wa);
-    c.qd(
-        mx - nx * (wm + bb),
-        my - ny * (wm + bb),
-        b[0] - nx * wb,
-        b[1] - ny * wb,
-    );
-    c.stroke();
-}
-
-fn shoe(c: &mut Rec, ank: P, ang: f64) {
-    c.save();
-    c.translate(ank[0], ank[1]);
-    c.rotate(ang);
-    c.begin();
-    c.mv(-5.0, -7.0);
-    c.qd(-7.0, -2.0, -5.0, 2.0);
-    c.ln(12.0, 2.0);
-    c.qd(17.0, 2.0, 16.0, -2.0);
-    c.qd(14.0, -5.0, 7.0, -6.0);
-    c.qd(3.0, -9.0, -1.0, -8.0);
-    c.stroke();
-    c.begin();
-    c.mv(-5.0, 0.5);
-    c.ln(14.0, 0.5);
-    c.st.alpha *= 0.6;
-    c.stroke();
-    c.restore();
-}
-
-fn hand(c: &mut Rec, at: P, ang: f64) {
-    c.save();
-    c.translate(at[0], at[1]);
-    c.rotate(ang);
-    c.begin();
-    c.mv(-3.2, 0.0);
-    c.qd(-4.4, 5.0, -2.8, 9.6);
-    c.qd(-1.0, 12.4, 1.4, 11.6);
-    c.qd(3.4, 10.4, 3.4, 7.4);
-    c.qd(3.8, 3.0, 3.2, 0.0);
-    c.stroke();
-    c.begin();
-    c.mv(3.2, 2.4);
-    c.qd(6.4, 3.6, 6.0, 6.4);
-    c.qd(5.4, 7.6, 3.6, 6.6);
-    c.stroke();
-    c.save();
-    c.st.line_width = 0.8;
-    c.st.alpha *= 0.6;
-    c.begin();
-    c.mv(-1.6, 7.6);
-    c.ln(-1.2, 11.4);
-    c.mv(0.4, 7.8);
-    c.ln(0.6, 11.6);
-    c.mv(-2.8, 5.6);
-    c.qd(-1.0, 6.6, 2.6, 5.8);
-    c.stroke();
-    c.restore();
-    c.restore();
-}
-
-/// Runs `body` with `lineWidth = 0.8` and `globalAlpha *= 0.6` (the prototype's `thin`).
-fn thin(c: &mut Rec, body: impl FnOnce(&mut Rec)) {
-    c.save();
-    c.st.line_width = 0.8;
-    c.st.alpha *= 0.6;
-    body(c);
-    c.restore();
-}
-
-#[allow(clippy::too_many_lines)]
-fn head(c: &mut Rec, blink: bool) {
-    c.begin();
-    c.mv(-8.0, 14.0);
-    c.ln(-11.6, 6.0);
-    c.qd(-13.4, -2.0, -12.6, -8.0);
-    c.qd(-11.0, -14.6, -3.0, -15.6);
-    c.ln(5.0, -15.4);
-    c.qd(9.6, -14.4, 10.4, -9.5);
-    c.ln(11.2, -5.2);
-    c.qd(12.2, -3.8, 11.4, -2.6);
-    c.ln(11.2, -1.2);
-    c.qd(13.6, 1.6, 15.1, 4.2);
-    c.qd(14.6, 5.6, 12.7, 5.6);
-    c.qd(13.4, 6.6, 13.0, 7.4);
-    c.ln(12.2, 8.5);
-    c.qd(13.1, 9.2, 12.8, 10.1);
-    c.ln(12.6, 12.6);
-    c.qd(12.4, 14.6, 10.4, 15.2);
-    c.ln(2.6, 15.2);
-    c.qd(0.6, 15.0, -0.4, 13.2);
-    c.ln(-2.2, 8.6);
-    c.stroke();
-    c.begin();
-    c.mv(10.2, -9.8);
-    c.qd(10.6, -15.8, 4.6, -17.2);
-    c.ln(-4.4, -17.4);
-    c.qd(-13.4, -16.4, -14.0, -6.6);
-    c.ln(-13.4, 0.6);
-    c.stroke();
-    c.begin();
-    c.mv(-0.8, -6.0);
-    c.ln(-0.6, 2.4);
-    c.stroke();
-    thin(c, |c| {
-        c.begin();
-        c.mv(-9.0, -15.0);
-        c.qd(-3.0, -13.6, 4.0, -16.0);
-        c.mv(-12.0, -9.5);
-        c.qd(-7.0, -11.0, -3.0, -14.2);
-        c.mv(2.0, -14.6);
-        c.qd(6.0, -13.2, 9.0, -12.4);
-        c.mv(-12.6, -3.0);
-        c.qd(-11.0, -6.0, -8.0, -8.0);
-        c.stroke();
-    });
-    c.begin();
-    c.mv(-3.6, -1.6);
-    c.qd(-6.4, -1.8, -6.6, 1.6);
-    c.qd(-6.6, 5.4, -3.8, 6.2);
-    c.qd(-2.6, 6.2, -2.6, 4.6);
-    c.stroke();
-    thin(c, |c| {
-        c.begin();
-        c.mv(-4.4, 0.6);
-        c.qd(-5.4, 2.4, -4.0, 4.0);
-        c.stroke();
-    });
-    c.save();
-    c.st.line_width = 1.6;
-    c.begin();
-    c.mv(6.2, -4.4);
-    c.qd(8.8, -5.4, 11.2, -4.4);
-    c.stroke();
-    c.restore();
-    let lid = if blink { 0.2 } else { 1.0 };
-    c.begin();
-    c.mv(7.2, -1.2);
-    c.qd(9.0, -2.2 * lid, 10.6, -1.1);
-    c.stroke();
-    c.begin();
-    c.ellipse(9.4, -0.6, 0.9, 0.8 * lid, 0.0, 2.0 * PI);
-    c.fill();
-    thin(c, |c| {
-        c.begin();
-        c.mv(7.6, 0.4);
-        c.qd(9.0, 0.8, 10.4, 0.2);
-        c.mv(11.6, 2.6);
-        c.qd(12.2, 4.6, 12.8, 5.4);
-        c.mv(12.4, 8.5);
-        c.ln(10.6, 8.5);
-        c.mv(11.4, 11.6);
-        c.qd(9.4, 12.2, 8.6, 13.6);
-        c.mv(7.4, 3.0);
-        c.qd(8.2, 6.0, 10.4, 7.2);
-        c.stroke();
-    });
-}
-
-struct Leg {
-    p: f64,
-    knee: P,
-    ank: P,
-    th: f64,
-    bend: f64,
-}
-
-const HIP: P = [0.0, -90.0];
-const SH: P = [0.0, -144.0];
-
-fn draw_leg(c: &mut Rec, l: &Leg, alpha: f64, walking: f64) {
-    c.save();
-    c.st.alpha = alpha;
-    cap(c, [l.ank[0], l.ank[1] - 6.0], l.knee, 5.6, 6.6, 0.4, 1.6);
-    cap(c, l.knee, [HIP[0] + 1.0, HIP[1] + 4.0], 6.6, 9.4, 2.2, 1.4);
-    c.save();
-    c.st.line_width = 0.8;
-    c.st.alpha = alpha * 0.4;
-    c.begin();
-    c.mv(HIP[0] + 3.0, HIP[1] + 8.0);
-    c.ln(l.knee[0] + 2.0, l.knee[1]);
-    c.ln(l.ank[0] + 2.0, l.ank[1] - 7.0);
-    c.stroke();
-    c.restore();
-    c.save();
-    c.st.alpha = alpha * 0.55;
-    c.begin();
-    c.mv(l.knee[0] - 3.0, l.knee[1] - 4.0);
-    c.qd(
-        l.knee[0] + 1.0,
-        l.knee[1] - 1.0,
-        l.knee[0] + 4.0,
-        l.knee[1] - 3.0,
-    );
-    c.mv(l.knee[0] - 2.0, l.knee[1] + 3.0);
-    c.qd(
-        l.knee[0] + 2.0,
-        l.knee[1] + 5.0,
-        l.knee[0] + 5.0,
-        l.knee[1] + 2.0,
-    );
-    c.stroke();
-    c.restore();
-    let toe = (l.p - 0.6).sin().max(0.0) * 0.35 * walking;
-    shoe(c, l.ank, -toe + (l.th - l.bend) * 0.25);
-    c.restore();
-}
-
-fn draw_arm(c: &mut Rec, front: bool, alpha: f64, arm_angles: [f64; 2], pose: &Pose) -> (P, P) {
-    let (walking, think) = (pose.walking, pose.think);
-    c.save();
-    c.st.alpha = alpha;
-    let aw = if front { arm_angles[1] } else { arm_angles[0] };
-    let el0 = pt(SH, aw, 31.0);
-    let ha0 = pt(el0, aw + 0.18 + 0.22 * walking + aw.max(0.0) * 0.6, 27.0);
-    let (el_t, ha_t) = if front {
-        ([15.0, -114.0], [12.0, -150.0])
-    } else {
-        ([-2.0, -112.0], [13.0, -114.0])
+/// SVG `rect` with corner radius `r` (clamped to half the sides).
+fn rrect(x: f64, y: f64, w: f64, h: f64, r: f64) -> Vec<Seg> {
+    let r = r.min(w / 2.0).min(h / 2.0);
+    let arc = |cx: f64, cy: f64, a0: f64| Seg::Arc {
+        c: [cx, cy],
+        r: [r, r],
+        a0,
+        a1: a0 + QUARTER,
     };
-    let el = [
-        el0[0] + (el_t[0] - el0[0]) * think,
-        el0[1] + (el_t[1] - el0[1]) * think,
-    ];
-    let ha = [
-        ha0[0] + (ha_t[0] - ha0[0]) * think,
-        ha0[1] + (ha_t[1] - ha0[1]) * think,
-    ];
-    cap(
-        c,
-        [SH[0] + if front { 2.0 } else { -2.0 }, SH[1] + 2.0],
-        el,
-        7.0,
-        5.6,
-        1.8,
-        0.9,
+    vec![
+        Seg::Move([x + r, y]),
+        Seg::Line([x + w - r, y]),
+        arc(x + w - r, y + r, -QUARTER),
+        Seg::Line([x + w, y + h - r]),
+        arc(x + w - r, y + h - r, 0.0),
+        Seg::Line([x + r, y + h]),
+        arc(x + r, y + h - r, QUARTER),
+        Seg::Line([x, y + r]),
+        arc(x + r, y + r, PI),
+        Seg::Close,
+    ]
+}
+
+/// SVG `ellipse` (a `circle` with equal radii).
+fn ellipse(cx: f64, cy: f64, rx: f64, ry: f64) -> Vec<Seg> {
+    vec![
+        Seg::Arc {
+            c: [cx, cy],
+            r: [rx, ry],
+            a0: 0.0,
+            a1: TAU,
+        },
+        Seg::Close,
+    ]
+}
+
+/// The boot: `M-5,-5 h9.5 v4 q8,0.5 8,6 h-17.5 z`.
+fn boot() -> Vec<Seg> {
+    vec![
+        Seg::Move([-5.0, -5.0]),
+        Seg::Line([4.5, -5.0]),
+        Seg::Line([4.5, -1.0]),
+        Seg::Quad([12.5, -0.5], [12.5, 5.0]),
+        Seg::Line([-5.0, 5.0]),
+        Seg::Close,
+    ]
+}
+
+/// Colours of one limb: cloth, fur band and boot (unused by the arms).
+struct Limb {
+    cloth: [u8; 3],
+    fur: [u8; 3],
+    boot: [u8; 3],
+}
+
+/// One leg: thigh, shin with the fur band, boot (groups `hF`/`hB`, `kF`/`kB`, `fF`/`fB`).
+fn leg(pen: &mut Pen, root: Mat, ang: [f64; 3], c: &Limb) {
+    let hip = root.rotate(-ang[0]);
+    pen.fill(hip, rrect(-5.0, -3.0, 10.0, 25.0, 5.0), c.cloth, 1.0);
+    let knee = hip.translate(0.0, 20.0).rotate(ang[1]);
+    pen.fill(knee, rrect(-4.5, -3.0, 9.0, 22.0, 4.5), c.cloth, 1.0);
+    pen.fill(knee, rrect(-5.2, 11.0, 10.4, 4.0, 2.0), c.fur, 1.0);
+    let foot = knee.translate(0.0, 20.0).rotate(ang[2]);
+    pen.fill(foot, boot(), c.boot, 1.0);
+}
+
+/// One arm: upper arm, forearm with the cuff and the mitten (groups `sF`/`sB`, `eF`/`eB`).
+fn arm(pen: &mut Pen, torso: Mat, ang: [f64; 2], c: &Limb) {
+    let sh = torso.translate(0.0, -32.0).rotate(-ang[0]);
+    pen.fill(sh, rrect(-4.5, -4.0, 9.0, 22.0, 4.5), c.cloth, 1.0);
+    let el = sh.translate(0.0, 17.0).rotate(-ang[1]);
+    pen.fill(el, rrect(-4.0, -3.0, 8.0, 16.0, 4.0), c.cloth, 1.0);
+    pen.fill(el, rrect(-4.6, 9.5, 9.2, 4.0, 2.0), c.fur, 1.0);
+    pen.fill(el, ellipse(0.0, 16.0, 4.0, 4.0), c.fur, 1.0);
+}
+
+/// The head with the beard, the face and the hat (group `hd`).
+fn head(pen: &mut Pen, torso: Mat, p: &Pose, tail: f64) {
+    let hd = torso.translate(0.0, -38.0).rotate(p[j::HEAD]);
+    pen.fill(hd, ellipse(-5.0, -7.0, 6.0, 6.0), rgb::HAIR, 1.0);
+    pen.fill(hd, ellipse(1.0, -10.0, 9.0, 9.0), rgb::SKIN, 1.0);
+    pen.fill(
+        hd,
+        vec![
+            Seg::Move([-3.0, -9.0]),
+            Seg::Cubic([-6.0, 2.0], [-2.0, 12.0], [6.0, 13.0]),
+            Seg::Cubic([12.0, 12.0], [13.0, 2.0], [11.0, -6.0]),
+            Seg::Cubic([9.0, -5.0], [7.0, -6.0], [6.0, -8.0]),
+            Seg::Cubic([3.0, -6.0], [0.0, -7.0], [-3.0, -9.0]),
+            Seg::Close,
+        ],
+        rgb::FUR,
+        1.0,
     );
-    cap(c, el, ha, 5.0, 3.4, 1.2, 0.4);
-    c.begin();
-    let n = [ha[0] - el[0], ha[1] - el[1]];
-    let l2 = n[0].hypot(n[1]);
-    let l2 = if l2 == 0.0 { 1.0 } else { l2 };
-    let (cx2, cy2) = (el[0] + n[0] * 0.45, el[1] + n[1] * 0.45);
-    let (px, py) = (-n[1] / l2 * 5.4, n[0] / l2 * 5.4);
-    c.mv(cx2 + px, cy2 + py);
-    c.ln(cx2 - px, cy2 - py);
-    c.mv(cx2 + px + n[0] / l2 * 3.0, cy2 + py + n[1] / l2 * 3.0);
-    c.ln(cx2 - px + n[0] / l2 * 3.0, cy2 - py + n[1] / l2 * 3.0);
-    c.stroke();
-    c.save();
-    c.st.line_width = 0.8;
-    c.st.alpha *= 0.55;
-    let (ex, ey) = (el[0], el[1]);
-    c.begin();
-    c.mv(ex - 3.0, ey - 6.0);
-    c.qd(ex + 1.0, ey - 3.0, ex + 3.0, ey - 7.0);
-    c.mv(ex - 2.0, ey - 11.0);
-    c.qd(ex + 1.0, ey - 9.0, ex + 4.0, ey - 12.0);
-    c.stroke();
-    c.restore();
-    let hang = (-(ha[0] - el[0])).atan2(ha[1] - el[1]);
-    hand(c, ha, hang);
-    c.restore();
-    (el, ha)
+    pen.fill(hd, ellipse(8.6, -6.4, 4.0, 2.0), rgb::MOUSTACHE, 1.0);
+    pen.fill(hd, ellipse(10.8, -10.0, 2.1, 2.1), rgb::NOSE, 1.0);
+    let ry = 1.2 * clamp(p[j::EYE], 0.12, 1.0);
+    pen.fill(hd, ellipse(6.0, -12.6, 1.1, ry), rgb::EYE, 1.0);
+    let ht = hd.translate(1.0, -17.0).rotate(p[j::HAT]);
+    let tl = ht.translate(5.0, -15.0).rotate(tail);
+    pen.fill(
+        tl,
+        vec![
+            Seg::Move([2.0, -2.0]),
+            Seg::Cubic([-4.0, -7.0], [-12.0, -4.0], [-15.0, 2.0]),
+            Seg::Line([-11.0, 4.0]),
+            Seg::Cubic([-9.0, 1.0], [-4.0, 0.0], [1.0, 3.0]),
+            Seg::Close,
+        ],
+        rgb::COAT,
+        1.0,
+    );
+    pen.fill(tl, ellipse(-14.0, 4.0, 3.6, 3.6), rgb::POMPOM, 1.0);
+    pen.fill(
+        ht,
+        vec![
+            Seg::Move([-9.0, -1.0]),
+            Seg::Cubic([-8.0, -14.0], [0.0, -20.0], [8.0, -17.0]),
+            Seg::Line([9.5, -1.0]),
+            Seg::Close,
+        ],
+        rgb::COAT,
+        1.0,
+    );
+    pen.fill(ht, rrect(-10.0, -3.5, 20.0, 6.5, 3.2), rgb::POMPOM, 1.0);
 }
 
-fn torso(c: &mut Rec) {
-    c.begin();
-    c.mv(-9.0, -150.0);
-    c.qd(-14.0, -128.0, -11.0, -106.0);
-    c.qd(-10.0, -96.0, -9.0, -92.0);
-    c.ln(10.0, -92.0);
-    c.qd(13.0, -104.0, 12.0, -116.0);
-    c.qd(14.0, -134.0, 7.0, -151.0);
-    c.close();
-}
-
-#[allow(clippy::too_many_lines)]
-fn draw_man(c: &mut Rec, t: f64, pose: &Pose) -> Joints {
-    let Pose {
-        x,
-        facing,
-        walking,
-        ph,
-        think,
-        blink,
-        ..
-    } = *pose;
-    let bob = ph.cos().abs() * 2.5 * walking;
-    c.save();
-    c.st.line_width = 1.4;
-    c.translate(x + CANVAS[0], 576.0 - bob * SCALE);
-    let sx = facing.abs().max(0.12);
-    c.scale(SCALE * sx * if facing < 0.0 { -1.0 } else { 1.0 }, SCALE);
-    c.st.line_width = 1.5;
-    let legs = [ph, ph + PI].map(|p| {
-        let s = p.sin();
-        let th = 0.42 * s * walking;
-        let bend = (0.15 + 0.85 * (p + 1.3).sin().max(0.0)) * walking;
-        let knee = pt(HIP, th, 47.0);
-        let ank = pt(knee, th - bend, 45.0);
-        (
-            Leg {
-                p,
-                knee,
-                ank,
-                th,
-                bend,
+/// The torso: back arm, coat with the fur trim, belt, buckle and hem, head, front arm
+/// (group `to`, `rotate(torso) scale(1, sq)`).
+fn torso(pen: &mut Pen, root: Mat, p: &Pose, tail: f64) {
+    let to = root.rotate(p[j::TORSO]).scale(1.0, p[j::SQ]);
+    let back = Limb {
+        cloth: rgb::ARM_B,
+        fur: rgb::FUR_B,
+        boot: rgb::BOOT_B,
+    };
+    arm(pen, to, [p[j::SH_B], p[j::EL_B]], &back);
+    pen.fill(
+        to,
+        vec![
+            Seg::Move([-9.0, 4.0]),
+            Seg::Line([-9.0, -28.0]),
+            Seg::Quad([-9.0, -38.0], [0.0, -38.0]),
+            Seg::Quad([9.0, -38.0], [10.0, -28.0]),
+            Seg::Quad([14.5, -14.0], [11.5, 4.0]),
+            Seg::Close,
+        ],
+        rgb::COAT,
+        1.0,
+    );
+    pen.stroke(
+        to,
+        vec![
+            Seg::Move([10.2, -30.0]),
+            Seg::Quad([14.0, -14.0], [11.6, 2.0]),
+        ],
+        2.6,
+        rgb::FUR,
+    );
+    pen.fill(
+        to,
+        vec![
+            Seg::Move([-9.0, -14.0]),
+            Seg::Line([12.6, -14.0]),
+            Seg::Line([12.4, -9.5]),
+            Seg::Line([-9.0, -9.5]),
+            Seg::Close,
+        ],
+        rgb::BELT,
+        1.0,
+    );
+    pen.stroke(to, rrect(7.0, -15.0, 5.0, 6.5, 1.0), 1.4, rgb::BUCKLE);
+    pen.fill(
+        to,
+        vec![
+            Seg::Move([-10.0, 1.0]),
+            Seg::Line([12.0, 1.0]),
+            Seg::Arc {
+                c: [12.0, 3.6],
+                r: [2.6, 2.6],
+                a0: -QUARTER,
+                a1: QUARTER,
             },
-            -0.38 * s * walking,
-        )
-    });
-    let arm_angles = [legs[0].1, legs[1].1];
-    let _ = draw_arm(c, false, 0.55, arm_angles, pose);
-    draw_leg(c, &legs[0].0, 0.6, walking);
-    draw_leg(c, &legs[1].0, 1.0, walking);
+            Seg::Line([-10.0, 6.2]),
+            Seg::Arc {
+                c: [-10.0, 3.6],
+                r: [2.6, 2.6],
+                a0: QUARTER,
+                a1: 3.0 * QUARTER,
+            },
+            Seg::Close,
+        ],
+        rgb::FUR,
+        1.0,
+    );
+    head(pen, to, p, tail);
+    let front = Limb {
+        cloth: rgb::ARM_F,
+        fur: rgb::FUR,
+        boot: rgb::BOOT_F,
+    };
+    arm(pen, to, [p[j::SH_F], p[j::EL_F]], &front);
+}
 
-    c.save();
-    torso(c);
-    c.save();
-    c.clip();
-    c.st.alpha = 0.32;
-    c.st.line_width = 1.0;
-    let mut gx = -16.0;
-    while gx <= 16.0 {
-        c.begin();
-        c.mv(gx, -154.0);
-        c.qd(gx + 1.5, -120.0, gx, -88.0);
-        c.stroke();
-        gx += 5.0;
+/// The shapes of pose `p` with the hat tail at `tail` and the snow `parts`, under `base`
+/// (figure units to window points), in the prototype's paint order.
+fn draw(base: Mat, p: &Pose, tail: f64, parts: &[Particle]) -> Vec<Shape> {
+    let mut pen = Pen { shapes: Vec::new() };
+    // The shadow on the floor, darker as he comes close to it.
+    let lean = (p[j::ROT] + p[j::TORSO]).to_radians().sin();
+    let shade = 0.32 * clamp(1.0 - (-p[j::Y] - 9.0) / 200.0, 0.0, 1.0);
+    if shade > 0.0 {
+        pen.fill(
+            base,
+            ellipse(p[j::X] + 18.0 * lean, 0.5, 13.0 + 22.0 * lean.abs(), 2.6),
+            rgb::SHADOW,
+            shade,
+        );
     }
-    let mut gy = -150.0;
-    while gy <= -90.0 {
-        c.begin();
-        c.mv(-16.0, gy);
-        c.qd(0.0, gy + 1.2, 16.0, gy);
-        c.stroke();
-        gy += 5.0;
+    let root = base.translate(p[j::X], p[j::Y]).rotate(p[j::ROT]);
+    let back = Limb {
+        cloth: rgb::LEG_B,
+        fur: rgb::FUR_B,
+        boot: rgb::BOOT_B,
+    };
+    leg(&mut pen, root, [p[j::HIP_B], p[j::KN_B], p[j::FT_B]], &back);
+    let front = Limb {
+        cloth: rgb::LEG_F,
+        fur: rgb::FUR,
+        boot: rgb::BOOT_F,
+    };
+    leg(
+        &mut pen,
+        root,
+        [p[j::HIP_F], p[j::KN_F], p[j::FT_F]],
+        &front,
+    );
+    torso(&mut pen, root, p, tail);
+    for q in parts {
+        pen.fill(base, ellipse(q.x, q.y, q.r, q.r), rgb::FUR, 0.85 * q.life);
     }
-    c.restore();
-    torso(c);
-    c.stroke();
-    c.save();
-    c.st.line_width = 0.8;
-    c.st.alpha = 0.55;
-    c.begin();
-    c.mv(-9.0, -100.0);
-    c.qd(-3.0, -97.0, 2.0, -99.0);
-    c.mv(-10.0, -108.0);
-    c.qd(-5.0, -104.0, 0.0, -106.0);
-    c.mv(-7.0, -146.0);
-    c.qd(-3.0, -140.0, -8.0, -132.0);
-    c.stroke();
-    c.restore();
-    c.begin();
-    c.mv(1.0, -151.0);
-    c.ln(8.0, -146.0);
-    c.ln(3.0, -143.0);
-    c.mv(1.0, -151.0);
-    c.ln(-3.0, -144.0);
-    c.stroke();
-    c.begin();
-    c.mv(6.5, -144.0);
-    c.qd(11.0, -120.0, 9.5, -93.0);
-    c.save();
-    c.st.alpha *= 0.6;
-    c.stroke();
-    c.restore();
-    for b in 0..4 {
-        let b = f64::from(b);
-        c.begin();
-        c.arc(8.6 + b * 0.5, -137.0 + b * 12.0, 0.9, 0.0, 7.0);
-        c.fill();
-    }
-    c.begin();
-    c.mv(-10.0, -92.0);
-    c.ln(11.0, -92.0);
-    c.ln(11.0, -88.0);
-    c.ln(-10.0, -88.0);
-    c.close();
-    c.stroke();
-    c.begin();
-    c.rect(7.0, -93.0, 4.0, 6.0);
-    c.stroke();
-    c.begin();
-    c.mv(-9.0, -88.0);
-    c.qd(-12.0, -78.0, -9.0, -70.0);
-    c.mv(10.0, -88.0);
-    c.qd(13.0, -80.0, 10.0, -72.0);
-    c.stroke();
-    c.begin();
-    c.mv(4.0, -86.0);
-    c.qd(8.0, -80.0, 9.0, -76.0);
-    c.save();
-    c.st.alpha *= 0.55;
-    c.stroke();
-    c.restore();
-    c.restore();
+    pen.shapes
+}
 
-    c.begin();
-    c.mv(3.0, -152.0);
-    c.ln(4.0, -158.0);
-    c.mv(-5.0, -151.0);
-    c.ln(-5.0, -157.0);
-    c.stroke();
-    c.save();
-    c.translate(1.0, -171.0);
-    c.rotate(0.16 * think + (t * 1.9).sin() * 0.025 * think - 0.03 * walking * (ph * 2.0).sin());
-    head(c, blink);
-    c.restore();
-    let (el, ha) = draw_arm(c, true, 1.0, arm_angles, pose);
-    let m = c.st.m;
-    c.restore();
-    Joints {
-        shoulder: m.apply(SH),
-        elbow: m.apply(el),
-        hand: m.apply(ha),
+/// Top-left of the bitmap box (figure units) for the hip at `(x, y)`: it follows him in x once
+/// he walks off and in y while he falls, and keeps the floor and the landing snow inside
+/// while he is on the ground.
+fn box_origin(x: f64, y: f64) -> [f64; 2] {
+    let cx = (XL - 15.0).max(x - 60.0);
+    let bottom = BOX_BELOW.min(y + BOX_BELOW_HIP);
+    [
+        cx - BOX_LEFT - MARGIN_PT / SCALE,
+        bottom + MARGIN_PT / SCALE - BOX_PT[1] / SCALE,
+    ]
+}
+
+// ---- standing on the snow ------------------------------------------------------------------
+
+/// How deep the soles sink into the weather's snow layer (pt): the snow covers the boots' soles.
+pub const SNOW_SINK: f64 = 2.0;
+/// Snow depth (pt) at which he stands fully on the snow surface; a thinner layer blends from the
+/// floor line, so the first flakes do not drop him at once.
+pub const SNOW_FULL: f64 = 1.5;
+/// Height of the layer's rim above its body (pt), as the weather draws it.
+pub const SNOW_RIM: f64 = 1.0;
+/// Where he lies after the landing, relative to the sheet's right edge (pt): the snow under
+/// this span is his landing target while he falls.
+const LYING_SPAN: [f64; 2] = [-250.0, -115.0];
+
+impl Figure {
+    /// The horizontal span (window pt) of the snow he stands, lies or lands on: while he falls,
+    /// the place he will lie at; afterwards the bounds of his body (without the shadow and the
+    /// flakes), so the average over it does not jump from one snow column to the next.
+    #[must_use]
+    pub fn ground_span(&self, anchor: &Anchor) -> [f64; 2] {
+        if self.phase == Phase::Fall {
+            return LYING_SPAN.map(|d| anchor.right + d);
+        }
+        let body = &self.shapes[..self.shapes.len().saturating_sub(self.particles)];
+        body.iter()
+            .filter(|s| s.rgb != rgb::SHADOW)
+            .filter_map(Shape::bounds)
+            .fold(None, |acc: Option<[f64; 2]>, b| {
+                Some(acc.map_or([b[0], b[2]], |a| [a[0].min(b[0]), a[1].max(b[2])]))
+            })
+            .unwrap_or(LYING_SPAN.map(|d| anchor.right + d))
     }
+}
+
+/// The downward shift (pt) that puts his floor on the weather's snow: `depth` is the mean
+/// snow height under him (pt) and `area_bottom` the bottom edge of the area the snow lies on
+/// (window pt). The soles end [`SNOW_SINK`] below the surface (the rim's top). No snow, or a
+/// surface below his own sheet (a pane that does not reach the bottom), keeps the floor line
+/// (0); a layer thinner than [`SNOW_FULL`] blends from it.
+#[must_use]
+pub fn snow_floor(anchor: &Anchor, depth: f64, area_bottom: f64) -> f64 {
+    if !(depth.is_finite() && area_bottom.is_finite()) || depth <= 0.0 {
+        return 0.0;
+    }
+    let surface = area_bottom - depth - SNOW_RIM;
+    if surface > anchor.bottom {
+        return 0.0;
+    }
+    smooth(clamp(depth / SNOW_FULL, 0.0, 1.0)) * (surface + SNOW_SINK - (anchor.bottom - FLOOR))
+}
+
+/// One appearance: the motion for its anchor and the simulated state of the latest frame
+/// (stepping forward reuses it; an earlier frame simulates again from `T = 0`).
+#[derive(Debug, Clone)]
+pub struct Santa {
+    anchor: Anchor,
+    motion: Motion,
+    sim: Sim,
+}
+
+impl Santa {
+    /// The appearance drawn at `anchor`.
+    #[must_use]
+    pub fn new(anchor: Anchor) -> Self {
+        let motion = Motion::new(anchor.fall());
+        let sim = Sim::new(&motion);
+        Self {
+            anchor,
+            motion,
+            sim,
+        }
+    }
+
+    /// Where it is drawn.
+    #[must_use]
+    pub fn anchor(&self) -> Anchor {
+        self.anchor
+    }
+
+    /// Its motion.
+    #[must_use]
+    pub fn motion(&self) -> &Motion {
+        &self.motion
+    }
+
+    /// Frame `n` (`T = n / 24`); `None` past the last frame.
+    pub fn frame(&mut self, n: u32) -> Option<Figure> {
+        if n >= FRAMES {
+            return None;
+        }
+        let steps = u64::from(n) * u64::from(SUBSTEPS);
+        if self.sim.steps > steps {
+            self.sim = Sim::new(&self.motion);
+        }
+        while self.sim.steps < steps {
+            self.sim.step(&self.motion);
+        }
+        let t = frame_time(n);
+        let p = self.motion.pose(t);
+        let base = self.anchor.base();
+        let o = box_origin(p[j::X], p[j::Y]);
+        Some(Figure {
+            t,
+            phase: phase(t),
+            pose: p,
+            tail: self.sim.tail,
+            particles: self.sim.parts.len(),
+            shapes: draw(base, &p, self.sim.tail, &self.sim.parts),
+            box_pt: base.apply(o),
+        })
+    }
+}
+
+/// Frame `n` of a fresh appearance at `anchor` (simulated from `T = 0`).
+#[must_use]
+pub fn frame(n: u32, anchor: Anchor) -> Option<Figure> {
+    Santa::new(anchor).frame(n)
 }
 
 // ---------------------------------------------------------------------------------------
-// Where he may appear (FR-WAN-3, D186).
+// Where he may appear (FR-WAN-3).
 
 /// Panes narrower than this (pt) never qualify.
 pub const MIN_PANE_WIDTH: f64 = 300.0;
-/// Highest `light * vignette` allowed at any sample of the standing box.
+/// Highest `light * vignette` allowed at any sample of the landing box.
 pub const MAX_LIGHT: f32 = 0.25;
 /// Samples per axis of the check grid.
 pub const GRID: u32 = 6;
 
-/// The standing box `[x0, x1] x [y0, y1]` in points for the sheet edges `(right, bottom)`:
-/// the standing figure plus its thought dots.
+/// The landing box `[x0, y0, x1, y1]` in points for the sheet edges `(right, bottom)`: where he
+/// lies, gets up and stands.
 #[must_use]
 pub fn standing_box(right: f64, bottom: f64) -> [f64; 4] {
-    [right - 215.0, bottom - 165.0, right - 140.0, bottom - 20.0]
+    [right - 250.0, bottom - 150.0, right - 125.0, bottom - 24.0]
 }
 
 /// FR-WAN-3: is the unlit right area of a pane wide enough?
@@ -1002,244 +1576,348 @@ mod tests {
     use crate::model::look::Look;
     use std::fmt::Write as _;
 
-    fn close(a: f64, b: f64) -> bool {
-        (a - b).abs() < 1e-9
+    const A: Anchor = Anchor {
+        right: 800.0,
+        bottom: 600.0,
+        top: 40.0,
+    };
+
+    /// The floor line of `A` (pt).
+    const FLOOR_Y: f64 = 600.0 - FLOOR;
+
+    fn union(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
     }
 
-    #[test]
-    fn wan_timeline_positions() {
-        // (T, x rel R, facing, walking, think, blink, dots)
-        let w = 1.0 / 2.3;
-        let leave = |t: f64| 740.0 + 270.0 * ((t - 6.0) / 2.3).powi(2) - 920.0;
-        let rows: [(f64, f64, f64, f64, f64, bool, u32); 9] = [
-            (0.0, 70.0, -1.0, 1.0, 0.0, false, 0),
-            (1.3, 990.0 - 250.0 * 0.75 - 920.0, -1.0, 1.0, 0.0, false, 0),
-            (2.6, -180.0, -1.0, 0.0, 0.0, false, 0),
-            (3.5, -180.0, -1.0, 0.0, 1.0, false, 2),
-            (3.95, -180.0, -1.0, 0.0, 1.0, true, 3),
-            (4.5, -180.0, -1.0, 0.0, 1.0, false, 3),
-            (5.9, -180.0, 0.0, 0.0, 0.0, false, 0),
-            (7.0, 740.0 + 270.0 * w * w - 920.0, 1.0, 1.0, 0.0, false, 0),
-            (8.3, leave(8.3), 1.0, 1.0, 0.0, false, 0),
-        ];
-        for (t, x, facing, walking, think, blink, dots) in rows {
-            let p = Pose::at(t);
-            assert!(close(p.x, x), "x at {t}: {} vs {x}", p.x);
-            assert!(close(p.facing, facing), "facing at {t}: {}", p.facing);
-            assert!(close(p.walking, walking), "walking at {t}: {}", p.walking);
-            assert!(close(p.think, think), "think at {t}: {}", p.think);
-            assert_eq!(p.blink, blink, "blink at {t}");
-            assert_eq!(p.dots, dots, "dots at {t}");
-        }
-        // Leaving towards R + 90 (D184).
-        assert!(close(Pose::at(8.3).x, leave(8.3)) && (Pose::at(8.3).x - 90.0).abs() < 3.0);
-        assert!(Pose::at(2.5999).walking < 1e-3);
-        // The walk phase and the walking amount fade as in the prototype.
-        assert!(close(Pose::at(1.0).ph, 7.2));
-        assert!(close(Pose::at(7.0).ph, 7.2));
+    /// Bounds of the figure itself and its snow, without the floor shadow.
+    fn body(f: &Figure) -> [f64; 4] {
+        f.shapes
+            .iter()
+            .filter(|s| s.rgb != rgb::SHADOW)
+            .filter_map(Shape::bounds)
+            .reduce(union)
+            .expect("shapes")
+    }
+
+    fn hip(f: &Figure) -> [f64; 2] {
+        A.base().apply([f.pose[j::X], f.pose[j::Y]])
+    }
+
+    fn n_of(t: f64) -> u32 {
+        (t * FPS).round() as u32
     }
 
     #[test]
     fn wan_frame_timing() {
-        assert_eq!(FRAMES, 202);
-        assert!(close(frame_time(201), 8.375));
+        assert_eq!(FRAMES, (DURATION * FPS).ceil() as u32);
+        assert!((DURATION - (FALL + GROUND + WALK)).abs() < 1e-12);
+        assert!((1.1..=1.3).contains(&FALL));
         assert_eq!(frame_at(-0.1), None);
         assert_eq!(frame_at(0.0), Some(0));
-        assert_eq!(frame_at(1.0), Some(24));
-        assert_eq!(frame_at(8.375), Some(201));
-        assert_eq!(frame_at(8.4), None);
-        assert!(frame(201, 100.0, 100.0).is_some() && frame(202, 100.0, 100.0).is_none());
-        let blink: Vec<u32> = (0..FRAMES)
-            .filter(|&n| frame(n, 920.0, 600.0).is_some_and(|f| f.pose.blink))
-            .collect();
-        assert_eq!(blink, [94, 95]);
+        assert_eq!(frame_at(1.0 / 24.0), Some(1));
+        assert_eq!(frame_at(DURATION - 1e-6), Some(FRAMES - 1));
+        assert_eq!(frame_at(DURATION), None);
+        assert!(frame(FRAMES - 1, A).is_some());
+        assert!(frame(FRAMES, A).is_none());
     }
 
-    /// One line per item: paint, width, alpha, clip, segment count and the flattened bounding box.
+    #[test]
+    fn wan_season_months() {
+        let winter: Vec<u32> = (1..=12).filter(|&m| in_season(m)).collect();
+        assert_eq!(winter, vec![1, 2, 12]);
+        assert!(!in_season(0) && !in_season(13));
+    }
+
+    #[test]
+    fn wan_timeline_phases_and_poses() {
+        let mut s = Santa::new(A);
+        // T = 0: he is entirely above the sheet's top edge.
+        let f = s.frame(0).expect("frame");
+        assert_eq!(f.phase, Phase::Fall);
+        assert!(body(&f)[3] < A.top, "{:?}", body(&f));
+        // The fall takes FALL seconds and lands at R - 160 on the floor.
+        let land = (FALL * FPS).ceil() as u32;
+        assert_eq!(s.frame(land - 1).expect("frame").phase, Phase::Fall);
+        let f = s.frame(land).expect("frame");
+        assert_eq!(f.phase, Phase::Ground);
+        let h = hip(&f);
+        assert!(
+            (h[0] - (A.right - LAND_X)).abs() < 0.5,
+            "landing x {}",
+            h[0]
+        );
+        assert!(
+            (h[1] - (FLOOR_Y + LAND_Y)).abs() < 1.0,
+            "landing y {}",
+            h[1]
+        );
+        // Lying on his back one second later: flat, on the floor, head to the left.
+        let f = s.frame(n_of(FALL + 1.0)).expect("frame");
+        assert!((f.pose[j::ROT] + 90.0).abs() < 1.0);
+        let b = body(&f);
+        assert!(b[3] - b[1] < 50.0 && (b[3] - FLOOR_Y).abs() < 20.0, "{b:?}");
+        assert!(b[0] < A.right - 230.0, "head to the left: {b:?}");
+        // Sitting up at 3.3 s on the ground.
+        let f = s.frame(n_of(FALL + 3.3)).expect("frame");
+        assert!((f.pose[j::TORSO] - 98.0).abs() < 1.0);
+        // Standing at 5 s: about 120 pt from sole to hat top, soles on the floor.
+        let f = s.frame(n_of(FALL + 5.0)).expect("frame");
+        let b = body(&f);
+        assert!(
+            (112.0..=128.0).contains(&(b[3] - b[1])),
+            "height {}",
+            b[3] - b[1]
+        );
+        assert!((b[3] - FLOOR_Y).abs() < 1.5, "soles {}", b[3] - FLOOR_Y);
+        assert!((hip(&f)[0] - (A.right - LAND_X + 15.0)).abs() < 0.5);
+        // Dusting off: the front forearm swings between 80 and 125 degrees.
+        let el: Vec<f64> = (n_of(FALL + 5.45)..n_of(FALL + 6.3))
+            .map(|n| s.frame(n).expect("frame").pose[j::EL_F])
+            .collect();
+        let (lo, hi) = el
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+        assert!(lo < 85.0 && hi > 120.0, "{lo}..{hi}");
+        // The hat sits askew until he straightens it (7.35 .. 7.55 s on the ground; the keys
+        // overshoot a little and settle by 7.75 s).
+        assert!((s.frame(n_of(FALL + 7.0)).expect("f").pose[j::HAT] + 28.0).abs() < 0.5);
+        assert!(s.frame(n_of(FALL + 8.0)).expect("f").pose[j::HAT].abs() < 1e-9);
+        // Walking out: the hip moves right, ever faster at first, then at 50 pt/s.
+        let w0 = n_of(FALL + GROUND + 0.5);
+        let xs: Vec<f64> = (w0..w0 + 48)
+            .map(|n| hip(&s.frame(n).expect("frame"))[0])
+            .collect();
+        assert!(xs.windows(2).all(|w| w[1] > w[0]));
+        let f = s.frame(n_of(FALL + GROUND + 2.0)).expect("frame");
+        assert_eq!(f.phase, Phase::Walk);
+        // The last frame: he is past the sheet's right edge.
+        let f = s.frame(FRAMES - 1).expect("frame");
+        assert!(body(&f)[0] > A.right, "{:?}", body(&f));
+    }
+
+    #[test]
+    fn wan_fall_time_is_fixed_whatever_the_pane_height() {
+        for top in [-400.0, 0.0, 40.0, 300.0, 520.0] {
+            let a = Anchor { top, ..A };
+            let mut s = Santa::new(a);
+            let land = (FALL * FPS).ceil() as u32;
+            assert_eq!(s.frame(land - 1).expect("f").phase, Phase::Fall);
+            let f = s.frame(land).expect("f");
+            let h = a.base().apply([f.pose[j::X], f.pose[j::Y]]);
+            assert!((h[1] - (FLOOR_Y + LAND_Y)).abs() < 1.0, "top {top}: {h:?}");
+            // He starts above the top edge (or at least MIN_DROP above the landing).
+            let f0 = s.frame(0).expect("f");
+            let h0 = a.base().apply([f0.pose[j::X], f0.pose[j::Y]]);
+            assert!(h0[1] <= (top - START_ABOVE).max(f64::MIN) + 1e-9 || top > 500.0);
+            assert!(h0[1] <= FLOOR_Y + LAND_Y - MIN_DROP + 1e-9);
+        }
+    }
+
+    #[test]
+    fn wan_box_contains_every_frame() {
+        // Everything but the floor shadow of the fall lies inside the box with a margin, and
+        // the box follows him: down while he falls, right while he walks.
+        let mut s = Santa::new(A);
+        let mut boxes = Vec::new();
+        for n in 0..FRAMES {
+            let f = s.frame(n).expect("frame");
+            for sh in &f.shapes {
+                if f.phase == Phase::Fall && sh.rgb == rgb::SHADOW {
+                    continue;
+                }
+                let b = sh.bounds().expect("bounds");
+                let (x0, y0) = (f.box_pt[0], f.box_pt[1]);
+                let (x1, y1) = (x0 + BOX_PT[0], y0 + BOX_PT[1]);
+                assert!(
+                    b[0] >= x0 + 1.0 && b[1] >= y0 + 1.0 && b[2] <= x1 - 1.0 && b[3] <= y1 - 1.0,
+                    "frame {n}: {b:?} outside the box {:?}",
+                    f.box_pt
+                );
+            }
+            boxes.push(f.box_pt);
+        }
+        assert!(
+            boxes[0][1] < A.top - BOX_PT[1] + 20.0,
+            "starts above the sheet"
+        );
+        let land = (FALL * FPS).ceil() as usize;
+        assert!(boxes[..land].windows(2).all(|w| w[1][1] >= w[0][1]));
+        assert!(boxes[FRAMES as usize - 1][0] > boxes[land][0] + 100.0);
+    }
+
+    #[test]
+    fn wan_snow_particles() {
+        let mut s = Santa::new(A);
+        let land = (FALL * FPS).ceil() as u32;
+        assert_eq!(s.frame(land - 1).expect("f").particles, 0);
+        assert_eq!(s.frame(land).expect("f").particles, 26, "the landing puff");
+        // The puff has settled and faded before he sits up.
+        assert_eq!(s.frame(n_of(FALL + 3.5)).expect("f").particles, 0);
+        // Dusting off sheds flakes from the hand.
+        let dust = s.frame(n_of(FALL + 7.1)).expect("f").particles;
+        assert!(dust >= 15, "{dust} flakes");
+        // All gone well before the end.
+        assert_eq!(s.frame(n_of(FALL + GROUND + 2.0)).expect("f").particles, 0);
+        assert_eq!(s.frame(FRAMES - 1).expect("f").particles, 0);
+    }
+
+    #[test]
+    fn wan_hat_tail_swings() {
+        let mut s = Santa::new(A);
+        let tails: Vec<f64> = (0..FRAMES).map(|n| s.frame(n).expect("f").tail).collect();
+        assert!(tails.iter().all(|t| t.is_finite() && t.abs() < 200.0));
+        // Streaming up while he falls, hanging back while he walks.
+        assert!(tails[n_of(FALL - 0.1) as usize] > 80.0);
+        assert!(tails[n_of(FALL + GROUND + 2.0) as usize] < -20.0);
+    }
+
+    #[test]
+    fn wan_coat_is_red() {
+        let f = frame(n_of(FALL + 5.0), A).expect("frame");
+        let red = f.shapes.iter().filter(|s| s.rgb == COAT_RGB).count();
+        assert!(red >= 3, "coat, hat and tail: {red}");
+        assert!(f.shapes.iter().all(|s| (0.0..=1.0).contains(&s.alpha)));
+    }
+
     fn summary(f: &Figure) -> String {
-        let mut s = String::new();
-        let p = &f.pose;
-        writeln!(
+        let mut s = format!(
+            "t={:.4} {:?} tail={:.3} snow={} shapes={} box=[{:.2}, {:.2}]\n  pose",
+            f.t,
+            f.phase,
+            f.tail,
+            f.particles,
+            f.shapes.len(),
+            f.box_pt[0],
+            f.box_pt[1]
+        );
+        for v in f.pose.0 {
+            let _ = write!(s, " {v:.3}");
+        }
+        let b = f.bounds().expect("bounds");
+        let _ = write!(
             s,
-            "pose x={:.3} facing={:.3} walking={:.3} think={:.3} blink={} dots={}",
-            p.x, p.facing, p.walking, p.think, p.blink, p.dots
-        )
-        .unwrap();
-        for (i, it) in f.items.iter().enumerate() {
-            let pts: Vec<[f64; 2]> = it.canvas_polylines().into_iter().flatten().collect();
-            let bb = pts
-                .iter()
-                .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, q| {
-                    [
-                        b[0].min(q[0]),
-                        b[1].min(q[1]),
-                        b[2].max(q[0]),
-                        b[3].max(q[1]),
-                    ]
-                });
-            writeln!(
-                s,
-                "{i:3} {:?} lw={:.3} a={:.3} clip={:?} segs={} bbox=({:.2},{:.2},{:.2},{:.2})",
-                it.paint,
-                it.line_width,
-                it.alpha,
-                it.clip,
-                it.path.len(),
-                bb[0],
-                bb[1],
-                bb[2],
-                bb[3]
-            )
-            .unwrap();
-        }
-        for d in &f.dots {
-            writeln!(
-                s,
-                "dot ({:.2},{:.2}) r={:.2} a={}",
-                d.centre[0], d.centre[1], d.radius, d.alpha
-            )
-            .unwrap();
-        }
+            "\n  bounds [{:.2}, {:.2}, {:.2}, {:.2}]\n",
+            b[0], b[1], b[2], b[3]
+        );
         s
     }
 
     #[test]
     fn wan_frames_deterministic() {
-        let mut all = String::new();
-        for n in [24, 108, 168] {
-            let a = frame(n, 748.0, 484.0).unwrap();
-            let b = frame(n, 748.0, 484.0).unwrap();
-            assert_eq!(a, b, "frame {n} must be identical on every call");
-            writeln!(all, "== frame {n} (T={:.4})", frame_time(n)).unwrap();
-            all.push_str(&summary(&a));
+        let frames = [12, 29, 60, 100, 150, 175, 200, 230, 270, 314];
+        let mut out = String::new();
+        for &n in &frames {
+            let _ = writeln!(out, "frame {n}");
+            out.push_str(&summary(&frame(n, A).expect("frame")));
         }
-        insta::assert_snapshot!("wan_frames_deterministic", all);
+        insta::assert_snapshot!(out);
+        // The cached appearance equals a fresh one at every frame, in order, skipping frames
+        // (load) and going back.
+        let mut s = Santa::new(A);
+        for n in 0..FRAMES {
+            assert_eq!(s.frame(n), frame(n, A), "frame {n}");
+        }
+        let mut s = Santa::new(A);
+        for n in [0, 7, 8, 30, 31, 200, 100, 314, 3] {
+            assert_eq!(s.frame(n), frame(n, A), "frame {n}");
+        }
     }
 
-    fn arr2(v: &serde_json::Value) -> [f64; 2] {
-        [v[0].as_f64().unwrap(), v[1].as_f64().unwrap()]
+    #[test]
+    fn wan_snow_floor_follows_the_depth() {
+        // No snow: today's floor line.
+        assert!(snow_floor(&A, 0.0, A.bottom).abs() < 1e-12);
+        // A full layer on the sheet's bottom edge: soles 2 pt into its surface (rim included).
+        for depth in [2.0, 6.0, 12.0, 18.0] {
+            let dy = snow_floor(&A, depth, A.bottom);
+            let soles = FLOOR_Y + dy;
+            let surface = A.bottom - depth - SNOW_RIM;
+            assert!(
+                (soles - (surface + SNOW_SINK)).abs() < 1e-9,
+                "{depth}: {dy}"
+            );
+        }
+        // Deeper snow lifts him: the shift falls as the depth grows, continuously.
+        let dys: Vec<f64> = (0..=1800)
+            .map(|k| snow_floor(&A, f64::from(k) * 0.01, A.bottom))
+            .collect();
+        assert!(
+            dys.windows(2).all(|w| (w[1] - w[0]).abs() < 0.4),
+            "no jumps"
+        );
+        assert!(dys[1800] < dys[200] && dys[200] > 0.0);
+        // A pane that does not reach the snow (the layer is below its sheet) keeps the floor.
+        assert!(snow_floor(&A, 10.0, A.bottom + 200.0).abs() < 1e-12);
+        assert!(snow_floor(&A, f64::NAN, A.bottom).abs() < 1e-12);
     }
 
-    fn polylines(v: &serde_json::Value) -> Vec<Vec<[f64; 2]>> {
+    #[test]
+    fn wan_ground_span_is_under_him() {
+        let mut s = Santa::new(A);
+        // Falling: the place he will lie at.
+        let f = s.frame(10).expect("f");
+        let sp = f.ground_span(&A);
+        assert!(
+            (sp[0] - (A.right - 250.0)).abs() < 1e-9 && (sp[1] - (A.right - 115.0)).abs() < 1e-9
+        );
+        // Lying: his body, about where the fall promised.
+        let f = s.frame(n_of(FALL + 1.0)).expect("f");
+        let sp = f.ground_span(&A);
+        assert!(sp[0] > A.right - 260.0 && sp[1] < A.right - 100.0, "{sp:?}");
+        // Standing: a narrow span around the hip.
+        let f = s.frame(n_of(FALL + 5.0)).expect("f");
+        let (sp, h) = (f.ground_span(&A), hip(&f)[0]);
+        assert!(sp[0] < h && sp[1] > h && sp[1] - sp[0] < 60.0, "{sp:?} {h}");
+    }
+
+    fn arr(v: &serde_json::Value) -> Vec<f64> {
         v.as_array()
-            .unwrap()
+            .expect("array")
             .iter()
-            .map(|s| s.as_array().unwrap().iter().map(arr2).collect())
+            .map(|x| x.as_f64().expect("number"))
             .collect()
     }
 
-    fn assert_polylines(got: &[Vec<[f64; 2]>], want: &[Vec<[f64; 2]>], what: &str) {
-        assert_eq!(got.len(), want.len(), "{what}: subpath count");
-        for (k, (g, w)) in got.iter().zip(want).enumerate() {
-            assert_eq!(g.len(), w.len(), "{what}: subpath {k} length");
-            for (a, b) in g.iter().zip(w) {
-                assert!(
-                    (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3,
-                    "{what}: subpath {k}: {a:?} vs {b:?}"
-                );
-            }
+    fn assert_pose(got: &Pose, want: &[f64], what: &str) {
+        assert_eq!(want.len(), N, "{what}");
+        for (k, (g, w)) in got.0.iter().zip(want).enumerate() {
+            assert!((g - w).abs() < 1e-6, "{what}: parameter {k}: {g} vs {w}");
         }
     }
 
     #[test]
-    fn wan_geometry_port() {
-        let json = include_str!("../tests/data/wanderer_vectors.json");
-        let v: serde_json::Value = serde_json::from_str(json).unwrap();
-        assert_eq!(
-            v["source_sha256"],
-            "dfeef56a648c5f50847e6bfe41f432c7b9732ab70638a13f5d1934a2c03bce16"
-        );
-        assert_eq!(v["anchor"]["right"], 920.0);
-        assert_eq!(v["anchor"]["bottom"], 600.0);
-        let frames = v["frames"].as_array().unwrap();
-        assert_eq!(frames.len(), 3);
-        for fr in frames {
-            let t = fr["t"].as_f64().unwrap();
-            let fig = figure(t, 920.0, 600.0);
-            let ops = fr["ops"].as_array().unwrap();
-            assert_eq!(
-                ops.len(),
-                fig.items.len() + fig.dots.len(),
-                "T={t}: op count"
-            );
-            let clips = fr["clips"].as_array().unwrap();
-            assert_eq!(clips.len(), fig.clips.len(), "T={t}: clip count");
-            for (k, (c, want)) in fig.clips.iter().zip(clips).enumerate() {
-                assert_polylines(
-                    &flatten(&c.path, &c.m),
-                    &polylines(&want["paths"]),
-                    &format!("T={t} clip {k}"),
-                );
-            }
-            for (k, (op, it)) in ops.iter().zip(&fig.items).enumerate() {
-                let what = format!("T={t} item {k}");
-                let kind = match it.paint {
-                    Paint::Stroke => "stroke",
-                    Paint::Fill => "fill",
-                };
-                assert_eq!(op["op"], kind, "{what}");
-                if it.paint == Paint::Stroke {
-                    assert!(
-                        (op["lineWidth"].as_f64().unwrap() - it.line_width).abs() < 1e-9,
-                        "{what}: lineWidth"
-                    );
-                }
-                assert!(
-                    (op["alpha"].as_f64().unwrap() - it.alpha).abs() < 1e-9,
-                    "{what}: alpha"
-                );
-                assert!(
-                    (op["colorAlpha"].as_f64().unwrap() - COLOR_ALPHA).abs() < 1e-9,
-                    "{what}: colour alpha"
-                );
-                assert_eq!(
-                    op["clip"].as_u64().map(|c| c as usize),
-                    it.clip,
-                    "{what}: clip"
-                );
-                for (a, b) in op["transform"].as_array().unwrap().iter().zip(it.m.0) {
-                    assert!((a.as_f64().unwrap() - b).abs() < 1e-9, "{what}: transform");
-                }
-                assert_polylines(&it.canvas_polylines(), &polylines(&op["paths"]), &what);
-            }
-            for (k, (op, d)) in ops[fig.items.len()..].iter().zip(&fig.dots).enumerate() {
-                let what = format!("T={t} dot {k}");
-                assert_eq!(op["op"], "fill", "{what}");
-                assert!(
-                    (op["colorAlpha"].as_f64().unwrap() - d.alpha).abs() < 1e-9,
-                    "{what}: alpha"
-                );
-                assert_polylines(
-                    &flatten(&d.path(), &Mat::IDENTITY),
-                    &polylines(&op["paths"]),
-                    &what,
-                );
-            }
+    fn wan_pose_port() {
+        // Poses recorded from the owner's prototype itself (scripts/santa-vectors.mjs) with its
+        // own fall (Y0 = -260, GR = 530): the fall, the Hermite keys with IK, the hand, the walk.
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/santa_poses.json");
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("read")).expect("json");
+        let tf = v["tf"].as_f64().expect("tf");
+        let fall = Fall::new(-260.0, tf);
+        assert!((fall.g - GR).abs() < 1e-9);
+        let m = Motion::new(fall);
+        for r in v["fall"].as_array().expect("fall") {
+            let t = r["t"].as_f64().expect("t");
+            assert_pose(&fall_pose(t, &fall), &arr(&r["p"]), &format!("fall {t}"));
         }
-    }
-
-    #[test]
-    fn wan_geometry_height_and_elbow() {
-        // Standing and thinking: about 120 pt tall (sole to hair), D183.
-        let f = figure(4.5, 920.0, 600.0);
-        let [_, y0, _, y1] = f.extent().unwrap();
-        let h = y1 - y0;
-        assert!((112.0..=128.0).contains(&h), "height {h}");
-        // The floor: soles land near B - 21.5.
-        assert!((y1 - 578.0).abs() < 3.0, "sole at {y1}");
-        // The thinking arm's elbow is ahead of the shoulder in the facing direction.
-        let a = f.front_arm;
-        assert!(
-            (a.elbow[0] - a.shoulder[0]) * f.pose.facing > 5.0,
-            "elbow {a:?}"
-        );
-        // Hand at the chin: above the elbow.
-        assert!(a.hand[1] < a.elbow[1]);
-        // A different anchor only translates the figure.
-        let g = figure(4.5, 748.0, 484.0);
-        let [gx0, gy0, ..] = g.extent().unwrap();
-        let [fx0, fy0, ..] = f.extent().unwrap();
-        assert!(close(fx0 - gx0, 920.0 - 748.0) && close(fy0 - gy0, 600.0 - 484.0));
+        for r in v["ground"].as_array().expect("ground") {
+            let tau = r["tau"].as_f64().expect("tau");
+            let p = m.keys().sample(tau);
+            assert_pose(&p, &arr(&r["p"]), &format!("ground {tau}"));
+            let (h, want) = (hand(&p), arr(&r["hand"]));
+            assert!((h[0] - want[0]).abs() < 1e-6 && (h[1] - want[1]).abs() < 1e-6);
+        }
+        let walks = v["walk"].as_array().expect("walk");
+        assert!(walks.len() > 10);
+        for r in walks {
+            let t = r["t"].as_f64().expect("t");
+            assert_pose(&m.walk().pose(t), &arr(&r["p"]), &format!("walk {t}"));
+        }
     }
 
     fn lamp_setup(
@@ -1306,7 +1984,7 @@ mod tests {
 
     #[test]
     fn wan_unlit_box_samples() {
-        // 6 x 6 samples over [R-215, R-140] x [B-165, B-20], in device px.
+        // 6 x 6 samples over [R-250, R-125] x [B-150, B-24], in device px.
         let seen = std::cell::RefCell::new(Vec::new());
         assert!(unlit_ok(true, 400.0, 400.0, 300.0, 2.0, |p| {
             seen.borrow_mut().push(p);
@@ -1316,9 +1994,9 @@ mod tests {
         assert_eq!(s.len(), 36);
         let xs: Vec<f32> = s.iter().map(|p| p[0]).collect();
         let ys: Vec<f32> = s.iter().map(|p| p[1]).collect();
-        assert!((xs.iter().copied().fold(f32::MAX, f32::min) - 2.0 * 185.0).abs() < 1e-3);
-        assert!((xs.iter().copied().fold(f32::MIN, f32::max) - 2.0 * 260.0).abs() < 1e-3);
-        assert!((ys.iter().copied().fold(f32::MAX, f32::min) - 2.0 * 135.0).abs() < 1e-3);
-        assert!((ys.iter().copied().fold(f32::MIN, f32::max) - 2.0 * 280.0).abs() < 1e-3);
+        assert!((xs.iter().copied().fold(f32::MAX, f32::min) - 2.0 * 150.0).abs() < 1e-3);
+        assert!((xs.iter().copied().fold(f32::MIN, f32::max) - 2.0 * 275.0).abs() < 1e-3);
+        assert!((ys.iter().copied().fold(f32::MAX, f32::min) - 2.0 * 150.0).abs() < 1e-3);
+        assert!((ys.iter().copied().fold(f32::MIN, f32::max) - 2.0 * 276.0).abs() < 1e-3);
     }
 }

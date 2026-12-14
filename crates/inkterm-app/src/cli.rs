@@ -100,7 +100,7 @@ pub struct Effects {
     pub enabled: bool,
     /// `effects.sound`: landing ticks (also needs `sound.enabled`).
     pub sound: bool,
-    /// `effects.wanderer`: the visitor in the dark corner (FR-WAN-7).
+    /// `effects.wanderer`: Father Frost in the dark corner, December to February (FR-WAN-7).
     pub wanderer: bool,
     /// `effects.result_mark`: the command-result mark (FR-MARK-7).
     pub result_mark: bool,

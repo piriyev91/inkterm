@@ -729,11 +729,11 @@ pub static ROWS: &[Row] = &[
     Row::new(
         Appearance,
         "Motion",
-        "A visitor in the dark corner",
+        "Father Frost in the dark corner",
         "effects.wanderer",
         Toggle,
     )
-    .hint("Off while Reduce Motion is on"),
+    .hint("December to February; off while Reduce Motion is on"),
     Row::new(
         Appearance,
         "Motion",

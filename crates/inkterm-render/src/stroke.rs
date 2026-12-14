@@ -1820,9 +1820,10 @@ mod tests {
     fn atlas_layout_at_2x() {
         let l = AtlasLayout::for_scale(2.0);
         // D238: S = ceil(36 pt x 2) = 72 px.
-        assert_eq!((l.w0, l.h0, l.s), (224, 336, 72));
+        // Region 0: the wanderer's box of 218 x 168 pt.
+        assert_eq!((l.w0, l.h0, l.s), (436, 336, 72));
         assert_eq!(l.size(), [7 * 72, 336 + 72]);
-        assert_eq!(l.region(0), [0, 0, 224, 336]);
+        assert_eq!(l.region(0), [0, 0, 436, 336]);
         assert_eq!(l.region(1), [0, 336, 72, 72]);
         assert_eq!(l.region(7), [6 * 72, 336, 72, 72]);
     }

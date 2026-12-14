@@ -961,7 +961,8 @@ pub struct Effects {
     pub max_glyphs: u32,
     /// Landing ticks (only while `sound.enabled`).
     pub sound: bool,
-    /// A figure sometimes walks into the dark corner (FR-WAN-7); independent of `enabled`.
+    /// In winter Father Frost sometimes falls into the dark corner (FR-WAN-7); independent of
+    /// `enabled`.
     pub wanderer: bool,
     /// A small mark at the top-right of a pane when a command finishes (FR-MARK-7); needs OSC 133.
     pub result_mark: bool,
@@ -1564,7 +1565,7 @@ pub static FIELDS: &[Field] = &[
     field!("effects"."sound" => effects.sound: Kind::Bool,
         "Landing ticks; only while sound.enabled = true."),
     field!("effects"."wanderer" => effects.wanderer: Kind::Bool,
-        "A figure sometimes walks into the dark corner; off while macOS Reduce Motion is on, in plain mode and in the daylight theme."),
+        "In December, January and February Father Frost sometimes falls into the dark corner; off while macOS Reduce Motion is on, in plain mode and in the daylight theme."),
     field!("effects"."result_mark" => effects.result_mark: Kind::Bool,
         "A small mark at the top-right of a pane when a command finishes (OSC 133 shell integration); off in plain mode."),
     field!("effects"."weather" => effects.weather: Kind::Enum(Weather::NAMES),

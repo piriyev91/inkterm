@@ -17,6 +17,7 @@ mod shell_inject_e2e;
 mod sidebar_cpu;
 mod sidebar_e2e;
 mod sidebar_gallery_e2e;
+mod snow_e2e;
 mod ui_selftest_e2e;
 mod vim_defaults;
 mod vim_render_e2e;

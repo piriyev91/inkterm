@@ -483,7 +483,7 @@ fn wan_goldens_below_ink() {
     let t = 6.2;
     let a = s.anchor(0);
     let cx = (a.right - LAND_X + 15.0) * 2.0;
-    let cy = (a.bottom - 80.0) * 2.0;
+    let cy = (a.bottom - 56.0) * 2.0;
     let col = ((cx - f64::from(geo.grid_x)) / f64::from(geo.cell_w)) as usize;
     let mid = ((cy - f64::from(geo.grid_y)) / f64::from(geo.cell_h)) as usize;
     let rows = [mid - 1, mid, mid + 1];
@@ -722,7 +722,7 @@ fn wan_captures() {
     let a = s.anchor(0);
     let cxp = (a.right - LAND_X + 15.0) * 2.0;
     let col = ((cxp - f64::from(geo.grid_x)) / f64::from(geo.cell_w)) as usize;
-    let row = (((a.bottom - 80.0) * 2.0 - f64::from(geo.grid_y)) / f64::from(geo.cell_h)) as usize;
+    let row = (((a.bottom - 56.0) * 2.0 - f64::from(geo.grid_y)) / f64::from(geo.cell_h)) as usize;
     let mut o = Scene::new(&gpu, 1, 80, 24, InkStyle::Seasoned);
     o.set_text(&[(row, col - 6, col + 5), (row + 2, col - 4, col + 2)]);
     o.set_wanderer(Some(frame_of(6.9)), &mut rast);
@@ -799,6 +799,7 @@ fn wan_snow_captures() {
             &anchor,
             depth(fig.ground_span(&anchor)),
             f64::from(sheet.y1) / scale,
+            fig.lying,
         );
         let mut origin = raster::box_origin_px(fig.box_pt, scale);
         let size = rast.size();

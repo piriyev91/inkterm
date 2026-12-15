@@ -426,7 +426,7 @@ impl Win {
     }
 
     /// The chrome layer of this frame, back to front: the tab bar while it is shown, the quick
-    /// bar, the search pill of the focused pane, the banner, the weather and its button.
+    /// bar, the search pill of the focused pane, the banner, the weather and its buttons.
     pub(crate) fn chrome(&self) -> Chrome {
         let mut ch = Chrome::new();
         let m = self.chrome_metrics();
@@ -445,6 +445,9 @@ impl Win {
                 self.opts_layout.effects.weather,
                 self.weather_hover,
             );
+            if self.clear_shown() {
+                super::weather::clear_chrome(&mut ch, &m, &area, self.clear_hover);
+            }
         }
         ch
     }

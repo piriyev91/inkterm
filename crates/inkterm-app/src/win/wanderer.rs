@@ -92,6 +92,7 @@ impl Win {
     pub(crate) fn wan_end(&mut self, now: Instant) {
         let t = self.wan_time(now);
         if self.wan.end_now(t) {
+            self.sky.meet(None);
             self.wan_pane = None;
             self.renderer.wanderer_release();
             wan_e2e::ended(self);
@@ -131,11 +132,13 @@ impl Win {
         if !self.wan.due(t) {
             return false;
         }
-        let cond = self.wan_conditions();
+        let cond = self.wan_conditions(t);
         let action = self.wan.tick(t, ctx, || cond);
         match action {
             Action::Start => {
                 self.wan_pane = Some(focused);
+                // From now on the plow keeps off the place he will land on.
+                self.sky.meet(self.wan.body().cloned());
                 wan_e2e::started(self);
                 self.force_frame = true;
                 self.window.request_redraw();
@@ -149,9 +152,11 @@ impl Win {
         }
     }
 
-    /// The conditions at the due time (FR-WAN-4); the lamp check is FR-WAN-3 for the focused
-    /// pane at the lamp's current pose, `light * vignette` before the bottom-model floor.
-    fn wan_conditions(&self) -> Conditions {
+    /// The conditions at the due time `t` (FR-WAN-4); the lamp check is FR-WAN-3 for the
+    /// focused pane at the lamp's current pose, `light * vignette` before the bottom-model
+    /// floor. While the weather's snow plow is in the way of the place he would land on, the
+    /// start waits for it.
+    fn wan_conditions(&self, t: f64) -> Conditions {
         let forced = wan_e2e::forced();
         let eff = self.eff();
         let geo = self
@@ -161,12 +166,22 @@ impl Win {
         let state = self.window_light();
         let scale = f64::from(geo.scale.max(f32::EPSILON));
         let s = geo.sheet;
+        let anchor = Anchor {
+            right: f64::from(s.x1) / scale,
+            bottom: f64::from(s.y1) / scale,
+            top: f64::from(s.y0) / scale,
+        };
+        // On the weather's snow he stands higher: the corner that must be unlit rises with his
+        // ground (up to 42 pt on a full layer).
+        let lift = self
+            .weather_area()
+            .map_or(0.0, |area| self.sky.stand_lift(&area, geo.scale, &anchor));
         let unlit = forced
             || unlit_ok(
                 field.on,
                 f64::from(s.w()) / scale,
-                f64::from(s.x1) / scale,
-                f64::from(s.y1) / scale,
+                anchor.right,
+                anchor.bottom + lift,
                 scale,
                 |p| field.light(&state, p) * field.vignette(p),
             );
@@ -180,6 +195,11 @@ impl Win {
             hotkey_window: self.is_hotkey(),
             unlit,
             app_until: None,
+            plow_until: self.weather_area().and_then(|area| {
+                let span = wanderer::landing_span(&anchor).map(|x| (x * scale) as f32);
+                let wait = self.sky.plow_blocks(&area, geo.scale, span, s.y1)?;
+                Some(t + f64::from(wait))
+            }),
         }
     }
 
@@ -206,18 +226,20 @@ impl Win {
             bottom: f64::from(geo.sheet.y1) / scale,
             top: f64::from(geo.sheet.y0) / scale,
         };
-        // The snow of the weather under him (window px area, the layer drawn above him).
+        // The snow of the weather under him (window px area, the layer drawn above him): his
+        // ground is raised onto it, less the print he presses into it.
         let area = self.weather_area();
         let sky = &self.sky;
         let px = scale as f32;
-        let ground = |span: [f64; 2]| {
+        let ground = |span: [f64; 2], lying: f64| {
             area.map_or(0.0, |a| {
                 let depth = sky.depth(&a, px, (span[0] * scale) as f32, (span[1] * scale) as f32);
-                wanderer::snow_floor(&anchor, f64::from(depth), f64::from(a.y1) / scale)
+                wanderer::snow_floor(&anchor, f64::from(depth), f64::from(a.y1) / scale, lying)
             })
         };
+        self.wan.set_weather(self.weather_running());
         let renderer = &mut self.renderer;
-        match self.wan.frame(t, ctx.as_ref(), anchor, ground) {
+        let step = match self.wan.frame(t, ctx.as_ref(), anchor, ground) {
             Out::Idle => WanStep::default(),
             Out::Draw {
                 pane,
@@ -241,7 +263,12 @@ impl Win {
                 wan_e2e::ended(self);
                 WanStep { draw: true }
             }
+        };
+        if step.draw {
+            // The weather meets him as he is in this frame (or no longer).
+            self.sky.meet(self.wan.body().cloned());
         }
+        step
     }
 
     /// The hook of the real-path test: the first appearance is due one second after start.
@@ -262,6 +289,9 @@ impl Win {
 /// appearance due one second after start and treats the (hidden) window as visible with an unlit
 /// corner, in season whatever the date; reports start, end and the frames rendered to stderr. Everything else is the
 /// production path (scheduler deadline, 24 fps frames, release).
+///
+/// Its companion for demos is `INKTERM_SNOW_E2E=<pt>` (`win/weather.rs`): the window starts
+/// with Snow weather in effect on a packed layer of that depth, whatever the config file says.
 #[cfg(feature = "e2e-hooks")]
 mod wan_e2e {
     use super::Win;

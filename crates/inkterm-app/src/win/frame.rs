@@ -54,6 +54,60 @@ fn flicker_interval() -> Duration {
 /// Ticks per second while the weather moves (`docs/specs/weather.md`): rain falls fast.
 const WEATHER_FPS: f32 = 60.0;
 
+/// When the weather's next frame is due: the first tick of the fixed [`WEATHER_FPS`] grid from
+/// `epoch` after `last`, the time the weather last moved, or at once (`epoch`) before it has
+/// moved. Taken from the last step, not from the time of asking: the event loop draws a
+/// deadline only once it has passed, and a tick always ahead of the clock never does (the
+/// weather then moved only with the frames of other animations, and a window with none of
+/// them showed no rain at all).
+fn weather_tick(epoch: Instant, last: Option<Instant>) -> Instant {
+    let Some(last) = last else {
+        return epoch;
+    };
+    let ticks = last.saturating_duration_since(epoch).as_secs_f32() * WEATHER_FPS;
+    epoch + Duration::from_secs_f32((ticks.floor() + 1.0) / WEATHER_FPS)
+}
+
+/// How long a window without a drawable waits before it tries for one again, while it has
+/// frames to draw and macOS has not reported it occluded.
+const DRAWABLE_RETRY: Duration = Duration::from_millis(250);
+
+/// The window state that decides whether a frame is asked for (the gates of
+/// [`Win::skin_deadline`]).
+#[derive(Debug, Clone, Copy)]
+struct FrameGate {
+    /// macOS reported the window occluded (`WindowEvent::Occluded`).
+    occluded: bool,
+    /// The last acquire found no drawable: when to try again.
+    no_drawable: Option<Instant>,
+    /// The window draws offscreen anyway (automation).
+    render_occluded: bool,
+    /// A frame waits for the display link.
+    pace_waiting: bool,
+}
+
+/// The frame deadline from what wants a frame (`wants`) and the gates: none while occluded or
+/// waiting for the display link; without a drawable, no sooner than the retry time. An acquire
+/// can find no drawable without any occlusion event before or after it (a window made while
+/// the screen was locked, or behind other windows, that later comes to the front): the retry
+/// asks again four times a second, so the next frame that gets one resumes the animation
+/// instead of none ever being asked for. Nothing wants a frame: no retry either.
+fn gated_deadline(gate: FrameGate, wants: Option<Instant>) -> Option<Instant> {
+    if gate.render_occluded {
+        return wants;
+    }
+    if gate.occluded {
+        return None;
+    }
+    if let Some(retry) = gate.no_drawable {
+        return wants.map(|t| t.max(retry));
+    }
+    if gate.pace_waiting {
+        return None;
+    }
+    wants
+}
+
 /// Whether the lamp reads (SPEC 3.3): the reading-mode setting is on, no carry is in progress
 /// and the viewport is scrolled back past the cursor or a search is open. The snapshot's
 /// cursor visibility (DECTCEM) is deliberately not an input (D139).
@@ -72,12 +126,22 @@ impl Win {
     /// the end of the next blink phase (none while steady, so an idle window with
     /// a steady cursor renders no frames).
     pub(crate) fn skin_deadline(&self) -> Option<Instant> {
-        if (self.occluded || self.no_drawable) && !self.render_occluded {
+        let gate = FrameGate {
+            occluded: self.occluded,
+            no_drawable: self
+                .no_drawable
+                .then(|| self.drawable_retry.unwrap_or_else(Instant::now)),
+            render_occluded: self.render_occluded,
+            pace_waiting: self.pace_waiting(),
+        };
+        if gate.occluded && !gate.render_occluded {
             return None;
         }
-        if self.pace_waiting() {
-            return None;
-        }
+        gated_deadline(gate, self.skin_wants())
+    }
+
+    /// The earliest frame the skin wants, before the gates of [`Self::skin_deadline`].
+    fn skin_wants(&self) -> Option<Instant> {
         let flicker = (self.flicker_running() && !self.was_animating)
             .then(|| self.next_flicker.unwrap_or_else(Instant::now));
         let mut best = flicker;
@@ -196,10 +260,10 @@ impl Win {
         if !self.weather_running() {
             return None;
         }
-        // Ticks on a fixed grid from the window's start (like the flicker): always ahead of now,
-        // so the loop sleeps until it instead of spinning on a time already past.
-        let ticks = self.sky_epoch.elapsed().as_secs_f32() * WEATHER_FPS;
-        Some(self.sky_epoch + Duration::from_secs_f32((ticks.floor() + 1.0) / WEATHER_FPS))
+        // Ticks on a fixed grid from the window's start (like the flicker), the first one after
+        // the last step: due once it has passed, and after the frame it draws the next one is
+        // ahead again, so the loop neither spins nor misses it.
+        Some(weather_tick(self.sky_epoch, self.sky_at))
     }
 
     /// Moves the weather on to `now` before the frame's chrome is built; with Reduce Motion or
@@ -901,9 +965,11 @@ impl Win {
             other => {
                 tracing::debug!(?other, "no surface texture");
                 if !self.render_occluded {
-                    // No drawable (display asleep, hidden): no animation frames until an
-                    // event (occlusion, focus, resize, output) brings the window back.
+                    // No drawable (display asleep, hidden): animation frames only try again
+                    // every DRAWABLE_RETRY until one gets it, or an event (occlusion, focus,
+                    // resize, output) brings the window back.
                     self.no_drawable = true;
+                    self.drawable_retry = Some(now + DRAWABLE_RETRY);
                     self.was_animating = false;
                     self.fall.end_all();
                     self.wan_end(now);
@@ -1154,6 +1220,128 @@ mod tests {
             ]
         );
         assert!(gutter_marks(&[]).is_empty());
+    }
+
+    /// The event loop's rule (`App::new_events`): it sleeps until a window's deadline, asks for
+    /// it again when it wakes and draws only a deadline that has passed. The weather's tick
+    /// passes that rule on its own: a frame on every tick of its 1/60 s grid, about 60 a
+    /// second, the first one at once (D333; a tick taken from the time of asking was always
+    /// ahead of the clock and never drawn).
+    #[test]
+    fn the_weather_tick_is_drawn_by_the_event_loop_60_times_a_second() {
+        let epoch = Instant::now();
+        assert_eq!(
+            weather_tick(epoch, None),
+            epoch,
+            "due at once before it moved"
+        );
+        let mut last = None;
+        let mut now = epoch + Duration::from_millis(3);
+        let mut frames = 0;
+        let mut spins = 0;
+        while now < epoch + Duration::from_secs(1) {
+            // Sleeps until the deadline and wakes a little after it.
+            now = now.max(weather_tick(epoch, last)) + Duration::from_micros(300);
+            if now >= weather_tick(epoch, last) {
+                // The frame steps the weather (`step_weather`): its next tick is ahead again.
+                last = Some(now);
+                frames += 1;
+                assert!(weather_tick(epoch, last) > now);
+            } else {
+                spins += 1;
+            }
+        }
+        assert!((58..=61).contains(&frames), "{frames} frames in a second");
+        assert_eq!(spins, 0, "every wake draws");
+        // A frame that comes late (the window was busy) makes the next tick due at once.
+        let late = epoch + Duration::from_millis(500);
+        assert!(weather_tick(epoch, Some(epoch + Duration::from_millis(400))) <= late);
+        // The rule before D333 took the next tick from the time of asking: under the same loop
+        // it is never due, so the weather alone drew no frame (visible window, no flicker,
+        // blink or Father Frost: 69 frames in 14 s, all from start-up and the reload).
+        let asked = |now: Instant| {
+            let ticks = now.saturating_duration_since(epoch).as_secs_f32() * WEATHER_FPS;
+            epoch + Duration::from_secs_f32((ticks.floor() + 1.0) / WEATHER_FPS)
+        };
+        let mut now = epoch + Duration::from_millis(3);
+        let mut drawn = 0;
+        while now < epoch + Duration::from_secs(1) {
+            now = asked(now) + Duration::from_micros(300);
+            if now >= asked(now) {
+                drawn += 1;
+            }
+        }
+        assert_eq!(drawn, 0, "a tick always ahead of the clock is never drawn");
+    }
+
+    /// An acquire that finds no drawable with no occlusion event before or after it (a window
+    /// made in the background or while the screen is locked) no longer stops the frames for
+    /// good: the weather asks again every 250 ms without spinning, and the first frame that
+    /// gets a drawable resumes 60 a second. Occluded: nothing is asked for.
+    #[test]
+    fn a_window_without_a_drawable_tries_again_and_resumes_the_weather() {
+        let epoch = Instant::now();
+        let mut gate = FrameGate {
+            occluded: false,
+            no_drawable: None,
+            render_occluded: false,
+            pace_waiting: false,
+        };
+        // The event loop: sleeps until the deadline, wakes a little after it and draws it once
+        // it has passed; an acquire fails until `visible_at`.
+        let visible_at = epoch + Duration::from_secs(2);
+        let (mut last, mut now) = (None, epoch);
+        let (mut tries, mut frames, mut spins) = (0, 0, 0);
+        while now < epoch + Duration::from_secs(3) {
+            let due = gated_deadline(gate, Some(weather_tick(epoch, last)))
+                .expect("the weather always asks for a frame here");
+            now = now.max(due) + Duration::from_micros(300);
+            if now < due {
+                spins += 1;
+                continue;
+            }
+            if now < visible_at {
+                // No drawable: `redraw` sets the latch and the retry; no Occluded event.
+                tries += 1;
+                gate.no_drawable = Some(now + DRAWABLE_RETRY);
+                let next = gated_deadline(gate, Some(weather_tick(epoch, last)));
+                let ahead = next.expect("still asks").saturating_duration_since(now);
+                assert!(ahead >= Duration::from_millis(249), "{ahead:?}");
+            } else {
+                // A drawable: the latch clears and the weather steps.
+                gate.no_drawable = None;
+                last = Some(now);
+                frames += 1;
+            }
+        }
+        assert_eq!(spins, 0, "every wake draws or tries");
+        assert!((8..=9).contains(&tries), "{tries} tries in 2 s");
+        assert!(
+            (58..=62).contains(&frames),
+            "{frames} frames in the second after"
+        );
+        // Before the fix the latch asked for nothing: the weather never drew again.
+        gate.no_drawable = Some(epoch);
+        assert!(gated_deadline(gate, Some(epoch)).is_some());
+        // Nothing wants a frame: no retry. Occluded or waiting for the display link: nothing.
+        assert_eq!(gated_deadline(gate, None), None);
+        let occluded = FrameGate {
+            occluded: true,
+            ..gate
+        };
+        assert_eq!(gated_deadline(occluded, Some(epoch)), None);
+        let paced = FrameGate {
+            no_drawable: None,
+            pace_waiting: true,
+            ..gate
+        };
+        assert_eq!(gated_deadline(paced, Some(epoch)), None);
+        // A window that draws offscreen anyway is never gated.
+        let offscreen = FrameGate {
+            render_occluded: true,
+            ..occluded
+        };
+        assert_eq!(gated_deadline(offscreen, Some(epoch)), Some(epoch));
     }
 }
 

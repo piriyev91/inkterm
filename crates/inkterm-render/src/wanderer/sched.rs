@@ -42,6 +42,10 @@ pub struct Conditions {
     /// [`APP_GAP`], on the scheduler's clock (`None`: no appearance yet). Not a hard condition: a
     /// start blocked only by it is deferred to this instant (D195).
     pub app_until: Option<f64>,
+    /// The weather's snow plow is in the way of his landing place (or too close to stop before
+    /// it) until about this instant on the scheduler's clock (`None`: the way is free). Not a
+    /// hard condition: a start blocked by it is deferred to this instant and asked again.
+    pub plow_until: Option<f64>,
 }
 
 /// Why a cycle was skipped.
@@ -65,6 +69,8 @@ pub enum Skip {
     NotUnlit,
     /// Typing or output kept deferring him for [`MAX_DEFER`].
     Busy,
+    /// The snow plow kept his landing place for [`MAX_DEFER`].
+    Plow,
 }
 
 impl Conditions {
@@ -249,13 +255,21 @@ impl Scheduler {
             .fold(f64::NEG_INFINITY, f64::max)
             + QUIET;
         let until = cond.app_until.map_or(quiet_until, |a| a.max(quiet_until));
+        // The plow counts only while it is in the way now (its instant lies ahead).
+        let plow = cond.plow_until.filter(|p| *p > now);
+        let until = plow.map_or(until, |p| p.max(until));
         if now >= until {
             self.state = State::Running { start: now };
             return Action::Start;
         }
         if until > first_due + MAX_DEFER {
             self.schedule(now);
-            return Action::Skipped(Skip::Busy);
+            let why = if plow.is_some_and(|p| p >= until) {
+                Skip::Plow
+            } else {
+                Skip::Busy
+            };
+            return Action::Skipped(why);
         }
         self.state = State::Waiting {
             due: until,
@@ -320,6 +334,7 @@ mod tests {
         hotkey_window: false,
         unlit: true,
         app_until: None,
+        plow_until: None,
     };
 
     fn armed(seed: u64) -> Scheduler {
@@ -473,6 +488,52 @@ mod tests {
         assert_eq!(s.poll(d, &c), Action::Deferred);
         assert!((due(&s) - (d + 42.0)).abs() < 1e-9);
         assert_eq!(s.poll(d + 42.0, &c), Action::Start);
+    }
+
+    #[test]
+    fn wan_scheduler_plow_in_the_way_defers_the_start() {
+        // The snow plow is in his landing place: deferred (not skipped), asked again at the
+        // instant given, started once the way is free.
+        let mut s = armed(21);
+        let d = due(&s);
+        let blocked = |until: f64| Conditions {
+            plow_until: Some(until),
+            ..OK
+        };
+        assert_eq!(s.poll(d, &blocked(d + 0.5)), Action::Deferred);
+        assert!(same(due(&s), d + 0.5));
+        assert_eq!(s.poll(d + 0.5, &blocked(d + 1.0)), Action::Deferred);
+        assert!(same(due(&s), d + 1.0));
+        assert_eq!(s.poll(d + 1.0, &OK), Action::Start);
+        // An instant already past does not block.
+        let mut s = armed(22);
+        let d = due(&s);
+        assert_eq!(s.poll(d, &blocked(d - 1.0)), Action::Start);
+        // A plow that keeps the place for the whole deferral limit: the cycle is skipped, with
+        // its own reason.
+        let mut s = armed(23);
+        let d = due(&s);
+        let mut t = d;
+        let last = loop {
+            match s.poll(t, &blocked(t + 0.5)) {
+                Action::Deferred => t = due(&s),
+                other => break other,
+            }
+        };
+        assert_eq!(last, Action::Skipped(Skip::Plow));
+        assert!(
+            t >= d + MAX_DEFER - 0.5 && t <= d + MAX_DEFER + 1e-9,
+            "{}",
+            t - d
+        );
+        // Hard conditions still skip first.
+        let mut s = armed(24);
+        let d = due(&s);
+        let c = Conditions {
+            visible: false,
+            ..blocked(d + 5.0)
+        };
+        assert_eq!(s.poll(d, &c), Action::Skipped(Skip::NotVisible));
     }
 
     #[test]

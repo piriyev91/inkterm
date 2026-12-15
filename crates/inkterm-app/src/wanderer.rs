@@ -8,7 +8,7 @@
 //! the conditions and the geometry, and takes out the bitmap to upload. The window glue is in
 //! `win/wanderer.rs`.
 
-use inkterm_render::wanderer::raster::{self, Raster};
+use inkterm_render::wanderer::raster::{self, Outline, Raster};
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,8 @@ pub(crate) const FADE: f64 = 0.15;
 
 /// Time constant (s) of the floor following the snow as it grows or melts under him.
 pub(crate) const FLOOR_EASE: f64 = 0.2;
+/// How far the eased shift of his ground may leave the one drawn before that moves, px.
+const SHIFT_HOLD: f64 = 0.75;
 
 thread_local! {
     /// When the last appearance of the application started, in any window (the UI thread owns
@@ -61,7 +63,7 @@ fn mark_started(at: Instant) {
 
 /// Forgets the last start (tests build several fake-clock drivers on one thread).
 #[cfg(test)]
-fn reset_app_clock() {
+pub(crate) fn reset_app_clock() {
     LAST_START.with(|c| c.set(None));
 }
 
@@ -137,8 +139,29 @@ struct Live {
     raster: Raster,
     last: Option<u32>,
     fade_from: Option<f64>,
-    /// The floor's shift onto the weather's snow (pt, down) and when it was last eased.
+    /// The shift of his ground onto the weather's snow (pt, negative: up) and when it was last
+    /// eased.
     floor: Option<(f64, f64)>,
+    /// That shift as it was last drawn, px: it moves only when the eased shift has left it by
+    /// more than [`SHIFT_HOLD`], so a shift resting between two pixels never flickers.
+    shift: Option<i32>,
+}
+
+/// Father Frost as the weather meets him: a physical body in the window.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Body {
+    /// The horizontal span (window pt) nothing else may drive into: the place he will land on
+    /// while he is in the air (joined with his body), his body afterwards.
+    pub way: [f64; 2],
+    /// His silhouette in the frame drawn last (window px, `None` before the first frame and
+    /// while nobody asks for it): flakes and drops meet it, the snow gives way to it.
+    pub outline: Option<Outline>,
+    /// The line his soles stand on in that frame (window px): his sheet's bottom edge, raised
+    /// onto the snow. Nothing of him presses the snow below it.
+    pub floor: f64,
+    /// He is falling or lying on his back (not yet on his feet): where he meets the snow like
+    /// this, a puff of it is thrown up.
+    pub lying: bool,
 }
 
 /// The switches that gate the feature.
@@ -167,6 +190,11 @@ pub(crate) struct WandererDriver {
     epoch: Instant,
     /// Frames handed out (the real-path test reads it).
     pub(crate) frames: u64,
+    /// The weather is at work in the window ([`Self::set_weather`]): his silhouette is read
+    /// from every frame drawn.
+    weather: bool,
+    /// What the weather meets of him while he is there ([`Self::body`]).
+    body: Option<Body>,
 }
 
 impl WandererDriver {
@@ -182,6 +210,8 @@ impl WandererDriver {
             live: None,
             epoch,
             frames: 0,
+            weather: false,
+            body: None,
         };
         d.sync(now);
         d
@@ -256,13 +286,29 @@ impl WandererDriver {
                     ctx,
                     santa: None,
                     floor: None,
+                    shift: None,
                     raster: Raster::new(f64::from(ctx.scale))?,
                     last: None,
                     fade_from: None,
                 })
             });
             match live {
-                Some(l) => self.live = Some(l),
+                Some(l) => {
+                    // Whatever drives through the window keeps off his landing place from now.
+                    let (px, s) = (l.ctx.scale.max(f32::EPSILON), l.ctx.sheet);
+                    let at = Anchor {
+                        right: f64::from(s[2] / px),
+                        bottom: f64::from(s[3] / px),
+                        top: f64::from(s[1] / px),
+                    };
+                    self.body = Some(Body {
+                        way: wanderer::landing_span(&at),
+                        outline: None,
+                        floor: f64::from(s[3]),
+                        lying: true,
+                    });
+                    self.live = Some(l);
+                }
                 None => self.sched.finished(now),
             }
         }
@@ -293,6 +339,7 @@ impl WandererDriver {
 
     /// Ends a running appearance at once (the caller releases the texture); the next gap starts.
     pub(crate) fn end_now(&mut self, now: f64) -> bool {
+        self.body = None;
         if self.live.take().is_some() {
             self.sched.finished(now);
             true
@@ -301,20 +348,36 @@ impl WandererDriver {
         }
     }
 
+    /// Tells him whether the weather is at work in the window (something falls, snow lies or
+    /// the plow drives). Only then is his silhouette read from the frames; otherwise nothing is
+    /// computed or kept for it.
+    pub(crate) fn set_weather(&mut self, on: bool) {
+        self.weather = on;
+        if !on && let Some(b) = &mut self.body {
+            b.outline = None;
+        }
+    }
+
+    /// What the weather meets of him: `None` while no appearance runs.
+    pub(crate) fn body(&self) -> Option<&Body> {
+        self.body.as_ref()
+    }
+
     /// One frame step. `ctx` is the scene now (`None`: the pane is gone); `anchor` holds the
-    /// sheet edges in points; `ground` gives the floor's shift (pt, down) onto the snow under a
-    /// window pt span ([`wanderer::snow_floor`]). Applies the FR-WAN-5 rules, then renders the
-    /// latest due frame (24 fps, skipped under load, never interpolated).
+    /// sheet edges in points; `ground` gives the shift of his ground (pt, negative: up) onto the
+    /// snow under a window pt span, for how much he lies there ([`wanderer::snow_floor`]).
+    /// Applies the FR-WAN-5 rules, then renders the latest due frame (24 fps, skipped under
+    /// load, never interpolated).
     ///
-    /// The snow moves the whole figure down as one: the bitmap is the same as without snow and
-    /// only its origin is shifted (eased over [`FLOOR_EASE`]), so the cached simulation is never
+    /// The snow moves the whole figure as one: the bitmap is the same as without snow and only
+    /// its origin is shifted (eased over [`FLOOR_EASE`]), so the cached simulation is never
     /// rebuilt for it and the box keeps everything that is drawn.
     pub(crate) fn frame(
         &mut self,
         now: f64,
         ctx: Option<&Ctx>,
         anchor: Anchor,
-        ground: impl Fn([f64; 2]) -> f64,
+        ground: impl Fn([f64; 2], f64) -> f64,
     ) -> Out<'_> {
         enum Verdict {
             End,
@@ -365,7 +428,7 @@ impl WandererDriver {
             return Out::Idle;
         };
         let scale = f64::from(live.ctx.scale);
-        let target = ground(fig.ground_span(&anchor));
+        let target = ground(fig.ground_span(&anchor), fig.lying);
         let target = if target.is_finite() { target } else { 0.0 };
         let dy = match live.floor {
             None => target,
@@ -377,8 +440,30 @@ impl WandererDriver {
         let mut origin = raster::box_origin_px(fig.box_pt, scale);
         let size = live.raster.size();
         self.frames += 1;
-        let (rgba, dirty) = live.raster.render(&fig, origin, opacity);
-        origin[1] += (dy * scale).round() as i32;
+        // His silhouette for the weather: his body only, and only where his sheet shows him.
+        let span = self.weather.then(|| {
+            let way = fig.body_span().unwrap_or([0.0; 2]);
+            [
+                (way[0] * scale).floor() as i32,
+                ((way[1].min(anchor.right)) * scale).ceil() as i32,
+            ]
+        });
+        let (rgba, dirty, mut outline) = live.raster.render_outlined(&fig, origin, opacity, span);
+        let shift = match live.shift {
+            Some(px) if (dy * scale - f64::from(px)).abs() <= SHIFT_HOLD => px,
+            _ => (dy * scale).round() as i32,
+        };
+        live.shift = Some(shift);
+        origin[1] += shift;
+        if let Some(o) = &mut outline {
+            o.shift(shift);
+        }
+        self.body = Some(Body {
+            way: fig.way_span(&anchor),
+            outline,
+            floor: anchor.bottom * scale + f64::from(shift),
+            lying: fig.lying > 0.5,
+        });
         Out::Draw {
             pane: live.ctx.pane,
             origin,
@@ -437,6 +522,7 @@ mod tests {
             hotkey_window: false,
             unlit: true,
             app_until: None,
+            plow_until: None,
         }
     }
 
@@ -452,7 +538,7 @@ mod tests {
     }
 
     fn step(d: &mut WandererDriver, t: f64, c: &Ctx) -> &'static str {
-        match d.frame(t, Some(c), ANCHOR, |_| 0.0) {
+        match d.frame(t, Some(c), ANCHOR, |_, _| 0.0) {
             Out::Idle => "idle",
             Out::Draw { .. } => "draw",
             Out::End => "end",
@@ -507,9 +593,9 @@ mod tests {
             Out::Draw { rgba, .. } => rgba.iter().map(|&b| u64::from(b)).sum::<u64>(),
             _ => 0,
         };
-        let full = sum(d.frame(t0 + 0.05, Some(&ctx()), ANCHOR, |_| 0.0));
-        let _ = d.frame(t0 + 0.06, Some(&c), ANCHOR, |_| 0.0); // the fade starts here
-        let half = sum(d.frame(t0 + 0.06 + FADE / 2.0, Some(&c), ANCHOR, |_| 0.0));
+        let full = sum(d.frame(t0 + 0.05, Some(&ctx()), ANCHOR, |_, _| 0.0));
+        let _ = d.frame(t0 + 0.06, Some(&c), ANCHOR, |_, _| 0.0); // the fade starts here
+        let half = sum(d.frame(t0 + 0.06 + FADE / 2.0, Some(&c), ANCHOR, |_, _| 0.0));
         assert!(
             full > 0 && half > 0 && half < full * 3 / 4,
             "{half} vs {full}"
@@ -535,7 +621,7 @@ mod tests {
         }
         // Pane closed: no context at all.
         let mut d = running();
-        assert!(matches!(d.frame(101.0, None, ANCHOR, |_| 0.0), Out::End));
+        assert!(matches!(d.frame(101.0, None, ANCHOR, |_, _| 0.0), Out::End));
         assert!(!d.running());
         // Window loses key status, is occluded or hidden: the glue calls `end_now`.
         let mut d = running();
@@ -697,7 +783,10 @@ mod tests {
         let mut t = t0;
         // Frames at 24 fps for the whole appearance.
         while t < t0 + DURATION + 0.2 {
-            if matches!(d.frame(t, Some(&ctx()), ANCHOR, |_| 0.0), Out::Draw { .. }) {
+            if matches!(
+                d.frame(t, Some(&ctx()), ANCHOR, |_, _| 0.0),
+                Out::Draw { .. }
+            ) {
                 drawn += 1;
             }
             t += 1.0 / FPS;
@@ -712,7 +801,10 @@ mod tests {
         assert!(due >= end - 0.2 + GAP_MIN - 1e-6);
         let mut k = 0.0;
         while k < 5.0 {
-            assert_eq!(d.frame(end + k, Some(&ctx()), ANCHOR, |_| 0.0), Out::Idle);
+            assert_eq!(
+                d.frame(end + k, Some(&ctx()), ANCHOR, |_, _| 0.0),
+                Out::Idle
+            );
             k += 1.0 / FPS;
         }
         assert_eq!(d.frames, frames);
@@ -751,12 +843,12 @@ mod tests {
             Out::Draw { origin, .. } => origin,
             o => panic!("{o:?}"),
         };
-        let a = origin(d.frame(t0, Some(&ctx()), ANCHOR, |_| 0.0));
+        let a = origin(d.frame(t0, Some(&ctx()), ANCHOR, |_, _| 0.0));
         let moved = Anchor {
             right: ANCHOR.right - 50.0,
             ..ANCHOR
         };
-        let b = origin(d.frame(t0 + 0.05, Some(&ctx()), moved, |_| 0.0));
+        let b = origin(d.frame(t0 + 0.05, Some(&ctx()), moved, |_, _| 0.0));
         assert_eq!((a[0] - b[0], a[1] - b[1]), (100, 0), "{a:?} -> {b:?}");
     }
 
@@ -774,38 +866,113 @@ mod tests {
             Out::Draw { origin, rgba, .. } => (origin, rgba.to_vec()),
             o => panic!("{o:?}"),
         };
-        let (a, pa) = draw(bare.frame(t0, Some(&ctx()), ANCHOR, |_| 0.0));
-        // The first frame stands on the snow at once (also the landing target), 12 pt down.
-        let (b, pb) = draw(snowy.frame(t0, Some(&ctx()), ANCHOR, |_| 12.0));
-        assert_eq!((b[0] - a[0], b[1] - a[1]), (0, 24), "{a:?} -> {b:?}");
+        let (a, pa) = draw(bare.frame(t0, Some(&ctx()), ANCHOR, |_, _| 0.0));
+        // The first frame stands on the snow at once (also the landing target), 12 pt up.
+        let (b, pb) = draw(snowy.frame(t0, Some(&ctx()), ANCHOR, |_, _| -12.0));
+        assert_eq!((b[0] - a[0], b[1] - a[1]), (0, -24), "{a:?} -> {b:?}");
         // The bitmap is the same: the shift is the origin only.
         assert!(pa == pb, "same pixels");
-        // The snow melts to 4 pt: the floor follows in small steps, never a jump.
+        // The snow melts to 4 pt: his ground follows in small steps, never a jump.
         let mut last = b[1];
         let mut t = t0;
         for _ in 0..30 {
             t += 1.0 / 24.0;
-            let o = origin(snowy.frame(t, Some(&ctx()), ANCHOR, |_| 4.0));
-            assert!(o[1] <= last && last - o[1] <= 4, "{last} -> {}", o[1]);
+            let o = origin(snowy.frame(t, Some(&ctx()), ANCHOR, |_, _| -4.0));
+            assert!(o[1] >= last && o[1] - last <= 4, "{last} -> {}", o[1]);
             last = o[1];
         }
-        let base = origin(bare.frame(t, Some(&ctx()), ANCHOR, |_| 0.0));
+        let base = origin(bare.frame(t, Some(&ctx()), ANCHOR, |_, _| 0.0));
         assert!(
-            (last - base[1] - 8).abs() <= 1,
+            (base[1] - last - 8).abs() <= 1,
             "settled on 4 pt: {last} vs {}",
             base[1]
         );
-        // The span asked for is under him (around the hip, the standing figure).
-        let seen = std::cell::Cell::new([0.0; 2]);
-        let _ = snowy.frame(t + 1.0 / 24.0, Some(&ctx()), ANCHOR, |sp| {
-            seen.set(sp);
+        // The span asked for is under him (around the hip, the standing figure), and he
+        // stands: nothing of him lies.
+        let seen = std::cell::Cell::new(([0.0; 2], 9.0));
+        let _ = snowy.frame(t + 1.0 / 24.0, Some(&ctx()), ANCHOR, |sp, lying| {
+            seen.set((sp, lying));
             0.0
         });
-        let sp = seen.get();
+        let (sp, lying) = seen.get();
         assert!(
             sp[0] > ANCHOR.right - 200.0 && sp[1] < ANCHOR.right - 100.0,
             "{sp:?}"
         );
+        assert!(lying <= 0.0);
+        // Lying after the landing, the ground is asked for a lying body.
+        let mut d = running();
+        let t0 = d.live.as_ref().unwrap().start;
+        let _ = d.frame(t0 + 2.2, Some(&ctx()), ANCHOR, |_, lying| {
+            seen.set(([0.0; 2], lying));
+            0.0
+        });
+        assert!(seen.get().1 >= 1.0);
+    }
+
+    #[test]
+    fn wan_is_a_body_the_weather_meets() {
+        use inkterm_render::wanderer::{FALL, GROUND};
+        // Before the appearance and after it there is no body.
+        reset_app_clock();
+        let mut d = WandererDriver::new(true, 7, 0.0, Instant::now());
+        assert!(d.body().is_none());
+        let due = d.deadline().unwrap();
+        assert_eq!(d.tick(due, Some(ctx()), ok), Action::Start);
+        // From the start on, before any frame is drawn, his landing place is taken.
+        let landing = [ANCHOR.right - 250.0, ANCHOR.right - 115.0];
+        let b = d.body().expect("body");
+        assert!((b.way[0] - landing[0]).abs() < 1e-3 && (b.way[1] - landing[1]).abs() < 1e-3);
+        assert!(b.outline.is_none());
+        // In the air: still the landing place; no silhouette while the weather is not at work.
+        let _ = d.frame(due + 0.5, Some(&ctx()), ANCHOR, |_, _| 0.0);
+        let b = d.body().expect("body");
+        assert!(b.way[0] <= landing[0] && b.way[1] >= landing[1] && b.outline.is_none());
+        // The weather is at work: the silhouette of the frame drawn, in window px. Standing, it
+        // is about 35 pt wide and 120 pt high and stands on the sheet's bottom edge.
+        d.set_weather(true);
+        let _ = d.frame(due + FALL + 6.0, Some(&ctx()), ANCHOR, |_, _| 0.0);
+        let b = d.body().expect("body").clone();
+        let o = b.outline.as_ref().expect("outline");
+        assert!(
+            b.way[1] - b.way[0] > 25.0 && b.way[1] - b.way[0] < 60.0,
+            "{:?}",
+            b.way
+        );
+        let cols: Vec<[i32; 2]> = o.cols.iter().flatten().copied().collect();
+        assert!(
+            cols.len() > 50 && cols.len() < 120,
+            "{} columns",
+            cols.len()
+        );
+        let (top, bottom) = cols
+            .iter()
+            .fold((i32::MAX, i32::MIN), |(t, b), c| (t.min(c[0]), b.max(c[1])));
+        assert!(
+            (bottom - 800).abs() <= 1,
+            "soles on the bottom edge: {bottom}"
+        );
+        assert!((220..=250).contains(&(bottom - top)), "{}", bottom - top);
+        assert!(f64::from(o.x0) >= b.way[0] * 2.0 - 1.0);
+        // On 12 pt of snow the whole silhouette is 24 px higher.
+        let _ = d.frame(due + FALL + 6.0 + 2.0, Some(&ctx()), ANCHOR, |_, _| -12.0);
+        let up = d.body().expect("body").outline.clone().expect("outline");
+        let low = up.cols.iter().flatten().map(|c| c[1]).max().expect("cols");
+        assert!((low - 776).abs() <= 8, "easing towards 776: {low}");
+        // Past the sheet's right edge nothing of him is met.
+        let _ = d.frame(due + FALL + GROUND + 3.4, Some(&ctx()), ANCHOR, |_, _| 0.0);
+        let o = d.body().expect("body").outline.clone().expect("outline");
+        assert!(
+            o.x0 + i32::try_from(o.cols.len()).expect("a few hundred px") <= 1500,
+            "{} + {}",
+            o.x0,
+            o.cols.len()
+        );
+        // The weather stops: the silhouette is dropped. The appearance ends: so is the body.
+        d.set_weather(false);
+        assert!(d.body().expect("body").outline.is_none());
+        assert!(d.end_now(due + 20.0));
+        assert!(d.body().is_none());
     }
 
     #[test]

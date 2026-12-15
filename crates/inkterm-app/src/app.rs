@@ -824,6 +824,9 @@ impl App {
         }
         #[cfg(feature = "e2e-hooks")]
         r.sidebar_e2e_setup();
+        // Demo hook `INKTERM_SNOW_E2E` (`e2e-hooks` builds; nothing without it): the snow
+        // weather as the weather button would set it, for the application and the window.
+        r.snow_e2e(&mut self.opts.effects.weather);
         r.window.request_redraw();
         if !self.opts.bench_hidden {
             r.window.focus_window();

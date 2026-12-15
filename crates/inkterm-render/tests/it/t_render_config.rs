@@ -14,6 +14,8 @@ use crate::common;
 use std::sync::Arc;
 
 use image::RgbaImage;
+use inkterm_render::chrome::{contrast_shift, luma};
+use inkterm_render::content::{SELECTION_CONTRAST, SELECTION_MIX};
 use inkterm_render::gpu::{Gpu, Offscreen, Renderer};
 use inkterm_render::grid::{CursorStyle, GridCell, GridCursor};
 use inkterm_render::model::color::hex;
@@ -222,9 +224,12 @@ fn selection_colour_is_the_highlighter() {
     let Some(gpu) = gpu() else { return };
     let paper = hex(0xEA_DB_D0);
     let want = |sel: u32| {
-        // The highlighter mixes 38% of its colour over the paper (SPEC 3.9), in linear light.
+        // The highlighter mixes 38% of its colour over the paper (SPEC 3.9), in linear light,
+        // then keeps 1.5:1 against the paper with its hue (D338).
         let s = hex(sel);
-        [0, 1, 2].map(|k| srgb_byte(paper[k] * 0.62 + paper[k] * s[k] * 0.38))
+        let mixed =
+            [0, 1, 2].map(|k| paper[k] * (1.0 - SELECTION_MIX) + paper[k] * s[k] * SELECTION_MIX);
+        contrast_shift(mixed, 1.0, luma(paper), SELECTION_CONTRAST).map(srgb_byte)
     };
     let sel = |colour: Option<u32>| {
         move |r: &mut Renderer| {

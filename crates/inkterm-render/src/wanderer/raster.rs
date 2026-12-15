@@ -51,6 +51,66 @@ fn union(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
     }
 }
 
+/// The silhouette of a rendered frame as the weather meets it: for every device-pixel column,
+/// the first and the last row his body covers (window px). A coarse outline: what lies between
+/// the two rows of a column counts as him (a flake does not fall between his arm and his
+/// coat). The floor shadow and the glow are too faint to count.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Outline {
+    /// Window px of the first column.
+    pub x0: i32,
+    /// Per column: the top row and the row below the last one, `None` where he is not.
+    pub cols: Vec<Option<[i32; 2]>>,
+}
+
+/// Alpha from which a pixel is part of him (the shadow is at most 0.32 opaque).
+const BODY_ALPHA: u8 = 128;
+
+impl Outline {
+    /// The outline of the bitmap `rgba` (`size` px, stride `4 * width`) drawn with its box at
+    /// `origin` (window px), over the window px columns `[span[0], span[1])` only (the span of
+    /// his body: the snow he threw up lies outside it).
+    #[must_use]
+    pub fn of(rgba: &[u8], size: [u32; 2], origin: [i32; 2], span: [i32; 2]) -> Self {
+        let (w, h) = (size[0] as usize, size[1] as usize);
+        if rgba.len() != w * h * 4 {
+            return Self::default();
+        }
+        let wide = i32::try_from(size[0]).unwrap_or(i32::MAX);
+        let first = (span[0] - origin[0]).clamp(0, wide);
+        let from = first as usize;
+        let to = (span[1] - origin[0]).clamp(0, wide) as usize;
+        let mut cols = vec![None::<[i32; 2]>; to.saturating_sub(from)];
+        for (y, row) in (origin[1]..).zip(rgba.chunks_exact(w * 4)) {
+            for (x, col) in cols.iter_mut().enumerate() {
+                if row[(from + x) * 4 + 3] >= BODY_ALPHA {
+                    *col = Some(col.map_or([y, y + 1], |c| [c[0], y + 1]));
+                }
+            }
+        }
+        Self {
+            x0: origin[0] + first,
+            cols,
+        }
+    }
+
+    /// The rows he covers in the window px column `x`.
+    #[must_use]
+    pub fn at(&self, x: i32) -> Option<[i32; 2]> {
+        usize::try_from(x - self.x0)
+            .ok()
+            .and_then(|i| self.cols.get(i).copied().flatten())
+    }
+
+    /// Moves it down by `dy` px.
+    pub fn shift(&mut self, dy: i32) {
+        for c in self.cols.iter_mut().flatten() {
+            c[0] += dy;
+            c[1] += dy;
+        }
+    }
+}
+
 /// sRGB 8-bit to linear light (the sRGB transfer function).
 #[must_use]
 pub fn srgb_to_linear(c: u8) -> f32 {
@@ -127,6 +187,20 @@ impl Raster {
         origin_px: [i32; 2],
         opacity: f32,
     ) -> (&[u8], Option<Rect>) {
+        let (rgba, dirty, _) = self.render_outlined(fig, origin_px, opacity, None);
+        (rgba, dirty)
+    }
+
+    /// [`Self::render`], and with it his [`Outline`] over the window px columns `span`: his body
+    /// alone, taken before the snow he throws up and dusts off is painted (his particles are
+    /// not part of him).
+    pub fn render_outlined(
+        &mut self,
+        fig: &Figure,
+        origin_px: [i32; 2],
+        opacity: f32,
+        span: Option<[i32; 2]>,
+    ) -> (&[u8], Option<Rect>, Option<Outline>) {
         // Clear only what the previous frame touched.
         if let Some(r) = self.prev {
             self.clear(r);
@@ -135,7 +209,13 @@ impl Raster {
             .pre_scale(self.scale as f32, self.scale as f32);
         // Paint the shapes that reach into the box; the dirty rectangle is their union.
         let mut cur = None;
-        for s in &fig.shapes {
+        let body = fig.shapes.len().saturating_sub(fig.particles);
+        let size = [self.pix.width(), self.pix.height()];
+        let mut outline = None;
+        for (k, s) in fig.shapes.iter().enumerate() {
+            if let (true, Some(span)) = (k == body, span) {
+                outline = Some(Outline::of(self.pix.data(), size, origin_px, span));
+            }
             let Some(r) = s.bounds().and_then(|b| self.clip(b, origin_px)) else {
                 continue;
             };
@@ -166,9 +246,12 @@ impl Raster {
         {
             self.fade(r, (opacity.clamp(0.0, 1.0) * 256.0) as u32);
         }
+        if let (None, Some(span)) = (&outline, span) {
+            outline = Some(Outline::of(self.pix.data(), size, origin_px, span));
+        }
         let upload = union(self.prev, cur);
         self.prev = cur;
-        (self.pix.data(), upload)
+        (self.pix.data(), upload, outline)
     }
 
     /// Zeroes `r`.
@@ -274,4 +357,99 @@ fn build(segs: &[Seg]) -> Option<Path> {
         }
     }
     b.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wan_outline_is_the_first_and_last_row_he_covers() {
+        // A 6 x 5 bitmap at (100, 50): column 1 opaque in rows 1..=3, column 2 only faintly
+        // (the shadow), column 4 in rows 0 and 4 with a hole between.
+        let (w, h) = (6usize, 5usize);
+        let mut rgba = vec![0u8; w * h * 4];
+        let mut set = |x: usize, y: usize, a: u8| rgba[(y * w + x) * 4 + 3] = a;
+        for y in 1..=3 {
+            set(1, y, 255);
+        }
+        set(2, 2, 80);
+        set(4, 0, 200);
+        set(4, 4, 128);
+        let o = Outline::of(&rgba, [6, 5], [100, 50], [100, 106]);
+        assert_eq!(o.x0, 100);
+        assert_eq!(o.cols.len(), 6);
+        assert_eq!(o.at(101), Some([51, 54]));
+        assert_eq!(o.at(102), None, "too faint to be him");
+        assert_eq!(o.at(104), Some([50, 55]), "what lies between counts as him");
+        assert_eq!(o.at(99), None);
+        assert_eq!(o.at(106), None);
+        // Only the columns of the span asked for.
+        let part = Outline::of(&rgba, [6, 5], [100, 50], [101, 103]);
+        assert_eq!((part.x0, part.cols.len()), (101, 2));
+        assert_eq!(part.at(101), Some([51, 54]));
+        assert_eq!(part.at(104), None);
+        let mut moved = part.clone();
+        moved.shift(7);
+        assert_eq!(moved.at(101), Some([58, 61]));
+        // A span outside the bitmap, or a bitmap of the wrong size: nothing.
+        assert!(
+            Outline::of(&rgba, [6, 5], [100, 50], [10, 20])
+                .cols
+                .is_empty()
+        );
+        assert_eq!(
+            Outline::of(&rgba, [7, 5], [100, 50], [100, 106]),
+            Outline::default()
+        );
+    }
+
+    #[test]
+    fn wan_outline_of_a_frame_is_his_body_without_his_particles() {
+        use crate::wanderer::{Anchor, Santa};
+        let anchor = Anchor {
+            right: 900.0,
+            bottom: 600.0,
+            top: 60.0,
+        };
+        let mut santa = Santa::new(anchor);
+        let mut seen = 0;
+        for n in [20, 34, 40, 150, 200, 280] {
+            let fig = santa.frame(n).expect("frame");
+            let origin = box_origin_px(fig.box_pt, 2.0);
+            let span = [origin[0], origin[0] + box_size_px(2.0)[0].cast_signed()];
+            let mut r = Raster::new(2.0).expect("raster");
+            let size = r.size();
+            let (rgba, dirty, outline) = r.render_outlined(&fig, origin, 1.0, Some(span));
+            let (all, outline) = (
+                Outline::of(rgba, size, origin, span),
+                outline.expect("asked"),
+            );
+            // The same bitmap and dirty rectangle as without the outline.
+            let rgba = rgba.to_vec();
+            let mut plain = Raster::new(2.0).expect("raster");
+            let (same, same_dirty) = plain.render(&fig, origin, 1.0);
+            assert!(same == rgba.as_slice() && same_dirty == dirty, "frame {n}");
+            // His body alone gives the same outline.
+            let mut body = fig.clone();
+            body.shapes.truncate(fig.shapes.len() - fig.particles);
+            body.particles = 0;
+            let mut alone = Raster::new(2.0).expect("raster");
+            let (bare, _) = alone.render(&body, origin, 1.0);
+            assert_eq!(outline, Outline::of(bare, size, origin, span), "frame {n}");
+            assert!(outline.cols.iter().flatten().count() > 20, "frame {n}");
+            if fig.particles > 0 && all != outline {
+                seen += 1;
+            }
+        }
+        assert!(
+            seen >= 2,
+            "frames whose particles would have counted: {seen}"
+        );
+        // Not asked for: none.
+        let fig = santa.frame(40).expect("frame");
+        let mut r = Raster::new(2.0).expect("raster");
+        let origin = box_origin_px(fig.box_pt, 2.0);
+        assert!(r.render_outlined(&fig, origin, 1.0, None).2.is_none());
+    }
 }

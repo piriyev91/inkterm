@@ -110,6 +110,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             coverage = textureSampleLevel(atlas, atlas_sampler, in.uv, layer, 0.0).r;
         }
     }
+    if ((in.flags & FLAG_MARK) != 0u) {
+        // The selection mark (D338): added to the wash layer as it is, alpha 0, so the washes
+        // under it stay and pass B finds it.
+        return vec4<f32>(rgb * coverage, 0.0);
+    }
     if ((in.flags & FLAG_PLAIN) != 0u) {
         let a = coverage * in.color.a;
         return vec4<f32>(rgb * a, a);

@@ -302,6 +302,7 @@ impl Drop for Win {
         fall_e2e::finish(self);
         wanderer::e2e_finish(self);
         mark::e2e_finish(self);
+        weather::e2e_finish(self);
         // The hotkey panel gets its original class back before winit releases the window.
         self.restore_class();
     }
@@ -453,12 +454,16 @@ pub(crate) struct Win {
     pub(crate) sky_epoch: Instant,
     /// The pointer is on the weather button.
     pub(crate) weather_hover: bool,
+    /// The pointer is on the clear button below it (shown while it snows).
+    pub(crate) clear_hover: bool,
     /// Time of the last skin step.
     pub(crate) last_step: Instant,
     /// The skin was animating after the last rendered frame.
     pub(crate) was_animating: bool,
     /// The surface had no drawable at the last attempt (cleared by the next presented frame).
     pub(crate) no_drawable: bool,
+    /// When a window without a drawable tries again (`frame.rs` `DRAWABLE_RETRY`).
+    pub(crate) drawable_retry: Option<Instant>,
     /// Flicker multiplier of the last rendered frame.
     pub(crate) last_flicker: f32,
     /// Next time the flicker is evaluated (30 fps cap).
@@ -1218,10 +1223,12 @@ impl Win {
             sky_at: None,
             sky_epoch: Instant::now(),
             weather_hover: false,
+            clear_hover: false,
             last_step: Instant::now(),
             was_animating: false,
             last_flicker: 1.0,
             no_drawable: false,
+            drawable_retry: None,
             next_flicker: None,
             font_size,
             modifiers: WinitModifiers::default(),

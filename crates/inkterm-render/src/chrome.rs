@@ -160,6 +160,23 @@ pub fn fill_shaded(ch: &mut Chrome, r: Rect, radius: f32, colour: [f32; 4]) {
     });
 }
 
+/// A shade rectangle whose colour adapts to the sheet behind it (the rain): at each pixel the
+/// shader moves the colour lighter or darker, keeping its hue, until it reaches `ratio`
+/// against the lit paper there ([`contrast_shift`]).
+pub fn fill_shaded_contrast(ch: &mut Chrome, r: Rect, radius: f32, colour: [f32; 4], ratio: f32) {
+    ch.rect(ChromeRect {
+        rect: r,
+        radius,
+        colour,
+        lit: false,
+        floor: Some(ContrastFloor {
+            bg_luminance: 0.0,
+            ratio,
+        }),
+        shade: true,
+    });
+}
+
 /// A floating bar (unlit, like [`disc`]): the weather button's icon strokes.
 pub fn bar(ch: &mut Chrome, r: Rect, radius: f32, colour: [f32; 4]) {
     fill(ch, r, radius, colour, false);
@@ -273,6 +290,54 @@ pub fn clip_scissor(clip: [f32; 4], win_w: u32, win_h: u32) -> Option<(u32, u32,
 pub fn floor_light(lb: f32, bg_y: f32, mark_y: f32, ratio: f32, light_y: f32) -> f32 {
     let need = (ratio * (lb * bg_y * light_y + 0.05) - 0.05) / (mark_y * light_y).max(1e-6);
     need.max(lb).clamp(0.0, 1.0)
+}
+
+/// Relative luminance below which a lighter colour gives more contrast than a darker one
+/// (`sqrt(1.05 * 0.05) - 0.05`: white and black have the same ratio against it).
+pub const CONTRAST_KNEE: f32 = 0.179_128_8;
+
+/// Lowest opacity [`contrast_shift`] counts with: a fading element (spray, ripples) keeps the
+/// colour of a half-opaque one instead of turning white as it goes.
+const CONTRAST_MIN_ALPHA: f32 = 0.5;
+
+/// The colour an adaptive element is drawn with (CPU mirror of pass B's `contrast_shift`):
+/// `c` (linear RGB) seen at opacity `a` over a background of relative luminance `bg_y` keeps its hue and moves lighter on a background darker than
+/// [`CONTRAST_KNEE`] (scaled up until a channel is full, then towards white), darker (scaled
+/// down) on a lighter one, by the least that gives `ratio` between what is seen and the
+/// background. A colour that already reaches `ratio` is unchanged. The rain uses it in the
+/// chrome layer, the selection in pass B (D338).
+#[must_use]
+pub fn contrast_shift(c: [f32; 3], a: f32, bg_y: f32, ratio: f32) -> [f32; 3] {
+    let y = luma(c);
+    let a = a.clamp(CONTRAST_MIN_ALPHA, 1.0);
+    let seen = a * y + (1.0 - a) * bg_y;
+    if seen.max(bg_y) + 0.05 >= ratio * (seen.min(bg_y) + 0.05) {
+        return c;
+    }
+    if bg_y < CONTRAST_KNEE {
+        let target = (ratio * (bg_y + 0.05) - 0.05).min(1.0);
+        let need = ((target - (1.0 - a) * bg_y) / a).min(1.0);
+        // Scaled up first (the hue stays exactly), towards white once a channel is full.
+        let top = c[0].max(c[1]).max(c[2]).max(1e-4);
+        let y_full = y / top;
+        if need <= y_full {
+            let k = need / y.max(1e-4);
+            return c.map(|v| v * k);
+        }
+        let t = ((need - y_full) / (1.0 - y_full).max(1e-4)).clamp(0.0, 1.0);
+        c.map(|v| v / top + (1.0 - v / top) * t)
+    } else {
+        let target = ((bg_y + 0.05) / ratio - 0.05).max(0.0);
+        let need = ((target - (1.0 - a) * bg_y) / a).max(0.0);
+        let k = (need / y.max(1e-4)).min(1.0);
+        c.map(|v| v * k)
+    }
+}
+
+/// Relative luminance of a linear RGB colour (WCAG weights).
+#[must_use]
+pub fn luma(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
 // ---- tab bar -----------------------------------------------------------------------------
@@ -1334,6 +1399,39 @@ mod clip_tests {
                 }
             }
         }
+    }
+
+    /// `contrast_shift` (the CPU mirror of the shader's adaptive rain colour) reaches the
+    /// ratio on dark and light paper, keeps the colour blue, and leaves a colour that already
+    /// has the contrast alone.
+    #[test]
+    #[allow(clippy::float_cmp, reason = "exact white, black and unchanged colours")]
+    fn contrast_shift_keeps_the_hue_and_reaches_the_ratio() {
+        let deep = [0.018_f32, 0.117, 0.552]; // #2460C4
+        let light = [0.392_f32, 0.630, 1.0]; // #A8D0FF
+        let seen = |c: [f32; 3], a: f32, bg: f32| a * luma(c) + (1.0 - a) * bg;
+        let ratio_of = |x: f32, bg: f32| (x.max(bg) + 0.05) / (x.min(bg) + 0.05);
+        for c in [deep, light] {
+            for bg in [0.0_f32, 0.02, 0.05, 0.1, 0.17, 0.2, 0.35, 0.6, 0.9] {
+                for a in [0.85_f32, 0.5] {
+                    let out = contrast_shift(c, a, bg, 3.0);
+                    let got = ratio_of(seen(out, a, bg), bg);
+                    // Near the knee a half-opaque element can run out of room: then it is
+                    // white or black, the most contrast there is.
+                    let capped = out == [1.0; 3] || out == [0.0; 3];
+                    assert!(
+                        got >= 3.0 - 1e-3 || capped,
+                        "c {c:?} bg {bg} a {a}: ratio {got}"
+                    );
+                    assert!(out[2] >= out[1] && out[1] >= out[0], "not blue: {out:?}");
+                }
+            }
+        }
+        // Light rain on the night sheet already reads: unchanged.
+        assert_eq!(contrast_shift(light, 0.85, 0.01, 3.0), light);
+        // Deep blue on dark brown paper (the owner's report) turns lighter.
+        let out = contrast_shift(deep, 0.85, 0.03, 3.0);
+        assert!(luma(out) > luma(deep));
     }
 
     /// `floor_light` (the CPU mirror of the shader's floor) lifts a dim element to the lowest

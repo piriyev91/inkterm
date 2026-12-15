@@ -12,8 +12,10 @@
 //! [`Santa::frame`] returns the figure as a list of filled and stroked [`Shape`]s in window
 //! points (sRGB colours, the rasteriser converts them) and the top-left of the fixed bitmap box
 //! that follows him ([`BOX_PT`]). Coordinates: the prototype's figure units are points at
-//! [`SCALE`]; its floor (`y = 0`) is [`FLOOR`] pt above the sheet's bottom edge and its landing
-//! x (`XL`) is [`LAND_X`] pt left of the sheet's right edge. [`sched`] holds the pure scheduler.
+//! [`SCALE`]; its floor (`y = 0`) is the sheet's bottom edge and its landing x (`XL`) is
+//! [`LAND_X`] pt left of the sheet's right edge. Whatever part of him touches the ground rests
+//! on it: the body is raised by the [`Figure::lift`] of the frame, so nothing of it is below the
+//! floor while he lands, lies and sits up. [`sched`] holds the pure scheduler.
 
 pub mod raster;
 pub mod sched;
@@ -41,8 +43,6 @@ pub const WALK: f64 = DURATION - FALL - GROUND;
 pub const FRAMES: u32 = 315;
 /// Landing x left of the sheet's right edge (pt).
 pub const LAND_X: f64 = 160.0;
-/// Floor line above the sheet's bottom edge (pt).
-pub const FLOOR: f64 = 24.0;
 /// The hip starts this far above the sheet's top edge (pt): the whole figure is above it.
 pub const START_ABOVE: f64 = 70.0;
 /// Shortest drop of the hip (figure units), for very short panes.
@@ -59,7 +59,7 @@ pub const BOX_PT: [f64; 2] = [
     CONTENT_PT[1] + 2.0 * MARGIN_PT,
 ];
 /// Content below the floor line (figure units): the soles and the resting snow sit on it, and
-/// a limb swings below it as he bounces on landing.
+/// a toe dips below it as he pushes off.
 const BOX_BELOW: f64 = 20.0;
 /// Content below the hip while falling (figure units).
 const BOX_BELOW_HIP: f64 = 60.0;
@@ -689,8 +689,8 @@ pub struct Anchor {
 }
 
 impl Anchor {
-    /// Figure units to window points: the floor is [`FLOOR`] above the bottom edge, the landing
-    /// x [`LAND_X`] left of the right edge.
+    /// Figure units to window points: the floor is the bottom edge, the landing x [`LAND_X`]
+    /// left of the right edge.
     #[must_use]
     pub fn base(&self) -> Mat {
         Mat([
@@ -699,14 +699,14 @@ impl Anchor {
             0.0,
             SCALE,
             self.right - LAND_X - SCALE * XL,
-            self.bottom - FLOOR,
+            self.bottom,
         ])
     }
 
     /// The fall that starts [`START_ABOVE`] pt above the top edge.
     #[must_use]
     pub fn fall(&self) -> Fall {
-        let y0 = (self.top - START_ABOVE - (self.bottom - FLOOR)) / SCALE;
+        let y0 = (self.top - START_ABOVE - self.bottom) / SCALE;
         Fall::new(y0.min(LAND_Y - MIN_DROP), FALL)
     }
 }
@@ -1054,6 +1054,59 @@ impl Shape {
         }
         b.map(|b| [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad])
     }
+
+    /// The lowest point of the shape (its largest `y`, window points): the curves themselves,
+    /// closely sampled, widened by half the line width. [`Self::bounds`] overshoots it by up to
+    /// a point (control points and whole ellipses lie outside their curves).
+    #[must_use]
+    pub fn low(&self) -> Option<f64> {
+        const STEPS: u32 = 16;
+        let pad = match self.paint {
+            Paint::Fill => 0.0,
+            Paint::Stroke { width } => width * 0.5 * self.m.stretch(),
+        };
+        let mut low: Option<f64> = None;
+        let mut add = |p: [f64; 2]| {
+            let y = self.m.apply(p)[1];
+            low = Some(low.map_or(y, |l| l.max(y)));
+        };
+        let mix =
+            |a: [f64; 2], b: [f64; 2], t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        let mut at = [0.0, 0.0];
+        for seg in &self.path {
+            match *seg {
+                Seg::Move(p) | Seg::Line(p) => {
+                    add(p);
+                    at = p;
+                }
+                Seg::Quad(c, e) => {
+                    for k in 1..=STEPS {
+                        let t = f64::from(k) / f64::from(STEPS);
+                        add(mix(mix(at, c, t), mix(c, e, t), t));
+                    }
+                    at = e;
+                }
+                Seg::Cubic(c1, c2, e) => {
+                    for k in 1..=STEPS {
+                        let t = f64::from(k) / f64::from(STEPS);
+                        let (p, q, r) = (mix(at, c1, t), mix(c1, c2, t), mix(c2, e, t));
+                        add(mix(mix(p, q, t), mix(q, r, t), t));
+                    }
+                    at = e;
+                }
+                Seg::Arc { c, r, a0, a1 } => {
+                    let steps = (((a1 - a0).abs() / 0.1).ceil() as u32).clamp(1, 64);
+                    for k in 0..=steps {
+                        let a = a0 + (a1 - a0) * f64::from(k) / f64::from(steps);
+                        at = [c[0] + r[0] * a.cos(), c[1] + r[1] * a.sin()];
+                        add(at);
+                    }
+                }
+                Seg::Close => {}
+            }
+        }
+        low.map(|l| l + pad)
+    }
 }
 
 /// One frame of the figure.
@@ -1073,6 +1126,12 @@ pub struct Figure {
     pub shapes: Vec<Shape>,
     /// Top-left of the bitmap box in window points ([`BOX_PT`] large).
     pub box_pt: [f64; 2],
+    /// How far the body is raised above its pose (figure units), so that its lowest point rests
+    /// on the floor ([`Santa::lift`]); 0 while he stands and walks.
+    pub lift: f64,
+    /// How much he lies or sits on the ground rather than stands on it, `0..=1`
+    /// ([`Santa::lying`]).
+    pub lying: f64,
 }
 
 impl Figure {
@@ -1350,7 +1409,8 @@ fn torso(pen: &mut Pen, root: Mat, p: &Pose, tail: f64) {
 
 /// The shapes of pose `p` with the hat tail at `tail` and the snow `parts`, under `base`
 /// (figure units to window points), in the prototype's paint order.
-fn draw(base: Mat, p: &Pose, tail: f64, parts: &[Particle]) -> Vec<Shape> {
+/// The shadow and the snow are drawn on the floor; the body `lift` figure units above its pose.
+fn draw(base: Mat, p: &Pose, tail: f64, parts: &[Particle], lift: f64) -> Vec<Shape> {
     let mut pen = Pen { shapes: Vec::new() };
     // The shadow on the floor, darker as he comes close to it.
     let lean = (p[j::ROT] + p[j::TORSO]).to_radians().sin();
@@ -1363,7 +1423,7 @@ fn draw(base: Mat, p: &Pose, tail: f64, parts: &[Particle]) -> Vec<Shape> {
             shade,
         );
     }
-    let root = base.translate(p[j::X], p[j::Y]).rotate(p[j::ROT]);
+    let root = base.translate(p[j::X], p[j::Y] - lift).rotate(p[j::ROT]);
     let back = Limb {
         cloth: rgb::LEG_B,
         fur: rgb::FUR_B,
@@ -1402,13 +1462,6 @@ fn box_origin(x: f64, y: f64) -> [f64; 2] {
 
 // ---- standing on the snow ------------------------------------------------------------------
 
-/// How deep the soles sink into the weather's snow layer (pt): the snow covers the boots' soles.
-pub const SNOW_SINK: f64 = 2.0;
-/// Snow depth (pt) at which he stands fully on the snow surface; a thinner layer blends from the
-/// floor line, so the first flakes do not drop him at once.
-pub const SNOW_FULL: f64 = 1.5;
-/// Height of the layer's rim above its body (pt), as the weather draws it.
-pub const SNOW_RIM: f64 = 1.0;
 /// Where he lies after the landing, relative to the sheet's right edge (pt): the snow under
 /// this span is his landing target while he falls.
 const LYING_SPAN: [f64; 2] = [-250.0, -115.0];
@@ -1422,6 +1475,14 @@ impl Figure {
         if self.phase == Phase::Fall {
             return LYING_SPAN.map(|d| anchor.right + d);
         }
+        self.body_span()
+            .unwrap_or(LYING_SPAN.map(|d| anchor.right + d))
+    }
+
+    /// The horizontal span (window pt) of his body as it is drawn, without the shadow and the
+    /// flakes.
+    #[must_use]
+    pub fn body_span(&self) -> Option<[f64; 2]> {
         let body = &self.shapes[..self.shapes.len().saturating_sub(self.particles)];
         body.iter()
             .filter(|s| s.rgb != rgb::SHADOW)
@@ -1429,25 +1490,154 @@ impl Figure {
             .fold(None, |acc: Option<[f64; 2]>, b| {
                 Some(acc.map_or([b[0], b[2]], |a| [a[0].min(b[0]), a[1].max(b[2])]))
             })
-            .unwrap_or(LYING_SPAN.map(|d| anchor.right + d))
+    }
+
+    /// The horizontal span (window pt) he takes up on the ground, for whatever must keep out of
+    /// his way: the place he will lie at while he is in the air, joined with his body.
+    #[must_use]
+    pub fn way_span(&self, anchor: &Anchor) -> [f64; 2] {
+        let body = self.body_span();
+        if self.phase == Phase::Fall {
+            let l = landing_span(anchor);
+            return body.map_or(l, |b| [l[0].min(b[0]), l[1].max(b[1])]);
+        }
+        body.unwrap_or_else(|| landing_span(anchor))
     }
 }
 
-/// The downward shift (pt) that puts his floor on the weather's snow: `depth` is the mean
-/// snow height under him (pt) and `area_bottom` the bottom edge of the area the snow lies on
-/// (window pt). The soles end [`SNOW_SINK`] below the surface (the rim's top). No snow, or a
-/// surface below his own sheet (a pane that does not reach the bottom), keeps the floor line
-/// (0); a layer thinner than [`SNOW_FULL`] blends from it.
+/// The span (window pt) he lands and lies on at `anchor`.
 #[must_use]
-pub fn snow_floor(anchor: &Anchor, depth: f64, area_bottom: f64) -> f64 {
-    if !(depth.is_finite() && area_bottom.is_finite()) || depth <= 0.0 {
+pub fn landing_span(anchor: &Anchor) -> [f64; 2] {
+    LYING_SPAN.map(|d| anchor.right + d)
+}
+
+/// Does he stand on the weather's snow? `depth` is the snow height under him (pt) and
+/// `area_bottom` the bottom edge of the area the snow lies on (window pt): there is snow and its
+/// surface is not below his own sheet (a pane that does not reach the bottom).
+#[must_use]
+pub fn on_snow(anchor: &Anchor, depth: f64, area_bottom: f64) -> bool {
+    depth.is_finite()
+        && area_bottom.is_finite()
+        && depth > 0.0
+        && area_bottom - depth <= anchor.bottom
+}
+
+/// How deep he presses into snow `depth` pt deep (pt): a boot print ([`PRINT_BOOT`]) while he
+/// stands, his body's dent ([`PRINT_BODY`]) while he lies or sits (`lying`, `0..=1`), and
+/// never more than half the snow.
+#[must_use]
+pub fn snow_sink(depth: f64, lying: f64) -> f64 {
+    if !(depth.is_finite() && depth > 0.0) {
         return 0.0;
     }
-    let surface = area_bottom - depth - SNOW_RIM;
-    if surface > anchor.bottom {
+    let print = PRINT_BOOT + (PRINT_BODY - PRINT_BOOT) * clamp(lying, 0.0, 1.0);
+    print.min(0.5 * depth)
+}
+
+/// The shift (pt, negative: up) that puts his ground on the weather's snow: `depth` is the mean
+/// snow height under him without his own prints (pt), `area_bottom` the bottom edge of the area
+/// the snow lies on (window pt), `lying` how much he lies ([`Figure::lying`]). He rests on the
+/// bottom of the print he presses, [`snow_sink`] below the surface. No snow, or a surface below
+/// his own sheet (a pane that does not reach the bottom), leaves him on his sheet's bottom
+/// edge (0).
+#[must_use]
+pub fn snow_floor(anchor: &Anchor, depth: f64, area_bottom: f64, lying: f64) -> f64 {
+    if !on_snow(anchor, depth, area_bottom) {
         return 0.0;
     }
-    smooth(clamp(depth / SNOW_FULL, 0.0, 1.0)) * (surface + SNOW_SINK - (anchor.bottom - FLOOR))
+    (area_bottom - (depth - snow_sink(depth, lying)) - anchor.bottom).min(0.0)
+}
+
+// ---- what he leaves in the snow -------------------------------------------------------------
+
+/// Depth of a boot print in the weather's snow (pt).
+pub const PRINT_BOOT: f64 = 3.5;
+/// Depth of the dent his body leaves where he lay (pt).
+pub const PRINT_BODY: f64 = 5.0;
+/// Heel and toe ends of the sole in the boot's own coordinates: the bottom edge of [`boot`].
+const SOLE: [[f64; 2]; 2] = [[-5.0, 5.0], [12.5, 5.0]];
+/// A sole is planted while both its ends are within this of the floor line (pt).
+const PLANT_TOL: f64 = 0.25;
+/// A sole has lifted off once its lowest point is this far above the floor line (pt).
+const LIFT_TOL: f64 = 0.6;
+/// He lies on his back while the body rotation is below this (degrees; -90 is flat).
+const LYING_ROT: f64 = -45.0;
+
+/// The sole of one boot at a frame: its heel and toe ends, x in window pt and y in pt below
+/// the floor line (negative: above it).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sole {
+    /// Heel end.
+    pub heel: [f64; 2],
+    /// Toe end.
+    pub toe: [f64; 2],
+}
+
+impl Sole {
+    /// The sole of the leg with the joint angles `ang` under `root` (the body's transform), as
+    /// [`leg`] places the boot; `floor` is the floor line (window pt).
+    fn of(root: Mat, ang: [f64; 3], floor: f64) -> Self {
+        let foot = root
+            .rotate(-ang[0])
+            .translate(0.0, 20.0)
+            .rotate(ang[1])
+            .translate(0.0, 20.0)
+            .rotate(ang[2]);
+        let [heel, toe] = SOLE.map(|p| {
+            let q = foot.apply(p);
+            [q[0], q[1] - floor]
+        });
+        Self { heel, toe }
+    }
+
+    /// It stands flat on the floor.
+    #[must_use]
+    pub fn planted(&self) -> bool {
+        self.heel[1].abs() <= PLANT_TOL && self.toe[1].abs() <= PLANT_TOL
+    }
+
+    /// The whole sole is off the floor.
+    #[must_use]
+    pub fn lifted(&self) -> bool {
+        self.heel[1].max(self.toe[1]) < -LIFT_TOL
+    }
+
+    /// Its horizontal span (window pt): the sole's length while planted.
+    #[must_use]
+    pub fn span(&self) -> [f64; 2] {
+        [self.heel[0].min(self.toe[0]), self.heel[0].max(self.toe[0])]
+    }
+}
+
+/// What touches the ground at one frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Contact {
+    /// The soles of the near (front) and the far (back) boot.
+    pub soles: [Sole; 2],
+    /// The span (window pt) of his body while he lies on his back; `None` otherwise.
+    pub body: Option<[f64; 2]>,
+}
+
+impl Figure {
+    /// Where he touches the ground in this frame: the soles from the pose (the boots as they
+    /// are drawn) and, while he lies on his back, the bounds of his body.
+    #[must_use]
+    pub fn contact(&self, anchor: &Anchor) -> Contact {
+        let p = &self.pose;
+        let root = anchor
+            .base()
+            .translate(p[j::X], p[j::Y] - self.lift)
+            .rotate(p[j::ROT]);
+        let floor = anchor.bottom;
+        let lying = self.phase == Phase::Ground && p[j::ROT] < LYING_ROT;
+        Contact {
+            soles: [
+                Sole::of(root, [p[j::HIP_F], p[j::KN_F], p[j::FT_F]], floor),
+                Sole::of(root, [p[j::HIP_B], p[j::KN_B], p[j::FT_B]], floor),
+            ],
+            body: lying.then(|| self.ground_span(anchor)),
+        }
+    }
 }
 
 /// One appearance: the motion for its anchor and the simulated state of the latest frame
@@ -1457,6 +1647,78 @@ pub struct Santa {
     anchor: Anchor,
     motion: Motion,
     sim: Sim,
+    /// Per frame: the body's lift and how much he lies ([`Santa::lift`]); built on first use.
+    ground: Option<Vec<[f64; 2]>>,
+}
+
+/// The lowest point of the body counts as touching the floor when it is this far below the
+/// floor line (figure units).
+const TOUCH: f64 = 0.05;
+/// A stretch of frames without a touch between two touches is a bounce (he is in the air) when
+/// it is at most this long.
+const BOUNCE_FRAMES: usize = 12;
+/// He lies or sits while the body is lifted at least this much (figure units); below it he is
+/// getting onto his feet.
+const LYING_LIFT: f64 = 3.0;
+
+/// The lift of the body and how much he lies, per frame, for the motion drawn at `anchor`.
+///
+/// The pose puts the soles on the floor line, but the lying body below it (the prototype's
+/// soft ground). The lift of a frame is how far the lowest point of the body is below the
+/// floor line in that frame, so the body rests on the floor with that point; it follows from
+/// the frames alone. Through a bounce (no touch between two touches) it is interpolated; from
+/// the first step on it is 0: flat soles stand on the floor line and a toe dips below it at
+/// push-off.
+fn ground_table(anchor: &Anchor, motion: &Motion) -> Vec<[f64; 2]> {
+    let walk = ((motion.fall.tf + GROUND) * FPS).ceil().max(0.0) as usize;
+    let walk = walk.min(FRAMES as usize);
+    let base = anchor.base();
+    let mut sim = Sim::new(motion);
+    let mut lift = vec![0.0; FRAMES as usize];
+    let mut touches = Vec::new();
+    for (n, l) in lift.iter_mut().enumerate().take(walk) {
+        while sim.steps < n as u64 * u64::from(SUBSTEPS) {
+            sim.step(motion);
+        }
+        let p = motion.pose(frame_time(n as u32));
+        // Far above the floor nothing can touch it (the figure is under 150 units long).
+        if p[j::Y] < -150.0 {
+            continue;
+        }
+        let low = draw(base, &p, sim.tail, &[], 0.0)
+            .iter()
+            .filter(|s| s.rgb != rgb::SHADOW)
+            .filter_map(Shape::low)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let below = (low - anchor.bottom) / SCALE;
+        if below > TOUCH {
+            *l = below;
+            touches.push(n);
+        }
+    }
+    for w in touches.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if b - a > 1 && b - a <= BOUNCE_FRAMES {
+            for k in a + 1..b {
+                let u = smooth((k - a) as f64 / (b - a) as f64);
+                lift[k] = lift[a] + (lift[b] - lift[a]) * u;
+            }
+        }
+    }
+    // He lies (or sits) until the lift last drops below `LYING_LIFT`, then gets onto his feet
+    // by the frame the body no longer touches the floor.
+    let last = touches.last().copied().unwrap_or(0);
+    let down = (0..=last).rev().find(|&n| lift[n] >= LYING_LIFT);
+    (0..FRAMES as usize)
+        .map(|n| {
+            let lying = match down {
+                Some(d) if n <= d => 1.0,
+                Some(d) if n <= last => 1.0 - smooth((n - d) as f64 / (last + 1 - d) as f64),
+                _ => 0.0,
+            };
+            [lift[n], lying]
+        })
+        .collect()
 }
 
 impl Santa {
@@ -1469,7 +1731,29 @@ impl Santa {
             anchor,
             motion,
             sim,
+            ground: None,
         }
+    }
+
+    fn ground(&mut self, n: u32) -> [f64; 2] {
+        let (anchor, motion) = (&self.anchor, &self.motion);
+        self.ground
+            .get_or_insert_with(|| ground_table(anchor, motion))
+            .get(n as usize)
+            .copied()
+            .unwrap_or([0.0; 2])
+    }
+
+    /// How far the body is raised above its pose in frame `n` (figure units): its lowest point
+    /// rests on the floor while he lands, lies and sits up; 0 while he stands and walks.
+    pub fn lift(&mut self, n: u32) -> f64 {
+        self.ground(n)[0]
+    }
+
+    /// How much he lies or sits on the ground in frame `n`: 1 from the fall until he starts to
+    /// get onto his feet, then smoothly 0 by the time he stands.
+    pub fn lying(&mut self, n: u32) -> f64 {
+        self.ground(n)[1]
     }
 
     /// Where it is drawn.
@@ -1496,18 +1780,21 @@ impl Santa {
         while self.sim.steps < steps {
             self.sim.step(&self.motion);
         }
+        let [lift, lying] = self.ground(n);
         let t = frame_time(n);
         let p = self.motion.pose(t);
         let base = self.anchor.base();
-        let o = box_origin(p[j::X], p[j::Y]);
+        let o = box_origin(p[j::X], p[j::Y] - lift);
         Some(Figure {
             t,
             phase: phase(t),
             pose: p,
             tail: self.sim.tail,
             particles: self.sim.parts.len(),
-            shapes: draw(base, &p, self.sim.tail, &self.sim.parts),
+            shapes: draw(base, &p, self.sim.tail, &self.sim.parts, lift),
             box_pt: base.apply(o),
+            lift,
+            lying,
         })
     }
 }
@@ -1532,7 +1819,7 @@ pub const GRID: u32 = 6;
 /// lies, gets up and stands.
 #[must_use]
 pub fn standing_box(right: f64, bottom: f64) -> [f64; 4] {
-    [right - 250.0, bottom - 150.0, right - 125.0, bottom - 24.0]
+    [right - 250.0, bottom - 126.0, right - 125.0, bottom]
 }
 
 /// FR-WAN-3: is the unlit right area of a pane wide enough?
@@ -1582,8 +1869,8 @@ mod tests {
         top: 40.0,
     };
 
-    /// The floor line of `A` (pt).
-    const FLOOR_Y: f64 = 600.0 - FLOOR;
+    /// The floor line of `A` (pt): the sheet's bottom edge.
+    const FLOOR_Y: f64 = 600.0;
 
     fn union(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
         [
@@ -1660,7 +1947,8 @@ mod tests {
         let f = s.frame(n_of(FALL + 1.0)).expect("frame");
         assert!((f.pose[j::ROT] + 90.0).abs() < 1.0);
         let b = body(&f);
-        assert!(b[3] - b[1] < 50.0 && (b[3] - FLOOR_Y).abs() < 20.0, "{b:?}");
+        // (The bounds overshoot his curves by about a point.)
+        assert!(b[3] - b[1] < 50.0 && (b[3] - FLOOR_Y).abs() < 1.2, "{b:?}");
         assert!(b[0] < A.right - 230.0, "head to the left: {b:?}");
         // Sitting up at 3.3 s on the ground.
         let f = s.frame(n_of(FALL + 3.3)).expect("frame");
@@ -1829,31 +2117,119 @@ mod tests {
     }
 
     #[test]
-    fn wan_snow_floor_follows_the_depth() {
-        // No snow: today's floor line.
-        assert!(snow_floor(&A, 0.0, A.bottom).abs() < 1e-12);
-        // A full layer on the sheet's bottom edge: soles 2 pt into its surface (rim included).
-        for depth in [2.0, 6.0, 12.0, 18.0] {
-            let dy = snow_floor(&A, depth, A.bottom);
-            let soles = FLOOR_Y + dy;
-            let surface = A.bottom - depth - SNOW_RIM;
+    fn wan_nothing_of_him_is_below_the_floor() {
+        // Whatever touches the ground rests on it, in every frame, for a tall and a short pane
+        // (the short one touches down a frame early).
+        let short = Anchor {
+            right: 500.0,
+            bottom: 300.0,
+            top: 100.0,
+        };
+        for a in [A, short] {
+            let mut s = Santa::new(a);
+            let (mut lifts, mut lyings) = (Vec::new(), Vec::new());
+            let mut touched = 0;
+            for n in 0..FRAMES {
+                let f = s.frame(n).expect("frame");
+                let low = f.shapes[..f.shapes.len() - f.particles]
+                    .iter()
+                    .filter(|sh| sh.rgb != rgb::SHADOW)
+                    .filter_map(Shape::low)
+                    .fold(f64::MIN, f64::max);
+                let below = low - a.bottom;
+                if f.phase == Phase::Walk {
+                    // Flat soles stand on the line; a toe dips below it at push-off.
+                    assert!(f.lift == 0.0 && below < 2.6, "frame {n}: {below}");
+                } else {
+                    assert!(below < TOUCH + 1e-9, "frame {n}: {below} below the floor");
+                }
+                if f.lift > 0.0 && below.abs() < 1e-9 {
+                    touched += 1;
+                }
+                // The shadow and the snow he threw up stay on the floor.
+                let shadow = f.shapes.iter().find(|sh| sh.rgb == rgb::SHADOW);
+                if let Some(b) = shadow.and_then(Shape::bounds) {
+                    assert!((b[3] - (a.bottom + 3.1)).abs() < 1e-6, "frame {n}: {b:?}");
+                }
+                for sh in &f.shapes[f.shapes.len() - f.particles..] {
+                    let b = sh.bounds().expect("bounds");
+                    assert!(b[3] <= a.bottom + 0.9, "frame {n}: a flake at {b:?}");
+                }
+                assert_eq!(f.lift.to_bits(), s.lift(n).to_bits());
+                assert_eq!(f.lying.to_bits(), s.lying(n).to_bits());
+                lifts.push(f.lift);
+                lyings.push(f.lying);
+            }
+            // He touches down, lies (about 10.6 pt of lift) and has it all off by the time he
+            // stands; the lift never leaves a bounce in one step.
+            let land = (FALL * FPS).ceil() as usize;
+            assert!(touched > 60, "{touched} frames on the floor with a lift");
+            assert!(lifts[..land - 1].iter().all(|l| *l == 0.0));
+            assert!(lifts[land] > 10.0 && lifts[land + 2] > 15.0, "the impact");
+            let lying = n_of(FALL + 1.0) as usize;
+            assert!((lifts[lying] - 10.6).abs() < 0.2, "{}", lifts[lying]);
             assert!(
-                (soles - (surface + SNOW_SINK)).abs() < 1e-9,
-                "{depth}: {dy}"
+                lifts[land + 4..land + 7].iter().all(|l| *l > 4.5),
+                "the bounce"
             );
+            let stands = n_of(FALL + 3.4) as usize;
+            assert!(lifts[stands..].iter().all(|l| *l == 0.0));
+            // Lying from the start, then smoothly onto his feet.
+            assert!(
+                lyings[..n_of(FALL + 2.5) as usize]
+                    .iter()
+                    .all(|w| *w >= 1.0)
+            );
+            assert!(
+                lyings
+                    .windows(2)
+                    .all(|w| w[1] <= w[0] && w[0] - w[1] < 0.15)
+            );
+            assert!(lyings[stands..].iter().all(|w| *w == 0.0));
         }
-        // Deeper snow lifts him: the shift falls as the depth grows, continuously.
-        let dys: Vec<f64> = (0..=1800)
-            .map(|k| snow_floor(&A, f64::from(k) * 0.01, A.bottom))
-            .collect();
+    }
+
+    #[test]
+    fn wan_stands_on_the_bottom_edge_and_sinks_a_print_into_the_snow() {
+        // No snow: his ground is the sheet's bottom edge.
+        assert!(snow_floor(&A, 0.0, A.bottom, 0.0).abs() < 1e-12);
+        assert!(snow_sink(0.0, 1.0).abs() < 1e-12 && snow_sink(f64::NAN, 0.0).abs() < 1e-12);
+        // On snow he rests on the bottom of his print: a boot print standing, his body's dent
+        // lying, never more than half the snow.
+        for depth in [0.5, 2.0, 6.0, 7.0, 12.0, 18.0] {
+            for (lying, print) in [(0.0, PRINT_BOOT), (1.0, PRINT_BODY)] {
+                let sink = snow_sink(depth, lying);
+                assert!(
+                    (sink - print.min(depth / 2.0)).abs() < 1e-12,
+                    "{depth} {lying}"
+                );
+                let dy = snow_floor(&A, depth, A.bottom, lying);
+                assert!((A.bottom + dy - (A.bottom - depth + sink)).abs() < 1e-9);
+                assert!(on_snow(&A, depth, A.bottom) && dy < 0.0);
+            }
+        }
         assert!(
-            dys.windows(2).all(|w| (w[1] - w[0]).abs() < 0.4),
-            "no jumps"
+            (snow_sink(18.0, 0.5) - 4.25).abs() < 1e-12,
+            "between the two"
         );
-        assert!(dys[1800] < dys[200] && dys[200] > 0.0);
-        // A pane that does not reach the snow (the layer is below its sheet) keeps the floor.
-        assert!(snow_floor(&A, 10.0, A.bottom + 200.0).abs() < 1e-12);
-        assert!(snow_floor(&A, f64::NAN, A.bottom).abs() < 1e-12);
+        // Continuous in depth and in how much he lies: no jump when the snow starts or he
+        // gets up.
+        let dys: Vec<f64> = (0..=1800)
+            .map(|k| snow_floor(&A, f64::from(k) * 0.01, A.bottom, 0.0))
+            .collect();
+        assert!(dys[0].abs() < 1e-12);
+        assert!(
+            dys.windows(2)
+                .all(|w| w[1] <= w[0] && w[0] - w[1] <= 0.0101)
+        );
+        // A pane that does not reach the snow (the layer is below its sheet) keeps its own
+        // bottom edge; one that reaches into it stands on whichever is higher.
+        assert!(snow_floor(&A, 10.0, A.bottom + 200.0, 0.0).abs() < 1e-12);
+        assert!(snow_floor(&A, f64::NAN, A.bottom, 0.0).abs() < 1e-12);
+        assert!(!on_snow(&A, 10.0, A.bottom + 200.0));
+        assert!(!on_snow(&A, 0.0, A.bottom) && !on_snow(&A, f64::NAN, A.bottom));
+        assert!(snow_floor(&A, 10.0, A.bottom + 8.0, 0.0).abs() < 1e-12);
+        assert!((snow_floor(&A, 18.0, A.bottom + 8.0, 0.0) + 6.5).abs() < 1e-12);
     }
 
     #[test]
@@ -1873,6 +2249,112 @@ mod tests {
         let f = s.frame(n_of(FALL + 5.0)).expect("f");
         let (sp, h) = (f.ground_span(&A), hip(&f)[0]);
         assert!(sp[0] < h && sp[1] > h && sp[1] - sp[0] < 60.0, "{sp:?} {h}");
+        assert_eq!(f.way_span(&A).map(f64::to_bits), sp.map(f64::to_bits));
+        assert_eq!(f.body_span(), Some(sp));
+        // What must keep out of his way: the landing place while he is in the air (and his
+        // body, should it reach beyond it), his body afterwards.
+        let lands = landing_span(&A);
+        assert!(
+            (lands[0] - (A.right - 250.0)).abs() < 1e-9
+                && (lands[1] - (A.right - 115.0)).abs() < 1e-9
+        );
+        for n in 0..FRAMES {
+            let f = s.frame(n).expect("f");
+            let (way, body) = (f.way_span(&A), f.body_span().expect("body"));
+            assert!(way[0] <= body[0] && way[1] >= body[1], "frame {n}");
+            if f.phase == Phase::Fall {
+                assert!(way[0] <= A.right - 250.0 && way[1] >= A.right - 115.0);
+            } else {
+                assert_eq!(way.map(f64::to_bits), body.map(f64::to_bits));
+            }
+        }
+    }
+
+    /// The contact of every frame of the appearance at `A`.
+    fn contacts() -> Vec<(Figure, Contact)> {
+        let mut s = Santa::new(A);
+        (0..FRAMES)
+            .map(|n| {
+                let f = s.frame(n).expect("frame");
+                let c = f.contact(&A);
+                (f, c)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wan_contact_soles_are_the_drawn_boots() {
+        // The sole of each boot is the bottom edge of the boot that is drawn, in every frame.
+        for (n, (f, c)) in contacts().iter().enumerate() {
+            for (sole, colour) in c.soles.iter().zip([rgb::BOOT_F, rgb::BOOT_B]) {
+                let boot = f
+                    .shapes
+                    .iter()
+                    .find(|s| s.rgb == colour && s.path.first() == Some(&Seg::Move([-5.0, -5.0])))
+                    .expect("boot");
+                assert_eq!(boot.path[4], Seg::Line([-5.0, 5.0]), "the heel end");
+                assert_eq!(boot.path[3], Seg::Quad([12.5, -0.5], [12.5, 5.0]));
+                let (heel, toe) = (boot.m.apply([-5.0, 5.0]), boot.m.apply([12.5, 5.0]));
+                for (got, want) in [(sole.heel, heel), (sole.toe, toe)] {
+                    assert!(
+                        (got[0] - want[0]).abs() < 1e-9
+                            && (got[1] + FLOOR_Y - want[1]).abs() < 1e-9,
+                        "frame {n}: {got:?} vs {want:?}"
+                    );
+                }
+            }
+            // Lying on his back: the bounds of his body, the ground he lies on.
+            let lying = f.phase == Phase::Ground && f.pose[j::ROT] < -45.0;
+            assert_eq!(c.body, lying.then(|| f.ground_span(&A)), "frame {n}");
+        }
+    }
+
+    #[test]
+    fn wan_contact_over_the_appearance() {
+        let all = contacts();
+        let at = |t: f64| &all[n_of(t) as usize].1;
+        // Falling and lying: no sole stands on the floor, his body does from the landing on.
+        let land = (FALL * FPS).ceil() as usize;
+        assert!(all[..land].iter().all(|(_, c)| c.body.is_none()));
+        assert!(
+            all[..land]
+                .iter()
+                .all(|(_, c)| c.soles.iter().all(Sole::lifted))
+        );
+        let lying = at(FALL + 1.0);
+        let body = lying.body.expect("lying");
+        assert!(lying.soles.iter().all(|s| !s.planted()));
+        assert!(
+            body[0] > A.right - 255.0 && body[0] < A.right - 240.0 && body[1] > A.right - 120.0,
+            "{body:?}"
+        );
+        // Standing: both soles flat on the floor at the planted feet (NX and FX), 17.5 pt long.
+        let standing = at(FALL + 5.0);
+        assert!(standing.body.is_none());
+        let land_x = A.right - LAND_X - XL;
+        for (sole, x) in standing.soles.iter().zip([NX, FX]) {
+            assert!(sole.planted() && !sole.lifted());
+            let sp = sole.span();
+            assert!((sp[0] - (land_x + x - 5.0)).abs() < 1e-6, "{sp:?}");
+            assert!((sp[1] - sp[0] - 17.5).abs() < 1e-6, "{sp:?}");
+            assert!(sole.heel[1].abs() < 1e-6 && sole.toe[1].abs() < 1e-6);
+        }
+        // Walking: each boot stands flat, rolls off its toe (neither planted nor lifted) and
+        // swings; one of them is always on the ground.
+        let walk = &all[n_of(FALL + GROUND + 0.6) as usize..n_of(DURATION - 0.3) as usize];
+        for k in 0..2 {
+            let planted = walk.iter().filter(|(_, c)| c.soles[k].planted()).count();
+            let lifted = walk.iter().filter(|(_, c)| c.soles[k].lifted()).count();
+            assert!(planted > walk.len() / 4 && lifted > walk.len() / 5);
+            assert!(
+                planted + lifted < walk.len(),
+                "the roll and the heel strike"
+            );
+        }
+        assert!(
+            walk.iter()
+                .all(|(_, c)| c.soles.iter().any(|s| !s.lifted()))
+        );
     }
 
     fn arr(v: &serde_json::Value) -> Vec<f64> {
@@ -1984,7 +2466,7 @@ mod tests {
 
     #[test]
     fn wan_unlit_box_samples() {
-        // 6 x 6 samples over [R-250, R-125] x [B-150, B-24], in device px.
+        // 6 x 6 samples over [R-250, R-125] x [B-126, B], in device px.
         let seen = std::cell::RefCell::new(Vec::new());
         assert!(unlit_ok(true, 400.0, 400.0, 300.0, 2.0, |p| {
             seen.borrow_mut().push(p);
@@ -1996,7 +2478,7 @@ mod tests {
         let ys: Vec<f32> = s.iter().map(|p| p[1]).collect();
         assert!((xs.iter().copied().fold(f32::MAX, f32::min) - 2.0 * 150.0).abs() < 1e-3);
         assert!((xs.iter().copied().fold(f32::MIN, f32::max) - 2.0 * 275.0).abs() < 1e-3);
-        assert!((ys.iter().copied().fold(f32::MAX, f32::min) - 2.0 * 150.0).abs() < 1e-3);
-        assert!((ys.iter().copied().fold(f32::MIN, f32::max) - 2.0 * 276.0).abs() < 1e-3);
+        assert!((ys.iter().copied().fold(f32::MAX, f32::min) - 2.0 * 174.0).abs() < 1e-3);
+        assert!((ys.iter().copied().fold(f32::MIN, f32::max) - 2.0 * 300.0).abs() < 1e-3);
     }
 }

@@ -199,6 +199,11 @@ e2e-lamp:
 e2e-wanderer:
     cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 wanderer_e2e::
 
+# Weather real path (D333): the real binary, hidden (--bench-hidden, never a visible window), snow from
+# the demo hook and nothing else animating: the weather alone renders about 60 fps (needs a GUI session).
+e2e-snow:
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 snow_e2e::
+
 # T-MARK mark_idle real path: the real binary, hidden (--bench-hidden, never a visible window), a
 # shell printing OSC 133 `D;0` and `D;1`: an OK and a failure mark of 2.0 s each, at most 61
 # frames each, then no frame for 5 s (needs a GUI session).

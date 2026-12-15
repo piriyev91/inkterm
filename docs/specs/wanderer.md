@@ -14,7 +14,7 @@ Owner decisions (relayed by the coordinator on 2026-12-14):
 | Season | December, January, February (local date) | Outside these months he never appears; there is no other figure. |
 | Frequency and rules | as the first version | Gap 45..60 s, dark theme only, off in plain mode / Reduce Motion / daylight / hotkey window / invisible window, focused pane only, unlit right area, not within 3 s of typing or streaming, never cut by typing, 150 ms fade on pane switch or resize, `effects.wanderer`. |
 | Size | about 120 pt | Sole to hat top of the standing figure. |
-| Place | lands near `R - 160` | On the floor line 24 pt above the sheet bottom; falls from above the sheet top (clipped by the pane); walks out past the right edge. Fall time fixed about 1.2 s whatever the pane height. |
+| Place | lands near `R - 160` | On the bottom edge of the sheet (D330; first on a floor line 24 pt above it); falls from above the sheet top (clipped by the pane); walks out past the right edge. Fall time fixed about 1.2 s whatever the pane height. |
 
 ## 1. Source of truth: the prototype
 
@@ -26,8 +26,8 @@ Owner decisions (relayed by the coordinator on 2026-12-14):
   buckle, hem fur arcs, arms with mittens, head with hair, face, beard, moustache, nose, eye, hat
   with brim, tail and pompom, the floor shadow).
 - Not ported: the camera shake and the snow puff before the fall (owner).
-- Units: one prototype unit = one point (`SCALE = 1.0`). Prototype floor `y = 0` is the floor line
-  `B - 24`; prototype landing x `XL = 200` is `R - 160`.
+- Units: one prototype unit = one point (`SCALE = 1.0`). Prototype floor `y = 0` is the bottom edge
+  `B` of the sheet (D330); prototype landing x `XL = 200` is `R - 160`.
 - `scripts/santa-vectors.mjs` cuts the pure motion functions out of the prototype (sha256 checked),
   runs them in `node:vm` (no require, process, DOM; `Math.random` throws) and records the poses
   to `crates/inkterm-render/tests/data/santa_poses.json`; `wan_pose_port` compares the port to them
@@ -50,17 +50,39 @@ sheet edges: right `R`, bottom `B`, top `Top`.
 - The figure is clipped to the pane's sheet (scissor), so he enters through its top edge and
   leaves through its right edge, never through the window frame or a split divider.
 - Standing height (sole to hat top): about 118 pt; the test asserts 112..128 pt.
-- **On the weather's snow (D320).** While the weather's snow layer (`win/weather.rs`, drawn on
-  the chrome layer, which is above the figure) lies under him, his floor is the snow surface: the
-  mean pile height over his ground span (`Figure::ground_span`: while falling the place he will
-  lie at, afterwards his body's x bounds) gives `wanderer::snow_floor`, the downward shift that
-  puts his soles 2 pt below the surface (rim top), so the snow covers the bottom of the boots.
-  No snow, or a surface below his own sheet (an upper pane), keeps the floor line; a layer under
-  1.5 pt blends from it. The shift is applied to the box origin only (same bitmap, no
-  resimulation) and eased with a 0.2 s time constant as the snow grows or melts; the first frame
-  of an appearance takes it at once, so the fall lands on the snow.
+- **Footing (D330, replaces the floor line 24 pt above the bottom and D320's 2 pt).** His
+  ground is the bottom edge of his sheet (`Anchor::bottom`). Whatever part of him touches the
+  ground rests on it and nothing of his body goes below it: the prototype's pose puts his soles
+  on the floor line but the landing and lying body up to 17 pt below it (its soft ground), so
+  every frame of the ground phase is drawn lifted by the depth of its lowest point below the
+  line (`ground_table`, from the frames alone: the exact lowest point of the body's shapes,
+  `Shape::low`, without the shadow and his particles). Through the airborne frames of the
+  bounce the lift is interpolated (he is up to 8 pt in the air there), and it is 0 from the
+  frame he stands. Standing and walking the lift is 0: flat soles stand on the edge, a toe dips
+  up to 2.5 pt below it at push-off and the lower half of the floor shadow is cut off there.
+  The poses and their timing are unchanged.
+- **On the weather's snow.** While the weather's snow (`win/weather.rs`, drawn on the chrome
+  layer, above the figure) lies under him, his ground is the snow surface less what he sinks:
+  `snow_sink(depth, lying)` = `min(3.5 pt + 1.5 pt * lying, 50 % of the depth)`, where `lying`
+  is 1 while he lies and falls smoothly to 0 as he gets onto his feet (`Santa::lying`). The
+  depth is the mean of the layer without his own prints over his span (`Figure::ground_span`:
+  while falling the place he will lie at, afterwards his body's x bounds). `snow_floor` gives
+  the shift (negative: up); none when the snow is below his own sheet's bottom edge (an upper
+  pane). The shift is applied to the box origin only (same bitmap, no resimulation), eased with
+  a 0.2 s time constant, held against changes of less than 0.75 device px, and taken at once on
+  the first frame, so the fall lands on the snow.
+- **A body for the weather.** After every frame the driver hands the weather his `Body`: his
+  way span (the landing place while he falls, his body afterwards), his ground line, whether he
+  lies, and his `Outline` (top and bottom row per pixel column of the frame's bitmap at alpha
+  >= 128, taken before his own particles are painted; only while the weather runs). The weather
+  presses his prints, throws up the puff of his landing, rests flakes on him and stops the plow
+  with it (`docs/specs/weather.md` D329, D331, D332). The figure's own 26-flake landing puff and
+  dusting flakes are unchanged.
 - The floor shadow (an ellipse under him, fading with height) is drawn only where it falls inside
   the box; during the fall it is clipped away and appears in the last frames before the landing.
+
+- `Figure::contact(anchor)` still gives the soles and the lying body's bounds per frame; the
+  prints are no longer made from it (D323 superseded by D329 of `docs/specs/weather.md`).
 
 ### FR-WAN-2 Frame rate and determinism (D317)
 
@@ -79,10 +101,13 @@ sheet edges: right `R`, bottom `B`, top `Top`.
 
 - Only in the **focused pane** of the key window's active tab, inside that pane's sheet.
 - Only if the pane's **unlit right area** is wide enough: the region
-  `x in [R - 250, R - 125]`, `y in [B - 150, B - 24]` (where he lies, stands and dusts himself
+  `x in [R - 250, R - 125]`, `y in [B - 126, B]` (D330: moved down with him; where he lies, stands and dusts himself
   off) must have `L = LampField::light(state, p) * vignette(p) <= 0.25` at every sample of a
   6 x 6 grid (device px, before the bottom-model floor), at the lamp pose of that moment. With the
-  lamp off the check fails. A pane narrower than 300 pt never qualifies.
+  lamp off the check fails. A pane narrower than 300 pt never qualifies. On the weather's snow
+  the region rises with the ground he would stand on (the depth under its x span less his
+  boots' sink, `Sky::stand_lift`; up to 42 pt on a full layer; D335 of
+  `docs/specs/weather.md`).
 - If the check fails at the due time, the appearance is **skipped** and a new gap is drawn.
 
 ### FR-WAN-4 Scheduler and suppression (D187, D195, D319)
@@ -177,7 +202,9 @@ wanderer = true                  # in December, January and February Father Fros
 | `wan_split_is_clipped_to_the_sheet` | Falling in through the top and leaving through the right edge of a split pane: nothing changes outside the sheet. |
 | `wan_scheduler_*`, `wan_app_gap`, `wan_unlit_*`, `wan_lifecycle_*` | As the first version; suppression includes `Skip::OffSeason`; unlit grid over the new region. |
 | `wan_off_season_skips_without_frames`, `wan_season_reads_the_local_month`, `wan_frame_follows_the_anchor` | Driver: off season skips with a new gap and no frames; the clock reader agrees with `in_season`; a moved sheet moves the box. |
-| `wan_snow_floor_follows_the_depth`, `wan_ground_span_is_under_him`, `the_wanderer_floor_follows_a_given_pile`, `wan_floor_stands_on_the_snow_and_eases` | Soles 2 pt into the snow surface for any depth, continuous in depth, no shift without snow or below an upper pane; the span is under him; a one-column bump moves him by its share only; the driver shifts the origin (same pixels), takes the snow at once on the first frame and eases after. `wan_snow_captures` writes `snow_*.png` (env `INKTERM_WAN_CAPTURES`). |
+| `wan_nothing_of_him_is_below_the_floor`, `wan_stands_on_the_bottom_edge_and_sinks_a_print_into_the_snow`, `wan_ground_span_is_under_him`, `wan_floor_stands_on_the_snow_and_eases`, `wan_is_a_body_the_weather_meets`, `wan_outline_*` | D330: in every frame, for a tall and a short pane, the exact lowest point of his body is on or above the floor (a toe's 2.5 pt dip while walking excepted), the lift is 0 before the landing and from the frame he stands, about 10.6 pt while he lies, and never leaves a bounce in one step; `snow_sink` / `snow_floor` for any depth; his spans; the driver shifts the origin (same pixels), takes the snow at once and eases after; the `Body` and `Outline` it hands the weather (without his particles). `wan_snow_captures` writes `snow_*.png` (env `INKTERM_WAN_CAPTURES`). |
+| `wan_contact_soles_are_the_drawn_boots`, `wan_contact_over_the_appearance` | All 315 frames: each sole equals the bottom edge of the drawn boot, the body span equals `ground_span` exactly while he lies; no sole on the floor while he falls and lies, both flat at the planted feet (17.5 pt long) while he stands, stance / roll / swing while he walks with one boot always down. |
+| (removed with D323) | `wan_prints_across_the_appearance`, `wan_footing_cut_short` and `wan_leaves_prints_only_while_snow_lies` went with `Footing`; the prints are tested in `win/weather.rs` (`on_snow_he_rests_on_the_bottom_of_his_print_in_every_frame`). |
 | `wan_idle_after_end` | 315 frames, then 0 frames for 5 s; bitmap released. |
 | `wan_cost` (T-BENCH) | <= 1.0 ms per frame at 2x (release). |
 | `wan_cpu` (T-BENCH, `just bench-wanderer`) | Real release binary, hidden: the D192/D195 gates over the 13.1 s appearance. |
@@ -203,8 +230,10 @@ wanderer = true                  # in December, January and February Father Fros
 | D194 | FR-WAN-4..8 | Details left open (W2): the `WandererDriver` is per window (as the `FallDriver`), its deadline joins `App::next_deadline` as the minimum over windows, and only the key window passes the visibility condition; the box is 112 x 168 pt (100 x 150 content, 6 pt margin, 6 pt below the floor line) at a rounded device-px origin following his x; the glow is `a + 0.4 * blur(a) * (1 - a)` with the window `2r + 1` (r = 2 pt in px) over three passes; the 150 ms fade scales the whole bitmap; focus change, resize and split change fade, a tab switch, pane close, scale change and font zoom end at once (detected per frame from the scene key); `wan_cost` asserts 1.0 ms in release builds only; the e2e hook `INKTERM_WANDERER_E2E` (cargo feature `e2e-hooks`, off by default, checked absent from default builds by `hook_guard`) forces the first start 1 s after launch and treats the hidden window as visible with an unlit corner; `unlit_ok` takes the lamp's on state; one appearance a minute app-wide (`Conditions.recent`; superseded by D195); un-occlusion draws a new gap when the deadline passed meanwhile; the rasteriser clears and blurs only the figure's dirty rectangle and the upload is that rectangle. | Least surprising readings; nothing visible changes. | Accepted: builder decision (2026-11-19) |
 | D316 | FR-WAN-1, 6 | Father Frost replaces the man (D183/D184 superseded): faithful port of the prototype's motion and figure, `SCALE = 1`, lands at `R - 160` on the floor line `B - 24`, fall 1.2 s with per-appearance gravity from `Top - 70` (at least 60 pt drop), ground 8.2 s of keys, walk out to 13.1 s; full colour, no glow (D189 glow dropped); box 218 x 168 pt following him in x and y; shapes clipped to the box. | Owner design; fixed fall time in any pane height. | Owner (2026-12-14); placement constants proposed by the builder |
 | D317 | FR-WAN-2 | 24 fps, 315 frames; spring and flakes simulated at 1/120 s from T = 0 with a fixed seed (the same every appearance), cached; the anchor is re-read each frame and a change rebuilds at the same frame; dust chance 0.3 per step; the walk's feet are a pure function of time (the prototype's per-frame state gives the same values). | Every frame determined by its index; cheap sequential frames. | Proposed: builder (2026-12-14) |
-| D318 | FR-WAN-3 | Unlit region `[R-250, R-125] x [B-150, B-24]` (D186's region superseded). | Where he lies, stands and dusts himself off. | Proposed: builder (2026-12-14) |
-| D320 | FR-WAN-1, 6 | He stands on the weather's snow: floor shift = `snow_floor(mean depth over his ground span)`, soles 2 pt into the surface, blend under 1.5 pt, none below an upper pane; applied as a vertical shift of the box origin (bitmap unchanged, no resimulation), eased with a 0.2 s time constant, immediate on the first frame. | Owner: he hovered about 10 pt above the snow; a translation keeps the cached simulation and costs nothing. | Owner (2026-12-14); mechanism proposed by the builder |
+| D318 | FR-WAN-3 | Unlit region `[R-250, R-125] x [B-150, B-24]` (D186's region superseded; moved down to `[B-126, B]` by D330). | Where he lies, stands and dusts himself off. | Proposed: builder (2026-12-14) |
+| D320 | FR-WAN-1, 6 | (The 2 pt and the blend under 1.5 pt are superseded by D330; the shift of the box origin and its easing stay.) He stands on the weather's snow: floor shift = `snow_floor(mean depth over his ground span)`, soles 2 pt into the surface, blend under 1.5 pt, none below an upper pane; applied as a vertical shift of the box origin (bitmap unchanged, no resimulation), eased with a 0.2 s time constant, immediate on the first frame. | Owner: he hovered about 10 pt above the snow; a translation keeps the cached simulation and costs nothing. | Owner (2026-12-14); mechanism proposed by the builder |
+| D323 | FR-WAN-1 | (Superseded by D329 of `docs/specs/weather.md`: the snow gives way under his silhouette; `Footing` and `Print` are removed, `Figure::contact` stays.) He leaves prints in the weather's snow: pure contact data per frame (`Sole`, `Contact`), a `Footing` tracker that emits a boot print at lift-off (planted within 0.25 pt, lifted above 0.6 pt, or moved more than 1 pt) and his body's dent when he gets up (rotation above -45 degrees), prints under a still planted sole held back, the dent trimmed at the planted heels; followed only while snow lies; the animation is untouched. | Owner: prints where each boot stood and a dent where he lay, never a gap under a planted sole. | Owner (2026-12-14); thresholds proposed by the builder |
+| D330 | FR-WAN-1, 3 | Contact-point footing: his ground is the bottom edge of the sheet (no floor line 24 pt above it); every frame is lifted so that the lowest point of his body rests on the ground (exact, from the frames alone; interpolated through the airborne frames of the bounce; 0 once he stands, accepting the 2.5 pt toe dip and the half-cut shadow); on snow he sinks `min(3.5 pt standing .. 5 pt lying, 50 % of the depth)` below the surface, blended as he gets up; the unlit region moves down with him to `[R-250, R-125] x [B-126, B]` (raised with the snow under it by weather D335); he hands the weather his body (span, ground line, outline without his own particles). The poses, their timing and his own puff and dusting flakes are unchanged. | Owner: with no snow he stood 24 pt above the bottom; whatever part of him touches the ground rests on it and nothing goes below it. | Owner (2026-12-15); the lift table, the exact lowest point by sampled curves, the 0.75 px hold and the outline taken before his particles proposed by the builder |
 | D319 | FR-WAN-4 | Season gate: local month 12, 1, 2 (pure `in_season`, clock read only in `season_now` via `localtime_r` when a start is due); a hard condition, `Skip::OffSeason`; the e2e hook forces it on. | Owner: winter only, no fallback figure. | Owner (2026-12-14) |
 
 ## 5. Merge map
@@ -219,4 +248,5 @@ wanderer = true                  # in December, January and February Father Fros
 - 11: a new "M8 - Wanderer" heading with one work package.
 - docs/MAP.md: rows for the modules, `scripts/santa-vectors.mjs` and `tests/data/santa_poses.json`.
 - `docs/specs/settings-window.md`: the Appearance row.
-- `docs/DEVIATIONS.md`: D183..D195, D316..D320 (D183..D186 superseded).
+- `docs/DEVIATIONS.md`: D183..D195, D316..D320, D323 (D183..D186 superseded); D330 is recorded
+  here only.

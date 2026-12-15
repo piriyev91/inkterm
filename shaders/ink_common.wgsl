@@ -17,6 +17,7 @@ const FLAG_EXEMPT: u32 = 1u;     // geometry-critical: no offset/rotation, densi
 const FLAG_BOLD: u32 = 2u;
 const FLAG_FAINT: u32 = 4u;
 const FLAG_SOLID: u32 = 8u;      // full coverage, no atlas sample
+const FLAG_MARK: u32 = 16u;      // selection mark: plain wash added as it is, alpha 0 (D338)
 const FLAG_PLAIN: u32 = 32u;     // no ink model at all (washes)
 const FLAG_COLOR: u32 = 64u;     // sample the colour atlas (emoji), not tinted
 const LAYER_SHIFT: u32 = 16u;    // atlas layer in flags bits 16..24

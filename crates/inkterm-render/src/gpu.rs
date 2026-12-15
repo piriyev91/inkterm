@@ -42,9 +42,9 @@ const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const IMG_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Amber of the type-guide dots (SPEC 3.8).
 const AMBER: u32 = 0xF2_A3_3A;
-/// Parameter rows of the pass B uniforms before the pane table (20 rows, the figure boxes at 4
+/// Parameter rows of the pass B uniforms before the pane table (21 rows, the figure boxes at 4
 /// rows each, the figure count).
-const POST_PARAM_VEC4S: usize = 20 + 4 * FIGURES + 1;
+const POST_PARAM_VEC4S: usize = 21 + 4 * FIGURES + 1;
 /// Rows of the pane table (5 `vec4`s per pane).
 const POST_PANE_VEC4S: usize = MAX_PANES * 6;
 /// `vec4`s in pass B's uniform block: parameters, pane table, strike cells.
@@ -642,6 +642,9 @@ pub struct Renderer {
     chrome_runs: Vec<(std::ops::Range<u32>, Option<[f32; 4]>)>,
     look: Option<(EffectiveLook, ColorMode)>,
     selection_colour: Option<u32>,
+    /// The selected cells are drawn in reverse video by the rows (D338): the selection marks
+    /// add no highlighter colour, pass B only keeps their contrast against the paper.
+    selection_inverted: bool,
     cursor_colour: Option<u32>,
     timestamps: Option<Timestamps>,
 }
@@ -1188,6 +1191,7 @@ impl Renderer {
             chrome_runs: Vec::new(),
             look: None,
             selection_colour: None,
+            selection_inverted: false,
             cursor_colour: None,
             timestamps,
         }
@@ -1506,6 +1510,13 @@ impl Renderer {
     #[must_use]
     pub fn selection_colour(&self) -> Option<u32> {
         self.selection_colour
+    }
+
+    /// Whether the selected cells are drawn in reverse video by the rows (D338): the selection
+    /// spans then add no highlighter colour, and pass B only moves the selected cells lighter
+    /// or darker (hue kept) until they read against the paper around them.
+    pub fn set_selection_inverted(&mut self, on: bool) {
+        self.selection_inverted = on;
     }
 
     /// `colors.cursor`: sRGB `0xRRGGBB` of the cursor shape in every pane (`None` = ink).
@@ -2325,6 +2336,15 @@ impl Renderer {
             if n_fall > 0 { 1.0 } else { 0.0 },
             0.0,
         ];
+        // Selection highlighter (D338): colour (linear) and its mix with the paper; no mix
+        // when the rows draw the selected cells in reverse video.
+        let sel = crate::content::selection_rgb(self.selection_colour, eff.night);
+        let mix = if self.selection_inverted {
+            0.0
+        } else {
+            crate::content::SELECTION_MIX
+        };
+        u.extend_from_slice(&[sel[0], sel[1], sel[2], mix]);
         // Figures (FR-MARK-5): the wanderer's box and the marks, then their count.
         let (boxes, count) = self.figs.boxes();
         for b in boxes {

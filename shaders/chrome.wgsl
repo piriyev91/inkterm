@@ -23,8 +23,8 @@ struct ChromeVs {
     @location(1) col: vec4<f32>,
     @location(2) @interpolate(flat) rect: vec4<f32>,
     @location(3) @interpolate(flat) misc: vec4<f32>,
-    // Rectangles: light floor (background luminance, required ratio; ratio 0 = none). Glyphs
-    // ignore it.
+    // Rectangles: light floor (background luminance, required ratio; ratio 0 = none); shade
+    // rectangles use the ratio alone (adaptive colour). Glyphs ignore it.
     @location(4) @interpolate(flat) fl: vec2<f32>,
 };
 
@@ -51,6 +51,20 @@ fn chrome_shade(px: vec2<f32>) -> f32 {
     }
     let share = (lamp_light(px, 1.0) - u.lamp1.x) / max(u.lamp1.y, 1e-4);
     return 1.0 - smoothstep(0.08, 0.35, share);
+}
+
+// Relative luminance of the lit sheet at `px` behind a shade rectangle: pass B's paper albedo
+// with the focused sheet's lamp light (floored, vignette), the night `L^2` and the dim-paper
+// tint; no texture, washes or ink.
+fn sheet_luminance(px: vec2<f32>) -> f32 {
+    let ls = floored(lamp_light(px, 1.0) * vignette(px));
+    let lp = select(ls, ls * ls, u.strike_n.w > 0.5);
+    var albedo = u.paper.rgb;
+    if (u.bottom.w > 0.5) {
+        let m = clamp(1.0 - ls, 0.0, 1.0);
+        albedo = albedo * vec3<f32>(1.0 + 0.10 * m, 1.0, 1.0 - 0.20 * m);
+    }
+    return dot(albedo * u.light_col.rgb * lp, CHROME_LUMA);
 }
 
 @vertex
@@ -88,6 +102,9 @@ fn fs_chrome(in: ChromeVs) -> @location(0) vec4<f32> {
     var shade = 1.0;
     if (in.misc.y > 1.5) {
         shade = chrome_shade(px);
+        if (in.fl.y > 0.0) {
+            colour = contrast_shift(colour, in.col.a, sheet_luminance(px), in.fl.y);
+        }
     } else if (in.misc.y > 0.5) {
         // Lit chrome (the tab bar paper) is lit with dim 1.0: over an unfocused (dimmed) sheet
         // the bar stays at full light on purpose, it is window chrome, not pane content.

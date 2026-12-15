@@ -29,6 +29,9 @@ use std::f32::consts::PI;
 
 /// Width of one column of the snow layer, pt.
 const COL_PT: f32 = 2.0;
+/// Contrast the rain keeps against the paper behind it (D338): its blue moves lighter on dark
+/// paper and darker on light paper until it reaches this ratio.
+const RAIN_CONTRAST: f32 = 3.0;
 /// The packed snow of a column is at most this high, pt: packed snow takes no more.
 const PACKED_MAX_PT: f32 = 43.0;
 /// The surface (packed snow and the fresh snow on it) never passes this, pt.
@@ -1432,13 +1435,13 @@ impl Sky {
                         x1: x + thin / 2.0,
                         y1,
                     };
-                    chrome::fill_shaded(ch, r, thin / 2.0, pal.rain);
+                    chrome::fill_shaded_contrast(ch, r, thin / 2.0, pal.rain, RAIN_CONTRAST);
                 }
             }
         }
         for sp in &self.spray {
             let a = 1.0 - sp.t / sp.life;
-            dot(ch, sp.x, sp.y, 1.3 * s, with_alpha(pal.rain, a));
+            rain_dot(ch, sp.x, sp.y, 1.3 * s, with_alpha(pal.rain, a));
         }
         for r in &self.ripples {
             let k = r.t / RIPPLE_S;
@@ -1450,7 +1453,13 @@ impl Sky {
                 x1: r.x + half,
                 y1: r.y + h / 2.0,
             };
-            chrome::fill_shaded(ch, rect, h / 2.0, with_alpha(pal.rain, 0.6 * (1.0 - k)));
+            chrome::fill_shaded_contrast(
+                ch,
+                rect,
+                h / 2.0,
+                with_alpha(pal.rain, 0.6 * (1.0 - k)),
+                RAIN_CONTRAST,
+            );
         }
         let flake = |ch: &mut Chrome, x: f32, y: f32, r: f32| {
             dot(ch, x, y, 2.0 * r + 2.0 * s, pal.rim);
@@ -1615,6 +1624,17 @@ fn dot(ch: &mut Chrome, cx: f32, cy: f32, d: f32, colour: [f32; 4]) {
         y1: cy + d / 2.0,
     };
     chrome::fill_shaded(ch, r, d / 2.0, colour);
+}
+
+/// A rain dot (spray): like [`dot`], with the colour adapted to the paper behind it.
+fn rain_dot(ch: &mut Chrome, cx: f32, cy: f32, d: f32, colour: [f32; 4]) {
+    let r = Rect {
+        x0: cx - d / 2.0,
+        y0: cy - d / 2.0,
+        x1: cx + d / 2.0,
+        y1: cy + d / 2.0,
+    };
+    chrome::fill_shaded_contrast(ch, r, d / 2.0, colour, RAIN_CONTRAST);
 }
 
 fn with_alpha(c: [f32; 4], k: f32) -> [f32; 4] {

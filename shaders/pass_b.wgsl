@@ -97,6 +97,56 @@ fn emissive_for(ink: vec3<f32>) -> vec3<f32> {
     return rgb;
 }
 
+// Relative luminance below which a lighter colour gives more contrast than a darker one.
+// Mirrors `inkterm_render::chrome::CONTRAST_KNEE`.
+const CONTRAST_KNEE: f32 = 0.1791288;
+// Contrast of a selected cell against the paper around it (D338).
+const SELECTION_CONTRAST: f32 = 1.5;
+// Red a selection span adds to the wash layer (D338); mirrors `content::SELECTION_MARK`.
+const SELECTION_MARK: f32 = -2.0;
+
+// The adaptive colour of the rain and the selection (D338): `c` seen at opacity `a_in` over a
+// background of luminance `bg` keeps its hue and moves lighter on a background darker than the
+// knee (scaled up until a channel is full, then towards white), darker on a lighter one
+// (scaled down), by the least that gives `ratio`. A colour that has the ratio is unchanged.
+// Mirrors `inkterm_render::chrome::contrast_shift`; the chrome layer (appended) uses it too.
+fn contrast_shift(c: vec3<f32>, a_in: f32, bg: f32, ratio: f32) -> vec3<f32> {
+    let y = luminance(c);
+    let a = clamp(a_in, 0.5, 1.0);
+    let seen = a * y + (1.0 - a) * bg;
+    if (max(seen, bg) + 0.05 >= ratio * (min(seen, bg) + 0.05)) {
+        return c;
+    }
+    if (bg < CONTRAST_KNEE) {
+        let goal = min(ratio * (bg + 0.05) - 0.05, 1.0);
+        let need = min((goal - (1.0 - a) * bg) / a, 1.0);
+        let top = max(max(c.r, c.g), max(c.b, 1e-4));
+        let full = c / top;
+        let y_full = y / top;
+        if (need <= y_full) {
+            return c * (need / max(y, 1e-4));
+        }
+        let t = clamp((need - y_full) / max(1.0 - y_full, 1e-4), 0.0, 1.0);
+        return mix(full, vec3<f32>(1.0), t);
+    }
+    let goal = max((bg + 0.05) / ratio - 0.05, 0.0);
+    let need = max((goal - (1.0 - a) * bg) / a, 0.0);
+    return c * min(need / max(y, 1e-4), 1.0);
+}
+
+// A selected cell (D338): the highlighter mixed into `albedo` (the cell with its washes) like
+// a wash (multiplied in by day, over the dark paper at night; no mix while the rows draw the
+// selection in reverse video), lit by `lit_p`, then moved lighter or darker (hue kept) until
+// it has `SELECTION_CONTRAST` against the plain paper there (`plain`, no washes).
+fn selected_paper(albedo: vec3<f32>, plain: vec3<f32>, lit_p: vec3<f32>, night: bool) -> vec3<f32> {
+    let k = u.sel.w;
+    var hl = albedo * ((1.0 - k) + k * u.sel.rgb);
+    if (night) {
+        hl = albedo * (1.0 - k) + k * u.sel.rgb;
+    }
+    return contrast_shift(hl * lit_p, 1.0, luminance(plain * lit_p), SELECTION_CONTRAST);
+}
+
 // Soft light floor of the bottom model on sheets: (L^8 + floor^8)^(1/8) (SPEC 3.3.2 with exponent 8).
 fn floored(l: f32) -> f32 {
     let f = u.bottom.y;
@@ -288,7 +338,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let im = textureLoad(img_tex, ip, 0);
             albedo = albedo * (1.0 - im.a) + im.rgb * tint * k_img;
         }
-        let wash = textureLoad(wash_tex, ip, 0);
+        let plain = albedo;
+        var wash = textureLoad(wash_tex, ip, 0);
+        // The selection mark (D338): taken off again; the highlighter is drawn below.
+        let selected = wash.r < -0.5;
+        if (selected) {
+            wash.r = wash.r - SELECTION_MARK;
+        }
         if (night) {
             // Night washes composite over the dark paper (SPEC 2.3, D309); a multiply cannot
             // lighten it.
@@ -297,6 +353,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             albedo = albedo * ((1.0 - WASH_STRENGTH * wash.a) + WASH_STRENGTH * wash.rgb);
         }
         var paper = albedo * lit_p;
+        if (selected) {
+            paper = selected_paper(albedo, plain, lit_p, night);
+        }
         // Figures (the wanderer, the result marks): unlit, above the paper and below the ink, in
         // index order. The atlas texel is premultiplied; the colour and the fade come from the box.
         for (var i = 0u; i < u.fig_count.x; i++) {

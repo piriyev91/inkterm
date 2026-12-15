@@ -100,3 +100,14 @@ was reverted). The owner checks the look on the installed app.
 
 `git revert` the single commit: the selection returns to the amber wash with no state or file
 format change.
+
+## Follow-up: contrast against the paper (D338, 2026-12-15)
+
+The app now always sends the selected spans to the renderer. Each span marks its cells in the
+wash layer (`FLAG_MARK`: red plus `SELECTION_MARK`, alpha 0, so the washes under it stay).
+Pass B finds the mark and moves the selected cell lighter or darker, hue kept, until it has
+1.5:1 against the plain paper there (`contrast_shift`). With reverse video
+(`Renderer::set_selection_inverted`) no highlighter colour is added. With `colors.selection`
+the highlighter colour and its 38% mix come from the pass B uniform. This keeps the selection
+visible in the dark outside the lamp's cone as well.
+

@@ -416,9 +416,11 @@ impl Win {
             self.panes.at_mut(pn).skin.sync_lines(&ids);
             // The content of pane `pn`, not the renderer's primary-pane shortcut: panes carry
             // their layout ids since M4, so the shortcut would address an unused pane. The
-            // wash is painted only with a `colors.selection` override; otherwise the rows
-            // carry the inversion and no overlay is set.
-            content!(self, pn).set_selection(if invert { &[] } else { &spans });
+            // highlighter colour is painted only with a `colors.selection` override; otherwise
+            // the rows carry the inversion. Either way the spans mark the selected cells, so
+            // pass B keeps them visible against the paper (D338).
+            self.renderer.set_selection_inverted(invert);
+            content!(self, pn).set_selection(&spans);
             self.refresh_gutter_marks(pn);
             self.refresh_images(pn);
             self.panes.at_mut(pn).pane.links = None;

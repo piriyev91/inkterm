@@ -24,6 +24,9 @@ pub const FLAG_BOLD: u32 = 2;
 pub const FLAG_FAINT: u32 = 4;
 /// Full coverage, no atlas sample.
 pub const FLAG_SOLID: u32 = 8;
+/// The selection mark (D338): a plain wash whose colour is added to the wash layer as it is,
+/// with alpha 0 (see `SELECTION_MARK`).
+pub const FLAG_MARK: u32 = 16;
 /// No ink model at all (washes, cursor).
 pub const FLAG_PLAIN: u32 = 32;
 /// Sample the colour (emoji) atlas.
@@ -64,11 +67,26 @@ const RED_INK: u32 = 0x008A_2216;
 
 /// Selection highlighter colour (SPEC 3.9).
 const SELECTION: u32 = 0x00E8_B45A;
+
+/// The selection highlighter colour (linear RGB) pass B draws: `custom` (`colors.selection`,
+/// sRGB) or the scheme's default.
+#[must_use]
+pub fn selection_rgb(custom: Option<u32>, night: bool) -> Rgb {
+    hex(custom.unwrap_or(if night { NIGHT_SELECTION } else { SELECTION }))
+}
 /// Selection highlighter colour of the night scheme (SPEC 2.3, D309): an over wash, not a
 /// multiply, so it lightens the dark paper.
 const NIGHT_SELECTION: u32 = 0x008C_6A2E;
-/// Wash alpha giving a 38% mix with the paper after pass B's wash strength 0.55.
-const SELECTION_ALPHA: f32 = 0.38 / 0.55;
+/// Share of the highlighter colour in a selected cell (SPEC 3.9: a 38% mix with the paper).
+/// Mirrored by `SELECTION_MIX` in `shaders/pass_b.wgsl`.
+pub const SELECTION_MIX: f32 = 0.38;
+/// Contrast a selected cell keeps against the paper around it (D338): the highlighter moves
+/// darker on light paper and lighter on dark paper, hue kept, until it reaches this ratio.
+/// Mirrored by `SELECTION_CONTRAST` in `shaders/pass_b.wgsl`.
+pub const SELECTION_CONTRAST: f32 = 1.5;
+/// What a selection span adds to the red of the wash layer (D338): pass B reads a red below
+/// -0.5 as selected and takes this off again. Washes are premultiplied and never negative.
+pub const SELECTION_MARK: f32 = -2.0;
 
 /// Build passes per frame when atlas pages are evicted while building.
 const MAX_BUILD_PASSES: usize = 4;
@@ -962,37 +980,11 @@ impl Content {
         cur.ink.clear();
         cur.knock.clear();
         cur.over.clear();
-        // Selection: translucent warm highlighter #E8B45A at 38% over paper (SPEC 3.9). Washes
-        // are multiplied into the paper at WASH_STRENGTH (0.55) times their alpha in pass B,
-        // so alpha 0.38 / 0.55 gives the 38% mix; the text keeps its ink.
         let hl = hex(if eff.night {
             NIGHT_SELECTION
         } else {
             SELECTION
         });
-        let sel = self.selection_colour.unwrap_or(hl);
-        for &(row, c0, c1) in &self.selection {
-            if row >= geo.rows || c0 > c1 {
-                continue;
-            }
-            let c1 = c1.min(geo.cols.saturating_sub(1));
-            let x = geo.grid_x + c0 as f32 * geo.cell_w;
-            let y = geo.grid_y + row as f32 * geo.cell_h;
-            let w = (c1 + 1 - c0) as f32 * geo.cell_w;
-            cur.wash.extend(
-                [x, y, w, geo.cell_h]
-                    .iter()
-                    .chain(&[0.0; 4])
-                    .chain(&[sel[0], sel[1], sel[2], SELECTION_ALPHA])
-                    .map(|v| v.to_bits()),
-            );
-            cur.wash.extend([
-                0,
-                FLAG_SOLID | FLAG_PLAIN,
-                (x + w * 0.5).to_bits(),
-                (y + geo.cell_h * 0.5).to_bits(),
-            ]);
-        }
         // Search matches #E8B45A at 30% (focused 60%, capped at the wash strength 55%) with a
         // 1 px ink outline on the focused one; hovered link: 1 px ink underline (SPEC 3.9,
         // FR-LNK-1).
@@ -1069,6 +1061,34 @@ impl Content {
                 over: &mut cur.over,
             };
             self.cursor_instances(c, geo, eff, g, &mut out);
+        }
+        // Selection (SPEC 3.9, D338): the highlighter colour and its 38% mix come from the
+        // pass B uniform (`selection_rgb`); here each span is only marked in the wash layer: an
+        // additive `SELECTION_MARK` on red with alpha 0, so the washes under it (cell
+        // backgrounds) are kept. Pushed last, so no later wash scales the mark. Pass B draws
+        // the highlighter where it finds the mark, moved lighter or darker (hue kept) until it
+        // reads against the paper there; the text keeps its ink.
+        for &(row, c0, c1) in &self.selection {
+            if row >= geo.rows || c0 > c1 {
+                continue;
+            }
+            let c1 = c1.min(geo.cols.saturating_sub(1));
+            let x = geo.grid_x + c0 as f32 * geo.cell_w;
+            let y = geo.grid_y + row as f32 * geo.cell_h;
+            let w = (c1 + 1 - c0) as f32 * geo.cell_w;
+            cur.wash.extend(
+                [x, y, w, geo.cell_h]
+                    .iter()
+                    .chain(&[0.0; 4])
+                    .chain(&[SELECTION_MARK, 0.0, 0.0, 0.0])
+                    .map(|v| v.to_bits()),
+            );
+            cur.wash.extend([
+                0,
+                FLAG_SOLID | FLAG_PLAIN | FLAG_MARK,
+                (x + w * 0.5).to_bits(),
+                (y + geo.cell_h * 0.5).to_bits(),
+            ]);
         }
         self.cursor_out = cur;
         self.compute_overlay_box(eff);

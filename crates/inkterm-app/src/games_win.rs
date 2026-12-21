@@ -307,7 +307,7 @@ impl GamesWin {
             }
             WindowEvent::Focused(f) => {
                 self.focused = f;
-                if !f {
+                if !f && !self.hidden {
                     self.drop_input();
                 }
                 self.sync_link();

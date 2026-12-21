@@ -165,12 +165,66 @@ fn the_mini_map_and_the_overlay_are_composited() {
         wall[1] > wall[0] + 20.0 && wall[1] > wall[2],
         "map wall {wall:?}"
     );
-    // The exit cell (7, 7) of the 9-cell map is gold.
-    let ex = mean(&img, W - 40 + 29, 4 + 29, 2, 2);
+    // Seen from above with +z up (not mirrored against the view): the exit cell (7, 7) of the
+    // 9-cell map is gold near the top right, 4 px cells.
+    let ex = mean(&img, W - 40 + 29, 4 + 5, 2, 2);
     assert!(ex[0] > 150.0 && ex[0] > ex[2], "map exit {ex:?}");
+    // The player at (1.5, 1.5) is a cream dot near the bottom left.
+    let me = mean(&img, W - 40 + 5, 4 + 29, 2, 2);
+    assert!(me[0] > 150.0 && me[1] > 140.0, "map player {me:?}");
+    // The corridor runs up from the player along x = 1: passage (dark) above the dot.
+    let up = mean(&img, W - 40 + 5, 4 + 13, 2, 2);
+    assert!(up[1] < 40.0, "map corridor {up:?}");
     // The overlay square is red over the dark floor.
     let o = mean(&img, 8, H - 14, 6, 6);
     assert!(o[0] > 100.0 && o[0] > o[1] + 60.0, "overlay {o:?}");
+}
+
+fn render_frame(frame: &MazeFrame) -> Option<RgbaImage> {
+    let g = gpu()?;
+    let mut maze = MazeGpu::new(&g.device, FORMAT);
+    maze.set_maze(&g.device, &g.queue, 9, &corridor());
+    let off = Offscreen::new(&g.device, W, H, FORMAT);
+    let mut enc = g
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("maze"),
+        });
+    maze.render(&g.device, &g.queue, &mut enc, &off.view, (W, H), 1.0, frame);
+    g.queue.submit([enc.finish()]);
+    RgbaImage::from_raw(W, H, off.read(&g.device, &g.queue).expect("read"))
+}
+
+/// The view's right is +x when facing +z (the map's up): a light in the side opening at +x
+/// shows on the right half, so the map (+x right, +z up) is not a mirror image of the view.
+#[test]
+fn the_view_turns_the_same_way_as_the_map() {
+    if common::skip_pixel_goldens() {
+        return;
+    }
+    let frame = MazeFrame {
+        eye: [1.5, 0.5, 3.2],
+        yaw: 0.6,
+        pitch: 0.0,
+        exit: [3.5, 0.45, 3.5],
+        exit_light: 1.0,
+        map: [0.0; 4],
+        veil: 0.0,
+    };
+    let Some(img) = render_frame(&frame) else {
+        return;
+    };
+    let brightest = (0..W)
+        .max_by_key(|&x| {
+            (H / 2 - 10..H / 2 + 10)
+                .map(|y| u32::from(img.get_pixel(x, y).0[0]))
+                .sum::<u32>()
+        })
+        .unwrap_or(0);
+    assert!(
+        brightest > W / 2 + 40,
+        "the light is at column {brightest} of {W}"
+    );
 }
 
 #[test]

@@ -285,7 +285,17 @@ fn fs_maze(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 @group(0) @binding(4) var overlay: texture_2d<f32>;
 
 // The mini map over the scene at window pixel `px`: walls emerald, passages black at 85%, the
-// exit gold, the player a cream dot; the colour unchanged outside the map.
+// exit gold, the player a cream dot; the colour unchanged outside the map. Seen from above with
+// +x to the right and +z up, so it is not a mirror image of the view (facing +z, the view's
+// right is +x).
+fn map_cell(q: vec2<f32>, n: f32) -> vec2<f32> {
+    return floor(vec2<f32>(q.x, 1.0 - q.y) * n);
+}
+
+fn map_point(xz: vec2<f32>, n: f32) -> vec2<f32> {
+    return vec2<f32>(xz.x / n, 1.0 - xz.y / n);
+}
+
 fn mini_map(px: vec2<f32>, c: vec3<f32>) -> vec3<f32> {
     let side = u.map.z;
     let q = (px - u.map.xy) / side;
@@ -293,7 +303,7 @@ fn mini_map(px: vec2<f32>, c: vec3<f32>) -> vec3<f32> {
         return c;
     }
     let n = u.cam.w;
-    let cell = floor(q * n);
+    let cell = map_cell(q, n);
     var m = vec3<f32>(0.0);
     if (cell_at(cell) > 0.5) {
         m = vec3<f32>(0.051, 0.29, 0.2);
@@ -302,7 +312,7 @@ fn mini_map(px: vec2<f32>, c: vec3<f32>) -> vec3<f32> {
         m = vec3<f32>(1.0, 0.85, 0.54);
     }
     var out = mix(c, m, 0.85);
-    let player = u.map.xy + u.cam.xz / n * side;
+    let player = u.map.xy + map_point(u.cam.xz, n) * side;
     let d = length(px - player);
     out = mix(out, vec3<f32>(0.9, 0.82, 0.63), clamp(u.map.w - d + 0.5, 0.0, 1.0));
     return out;

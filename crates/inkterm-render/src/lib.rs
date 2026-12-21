@@ -33,6 +33,8 @@ pub mod grid;
 pub mod images;
 pub mod lottie;
 pub mod mark;
+pub mod maze;
+pub mod maze_overlay;
 pub mod model;
 pub mod scene;
 pub mod skin;

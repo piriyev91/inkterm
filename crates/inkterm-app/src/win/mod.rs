@@ -17,6 +17,7 @@ mod fall;
 mod fall_e2e;
 mod frame;
 mod game;
+mod games_button;
 mod ime;
 mod input;
 #[cfg(feature = "e2e-hooks")]
@@ -455,6 +456,8 @@ pub(crate) struct Win {
     pub(crate) sky_epoch: Instant,
     /// The pointer is on the weather button.
     pub(crate) weather_hover: bool,
+    /// The pointer is over the Games pill (docs/specs/maze-game.md).
+    pub(crate) games_hover: bool,
     /// The pointer is on the clear button below it (shown while it snows).
     pub(crate) clear_hover: bool,
     /// The lamp game of this window (`docs/specs/lamp-game.md`).
@@ -818,6 +821,16 @@ pub(crate) fn fit_grid(
 
 /// The surface size to configure: each side limited to the GPU's largest 2D texture (B-005,
 /// D-FIX-14), and at least 1. A window larger than that draws into the visible part only.
+/// Room the tab bar keeps for the Games pill in a window `width_pt` wide (pt): none where
+/// the window is too narrow to show it.
+pub(crate) fn games_room_pt(width_pt: f64) -> f64 {
+    if width_pt >= f64::from(games_button::MIN_WINDOW_PT) {
+        games_button::PILL_ROOM_PT
+    } else {
+        0.0
+    }
+}
+
 pub(crate) fn clamp_surface(w: u32, h: u32, max: u32) -> (u32, u32) {
     (w.clamp(1, max.max(1)), h.clamp(1, max.max(1)))
 }
@@ -1234,6 +1247,7 @@ impl Win {
             sky_at: None,
             sky_epoch: Instant::now(),
             weather_hover: false,
+            games_hover: false,
             clear_hover: false,
             game: crate::game::Game::default(),
             game_at: None,

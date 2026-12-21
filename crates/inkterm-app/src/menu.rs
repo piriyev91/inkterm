@@ -347,6 +347,9 @@ pub enum KeyWindow {
     /// The Settings window (FR-SET-1): Close and Close Window close it, the pane steppers step
     /// its sections, every other terminal action is off.
     Settings,
+    /// The Games window (docs/specs/maze-game.md, D342): Close and Close Window close it, every
+    /// other terminal action is off.
+    Games,
     /// No key window (no window open).
     None,
 }
@@ -358,6 +361,7 @@ pub fn item_enabled(action: Action, key: KeyWindow) -> bool {
     key == KeyWindow::Terminal
         || WINDOWLESS.contains(&action)
         || (key == KeyWindow::Settings && SETTINGS_ACTIONS.contains(&action))
+        || (key == KeyWindow::Games && GAMES_ACTIONS.contains(&action))
 }
 
 /// What the workspace and sidebar items need of the key window (FR-SB-4, FR-SB-11).
@@ -423,6 +427,9 @@ pub const SETTINGS_ACTIONS: &[Action] = &[
     Action::PreviousPane,
 ];
 
+/// What the menu does while the Games window is key: close it.
+pub const GAMES_ACTIONS: &[Action] = &[Action::ClosePane, Action::CloseWindow];
+
 /// Whether the Edit menu's selector item `selector` (`copy:`, `paste:`, `selectAll:`, `undo:`,
 /// `redo:`, `cut:`) is enabled; `None` for any other selector. The menu is not auto-enabling
 /// (that would also auto-enable the custom items), so the state is set by hand: in a terminal
@@ -446,7 +453,7 @@ pub fn edit_item_enabled(
     Some(match key {
         KeyWindow::Terminal => terminal,
         KeyWindow::Other | KeyWindow::Settings => true,
-        KeyWindow::None => false,
+        KeyWindow::Games | KeyWindow::None => false,
     })
 }
 

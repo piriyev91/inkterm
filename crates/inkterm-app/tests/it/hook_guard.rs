@@ -271,3 +271,16 @@ fn default_build_has_no_session_hooks() {
         );
     }
 }
+
+/// The maze game's demo hook (`INKTERM_MAZE_E2E`) exists only with `e2e-hooks`.
+#[test]
+fn default_build_has_no_maze_hook() {
+    let bin = std::fs::read(Path::new(env!("CARGO_BIN_EXE_inkterm"))).expect("read the binary");
+    let has = contains(&bin, b"INKTERM_MAZE_E2E");
+    assert_eq!(
+        has,
+        cfg!(feature = "e2e-hooks"),
+        "hook string present: {has}, feature e2e-hooks: {}",
+        cfg!(feature = "e2e-hooks")
+    );
+}

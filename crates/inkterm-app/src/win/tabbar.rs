@@ -432,6 +432,7 @@ impl Win {
         let m = self.chrome_metrics();
         self.sidebar_chrome(&mut ch, &m);
         self.tab_bar_chrome(&mut ch, &m);
+        self.games_chrome(&mut ch, &m);
         self.scrollbar_chrome(&mut ch);
         self.quick_chrome(&mut ch, &m);
         self.pill_chrome(&mut ch, &m);

@@ -22,6 +22,7 @@ mod convert;
 mod export;
 mod fall;
 mod game;
+mod games_win;
 mod guide;
 mod hotkey;
 mod hotkey_panel;
@@ -42,6 +43,7 @@ mod logging;
 mod mark;
 #[cfg(test)]
 mod mark_pty;
+mod maze;
 mod menu;
 mod menu_glue;
 mod mux_link;

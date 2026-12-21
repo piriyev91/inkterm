@@ -37,7 +37,9 @@ the reference) and two grilling rounds.
   level; Esc closes the window.
 - **Play**: the scene fills the window. Top left: "level N   mm:ss" (13 pt, cream at 85%). Top
   right: the mini map (levels 1-10 only), 120 x 120 pt, 12 pt from the edges: walls emerald
-  (#0D4A33), passages black at 85%, the exit gold, the player a cream dot. Bottom centre: "W A S
+  (#0D4A33), passages black at 85%, the exit gold, the player a cream dot. Seen from above with
+  +x to the right and +z up (the start bottom left), the same way round as the view: facing up
+  on the map, the view's right is the map's right (D343). Bottom centre: "W A S
   D or arrows to move, drag to look, M map, Esc levels" (11 pt, 55%) for the first 6 s of a
   level. M hides or shows the map. Esc goes back to Levels (the attempt is dropped).
 - **Done** (exit reached): the scene stays under a 60% black veil; "Level N done" (gold, 22 pt),
@@ -118,3 +120,4 @@ the reference) and two grilling rounds.
 | D340 | The maze game as above: a Games pill at the right of the title strip / tab bar opens one separate Games window; 15 levels from 9 to 37 cells, fixed seeds, dimmer exit light from 6 and 11, no map from 11; progress saved in `games.json`; Levels picker first; drag to look; the lamp game stays apart. | Owner asked for a 15-level realistic ray traced maze in a Games window. | Owner (2026-12-21) on mockups v1-v5 and the grilling |
 | D341 | Software ray tracing in a fragment shader (DDA in the maze texture), "realistic, 60 fps" level (soft shadows, AO, one reflection), not path tracing; resolution gives way first (1.0, 0.75, 0.5), judged from frame intervals with a backed-off climb. | M1 has no ray tracing hardware; the grid makes the DDA cheap; owner chose 60 fps over path tracing and resolution over effects; GPU timestamps on Apple GPUs can come back out of order (gpu.rs) and reading them blocks. | Owner (2026-12-21) grilling; thresholds proposed by the builder |
 | D342 | The Games window uses a standard title bar, its own `Gpu` and display link, no IME; HUD and menus are a CPU-drawn overlay composited in the blit pass, repainted only on change; veils and the mini map are drawn in the shader; menu treats it like Settings (close only); it never keeps the app running; automation never writes progress. | A transparent band would need the terminal's own window dragging; one device per window is the app's pattern; text needs the font rasteriser and changes rarely, the map moves every frame; Cmd+W must work and no terminal may act behind it. | Builder, from the code map and the spec review |
+| D343 | The mini map shows +z up, not down. | Drawn with +z down it was a mirror image of the view: a turn that the map showed to the right was a turn to the left in the maze (owner, 2026-12-21, on v0.1.15). | Owner report; GPU test `the_mini_map_and_the_overlay_are_composited` pins the map, `the_view_turns_the_same_way_as_the_map` the view |

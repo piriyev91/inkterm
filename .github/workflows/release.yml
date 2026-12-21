@@ -100,7 +100,7 @@ jobs:
       - name: Add both macOS targets
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - name: Install just
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: just@1.59.0
       # `just dist` builds offline: fetch the whole dependency graph and Sparkle first.
@@ -154,7 +154,7 @@ jobs:
       # generate_release_notes: false keeps the release body release-plz wrote (the changelog);
       # this step only attaches the files.
       - name: Upload the DMG to the release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ needs.plan.outputs.tag }}
           files: |

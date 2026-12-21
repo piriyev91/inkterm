@@ -70,6 +70,9 @@ pub enum UserEvent {
     Hotkey { id: Option<u32>, at: Instant },
     /// A bell found the audio device unusable: ring the system beep instead (`sound.rs`).
     BellFallback,
+    /// The Games pill of window `0` was pressed: open the Games window or bring it forward
+    /// (docs/specs/maze-game.md).
+    OpenGames(WindowId),
     /// A tab drag released outside its window (B-009): `point` is the screen point in physical
     /// px. The app moves the tab into the window under the point, if there is one.
     TabDragReleased {
@@ -325,6 +328,8 @@ pub struct App {
     hotkey_selftest: Option<selftest::SelfTest>,
     /// The Settings window: created on the first Cmd+, and kept (FR-SET-1).
     settings: Option<crate::settings::SettingsWindow>,
+    /// The Games window, while it is open (docs/specs/maze-game.md).
+    games: Option<crate::games_win::GamesWin>,
     /// The guide window, built the first time it opens.
     guide: Option<crate::guide::GuideWindow>,
     /// Sparkle's updater; `None` in a build without the framework and in automation runs.
@@ -407,6 +412,7 @@ impl App {
             dock_sig: std::cell::Cell::new(None),
             hotkey_selftest: selftest::SelfTest::from_env(started),
             settings: None,
+            games: None,
             guide: None,
             updater: None,
             preview_pending: false,
@@ -1467,6 +1473,15 @@ impl App {
         // While the Settings window is key, Close sends `performClose:` to it and the pane
         // steppers change its section (FR-SET-1); no terminal acts.
         if let crate::menu::Command::Action(a) = &pick.command
+            && responder::key_window() == crate::menu::KeyWindow::Games
+        {
+            if crate::menu::GAMES_ACTIONS.contains(a) {
+                self.close_games();
+            }
+            self.sync_menu(true);
+            return;
+        }
+        if let crate::menu::Command::Action(a) = &pick.command
             && responder::key_window() == crate::menu::KeyWindow::Settings
             && self.settings_menu(*a)
         {
@@ -1663,6 +1678,64 @@ impl App {
         }
         crate::guide::mark_seen(&dir);
         self.open_guide_window();
+    }
+
+    /// A display link tick of window `id` (a terminal window or the Games window).
+    fn frame_tick(&mut self, id: WindowId) {
+        if let Some(g) = self.games.as_mut().filter(|g| g.id() == id) {
+            g.tick();
+        } else if self.wins.get_mut(&id).is_some_and(Win::frame_tick) {
+            // As after `RedrawRequested`: the snapshot's selection decides Copy.
+            self.sync_menu(false);
+        }
+    }
+
+    /// Opens the Games window near window `from`, or brings it forward when it is open.
+    fn open_games(&mut self, el: &ActiveEventLoop, from: Option<WindowId>) {
+        if let Some(g) = &self.games {
+            g.focus();
+            return;
+        }
+        let near = from
+            .or(self.front)
+            .and_then(|id| self.wins.get(&id))
+            .map(|w| w.window.clone());
+        let hidden = self.opts.bench_hidden;
+        #[cfg(feature = "e2e-hooks")]
+        let hooked = crate::games_win::e2e_hook().is_some();
+        #[cfg(not(feature = "e2e-hooks"))]
+        let hooked = false;
+        let save = !crate::instance::is_automation(&self.opts) && !hooked;
+        match crate::games_win::GamesWin::open(el, &self.proxy, near.as_deref(), hidden, save) {
+            Ok(g) => {
+                responder::set_games_window(Some(g.window()));
+                if !hidden {
+                    inkterm_macos::macos::activate_app();
+                    g.focus();
+                }
+                self.games = Some(g);
+            }
+            Err(e) => tracing::error!("games window: {e}"),
+        }
+    }
+
+    /// The maze game's demo hook (`INKTERM_MAZE_E2E`): the Games window opens at start.
+    #[cfg(feature = "e2e-hooks")]
+    fn games_e2e_start(&mut self, el: &ActiveEventLoop) {
+        if let Some((level, yaw)) = crate::games_win::e2e_hook() {
+            self.open_games(el, None);
+            if let Some(g) = self.games.as_mut().filter(|_| level > 0) {
+                g.start_at(level, yaw);
+            }
+        }
+    }
+
+    /// Closes the Games window (its progress is already saved).
+    fn close_games(&mut self) {
+        if self.games.take().is_some() {
+            responder::set_games_window(None);
+            self.sync_menu(true);
+        }
     }
 
     fn open_settings_window(&mut self) {
@@ -2226,6 +2299,17 @@ impl App {
                     }
                 }
             }
+            if let Some(g) = &mut self.games {
+                let games = crate::games_win::shot_path(&path);
+                match g.shot(&games) {
+                    Ok(()) => println!("wrote {}", games.display()),
+                    Err(e) => {
+                        let msg = format!("games shot failed: {e}");
+                        self.fail(el, msg);
+                        return;
+                    }
+                }
+            }
             self.finish(el);
             return;
         }
@@ -2277,6 +2361,7 @@ impl App {
     fn soak_tick(&mut self, _el: &ActiveEventLoop) {}
 
     fn finish(&mut self, el: &ActiveEventLoop) {
+        self.close_games();
         // A staged Settings write is queued and the queued writes finish before the process ends.
         if let Some(sw) = &self.settings
             && !sw.shutdown()
@@ -2435,6 +2520,8 @@ impl ApplicationHandler<UserEvent> for App {
         }
         #[cfg(feature = "e2e-hooks")]
         self.reopen_e2e_start();
+        #[cfg(feature = "e2e-hooks")]
+        self.games_e2e_start(el);
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
@@ -2494,12 +2581,8 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
-            UserEvent::FrameTick(id) => {
-                if self.wins.get_mut(&id).is_some_and(Win::frame_tick) {
-                    // As after `RedrawRequested`: the snapshot's selection decides Copy.
-                    self.sync_menu(false);
-                }
-            }
+            UserEvent::OpenGames(from) => self.open_games(el, Some(from)),
+            UserEvent::FrameTick(id) => self.frame_tick(id),
             UserEvent::BellFallback => inkterm_macos::macos::beep(),
             UserEvent::Mux(signal) => self.mux_signal(el, signal),
             UserEvent::SettingsWrote(done) => {
@@ -2541,6 +2624,16 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some(g) = self.games.as_mut().filter(|g| g.id() == id) {
+            let focused = matches!(event, WindowEvent::Focused(true));
+            if g.event(event) == crate::games_win::Outcome::Close {
+                self.close_games();
+            }
+            if focused {
+                self.sync_menu(false);
+            }
+            return;
+        }
         let Some(r) = self.wins.get_mut(&id) else {
             return;
         };
@@ -2686,6 +2779,8 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        self.games = None;
+        responder::set_games_window(None);
         // The last state goes to the session file before the windows go (Cmd+Q, the Dock's
         // Quit, the last window of a run that ends with it never writes: see `session_enabled`).
         let wins = &mut self.wins;

@@ -10,6 +10,7 @@ mod t_images;
 mod t_lamp_shape;
 mod t_lottie;
 mod t_mark;
+mod t_maze;
 mod t_multipane;
 mod t_render_config;
 mod t_stroke;

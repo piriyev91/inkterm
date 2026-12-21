@@ -255,6 +255,16 @@ thread_local! {
     /// Terminal windows (`NSWindow` address) and their terminal view (`NSView` address): the
     /// windows the key monitor acts in.
     static TERMINALS: RefCell<HashMap<usize, usize>> = RefCell::new(HashMap::new());
+    /// The Games window (`NSWindow` address), while it is open.
+    static GAMES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Registers the Games window (`None`: it closed), for [`key_window`].
+pub(crate) fn set_games_window(window: Option<&winit::window::Window>) {
+    let key = window
+        .and_then(crate::hotkey_panel::ns_window)
+        .map(|w| window_key(&w));
+    GAMES.with(|g| g.set(key));
 }
 
 fn window_key(w: &NSWindow) -> usize {
@@ -277,6 +287,7 @@ pub fn key_window() -> KeyWindow {
             KeyWindow::Terminal
         }
         Some(w) if crate::settings::is_settings_window(&w) => KeyWindow::Settings,
+        Some(w) if GAMES.with(std::cell::Cell::get) == Some(window_key(&w)) => KeyWindow::Games,
         Some(_) => KeyWindow::Other,
     }
 }

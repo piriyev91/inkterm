@@ -620,7 +620,9 @@ impl Model {
         let px = |pt: f64| (pt * s).round() as i32;
         let ni = i32::try_from(n).unwrap_or(i32::MAX);
         let left = bar.x + px(BAR_LEFT_PT);
-        let avail = (bar.right() - px(BAR_RIGHT_PT) - left).max(0);
+        // The Games pill keeps its room at the right end (docs/specs/maze-game.md).
+        let right = BAR_RIGHT_PT + crate::win::games_room_pt(f64::from(bar.right()) / s);
+        let avail = (bar.right() - px(right) - left).max(0);
         let gap = px(TAB_GAP_PT);
         let full = (avail - gap * (ni - 1)) / ni;
         let floor = px(TAB_FLOOR_PT);
@@ -878,6 +880,17 @@ mod tests {
         );
         let bar = m.computed.as_ref().and_then(|c| c.tab_bar).unwrap();
         assert!(cells.iter().all(|c| c.rect.right() <= bar.right() - 24));
+    }
+
+    #[test]
+    fn the_tabs_leave_room_for_the_games_pill_in_a_wide_window() {
+        let m = tabs_model(40, 2000, 0);
+        let s = m.metrics.scale.max(0.5);
+        let bar = m.computed.as_ref().and_then(|c| c.tab_bar).unwrap();
+        let room = ((BAR_RIGHT_PT + crate::win::games_room_pt(1000.0)) * s).round() as i32;
+        let cells = m.tab_cells();
+        assert!(cells.iter().all(|c| c.rect.right() <= bar.right() - room));
+        assert!(crate::win::games_room_pt(399.0) < 1e-9, "no pill, no room");
     }
 
     #[test]

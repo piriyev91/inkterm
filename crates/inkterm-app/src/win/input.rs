@@ -1075,6 +1075,9 @@ impl Win {
             }
             return;
         }
+        if self.games_hover_at(pos) {
+            return;
+        }
         let over_overlay = self.capture.is_none()
             && (self.quick_hover(pos) | self.pill_hover(pos) | self.weather_hover_at(pos));
         if over_overlay || self.model.in_tab_bar(pos.x, pos.y) {
@@ -1121,6 +1124,14 @@ impl Win {
         let (x, y) = self.pt(pos);
         // The lamp game's buttons, and every button over its area while it has the lamp.
         if self.drag.is_none() && self.game_mouse(state, button, pos) {
+            return;
+        }
+        // The Games pill in the title band is its own, not the title bar's (no window drag).
+        if state == ElementState::Pressed
+            && button == winit::event::MouseButton::Left
+            && self.capture.is_none()
+            && self.games_press(pos)
+        {
             return;
         }
         // A press anywhere outside the sidebar ends its focus mode (FR-SB-11).

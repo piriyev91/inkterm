@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.16](https://github.com/piriyev91/inkterm/compare/v0.1.15...v0.1.16) - 2026-12-21
+
+### Fixed
+
+- *(games)* the mini map is no longer a mirror image of the view ([#54](https://github.com/piriyev91/inkterm/pull/54))
+
 ## [0.1.15](https://github.com/piriyev91/inkterm/compare/v0.1.14...v0.1.15) - 2026-12-21
 
 ### Added

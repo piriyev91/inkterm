@@ -21,6 +21,7 @@ mod config_bridge;
 mod convert;
 mod export;
 mod fall;
+mod game;
 mod guide;
 mod hotkey;
 mod hotkey_panel;

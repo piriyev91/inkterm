@@ -103,7 +103,8 @@ impl Win {
     /// The next instant a wanderer step is due: the scheduler's one-shot, or the next 24 fps
     /// frame during an appearance (`App::next_deadline`).
     pub(crate) fn wan_deadline(&self) -> Option<Instant> {
-        if self.occluded && !self.render_occluded {
+        // He keeps away while the lamp game is played.
+        if self.game.owns_lamp() || (self.occluded && !self.render_occluded) {
             return None;
         }
         if self.pace_waiting() {
@@ -123,7 +124,7 @@ impl Win {
         if let Some(at) = self.wan_output.take() {
             self.wan.note_output(self.wan_time(at));
         }
-        if self.wan.running() {
+        if self.wan.running() || self.game.owns_lamp() {
             return false;
         }
         let t = self.wan_time(now);

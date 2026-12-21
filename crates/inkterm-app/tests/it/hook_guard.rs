@@ -36,6 +36,19 @@ fn default_build_has_no_snow_hook() {
     );
 }
 
+/// The lamp game's demo hook (`INKTERM_GAME_E2E`) exists only with `e2e-hooks`.
+#[test]
+fn default_build_has_no_game_hook() {
+    let bin = std::fs::read(Path::new(env!("CARGO_BIN_EXE_inkterm"))).expect("read the binary");
+    let has = contains(&bin, b"INKTERM_GAME_E2E");
+    assert_eq!(
+        has,
+        cfg!(feature = "e2e-hooks"),
+        "hook string present: {has}, feature e2e-hooks: {}",
+        cfg!(feature = "e2e-hooks")
+    );
+}
+
 /// The lamp hook (`INKTERM_LAMP_E2E`, D245) is debug-only like the letter fall's: a debug build
 /// carries its name, a release build does not.
 #[test]

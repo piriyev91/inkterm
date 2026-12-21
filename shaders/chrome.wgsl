@@ -121,6 +121,11 @@ fn fs_chrome(in: ChromeVs) -> @location(0) vec4<f32> {
             mm = contrast_floor_light(lb, in.fl.x, in.col.rgb, in.fl.y);
         }
         colour = colour * u.light_col.rgb * mm;
+    } else if (in.misc.x < 0.5 && in.fl.y > 0.0) {
+        // Unlit rectangle with a contrast ratio (the lamp game's bullets): shown everywhere,
+        // moved lighter or darker against the lit paper behind it. Glyphs carry atlas
+        // coordinates in that slot, so only rectangles.
+        colour = contrast_shift(colour, in.col.a, sheet_luminance(px), in.fl.y);
     }
     let a = in.col.a * cov * shade;
     return vec4<f32>(finish(colour, px) * a, a);

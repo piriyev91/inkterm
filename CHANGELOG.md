@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.15](https://github.com/piriyev91/inkterm/compare/v0.1.14...v0.1.15) - 2026-12-21
+
+### Added
+
+- *(games)* emerald maze game with 15 levels in a Games window ([#52](https://github.com/piriyev91/inkterm/pull/52))
+
 ## [0.1.14](https://github.com/piriyev91/inkterm/compare/v0.1.13...v0.1.14) - 2026-12-21
 
 ### Added

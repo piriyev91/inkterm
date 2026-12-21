@@ -16,6 +16,7 @@ mod events;
 mod fall;
 mod fall_e2e;
 mod frame;
+mod game;
 mod ime;
 mod input;
 #[cfg(feature = "e2e-hooks")]
@@ -456,6 +457,16 @@ pub(crate) struct Win {
     pub(crate) weather_hover: bool,
     /// The pointer is on the clear button below it (shown while it snows).
     pub(crate) clear_hover: bool,
+    /// The lamp game of this window (`docs/specs/lamp-game.md`).
+    pub(crate) game: crate::game::Game,
+    /// When the game was last stepped.
+    pub(crate) game_at: Option<Instant>,
+    /// The pane whose lamp the game has.
+    pub(crate) game_pane: Option<crate::layout::tree::PaneId>,
+    /// The playing lamp is being dragged.
+    pub(crate) game_drag: bool,
+    /// The game's button under the pointer.
+    pub(crate) game_hover: Option<crate::game::Button>,
     /// Time of the last skin step.
     pub(crate) last_step: Instant,
     /// The skin was animating after the last rendered frame.
@@ -1224,6 +1235,11 @@ impl Win {
             sky_epoch: Instant::now(),
             weather_hover: false,
             clear_hover: false,
+            game: crate::game::Game::default(),
+            game_at: None,
+            game_pane: None,
+            game_drag: false,
+            game_hover: None,
             last_step: Instant::now(),
             was_animating: false,
             last_flicker: 1.0,

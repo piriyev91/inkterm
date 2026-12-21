@@ -86,9 +86,9 @@ pub struct ChromeRect {
     /// Per-element light floor (lit rectangles only): the lamp light here is raised to the
     /// lowest value at which the colour reaches the required ratio against the lit background
     /// behind it, so the element is not darkened by the falloff below that ratio. On a shade
-    /// rectangle only `ratio` counts: the colour keeps its hue and moves lighter or darker
-    /// until it reaches `ratio` against the lit paper at each pixel
-    /// (`chrome::contrast_shift`, the rain).
+    /// or unlit rectangle only `ratio` counts: the colour keeps its hue and moves lighter or
+    /// darker until it reaches `ratio` against the lit paper at each pixel
+    /// (`chrome::contrast_shift`; the rain, the lamp game's bullets).
     pub floor: Option<ContrastFloor>,
     /// Shown only in the dark: the alpha falls to 0 where the lamp lights the sheet, so the
     /// element appears outside the cone and with the lamp off; everywhere in daylight. For the

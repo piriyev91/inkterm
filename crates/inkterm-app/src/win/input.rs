@@ -468,6 +468,19 @@ impl Win {
                     return false;
                 }
             }
+            // While the lamp game has the lamp the keys are its own: Esc goes back to the
+            // terminal, the rest is consumed; Cmd shortcuts work as ever.
+            if self.game.owns_lamp()
+                && !mods.super_key()
+                && !self.sidebar_focus_active()
+                && !modifier_only
+            {
+                if event.logical_key == WKey::Named(WNamed::Escape) {
+                    self.game_exit();
+                }
+                self.consumed.press(event.physical_key);
+                return false;
+            }
             if self.search_key(event, mods) {
                 self.consumed.press(event.physical_key);
                 return false;
@@ -505,6 +518,10 @@ impl Win {
                             .release
                         {
                             self.return_lamp(self.panes.active_id());
+                        }
+                        // The shortcuts that end a carry end the lamp game too.
+                        if route.ends_carry() && self.game.owns_lamp() {
+                            self.game_exit();
                         }
                         match route {
                             Route::Action(Action::Quit) => return true,
@@ -998,7 +1015,7 @@ impl Win {
     }
 
     /// Sets the window pointer shape of a chrome region (`None`: back to the panes').
-    fn set_region_icon(&mut self, icon: Option<CursorIcon>) {
+    pub(super) fn set_region_icon(&mut self, icon: Option<CursorIcon>) {
         if self.region_icon == icon {
             return;
         }
@@ -1016,6 +1033,10 @@ impl Win {
 
     pub(crate) fn mouse_moved(&mut self, pos: PhysicalPosition<f64>) {
         self.ptr = pos;
+        // The lamp game takes the pointer while it has the lamp (docs/specs/lamp-game.md).
+        if self.drag.is_none() && self.game_moved(pos) {
+            return;
+        }
         let (x, y) = self.pt(pos);
         if let Some(d) = self.drag.clone() {
             self.change_layout(|t, vp| t.drag(&d, x, y, vp));
@@ -1098,6 +1119,10 @@ impl Win {
     pub(crate) fn mouse_button(&mut self, state: ElementState, button: winit::event::MouseButton) {
         let pos = self.ptr;
         let (x, y) = self.pt(pos);
+        // The lamp game's buttons, and every button over its area while it has the lamp.
+        if self.drag.is_none() && self.game_mouse(state, button, pos) {
+            return;
+        }
         // A press anywhere outside the sidebar ends its focus mode (FR-SB-11).
         if state == ElementState::Pressed
             && self.sidebar_hit(pos) == inkterm_workspace::Hit::Outside

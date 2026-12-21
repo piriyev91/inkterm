@@ -645,6 +645,8 @@ pub struct Renderer {
     /// The selected cells are drawn in reverse video by the rows (D338): the selection marks
     /// add no highlighter colour, pass B only keeps their contrast against the paper.
     selection_inverted: bool,
+    /// The lamp game's beam over the bottom cone (`None` = the lamp's own cone).
+    beam: Option<crate::model::lamp::Beam>,
     cursor_colour: Option<u32>,
     timestamps: Option<Timestamps>,
 }
@@ -1192,6 +1194,7 @@ impl Renderer {
             look: None,
             selection_colour: None,
             selection_inverted: false,
+            beam: None,
             cursor_colour: None,
             timestamps,
         }
@@ -1517,6 +1520,13 @@ impl Renderer {
     /// or darker (hue kept) until they read against the paper around them.
     pub fn set_selection_inverted(&mut self, on: bool) {
         self.selection_inverted = on;
+    }
+
+    /// The lamp game's beam (`docs/specs/lamp-game.md`): pass B lights the sheets with the
+    /// bottom cone narrowed and turned by it; `None` restores the lamp's own cone. The look,
+    /// the config and the ink-state map are not touched.
+    pub fn set_beam(&mut self, beam: Option<crate::model::lamp::Beam>) {
+        self.beam = beam;
     }
 
     /// `colors.cursor`: sRGB `0xRRGGBB` of the cursor shape in every pane (`None` = ink).
@@ -2182,7 +2192,10 @@ impl Renderer {
     ) -> Vec<f32> {
         let geo = &panes[0].geo;
         let eff = &f.eff;
-        let field = LampField::new(geo, eff);
+        let field = match self.beam {
+            Some(b) => LampField::new(geo, eff).with_beam(b),
+            None => LampField::new(geo, eff),
+        };
         let m = self.glyphs.metrics();
         let (d1, d2, r) = boxdraw::guide_dots(m.cell_w, m.cell_h, m.baseline, geo.scale);
         let (dots_on, dots) = match f.guide_dots {

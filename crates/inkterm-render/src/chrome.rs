@@ -177,6 +177,35 @@ pub fn fill_shaded_contrast(ch: &mut Chrome, r: Rect, radius: f32, colour: [f32;
     });
 }
 
+/// An unlit rectangle whose colour adapts to the sheet behind it and is shown everywhere (the
+/// lamp game's bullets): at each pixel the shader moves the colour lighter or darker, keeping
+/// its hue, until it reaches `ratio` against the lit paper there ([`contrast_shift`]); unlike
+/// [`fill_shaded_contrast`] it is not hidden under the lamp.
+pub fn fill_contrast(ch: &mut Chrome, r: Rect, radius: f32, colour: [f32; 4], ratio: f32) {
+    ch.rect(ChromeRect {
+        rect: r,
+        radius,
+        colour,
+        lit: false,
+        floor: Some(ContrastFloor {
+            bg_luminance: 0.0,
+            ratio,
+        }),
+        shade: false,
+    });
+}
+
+/// A dot of [`fill_contrast`].
+pub fn disc_contrast(ch: &mut Chrome, cx: f32, cy: f32, d: f32, colour: [f32; 4], ratio: f32) {
+    fill_contrast(
+        ch,
+        rect(cx - d / 2.0, cy - d / 2.0, d, d),
+        d / 2.0,
+        colour,
+        ratio,
+    );
+}
+
 /// A floating bar (unlit, like [`disc`]): the weather button's icon strokes.
 pub fn bar(ch: &mut Chrome, r: Rect, radius: f32, colour: [f32; 4]) {
     fill(ch, r, radius, colour, false);
@@ -1404,6 +1433,20 @@ mod clip_tests {
     /// `contrast_shift` (the CPU mirror of the shader's adaptive rain colour) reaches the
     /// ratio on dark and light paper, keeps the colour blue, and leaves a colour that already
     /// has the contrast alone.
+    /// The lamp game's bullets: unlit, never hidden under the lamp, with only a ratio.
+    #[test]
+    fn a_contrast_disc_is_unlit_shown_everywhere_and_carries_its_ratio() {
+        let mut ch = Chrome::new();
+        disc_contrast(&mut ch, 10.0, 10.0, 6.0, colour(0xF2_A3_3A, 1.0, 1.0), 4.5);
+        let crate::window::ChromeItem::Rect(r) = &ch.items[0] else {
+            panic!("a rect");
+        };
+        assert!(!r.lit && !r.shade);
+        assert!((r.radius - 3.0).abs() < 1e-6);
+        let f = r.floor.expect("a ratio");
+        assert!((f.ratio - 4.5).abs() < 1e-6);
+    }
+
     #[test]
     #[allow(clippy::float_cmp, reason = "exact white, black and unchanged colours")]
     fn contrast_shift_keeps_the_hue_and_reaches_the_ratio() {

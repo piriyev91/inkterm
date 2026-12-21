@@ -436,7 +436,8 @@ impl Win {
         self.quick_chrome(&mut ch, &m);
         self.pill_chrome(&mut ch, &m);
         self.banner_chrome(&mut ch, &m);
-        if let Some(area) = self.weather_area() {
+        // The game hides the weather and its buttons while it has the lamp (its state stays).
+        if let Some(area) = self.weather_area().filter(|_| !self.game.owns_lamp()) {
             self.sky.chrome(&mut ch, &m, &area, self.eff().scheme());
             super::weather::button_chrome(
                 &mut ch,
@@ -449,6 +450,7 @@ impl Win {
                 super::weather::clear_chrome(&mut ch, &m, &area, self.clear_hover);
             }
         }
+        self.game_chrome(&mut ch, &m);
         ch
     }
 

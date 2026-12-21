@@ -60,7 +60,7 @@ const WEATHER_FPS: f32 = 60.0;
 /// deadline only once it has passed, and a tick always ahead of the clock never does (the
 /// weather then moved only with the frames of other animations, and a window with none of
 /// them showed no rain at all).
-fn weather_tick(epoch: Instant, last: Option<Instant>) -> Instant {
+pub(super) fn weather_tick(epoch: Instant, last: Option<Instant>) -> Instant {
     let Some(last) = last else {
         return epoch;
     };
@@ -149,6 +149,7 @@ impl Win {
             best = [best, t].into_iter().flatten().min();
         };
         take(self.weather_deadline());
+        take(self.game_deadline());
         take(super::lamp_e2e::deadline(self));
         take(super::shell_e2e::deadline(self));
         // The copied pill goes away on its own frame.
@@ -579,7 +580,7 @@ impl Win {
         let c = self.panes.at(pn).pane.snap.cursor;
         // While carried the reading-mode triggers are suspended and the lamp stays with the
         // pointer (SPEC 3.3 Carry).
-        let held = self.panes.at(pn).pane.carry.held();
+        let held = self.panes.at(pn).pane.carry.held() || self.game_owns_lamp(pn);
         let reading = reading_decision(
             &self.panes.at(pn).pane.snap,
             held,
@@ -924,6 +925,7 @@ impl Win {
         let drawn: Vec<_> = visible.iter().map(|&id| super::rid(id)).collect();
         // The weather moves on every frame of its own ticks, so its frames are never dropped.
         let weather = self.weather_running();
+        let game = self.game.needs_frames();
         if !self.renderer.needs_frame_in(Some(&drawn))
             && !self.force_frame
             && !map_changed
@@ -934,6 +936,7 @@ impl Win {
             && !wan.draw
             && !mark_draw
             && !weather
+            && !game
         {
             // Nothing to draw: a dropped (stale) map result is recomputed now rather than at
             // the next input.
@@ -943,6 +946,7 @@ impl Win {
         self.was_animating = animating;
         let (scene, panes) = self.scene_params(&visible, &eff);
         self.step_weather(now);
+        self.step_game(now);
         let chrome = self.chrome();
         self.last_flicker = scene.flicker;
         // While occluded (`--render-occluded` only) there is no drawable: skip the attempt.

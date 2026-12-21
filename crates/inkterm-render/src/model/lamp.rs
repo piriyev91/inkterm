@@ -149,6 +149,20 @@ impl LightState {
     }
 }
 
+/// Half angle of the lamp game's beam (degrees, bottom model).
+pub const GAME_HALF_ANGLE_DEG: f32 = 9.0;
+/// Penumbra half-width of the lamp game's beam (degrees).
+pub const GAME_EDGE_DEG: f32 = 3.0;
+
+/// The lamp game's beam over the bottom cone ([`LampField::with_beam`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Beam {
+    /// 0 = the lamp's own cone, 1 = the game's narrow beam.
+    pub mix: f32,
+    /// Aim of the narrow beam: radians from up, positive to the right.
+    pub tilt: f32,
+}
+
 /// Precomputed lamp constants for one frame (px units).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LampField {
@@ -308,6 +322,30 @@ impl LampField {
             centre: geo.window_centre(),
             half: [geo.window_w as f32 * 0.5, geo.window_h as f32 * 0.5],
         }
+    }
+
+    /// The field with the beam of the lamp game (`docs/specs/lamp-game.md`): the bottom cone
+    /// narrowed to [`GAME_HALF_ANGLE_DEG`] and turned to `beam.tilt`, both by `beam.mix`
+    /// (0 = the lamp's own cone). The fan model has no beam and is returned unchanged.
+    #[must_use]
+    pub fn with_beam(mut self, beam: Beam) -> Self {
+        if !self.bottom {
+            return self;
+        }
+        let k = beam.mix.clamp(0.0, 1.0);
+        let lerp = |a: f32, b: f32| a + (b - a) * k;
+        self.half_angle = lerp(self.half_angle, GAME_HALF_ANGLE_DEG.to_radians());
+        self.edge = lerp(self.edge, GAME_EDGE_DEG.to_radians());
+        self.tilt = lerp(self.tilt, beam.tilt);
+        self.tilt_sc = [self.tilt.sin(), self.tilt.cos()];
+        let (lo, hi) = (self.half_angle - self.edge, self.half_angle + self.edge);
+        self.cos_lo = if lo > 0.0 { lo.cos() } else { 2.0 };
+        self.cos_hi = if hi < std::f32::consts::PI {
+            hi.cos()
+        } else {
+            -2.0
+        };
+        self
     }
 
     /// The same field for an unfocused pane: the lamp term is multiplied by `dim`
@@ -753,6 +791,39 @@ mod tests {
         // 100x30 at 15 pt Courier Prime, 1x: cell 9 x 19 px.
         let (w, h) = Geometry::window_for_grid(100, 30, 1.0, 9, 19);
         (Geometry::fit(w, h, 1.0, 9, 19), Look::default().effective())
+    }
+
+    #[test]
+    fn the_game_beam_narrows_and_turns_the_bottom_cone() {
+        let (geo, eff) = setup();
+        let own = LampField::new(&geo, &eff);
+        assert!(own.bottom);
+        assert_eq!(
+            own.with_beam(Beam {
+                mix: 0.0,
+                tilt: 0.7
+            }),
+            own
+        );
+        let tilt = 0.6_f32;
+        let beam = own.with_beam(Beam { mix: 1.0, tilt });
+        assert!((beam.half_angle - GAME_HALF_ANGLE_DEG.to_radians()).abs() < 1e-6);
+        assert!((beam.tilt - tilt).abs() < 1e-6);
+        assert!((beam.tilt_sc[0] - tilt.sin()).abs() < 1e-6);
+        assert!(beam.cos_lo > beam.cos_hi);
+        // Along the aim it is lit, straight up (outside the narrow beam) it is not.
+        let pose = LampPose::carried(&geo, &eff, [geo.window_w as f32 * 0.5, geo.fixture_y()]);
+        let state = LightState::single(pose);
+        let o = pose.origin;
+        let along = [o[0] + 200.0 * tilt.sin(), o[1] - 200.0 * tilt.cos()];
+        let up = [o[0], o[1] - 200.0];
+        assert!(beam.light(&state, along) > beam.light(&state, up) + 0.2);
+        assert!(own.light(&state, up) > beam.light(&state, up));
+        // The fan model has no beam.
+        let mut fan = Look::default();
+        fan.lamp.model = crate::model::look::LampModel::Fan;
+        let ff = LampField::new(&geo, &fan.effective());
+        assert_eq!(ff.with_beam(Beam { mix: 1.0, tilt }), ff);
     }
 
     #[test]

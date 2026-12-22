@@ -334,6 +334,26 @@ Recorded during M6 (2026-11-18). "Gates" names the work package that found or im
 
 Implementation notes of the same change (no deviation from the SPEC): instance, overlay, uniform and chrome writes go through one `wgpu::util::StagingBelt` (2 MiB chunks, copies recorded in the frame's single encoder, recycled through `finish_and_recall_on_submit`) instead of `queue.write_buffer`, which allocates a staging buffer per call; pass A globals, pass B uniforms and the chrome instances are skipped when byte-identical to the last upload (atlas and image textures still use `queue.write_texture`). After a bulk PTY burst (at least 64 wakeups, then 1 s without one) the app calls `malloc_zone_pressure_relief(NULL, 0)` once (`macos::release_free_memory`, a plain `extern "C"` declaration, no new dependency).
 
+## From the AI status animations (2026-12-22, docs/specs/ai-motion.md)
+
+| # | Spec | Deviation / decision | Why | Status |
+|---|---|---|---|---|
+| D344 | FR-PS-1 | OSC 7501 rev 0.4 is consumed by the pre-parser, 4096 bytes at most, with the protocol's reject rules. | Claude Code reports its state this way once the terminal answers the query; no hooks or heuristics. | Owner (2026-12-21) |
+| D345 | FR-PS-1 | `title` and `msg` are validated and dropped. | The owner asked for animations, not text; program text needs its own design. | Builder default |
+| D346 | FR-PS-2 | 256 records, shown order blocked > error > working > done > idle; the replay carries the records. | The protocol's rules; a reattached pane must know its state. | Protocol, review |
+| D347 | FR-PS-3 | Exact query reply, before the DA reply, never from a mirror. | Feature detection is the query followed by DA. | Protocol, D-SS-9 |
+| D348 | FR-ACT-1 | working and blocked loop; done, error and mood play 2.2 s + 0.3 s fade. | Owner: "Play once ~2.5 s, then fade". | Owner (2026-12-21) |
+| D349 | FR-ACT-1 | snail joins working, heart-eyes-cat done, scream-cat error. | They read as states, not moods. | Builder default |
+| D350 | FR-ACT-2 | A replayed done or error plays nothing. | It would play again on every reattach. | Builder default |
+| D351 | FR-ACT-2 | Random per episode without repeating the last pick, pin per state, 0.6 s minimum, 150 ms fades. | Owner: "Random from group + Settings", clarified the same day. | Owner (2026-12-21) |
+| D352 | FR-ACT-3 | 48 pt at the bottom-right, climbs to blank rows up to mid-sheet, below the ink, 4 per window. | Owner: "Bottom-right corner, 48 pt"; text stays readable. | Owner, builder |
+| D353 | FR-ACT-4 | Mood: night 01:00-05:59, 2 h session, session start; once per pane per hour; only on idle. | Owner: "Yes, time rules". | Owner (2026-12-21) |
+| D354 | FR-ACT-5 | The file's own frame rate, nothing when idle, a still frame under Reduce Motion. | Smooth, and free when nothing happens. | Builder default |
+| D355 | FR-ACT-6 | Keys `effects.ai_motion*`; Settings rows in Appearance > Motion. | One place with the other motion switches. | Builder default |
+| D356 | section 2 | No macOS notification from this feature. | Owner: "No, animation only". | Owner (2026-12-21) |
+| D357 | section 3 | 62 Noto clips shipped as 96 px WebP (10 MB) instead of an extended Lottie engine. | velato ignores effects, expressions and merge paths some of them need, so they would look wrong. | Owner: "Ready WebP" (2026-12-22) |
+| D358 | section 4 | Actors are uploaded into 4 new atlas regions by the CPU, like the wanderer. | No new GPU pass; the marks are untouched. | Builder default |
+
 ## M6 closeout (WP13, 2026-11-18)
 
 - Numbering: D1..D266 (D142..D182 added 2026-11-19 with the clear-fall, Settings window and sound pack specs; D183..D196 added 2026-11-19 with the wanderer spec and build; D197..D214 added 2026-11-19 with the M9 result-mark and wanderer-on-GPU spec, D215 on 2026-11-20 from the result-mark artboard; D216..D233 and D242..D244 on 2026-11-20 with the Lottie corner-actor spec, D234..D241 and D246 with result-mark Amendment 2 (the owner's Lottie clips; D246 after its third review), all drafts, rows synced from `docs/specs/result-mark.md` and `docs/specs/lottie.md`), D245 on 2026-11-20 (owner bug: the lamp always slides on Enter), D247..D248 on 2026-11-20 from the WP1c review, D249 on 2026-11-20 (owner: keep the love cat), D250..D260 on 2026-11-20 with the ci automation spec (`docs/specs/ci.md`, rows synced from it), D261..D264 on 2026-11-20 with its Amendment 1 (max frame gap load gating, GPU-time bench gate, idle redraw gate, SPEC 9 memory metric; rows synced from `docs/specs/ci.md` section 13, D250, D253, D254 amended there and here), D265 on 2026-11-20 (velato missing-rotation fix and parser panic guard; row synced from `docs/specs/lottie.md`, D228 and D243 amended there and here); D266 on 2026-11-20 (shell integration auto-injection by default; owner/coordinator decision after the `.zsh_history` leak; row in this file and the FR-SH-4 paragraph of SPEC.md); each number used once, no gap. Rows D52..D59 of the M2 table are not in

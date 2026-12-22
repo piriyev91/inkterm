@@ -35,8 +35,8 @@ use inkterm_render::model::look::{EffectiveLook, InkStyle, Look};
 use inkterm_render::model::palette::ColorMode;
 use inkterm_render::skin::{PaneFocus, Skin};
 use inkterm_render::stroke::{
-    Atlas, AtlasLayout, Draw, FanBuilder, FigBox, FigureDraw, FigureGeometry, Figures, Job,
-    MARK_RANGE, Paint, Seg, StrokeLayer, set_cap_assert,
+    ActorDraw, Atlas, AtlasLayout, Draw, FanBuilder, FigBox, FigureDraw, FigureGeometry, Figures,
+    Job, MARK_RANGE, Paint, Seg, StrokeLayer, set_cap_assert,
 };
 use inkterm_render::text::{TextSystem, bundled_family};
 use inkterm_render::window::{Chrome, PaneFrame, PaneId, SceneParams};
@@ -595,6 +595,60 @@ fn changed(a: &RgbaImage, b: &RgbaImage, tol: u8) -> Vec<(u32, u32)> {
         })
         .map(|(x, y, _)| (x, y))
         .collect()
+}
+
+/// T-ACT `t_actor`: a solid actor covers its box and nothing else, next to a mark in the same
+/// pane; the fade mixes it with the paper; a slot given to another bitmap shows no old pixel;
+/// without actors the atlas is released.
+#[test]
+fn actors_are_composited_like_the_other_figures() {
+    let Some(gpu) = gpu() else { return };
+    let mut s = Scene::new(&gpu);
+    let clean = s.render();
+    let side = AtlasLayout::for_scale(SCALE).a;
+    let at = [s.size.0 as i32 - side as i32 - 60, 300];
+    let actor = |rgba: [u8; 4], fade: f32, version: u64| ActorDraw {
+        pane: PaneId(0),
+        origin: at,
+        fade,
+        rgba: Arc::new(rgba.repeat((side * side) as usize)),
+        version,
+    };
+    let inside = |(x, y): (u32, u32)| {
+        let (dx, dy) = (x as i32 - at[0], y as i32 - at[1]);
+        (0..side as i32).contains(&dx) && (0..side as i32).contains(&dy)
+    };
+    // Blank paper in the box, so that no ink covers the actor.
+    let centre = (at[0] as u32 + side / 2, at[1] as u32 + side / 2);
+
+    s.r.set_figures(&[s.figure(1, 1.0, 0.0)]);
+    let marked = s.render();
+    s.r.set_actors(&[actor([0, 255, 0, 255], 1.0, 1)]);
+    let both = s.render();
+    let diff = changed(&marked, &both, 1);
+    assert!(diff.iter().all(|&p| inside(p)), "only the box changes");
+    assert!(diff.len() as u32 > side * side * 9 / 10);
+    let green = both.get_pixel(centre.0, centre.1).0;
+    assert!(green[1] > 250 && green[0] < 5 && green[2] < 5, "{green:?}");
+
+    // Half faded: between the paper and the full colour.
+    s.r.set_actors(&[actor([0, 255, 0, 255], 0.5, 1)]);
+    let half = s.render().get_pixel(centre.0, centre.1).0;
+    let paper = marked.get_pixel(centre.0, centre.1).0;
+    assert!(
+        half[0] > 5 && half[0] < paper[0].max(6),
+        "{half:?} {paper:?}"
+    );
+
+    // A new version replaces every pixel, transparent ones too.
+    s.r.set_actors(&[actor([0; 4], 1.0, 2)]);
+    assert!(changed(&marked, &s.render(), 1).is_empty());
+
+    s.r.set_figures(&[]);
+    assert!(s.r.figure_atlas().is_some(), "an actor still needs it");
+    s.r.set_actors(&[]);
+    assert!(s.r.figure_atlas().is_none());
+    assert!(changed(&clean, &s.render(), 1).is_empty());
 }
 
 /// T-GOLD `stroke_figure`: the synthetic figure in the dark top-right corner pins the whole

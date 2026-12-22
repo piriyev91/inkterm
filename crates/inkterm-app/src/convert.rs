@@ -335,7 +335,7 @@ pub const TITLE_MAX_BYTES: usize = 1024;
 /// no row of the placement's screen, or when the distance lands inside the viewport although the
 /// anchor is not one of its rows (an IL-inserted line that scrolled into history, D98): the
 /// placement is not drawn that frame.
-fn image_row(snap: &Snapshot, line: LineId) -> Option<i64> {
+pub(crate) fn image_row(snap: &Snapshot, line: LineId) -> Option<i64> {
     let first = snap.lines.first()?.id;
     if first.screen != line.screen {
         return None;

@@ -22,7 +22,7 @@ use crate::model::look::{EffectiveLook, InkStyle};
 use crate::model::palette::ColorMode;
 #[cfg(feature = "single-pane")]
 use crate::scene::{CursorShape, Screen, attr};
-use crate::stroke::{self, FIGURES, FigureDraw, Figures};
+use crate::stroke::{self, ActorDraw, FIGURES, FigureDraw, Figures};
 use crate::text::{CellMetrics, FontFamily, TextError, TextSystem};
 use crate::window::{Chrome, ChromeItem, MAX_PANES, PaneFrame, PaneId, SceneParams};
 
@@ -1344,6 +1344,13 @@ impl Renderer {
     /// counts); the extra ones draw nothing (debug assertion). The passes go into the next [`Renderer::render_scene`]'s encoder.
     pub fn set_figures(&mut self, figures: &[FigureDraw]) {
         self.figs.set_figures(figures);
+    }
+
+    /// Sets the AI status actors to draw (docs/specs/ai-motion.md section 4): the complete list of
+    /// this frame, at most [`stroke::ACTOR_SLOTS`], one per pane. An actor's pixels are uploaded
+    /// only when its `version` changed.
+    pub fn set_actors(&mut self, actors: &[ActorDraw]) {
+        self.figs.set_actors(actors);
     }
 
     /// The figure atlas and its layout (tests, previews), while a figure is alive.

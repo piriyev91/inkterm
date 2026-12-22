@@ -32,8 +32,8 @@ thread_local! {
     static LAST_START: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-/// The local month (1..=12) of the wall clock now, `None` when it cannot be read.
-fn local_month() -> Option<u32> {
+/// The wall clock now in local time, `None` when it cannot be read.
+fn local_now() -> Option<libc::tm> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?;
@@ -47,7 +47,17 @@ fn local_month() -> Option<u32> {
         }
         tm
     };
-    u32::try_from(tm.tm_mon + 1).ok()
+    Some(tm)
+}
+
+/// The local month (1..=12).
+fn local_month() -> Option<u32> {
+    u32::try_from(local_now()?.tm_mon + 1).ok()
+}
+
+/// The local hour (0..=23).
+pub(crate) fn local_hour() -> Option<u32> {
+    u32::try_from(local_now()?.tm_hour).ok()
 }
 
 /// Father Frost's season now (local date): December, January or February. The one place that

@@ -2197,6 +2197,7 @@ impl App {
         let soak = self.soak_deadline();
         let wanderer = self.wins.values().filter_map(Win::wan_deadline).min();
         let mark = self.wins.values().filter_map(Win::mark_deadline).min();
+        let actor = self.wins.values().filter_map(Win::actor_deadline).min();
         let title = self.wins.values().filter_map(Win::title_poll_due).min();
         // The window's cached sidebar deadline (FR-SB-16 R3); never recomputed here.
         let sidebar = self.wins.values().filter_map(Win::sidebar_deadline).min();
@@ -2237,7 +2238,7 @@ impl App {
             .min();
         [
             shot, exit, paced, skin, session, relief, prewarm, selftest, soak, wanderer, mark,
-            title, scroll, preview, burst, sidebar, wake, key, window,
+            actor, title, scroll, preview, burst, sidebar, wake, key, window,
         ]
         .into_iter()
         .flatten()
@@ -2280,7 +2281,9 @@ impl App {
                     r.redraw();
                 }
             }
-            if r.mark_deadline().is_some_and(|t| now >= t) {
+            if r.mark_deadline().is_some_and(|t| now >= t)
+                || r.actor_deadline().is_some_and(|t| now >= t)
+            {
                 r.redraw();
             }
             r.sidebar_tick(now);

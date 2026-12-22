@@ -679,6 +679,8 @@ impl Engine {
             };
             self.epilogue(&mut w, &cursor, &saved, false);
         }
+        // Last: an OSC 133 `A` of the image would end what is running.
+        w.raw(&self.st.status.replay());
         w.out
     }
 

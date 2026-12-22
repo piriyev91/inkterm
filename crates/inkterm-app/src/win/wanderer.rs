@@ -100,11 +100,16 @@ impl Win {
         }
     }
 
+    /// He keeps away while the lamp game is played, and does not come while an AI status actor
+    /// stands in the focused pane's corner.
+    fn wan_barred(&self) -> bool {
+        self.game.owns_lamp() || (!self.wan.running() && self.actor_in(self.model.focused()))
+    }
+
     /// The next instant a wanderer step is due: the scheduler's one-shot, or the next 24 fps
     /// frame during an appearance (`App::next_deadline`).
     pub(crate) fn wan_deadline(&self) -> Option<Instant> {
-        // He keeps away while the lamp game is played.
-        if self.game.owns_lamp() || (self.occluded && !self.render_occluded) {
+        if self.wan_barred() || (self.occluded && !self.render_occluded) {
             return None;
         }
         if self.pace_waiting() {
@@ -124,7 +129,7 @@ impl Win {
         if let Some(at) = self.wan_output.take() {
             self.wan.note_output(self.wan_time(at));
         }
-        if self.wan.running() || self.game.owns_lamp() {
+        if self.wan.running() || self.wan_barred() {
             return false;
         }
         let t = self.wan_time(now);

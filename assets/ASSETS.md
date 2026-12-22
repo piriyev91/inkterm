@@ -204,6 +204,79 @@ Regenerate (the script verifies the source hash and self-checks the result):
 env -i PATH=/opt/homebrew/bin:/usr/bin:/bin node scripts/lottie-bake-fail.mjs "assets/lottie-src/Bouncy Fail.json" assets/lottie/mark-fail.json
 ```
 
+## AI status animations (Google Noto Animated Emoji)
+
+Shipped in the application (docs/specs/ai-motion.md, D357). Source: "Noto Emoji Animation" by
+Google, https://googlefonts.github.io/noto-emoji-animation/, file
+`https://fonts.gstatic.com/s/e/notoemoji/latest/<code>/512.webp` (fetched 2026-12-22). Licence:
+CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Modified by `scripts/noto-motion.py`:
+resized to 96 px and re-encoded as WebP, every frame and its duration kept.
+
+| File | Group | Code | Frames | Length, ms | SHA-256 |
+|---|---|---|---|---|---|
+| `motion/thinking-face.webp` | working | `1f914` | 60 | 1800 | `b618b37b668d9a9c1243d15a06efafc4cd2b970a0a323037a7c11e62657b3ab6` |
+| `motion/brain.webp` | working | `1f9e0` | 40 | 1200 | `0cfcbea9bfebb7be205fe12df9a24e8cbf1c85e0f09f8b904fee6875c45a992d` |
+| `motion/robot.webp` | working | `1f916` | 72 | 2464 | `7bc6a4b1319c546d33b73916dc56097c6d617fda8d3cb7ae54e3f36c59c6555e` |
+| `motion/monocle.webp` | working | `1f9d0` | 98 | 3060 | `667b1632ba5f1e01c234e327124289b77582213afe31933c22b9fd99c02d49fc` |
+| `motion/nerd-face.webp` | working | `1f913` | 64 | 2711 | `38c09cc4731d9b7eef905202f051a494cc8ee0476eb0861dff76e7178eb73929` |
+| `motion/writing-hand.webp` | working | `270d_fe0f` | 59 | 1891 | `e871604078df5b884ba2ae886c26b5aac268a63584b732ab516ea6355546d2d9` |
+| `motion/laptop.webp` | working | `1f4bb` | 66 | 2954 | `f626da181de97b23f621ad765f72d4b473368a13e78a57875200c55415e045f7` |
+| `motion/gear.webp` | working | `2699_fe0f` | 150 | 4500 | `6a85930950defb13ea7d2555eb5c6129b5cae76293ce29c03e1450bc70ecc350` |
+| `motion/hourglass.webp` | working | `23f3` | 66 | 1980 | `b88f880d4efc7cf6c0faec1f93324e280c1fcd952a0fd1bb1d2b99b8e4cb9f43` |
+| `motion/light-bulb.webp` | working | `1f4a1` | 16 | 872 | `03344b887d8f86a07a11a2bf3b4ff2985f6c70123105b311df5fbd81c914a0b5` |
+| `motion/crystal-ball.webp` | working | `1f52e` | 72 | 2160 | `c3b6b81bd68e4aaa0383825cea6d26a265eae1da9ae9a2ac0b1624fa735f1c7c` |
+| `motion/magic-wand.webp` | working | `1fa84` | 41 | 1444 | `b7ba1c2dd3d975d94ac44b427e155789a04d2ef38c03da4c3135fd5439f14581` |
+| `motion/sparkles.webp` | working | `2728` | 61 | 1830 | `86865b1aa78a9a42ec6e3dff08f404786bb392567aaccfc6a80daf27454e6ff4` |
+| `motion/magnifying-glass.webp` | working | `1f50e` | 60 | 2408 | `bfefd769fb802d002f93eac5e41e3b39d22a062815e971b37e1957d3ceed88a0` |
+| `motion/eyes.webp` | working | `1f440` | 37 | 1355 | `2bc6b6ee0f9c837f41405523ba6b2fb8053c91d7e4902fe4ff553a217d543187` |
+| `motion/speech-bubble.webp` | working | `1f4ac` | 99 | 3662 | `c9ff12af98511dc57b2c4d9d17a0cd490f8ee9475febd2afdcc88d3e3d88a4ec` |
+| `motion/books.webp` | working | `1f4da` | 68 | 2191 | `ccc7cf2a1551970452258df3277b1ecf2c74e760a343822f5ba4d4beeade1476` |
+| `motion/cooking.webp` | working | `1f373` | 66 | 1980 | `0d3b70d43a850b3c2f04703f067444c4a0961282abd468b53ce701cbbbb7b5f9` |
+| `motion/snail.webp` | working | `1f40c` | 81 | 2430 | `3f23c7aad70cbc0b3d88774c8ef7eb8f58ab0aaeb2a705135e747b2eaa6f903a` |
+| `motion/bellhop-bell.webp` | blocked | `1f6ce_fe0f` | 34 | 1200 | `7374d0caf4583520194bb0bf65d33804f8ffb51777cb1b6e1f1618930eed8aff` |
+| `motion/bell.webp` | blocked | `1f514` | 24 | 720 | `6aef088d346b1b2bc63197f289297dbd1272980f67584296224637cd04194c4e` |
+| `motion/wave.webp` | blocked | `1f44b` | 46 | 1380 | `91d7ab961630d67884054899ea3b56b5abdda822b5180c9d91d479849e7cfbd2` |
+| `motion/raised-eyebrow.webp` | blocked | `1f928` | 36 | 1290 | `3117534bea332ad1d747d920cc959c99b4ab2a2b713d69a79f8fbdd4956e5e48` |
+| `motion/locked.webp` | blocked | `1f512` | 60 | 1952 | `b7596bbab90432af59dca74937334831e6eaaede33ffc01f2cf69d7dd3e35349` |
+| `motion/warning.webp` | blocked | `26a0_fe0f` | 48 | 1440 | `019cfba3fdfd1187f2d279b9cc8775b8af5f53ea2b3b2b68d1ae1bc403b25679` |
+| `motion/folded-hands.webp` | blocked | `1f64f` | 25 | 750 | `0661cabe4404bb1ebda6f2bda75c14f13f7b1dd51a6161f5ff9d0f66e89cbd22` |
+| `motion/check-mark.webp` | done | `2705` | 24 | 1310 | `2656967959fe9074e66d5870814faa6547b64fbd0acf789e1b7d7bd158167340` |
+| `motion/party-popper.webp` | done | `1f389` | 42 | 1380 | `fc4bb180bd903a870ea60d39b81893916333469e3f0dd4993265f6e1e3b66256` |
+| `motion/confetti-ball.webp` | done | `1f38a` | 63 | 2160 | `f6659f87894f3dc5bc57cdd775fa78430de25706b8c649f52807f2d84c0b7814` |
+| `motion/partying-face.webp` | done | `1f973` | 54 | 1620 | `65dc6f6dd8050370f368f6ca696f1e12fcc7d1e0fed67bbf034f103751d081a3` |
+| `motion/rocket.webp` | done | `1f680` | 20 | 600 | `4424567e5a4badd3807381f720a93431117e8eca7d30b73ff6835d72bb517048` |
+| `motion/trophy.webp` | done | `1f3c6` | 68 | 2040 | `7ecfcfef8d778475482766958d82b7b7ca7a15a7123e9e04e0df051936d7a441` |
+| `motion/100.webp` | done | `1f4af` | 45 | 2040 | `45cac3f41fc85de8790b8b01ea0a95b4741b2b6d402765880a68160d247bf6d2` |
+| `motion/clap.webp` | done | `1f44f` | 22 | 660 | `012fc37c4c2da9b3fa0629e76c6102f56d1724ae906c99e1446c1f87d49f6998` |
+| `motion/thumbs-up.webp` | done | `1f44d` | 24 | 720 | `e2f662e05eab3dd4aa13f214a8eafa1647b1e6656d027660785108f277b75d0a` |
+| `motion/salute.webp` | done | `1fae1` | 38 | 1800 | `33354e7638888c06645f74b46c5cc515512c487cf128d314368b77aa16354de5` |
+| `motion/direct-hit.webp` | done | `1f3af` | 51 | 2110 | `4c87028e6b14f59410f800e019d511558b7dc6ef40f9e045e27310ebb1808582` |
+| `motion/fireworks.webp` | done | `1f386` | 56 | 1860 | `3a0a79d375b8282133450a60b743dc95ce040521de29d64be75e178b50b135b2` |
+| `motion/star-struck.webp` | done | `1f929` | 60 | 1800 | `8521318f32b681887c2c5bff0ca645e2c75f8e756ffb4f2e275143454bff12f2` |
+| `motion/sunglasses.webp` | done | `1f60e` | 62 | 2190 | `c2ff60b2b60ad16d090cdc28bdbe5ba42824105cd1f390148d88d2f9352bb437` |
+| `motion/heart-eyes-cat.webp` | done | `1f63b` | 77 | 2310 | `f0f9bd76a5df4c64a483c8a8c25646878a7ad4ca88f832915d2e87ad6d986d59` |
+| `motion/cross-mark.webp` | error | `274c` | 33 | 990 | `9ee6f3ded0c0a67b30ce0b76eed2b74fcfd56c7d7b4e3b2acc76bdf3adbc44bf` |
+| `motion/skull.webp` | error | `1f480` | 101 | 4240 | `73104b3416be02e981b824a73411155e96eca1fae9a97e30eac6cd3949fbaf95` |
+| `motion/x-eyes.webp` | error | `1f635` | 85 | 2550 | `7da6e25c2a8bd60fdefd366af347411357cdfc86002ba69447710dfe9001228f` |
+| `motion/melting.webp` | error | `1fae0` | 110 | 3450 | `b6b9128b6953b923f7e75faddba219f6af15ef768baa3a426b1f39467c5c889a` |
+| `motion/mind-blown.webp` | error | `1f92f` | 83 | 2610 | `417b80dd500603f21a4e15925d7f986286294daf3f9673384f74c5be59ce838e` |
+| `motion/collision.webp` | error | `1f4a5` | 38 | 1140 | `bd6e56af79ffde0e12bd6b00f561412f413029c7d839462f5f2f15541f289f32` |
+| `motion/bomb.webp` | error | `1f4a3` | 67 | 2010 | `a92ba36c4f3d11a18cc3f00ea528c6d09d9701b4571cad7f5b1cc91869a55ff3` |
+| `motion/bug.webp` | error | `1f41b` | 102 | 3332 | `0920789667060c8a81edb710f65161fb75bb719e1f67787b393535645c1ff41a` |
+| `motion/fire.webp` | error | `1f525` | 33 | 990 | `75bc07f3396e87ba5eb64af94bba194dd111f79d5640bfef06b550825687712a` |
+| `motion/broken-chain.webp` | error | `26d3_fe0f_200d_1f4a5` | 45 | 1777 | `26ba0997400fb228327b72ce46e10eff5ec2c66dacc6136284dca67aa6e89bd3` |
+| `motion/sweat.webp` | error | `1f613` | 68 | 2040 | `b669f9473011a3aca017bc344abf4ee450aebc65e5790de2acb7350aeb5a35b0` |
+| `motion/rolling-eyes.webp` | error | `1f644` | 82 | 2940 | `d234ca892aebc861e11c7fe1e107491c9cb267abf67ecbdc2d17a699ce2e3fa2` |
+| `motion/scream-cat.webp` | error | `1f640` | 54 | 2169 | `01f3f508c18cfbbd70e49ac78f1cec3ed9bd7f524f9d23d5fe02ba037e05d85d` |
+| `motion/coffee.webp` | mood | `2615` | 61 | 1830 | `0e6bea57c3357d25a55f6976455acef60be2d9984edb721be6e1d9622d04a6a8` |
+| `motion/yawn.webp` | mood | `1f971` | 71 | 2130 | `e6f229e2dd3d29af79c193379fa83611122c4a0795b794eb13be6f4dafe8d699` |
+| `motion/sleep.webp` | mood | `1f634` | 60 | 1800 | `b4510e36ab0e3b5535365bf9207d27065a3a8d4c53b59fa46e92dac42cc9d379` |
+| `motion/ghost.webp` | mood | `1f47b` | 71 | 2160 | `bd3fda4dd0286d0d9288c355130469614baca2d8fd55bcfdb4d8f68aaea793c8` |
+| `motion/owl.webp` | mood | `1f989` | 60 | 2469 | `856b5e322fbbfb04775a9a5fd5c011c92402256a470bbae334c114cc44551844` |
+| `motion/smiley-cat.webp` | mood | `1f63a` | 59 | 2226 | `564642f9e3a83e79141778486e25a9c47c235bc285f49b5b3e0d4cb5810b485a` |
+| `motion/hatching-chick.webp` | mood | `1f423` | 87 | 2791 | `5798fd81b041c0e7b2e0c08b156ba74373f6d10535bb3c123e21d74433085c0a` |
+| `motion/plant.webp` | mood | `1f331` | 164 | 5190 | `a3011350521660f339385bfa129e65d555fb0115be7ed5707098f1b593862f2d` |
+
 ## Guide clips
 
 `assets/guide/*.mp4` are screen recordings of Inkterm itself, made by the owner on 2026-12-10

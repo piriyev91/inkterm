@@ -398,6 +398,7 @@ const SIDEBAR_SHOWN: &[Dep] = &[Dep::SidebarShown];
 const SIDEBAR_STANDARD: &[Dep] = &[Dep::SidebarShown, Dep::SidebarStandard];
 /// Hint of `window.tab_bar` (FR-SB-5, D297).
 pub const TAB_BAR_HINT: &str = "Hidden while the sidebar is open";
+const AI_MOTION: &[Dep] = &[Dep::Key("effects.ai_motion")];
 const SOUND: &[Dep] = &[Dep::Key("sound.enabled")];
 const HOTKEY: &[Dep] = &[Dep::Key("hotkey_window.enabled")];
 const BLINK: &[Dep] = &[Dep::Key("cursor.blink")];
@@ -742,6 +743,117 @@ pub static ROWS: &[Row] = &[
         Segmented(&[("Clear", "clear"), ("Rain", "rain"), ("Snow", "snow")]),
     )
     .hint("Off while Reduce Motion is on"),
+    Row::new(
+        Appearance,
+        "Motion",
+        "AI status animations",
+        "effects.ai_motion",
+        Toggle,
+    )
+    .hint("Shows what Claude and other AI tools are doing (OSC 7501)"),
+    Row::new(
+        Appearance,
+        "Motion",
+        "Mood animations",
+        "effects.ai_motion_mood",
+        Toggle,
+    )
+    .hint("Night owl, coffee after two hours, welcome")
+    .dep(AI_MOTION),
+    Row::new(
+        Appearance,
+        "Motion",
+        "While working",
+        "effects.ai_motion_working",
+        Select(Options::Fixed(&[
+            ("Random", "random"),
+            ("Thinking face", "thinking-face"),
+            ("Brain", "brain"),
+            ("Robot", "robot"),
+            ("Monocle", "monocle"),
+            ("Nerd face", "nerd-face"),
+            ("Writing hand", "writing-hand"),
+            ("Laptop", "laptop"),
+            ("Gear", "gear"),
+            ("Hourglass", "hourglass"),
+            ("Light bulb", "light-bulb"),
+            ("Crystal ball", "crystal-ball"),
+            ("Magic wand", "magic-wand"),
+            ("Sparkles", "sparkles"),
+            ("Magnifying glass", "magnifying-glass"),
+            ("Eyes", "eyes"),
+            ("Speech bubble", "speech-bubble"),
+            ("Books", "books"),
+            ("Cooking", "cooking"),
+            ("Snail", "snail"),
+        ])),
+    )
+    .dep(AI_MOTION),
+    Row::new(
+        Appearance,
+        "Motion",
+        "Waiting for you",
+        "effects.ai_motion_blocked",
+        Select(Options::Fixed(&[
+            ("Random", "random"),
+            ("Bellhop bell", "bellhop-bell"),
+            ("Bell", "bell"),
+            ("Wave", "wave"),
+            ("Raised eyebrow", "raised-eyebrow"),
+            ("Locked", "locked"),
+            ("Warning", "warning"),
+            ("Folded hands", "folded-hands"),
+        ])),
+    )
+    .dep(AI_MOTION),
+    Row::new(
+        Appearance,
+        "Motion",
+        "Done",
+        "effects.ai_motion_done",
+        Select(Options::Fixed(&[
+            ("Random", "random"),
+            ("Check mark", "check-mark"),
+            ("Party popper", "party-popper"),
+            ("Confetti ball", "confetti-ball"),
+            ("Partying face", "partying-face"),
+            ("Rocket", "rocket"),
+            ("Trophy", "trophy"),
+            ("100", "100"),
+            ("Clap", "clap"),
+            ("Thumbs up", "thumbs-up"),
+            ("Salute", "salute"),
+            ("Direct hit", "direct-hit"),
+            ("Fireworks", "fireworks"),
+            ("Star struck", "star-struck"),
+            ("Sunglasses", "sunglasses"),
+            ("Heart eyes cat", "heart-eyes-cat"),
+        ])),
+    )
+    .dep(AI_MOTION),
+    Row::new(
+        Appearance,
+        "Motion",
+        "Failed",
+        "effects.ai_motion_error",
+        Select(Options::Fixed(&[
+            ("Random", "random"),
+            ("Cross mark", "cross-mark"),
+            ("Skull", "skull"),
+            ("X eyes", "x-eyes"),
+            ("Melting", "melting"),
+            ("Mind blown", "mind-blown"),
+            ("Collision", "collision"),
+            ("Bomb", "bomb"),
+            ("Bug", "bug"),
+            ("Fire", "fire"),
+            ("Broken chain", "broken-chain"),
+            ("Sweat", "sweat"),
+            ("Rolling eyes", "rolling-eyes"),
+            ("Scream cat", "scream-cat"),
+        ])),
+    )
+    .dep(AI_MOTION),
     // ---- Lamp ----
     Row::new(LampSection, "", "Lamp", "lamp.enabled", Toggle).default(),
     Row::new(

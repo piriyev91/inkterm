@@ -13,7 +13,7 @@ is unchanged and stays the SPEC 10 gate.
 
 - **Profiles.** `full` (default; pre-push hook): `ci-meta`, `ci-selftest`, `fmt-check`, `clippy`,
   `test` (`--no-fail-fast`, both lines run), `esc`, `deny`, `single-pane-guard`, `net-guard`,
-  `fuzz-check`, `wanderer-hook-guard`, `e2e-fall`, `e2e-lamp`, `e2e-wanderer`, `e2e-settings`,
+  `fuzz-check`, `wanderer-hook-guard`, `e2e-fall`, `e2e-lamp`, `e2e-wanderer`, `e2e-actor`, `e2e-settings`,
   `e2e-sound`, `e2e-hotkey`, `bench`, `bench-wanderer`, `bench-stroke-gpu`, and since the workspace sidebar
   (WP-SB10) `e2e-sidebar` and `bench-sidebar`. `fast` (pre-commit hook):
   `fmt-check`, `clippy-fast`, `test-unit`. Stage names run only those stages (`just ci full e2e-fall`,

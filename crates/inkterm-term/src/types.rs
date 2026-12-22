@@ -533,10 +533,47 @@ pub enum TermEvent {
     CursorBlinkingChange,
     MouseCursorDirty,
     ImageDiscarded(ImageProtocol),
+    /// The status the pane's programs report (OSC 7501) changed: the most demanding record, or
+    /// `None` when there is none (docs/specs/ai-motion.md FR-PS-2).
+    ProgramStatus(Option<ProgramStatus>),
     /// The child exited (`None`: status unknown, e.g. killed by a signal).
     ChildExit(Option<i32>),
     /// The pane stopped because of an internal fault (SEC-6); the message is for display.
     Fault(String),
+}
+
+/// What a program says it is doing (OSC 7501 `state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProgramState {
+    /// At rest, waiting for the next instruction.
+    Idle,
+    Working,
+    /// Finished a piece of work nobody looked at yet.
+    Done,
+    /// Cannot go on until the user does something.
+    Blocked,
+    Error,
+}
+
+/// Why a program is [`ProgramState::Blocked`] (OSC 7501 `kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProgramKind {
+    Permission,
+    Question,
+    Auth,
+}
+
+/// The status record a pane shows (OSC 7501).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramStatus {
+    pub state: ProgramState,
+    pub kind: Option<ProgramKind>,
+    /// The program's own identifier, e.g. `claude-code` (`A-Z a-z 0-9 _ . + -`, 32 at most).
+    pub app: Option<String>,
+    /// Grows with every report of the pane: the same state reported again has a new one.
+    pub serial: u64,
+    /// Known from a replay (a mirror attached), not reported just now.
+    pub replayed: bool,
 }
 
 /// Effective palette used to answer colour queries (OSC 4/10/11/12) with the exact-mode colour.

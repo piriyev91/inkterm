@@ -817,6 +817,12 @@ fn effects_of(e: &schema::Effects) -> crate::cli::Effects {
         wanderer: e.wanderer,
         result_mark: e.result_mark,
         weather: e.weather,
+        ai_motion: e.ai_motion,
+        ai_mood: e.ai_motion_mood,
+        ai_working: e.ai_motion_working,
+        ai_blocked: e.ai_motion_blocked,
+        ai_done: e.ai_motion_done,
+        ai_error: e.ai_motion_error,
         params: inkterm_render::fall::Params {
             gravity: dec(e.gravity),
             restitution: dec(e.restitution),

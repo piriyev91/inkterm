@@ -54,10 +54,14 @@ pub const MARK_SLOT_DRAWS: usize = 64;
 pub const REGION0_DRAWS: usize = 384;
 /// Bytes of one fan vertex.
 pub const FAN_VERTEX_BYTES: usize = 8;
-/// Regions of the figure atlas: 0 the wanderer, 1..7 the marks.
-pub const FIGURES: usize = 8;
 /// Mark slots.
-pub const MARK_SLOTS: usize = FIGURES - 1;
+pub const MARK_SLOTS: usize = 7;
+/// Slots of the AI status actors (docs/specs/ai-motion.md section 4, D358).
+pub const ACTOR_SLOTS: usize = 4;
+/// Regions of the figure atlas the stroke layer draws in: 0 the wanderer, 1..=7 the marks.
+const DRAWN_REGIONS: usize = 1 + MARK_SLOTS;
+/// Regions of the figure atlas: 0 the wanderer, 1..=7 the marks, 8..=11 the actors.
+pub const FIGURES: usize = DRAWN_REGIONS + ACTOR_SLOTS;
 
 /// Bytes of one [`Seg`].
 pub const SEG_BYTES: usize = 24;
@@ -367,13 +371,17 @@ pub fn slot_side_px(scale: f32) -> u32 {
     (MARK_SLOT_PT * scale).ceil() as u32
 }
 
+/// Side of an actor slot in points (D352).
+pub const ACTOR_PT: f32 = 48.0;
+
 /// Layout of the figure atlas (FR-MARK-5): region 0 (`w0 x h0`) at (0, 0), the seven mark slots of
-/// side `s` in one row below it.
+/// side `s` in one row below it, the four actor slots of side `a` in the next row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AtlasLayout {
     pub w0: u32,
     pub h0: u32,
     pub s: u32,
+    pub a: u32,
 }
 
 impl AtlasLayout {
@@ -385,22 +393,31 @@ impl AtlasLayout {
             w0,
             h0,
             s: slot_side_px(scale),
+            a: ((ACTOR_PT * scale).ceil() as u32).min(crate::actor::CLIP_PX),
         }
     }
 
     /// Atlas size in px.
     #[must_use]
     pub fn size(&self) -> [u32; 2] {
-        [self.w0.max(MARK_SLOTS as u32 * self.s), self.h0 + self.s]
+        [
+            self.w0
+                .max(MARK_SLOTS as u32 * self.s)
+                .max(ACTOR_SLOTS as u32 * self.a),
+            self.h0 + self.s + self.a,
+        ]
     }
 
-    /// Region `k` (0..8) as `[x, y, w, h]` px.
+    /// Region `k` (below [`FIGURES`]) as `[x, y, w, h]` px.
     #[must_use]
     pub fn region(&self, k: usize) -> [u32; 4] {
         if k == 0 {
             [0, 0, self.w0, self.h0]
-        } else {
+        } else if k < DRAWN_REGIONS {
             [(k as u32 - 1) * self.s, self.h0, self.s, self.s]
+        } else {
+            let x = (k - DRAWN_REGIONS) as u32 * self.a;
+            [x, self.h0 + self.s, self.a, self.a]
         }
     }
 }
@@ -1053,11 +1070,11 @@ impl StrokeLayer {
     ) -> Vec<bool> {
         let mut done = vec![false; jobs.len()];
         // Keep the jobs that fit their region's caps, in order, with the region index.
-        let mut taken = [false; FIGURES];
+        let mut taken = [false; DRAWN_REGIONS];
         let mut dropped = false;
         let mut kept: Vec<(usize, Job<'_>)> = Vec::new();
         for (i, j) in jobs.iter().enumerate() {
-            let k = (0..FIGURES).find(|&k| atlas.layout.region(k) == j.region);
+            let k = (0..DRAWN_REGIONS).find(|&k| atlas.layout.region(k) == j.region);
             if j.glow > 0.0 && !j.draws.is_empty() {
                 // The glow blurs the red channel only: valid for the white `Max` run alone.
                 cap_exceeded("a figure with both glow and source-over draws");
@@ -1434,6 +1451,21 @@ pub struct FigureDraw {
     pub version: u64,
 }
 
+/// One AI status actor to composite this frame ([`Figures::set_actors`]): a square of
+/// [`AtlasLayout::a`] px whose pixels the application chose.
+#[derive(Debug, Clone)]
+pub struct ActorDraw {
+    /// The pane whose sheet it is drawn in; one actor per pane.
+    pub pane: PaneId,
+    /// Top-left in window px.
+    pub origin: [i32; 2],
+    pub fade: f32,
+    /// Premultiplied linear RGBA8 of the square, row-major.
+    pub rgba: Arc<Vec<u8>>,
+    /// Bumped by the caller whenever `rgba` changes: the slot is uploaded again then.
+    pub version: u64,
+}
+
 /// What decides a slot's pixels; the slot is re-rendered only when it changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RegionKey {
@@ -1469,6 +1501,8 @@ pub struct Figures {
     slots: [Option<Slot>; MARK_SLOTS],
     /// Slots whose region still holds a former figure's pixels; cleared by the next `prepare`.
     stale: Dirty,
+    actors: Vec<ActorDraw>,
+    actor_slots: [Option<Slot>; ACTOR_SLOTS],
     boxes: [FigBox; FIGURES],
     count: u32,
     timing: bool,
@@ -1489,6 +1523,8 @@ impl Figures {
             draws: Vec::new(),
             slots: [None; MARK_SLOTS],
             stale: [false; MARK_SLOTS],
+            actors: Vec::new(),
+            actor_slots: [None; ACTOR_SLOTS],
             boxes: [FigBox::NONE; FIGURES],
             count: 0,
             timing: false,
@@ -1551,14 +1587,14 @@ impl Figures {
         self.atlas = Some(Atlas::new(&self.device, layout));
         self.generation += 1;
         self.wan = None;
-        for s in self.slots.iter_mut().flatten() {
+        for s in self.slots.iter_mut().chain(&mut self.actor_slots).flatten() {
             s.key = None;
         }
         self.stale = [false; MARK_SLOTS];
     }
 
     fn release_if_idle(&mut self) {
-        if self.wan.is_none() && self.draws.is_empty() {
+        if self.wan.is_none() && self.draws.is_empty() && self.actors.is_empty() {
             if self.atlas.take().is_some() {
                 self.generation += 1;
             }
@@ -1669,6 +1705,114 @@ impl Figures {
         self.release_if_idle();
     }
 
+    /// Sets the actors to draw (the full list of this frame; an empty list ends them all): at
+    /// most [`ACTOR_SLOTS`], one per pane. An actor keeps its atlas slot while its pane lists one.
+    pub fn set_actors(&mut self, actors: &[ActorDraw]) {
+        for s in &mut self.actor_slots {
+            if s.is_some_and(|s| !actors.iter().any(|a| a.pane == s.pane)) {
+                *s = None;
+            }
+        }
+        self.actors.clear();
+        for a in actors {
+            if !self.actor_slots.iter().flatten().any(|s| s.pane == a.pane) {
+                let Some(free) = self.actor_slots.iter_mut().find(|s| s.is_none()) else {
+                    cap_exceeded("the actor slots");
+                    continue;
+                };
+                *free = Some(Slot {
+                    pane: a.pane,
+                    key: None,
+                });
+            }
+            self.actors.push(a.clone());
+        }
+        self.release_if_idle();
+    }
+
+    /// Prepares every figure of a frame: [`Figures::prepare_marks`], then the actors, whose
+    /// composite entries follow the marks'.
+    pub fn prepare(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        scale: f32,
+        win: (u32, u32),
+        slot_of: &dyn Fn(PaneId) -> Option<usize>,
+    ) {
+        self.prepare_marks(encoder, scale, win, slot_of);
+        if !self.actors.is_empty() {
+            self.ensure_atlas(scale);
+            self.prepare_actors(scale, win, slot_of);
+        }
+    }
+
+    /// Uploads the actors whose pixels changed and adds their composite entries.
+    fn prepare_actors(
+        &mut self,
+        scale: f32,
+        win: (u32, u32),
+        slot_of: &dyn Fn(PaneId) -> Option<usize>,
+    ) {
+        let Some(atlas) = &self.atlas else { return };
+        let side = atlas.layout.a;
+        for a in &self.actors {
+            let slot = self
+                .actor_slots
+                .iter_mut()
+                .enumerate()
+                .find_map(|(k, s)| s.as_mut().filter(|s| s.pane == a.pane).map(|s| (k, s)));
+            let (Some((k, slot)), Some(pane)) = (slot, slot_of(a.pane)) else {
+                continue;
+            };
+            // A bitmap made for another scale (the window just changed displays) waits for the
+            // application's next frame.
+            if a.rgba.len() != (side * side * 4) as usize {
+                continue;
+            }
+            let [x, y, w, h] = atlas.layout.region(DRAWN_REGIONS + k);
+            let key = RegionKey {
+                version: a.version,
+                scale_bits: scale.to_bits(),
+            };
+            if slot.key != Some(key) {
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &atlas.tex,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x, y, z: 0 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &a.rgba,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(w * 4),
+                        rows_per_image: Some(h),
+                    },
+                    wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                slot.key = Some(key);
+            }
+            let [ox, oy] = a.origin.map(|v| v as f32);
+            let (x0, y0) = (ox.max(0.0), oy.max(0.0));
+            let x1 = (ox + side as f32).min(win.0 as f32);
+            let y1 = (oy + side as f32).min(win.1 as f32);
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            self.boxes[self.count as usize] = FigBox {
+                dst: [x0, y0, x1 - x0, y1 - y0],
+                src: [x as f32 + x0 - ox, y as f32 + y0 - oy, x1 - x0, y1 - y0],
+                colour: [1.0, 1.0, 1.0, a.fade],
+                params: [pane as f32, 0.0, 0.0, 0.0],
+            };
+            self.count += 1;
+        }
+    }
+
     /// Renders the figures whose geometry changed into the atlas (inside `encoder`, before pass B)
     /// and computes the pass B composite entries. `slot_of` maps a pane to its slot in this
     /// frame's pane table; `win` is the window size in px.
@@ -1676,7 +1820,7 @@ impl Figures {
         clippy::too_many_lines,
         reason = "one flat walk over the figures: slot, cache key, composite entry"
     )]
-    pub fn prepare(
+    fn prepare_marks(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         scale: f32,
@@ -1822,10 +1966,14 @@ mod tests {
         // D238: S = ceil(36 pt x 2) = 72 px.
         // Region 0: the wanderer's box of 218 x 168 pt.
         assert_eq!((l.w0, l.h0, l.s), (436, 336, 72));
-        assert_eq!(l.size(), [7 * 72, 336 + 72]);
+        assert_eq!(l.a, 96);
+        assert_eq!(l.size(), [7 * 72, 336 + 72 + 96]);
         assert_eq!(l.region(0), [0, 0, 436, 336]);
         assert_eq!(l.region(1), [0, 336, 72, 72]);
         assert_eq!(l.region(7), [6 * 72, 336, 72, 72]);
+        assert_eq!(l.region(8), [0, 408, 96, 96]);
+        assert_eq!(l.region(11), [288, 408, 96, 96]);
+        assert_eq!(AtlasLayout::for_scale(1.0).a, 48);
     }
 
     #[test]
@@ -1878,7 +2026,7 @@ mod tests {
         assert_eq!(slot_instance_range(7), 5848..6140);
         assert_eq!(slot_fan_range(1), 4096..4681);
         assert_eq!(slot_fan_range(7), 7606..8191);
-        for k in 0..FIGURES {
+        for k in 0..DRAWN_REGIONS {
             let (i, f) = (slot_instance_range(k), slot_fan_range(k));
             assert_eq!(i.len(), slot_caps(k).instances);
             assert_eq!(f.len(), slot_caps(k).fan_vertices);

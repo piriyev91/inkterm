@@ -1,6 +1,8 @@
 //! Integration tests of `inkterm-app`: one test target (`it`) per crate, one module per former
 //! `tests/<file>.rs` (refactor step 1, `docs/specs/refactor-step1.md`, D-R1-2).
 
+mod actor_cpu;
+mod actor_e2e;
 mod audit_e2e_features;
 mod audit_e2e_settings;
 mod fall_e2e;

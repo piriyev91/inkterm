@@ -99,6 +99,13 @@ fn clear_override_in(
 }
 
 impl Win {
+    /// The `[effects]` section changed.
+    fn effects_changed(&mut self) {
+        self.fall_config_changed();
+        self.wan_sync();
+        self.actor_config();
+    }
+
     /// Applies `new` to the running window. The font family needs a restart (the returned note
     /// says so, for the banner); the grid size applies to new windows; everything else (look,
     /// lamp, cursor, font size and weight, colours, scrollback, behaviour, key bindings) applies
@@ -132,8 +139,7 @@ impl Win {
             self.end_carry(self.panes.active_id());
         }
         if old.effects != new.effects {
-            self.fall_config_changed();
-            self.wan_sync();
+            self.effects_changed();
         }
         self.copy_on_select = new.copy_on_select;
         self.bell_audio = new.bell_audio;

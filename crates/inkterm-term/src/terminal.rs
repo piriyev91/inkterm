@@ -183,7 +183,7 @@ fn mirror_end_replay(shared: &Shared, state: &MirrorState) {
     let Some(mut built) = state.replay.lock().take() else {
         return;
     };
-    built.finish_replay();
+    let status = built.finish_replay();
     // The window may have moved on while the image was on its way: the engine is reflowed to
     // it here, outside the frame engine's lock, so that no frame of the server's size is shown
     // in between.
@@ -198,7 +198,13 @@ fn mirror_end_replay(shared: &Shared, state: &MirrorState) {
     }
     // The old engine (tens of MB for a long scrollback) is freed outside the lock.
     let old = std::mem::replace(&mut *shared.engine.lock(), *built);
+    let had = old.has_program_status();
     drop(old);
+    // `None` too when the replaced engine reported one: it is gone.
+    if had || status.is_some() {
+        shared.post_event(TermEvent::ProgramStatus(status));
+    }
+    // The pane shows the new engine, whether or not a status came with it.
     shared.wake();
 }
 

@@ -40,6 +40,8 @@ const XTGETTCAP_MAX: usize = 4096;
 pub(crate) const CWD_MAX: usize = 8192;
 /// OSC 133 limit.
 const OSC133_MAX: usize = 4096;
+/// OSC 7501 payload limit: the protocol allows 4096 bytes from `ESC ]` through ST.
+const OSC7501_MAX: usize = 4096 - b"\x1b]7501;\x1b\\".len();
 /// Room for `52;` and the selector characters on top of the base64 payload.
 const OSC52_SELECTOR_ROOM: usize = 16;
 /// Longest OSC command number / OSC 1337 key looked at for classification.
@@ -111,6 +113,8 @@ pub(crate) enum PreEvent {
     Osc7(Vec<u8>),
     /// OSC 133 payload after `133;`.
     Osc133(Vec<u8>),
+    /// OSC 7501 payload (program status).
+    Osc7501(Vec<u8>),
     /// OSC 1337 `CurrentDir=` value.
     CurrentDir(Vec<u8>),
     /// Image data recognised and discarded (images off).
@@ -145,6 +149,7 @@ enum OscKind {
     },
     Osc7,
     Osc133,
+    Osc7501,
     /// OSC 1337, key not known yet.
     Iterm,
     CurrentDir,
@@ -600,14 +605,14 @@ impl PreParser {
                     };
                 }
             }
-            OscKind::Osc7 | OscKind::CurrentDir | OscKind::Osc133 => {
+            OscKind::Osc7 | OscKind::CurrentDir | OscKind::Osc133 | OscKind::Osc7501 => {
                 if !ignored {
                     self.payload.push(byte);
                 }
-                let cap = if kind == OscKind::Osc133 {
-                    OSC133_MAX
-                } else {
-                    CWD_MAX
+                let cap = match kind {
+                    OscKind::Osc133 => OSC133_MAX,
+                    OscKind::Osc7501 => OSC7501_MAX,
+                    _ => CWD_MAX,
                 };
                 if self.payload.len() > cap {
                     self.payload.clear();
@@ -671,6 +676,7 @@ impl PreParser {
             b"7" => Some(OscKind::Osc7),
             b"133" => Some(OscKind::Osc133),
             b"1337" => Some(OscKind::Iterm),
+            b"7501" => Some(OscKind::Osc7501),
             _ => None,
         };
         if let Some(kind) = consumed {
@@ -727,6 +733,7 @@ impl PreParser {
             }
             OscKind::Osc7 => sink.event(PreEvent::Osc7(std::mem::take(&mut self.payload))),
             OscKind::Osc133 => sink.event(PreEvent::Osc133(std::mem::take(&mut self.payload))),
+            OscKind::Osc7501 => sink.event(PreEvent::Osc7501(std::mem::take(&mut self.payload))),
             OscKind::CurrentDir => {
                 sink.event(PreEvent::CurrentDir(std::mem::take(&mut self.payload)));
             }

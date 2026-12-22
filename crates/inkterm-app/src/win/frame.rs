@@ -126,6 +126,11 @@ impl Win {
     /// the end of the next blink phase (none while steady, so an idle window with
     /// a steady cursor renders no frames).
     pub(crate) fn skin_deadline(&self) -> Option<Instant> {
+        self.gated(self.skin_wants())
+    }
+
+    /// `wants` through the gates of this window's frames ([`gated_deadline`]).
+    pub(super) fn gated(&self, wants: Option<Instant>) -> Option<Instant> {
         let gate = FrameGate {
             occluded: self.occluded,
             no_drawable: self
@@ -134,10 +139,7 @@ impl Win {
             render_occluded: self.render_occluded,
             pace_waiting: self.pace_waiting(),
         };
-        if gate.occluded && !gate.render_occluded {
-            return None;
-        }
-        gated_deadline(gate, self.skin_wants())
+        gated_deadline(gate, wants)
     }
 
     /// The earliest frame the skin wants, before the gates of [`Self::skin_deadline`].
@@ -330,6 +332,9 @@ impl Win {
                 self.panes.at(pn).geo.rows as usize,
             );
             self.note_snapshot(pn, !damage.is_empty());
+            if !damage.is_empty() {
+                self.actor_text_changed(pn);
+            }
             // Visible panes of a window that is not key are not seen (D-SB-q).
             self.sidebar_output(pn, pn, !damage.is_empty());
             if !damage.is_empty() && pn == self.model.focused() {
@@ -901,6 +906,7 @@ impl Win {
         let fall = self.fall_frame(now);
         let wan = self.wan_frame(now);
         let mark_draw = self.mark_frame(now);
+        let actor_draw = self.actor_frame(now);
         // The visual bell pulse runs its frames to its end (D-FIX-03).
         let bell = self.bell_frame();
         let animating = bell
@@ -935,6 +941,7 @@ impl Win {
             && !fall.draw
             && !wan.draw
             && !mark_draw
+            && !actor_draw
             && !weather
             && !game
         {
@@ -985,6 +992,7 @@ impl Win {
             }
         };
         self.no_drawable = false;
+        self.actors.drawn();
         if tex.is_some()
             && let Some(p) = &mut self.pacer
         {

@@ -275,17 +275,26 @@ impl Engine {
         std::mem::swap(&mut fresh.st.fall, &mut self.st.fall);
         fresh.st.fall.pending.clear();
         fresh.st.erase_serial = self.st.erase_serial;
+        fresh.st.status = crate::status::StatusStore::following(&self.st.status);
         fresh.replaying = true;
         fresh
     }
 
     /// Ends replay mode of an engine made by [`Engine::build_replay_engine`] (the `Live`
-    /// frame): from now on its events are delivered, its first snapshot is a full one.
-    pub(crate) fn finish_replay(&mut self) {
+    /// frame): from now on its events are delivered, its first snapshot is a full one. Returns
+    /// the program status it holds, for the pane to take over (FR-PS-2).
+    pub(crate) fn finish_replay(&mut self) -> Option<crate::types::ProgramStatus> {
         self.replaying = false;
         self.st.fall.pending.clear();
         self.ready.clear();
         self.previous = Previous::default();
+        self.st.status.mark_replayed();
+        self.st.status.report()
+    }
+
+    /// A program's status is known (FR-PS-2).
+    pub(crate) fn has_program_status(&self) -> bool {
+        self.st.status.shown().is_some()
     }
 
     /// The grid size (columns, rows) the frames are drawn at.
@@ -1772,6 +1781,7 @@ impl Sink for Apply<'_> {
                 }
             }
             PreEvent::Osc133(payload) => self.prompt_mark(&payload),
+            PreEvent::Osc7501(payload) => self.program_status(&payload),
             PreEvent::SoftReset => self.soft_reset(),
             PreEvent::ExtendedCursorReport => {
                 // DECXCPR, same coordinates as our CPR (origin-relative under DECOM). No page
@@ -1833,6 +1843,18 @@ impl Apply<'_> {
         grid.saved_cursor = alacritty_terminal::grid::Cursor::default();
     }
 
+    /// OSC 7501: a status report, or the query a program detects the protocol with.
+    fn program_status(&mut self, payload: &[u8]) {
+        use crate::status::{Report, parse};
+        match parse(payload) {
+            Some(Report::Query) => self.st.reply(crate::status::QUERY_REPLY.to_vec()),
+            Some(Report::Set { id, record }) => self.st.status.set(id, record),
+            Some(Report::Clear { id }) => self.st.status.clear(&id),
+            None => return,
+        }
+        self.st.status_changed();
+    }
+
     fn prompt_mark(&mut self, payload: &[u8]) {
         let mut parts = payload.split(|&b| b == b';');
         let kind = match parts.next() {
@@ -1856,6 +1878,8 @@ impl Apply<'_> {
                 }
                 self.st.cmd_start = None;
                 self.st.output_started = false;
+                self.st.status.end_running();
+                self.st.status_changed();
             }
             PromptMarkKind::CommandStart => {
                 self.st.cmd_start.get_or_insert(self.now);

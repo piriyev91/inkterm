@@ -295,6 +295,92 @@ config_enum! {
 }
 
 config_enum! {
+    /// `effects.ai_motion_working`: the clip shown when an AI tool works (docs/specs/ai-motion.md).
+    AiWorking default Random {
+        /// A new one each time.
+        Random = "random",
+        ThinkingFace = "thinking-face",
+        Brain = "brain",
+        Robot = "robot",
+        Monocle = "monocle",
+        NerdFace = "nerd-face",
+        WritingHand = "writing-hand",
+        Laptop = "laptop",
+        Gear = "gear",
+        Hourglass = "hourglass",
+        LightBulb = "light-bulb",
+        CrystalBall = "crystal-ball",
+        MagicWand = "magic-wand",
+        Sparkles = "sparkles",
+        MagnifyingGlass = "magnifying-glass",
+        Eyes = "eyes",
+        SpeechBubble = "speech-bubble",
+        Books = "books",
+        Cooking = "cooking",
+        Snail = "snail",
+    }
+}
+
+config_enum! {
+    /// `effects.ai_motion_blocked`: the clip shown when an AI tool waits for you (docs/specs/ai-motion.md).
+    AiBlocked default Random {
+        /// A new one each time.
+        Random = "random",
+        BellhopBell = "bellhop-bell",
+        Bell = "bell",
+        Wave = "wave",
+        RaisedEyebrow = "raised-eyebrow",
+        Locked = "locked",
+        Warning = "warning",
+        FoldedHands = "folded-hands",
+    }
+}
+
+config_enum! {
+    /// `effects.ai_motion_done`: the clip shown when an AI tool finished (docs/specs/ai-motion.md).
+    AiDone default Random {
+        /// A new one each time.
+        Random = "random",
+        CheckMark = "check-mark",
+        PartyPopper = "party-popper",
+        ConfettiBall = "confetti-ball",
+        PartyingFace = "partying-face",
+        Rocket = "rocket",
+        Trophy = "trophy",
+        Hundred = "100",
+        Clap = "clap",
+        ThumbsUp = "thumbs-up",
+        Salute = "salute",
+        DirectHit = "direct-hit",
+        Fireworks = "fireworks",
+        StarStruck = "star-struck",
+        Sunglasses = "sunglasses",
+        HeartEyesCat = "heart-eyes-cat",
+    }
+}
+
+config_enum! {
+    /// `effects.ai_motion_error`: the clip shown when an AI tool failed (docs/specs/ai-motion.md).
+    AiError default Random {
+        /// A new one each time.
+        Random = "random",
+        CrossMark = "cross-mark",
+        Skull = "skull",
+        XEyes = "x-eyes",
+        Melting = "melting",
+        MindBlown = "mind-blown",
+        Collision = "collision",
+        Bomb = "bomb",
+        Bug = "bug",
+        Fire = "fire",
+        BrokenChain = "broken-chain",
+        Sweat = "sweat",
+        RollingEyes = "rolling-eyes",
+        ScreamCat = "scream-cat",
+    }
+}
+
+config_enum! {
     /// `window.tab_bar`.
     TabBar default Auto {
         /// Shown with two or more tabs.
@@ -969,6 +1055,14 @@ pub struct Effects {
     /// Rain or snow in the dark part of the sheet (docs/specs/weather.md); the window's weather
     /// button cycles it.
     pub weather: Weather,
+    /// The animated status of AI tools (OSC 7501) in the pane's corner (docs/specs/ai-motion.md).
+    pub ai_motion: bool,
+    /// Its night, long-session and welcome clips.
+    pub ai_motion_mood: bool,
+    pub ai_motion_working: AiWorking,
+    pub ai_motion_blocked: AiBlocked,
+    pub ai_motion_done: AiDone,
+    pub ai_motion_error: AiError,
 }
 
 impl Default for Effects {
@@ -987,6 +1081,12 @@ impl Default for Effects {
             wanderer: true,
             result_mark: true,
             weather: Weather::Clear,
+            ai_motion: true,
+            ai_motion_mood: true,
+            ai_motion_working: AiWorking::Random,
+            ai_motion_blocked: AiBlocked::Random,
+            ai_motion_done: AiDone::Random,
+            ai_motion_error: AiError::Random,
         }
     }
 }
@@ -1316,9 +1416,9 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("sound", "Typewriter sounds (FR-SND)."),
     (
         "effects",
-        "Letter fall (FR-FX), wanderer (FR-WAN), result mark (FR-MARK) and weather. Global only,\n\
-         not in profiles. `enabled`, `sound`, `wanderer`, `result_mark` and `weather` apply at once;\n\
-         the physics keys apply to the next clear.",
+        "Letter fall (FR-FX), wanderer (FR-WAN), result mark (FR-MARK), weather and AI status\n\
+         animations. Global only, not in profiles. `enabled`, `sound`, `wanderer`, `result_mark`,\n\
+         `weather` and `ai_motion*` apply at once; the physics keys apply to the next clear.",
     ),
     ("shell_integration", "Shell integration (FR-SH)."),
     ("images", "Inline images (FR-IMG, SEC-5)."),
@@ -1570,6 +1670,18 @@ pub static FIELDS: &[Field] = &[
         "A small mark at the top-right of a pane when a command finishes (OSC 133 shell integration); off in plain mode."),
     field!("effects"."weather" => effects.weather: Kind::Enum(Weather::NAMES),
         "Rain or snow where the lamp does not light the sheet (everywhere in daylight); the round button on the right of the window cycles it; off while macOS Reduce Motion is on."),
+    field!("effects"."ai_motion" => effects.ai_motion: Kind::Bool,
+        "Animated status of AI tools (OSC 7501) in the pane's corner; off in plain mode."),
+    field!("effects"."ai_motion_mood" => effects.ai_motion_mood: Kind::Bool,
+        "Night, long-session and welcome animations while an AI tool waits."),
+    field!("effects"."ai_motion_working" => effects.ai_motion_working: Kind::Enum(AiWorking::NAMES),
+        "Animation when an AI tool works; random picks a new one each time."),
+    field!("effects"."ai_motion_blocked" => effects.ai_motion_blocked: Kind::Enum(AiBlocked::NAMES),
+        "Animation when an AI tool waits for you; random picks a new one each time."),
+    field!("effects"."ai_motion_done" => effects.ai_motion_done: Kind::Enum(AiDone::NAMES),
+        "Animation when an AI tool finished; random picks a new one each time."),
+    field!("effects"."ai_motion_error" => effects.ai_motion_error: Kind::Enum(AiError::NAMES),
+        "Animation when an AI tool failed; random picks a new one each time."),
     field!("shell_integration"."inject" => shell_integration.inject: Kind::Bool,
         "Inject the OSC 133 shell integration into new zsh and bare interactive bash shells, so no rc file needs a line (login bash and fish are not injected); new shells only."),
     field!("shell_integration"."notify_after_s" => shell_integration.notify_after_s:

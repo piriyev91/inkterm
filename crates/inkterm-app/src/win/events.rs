@@ -144,6 +144,7 @@ impl Win {
                 }
                 TermEvent::ChildExit(status) => {
                     tracing::info!(?status, pane = id.0, "child exited");
+                    self.actor_child_exited(id);
                     if !remote {
                         self.sidebar_status(id, id, Event::ChildExit);
                     }
@@ -176,6 +177,7 @@ impl Win {
                         convert::sanitize_title(&msg)
                     ));
                     self.force_frame = true;
+                    self.actor_child_exited(id);
                 }
                 TermEvent::ClipboardStore(_, text) => {
                     // OSC 52 write (SEC-2: allowed by default, size-capped by the core).
@@ -219,6 +221,7 @@ impl Win {
                         self.sidebar_status(id, id, Event::CommandRunning { running });
                     }
                 }
+                TermEvent::ProgramStatus(status) => self.actor_status(id, status.as_ref()),
                 TermEvent::PromptMark(_)
                 | TermEvent::CursorBlinkingChange
                 | TermEvent::ImageDiscarded(_) => {}

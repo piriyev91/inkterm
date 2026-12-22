@@ -106,6 +106,7 @@ mostly in the first stage that builds each profile; the timeouts allow for it.
 | 13 | `e2e-lamp` | T-LAMP real path, hidden (D245) | gui | 600 s | 45 s |
 | 14 | `e2e-wanderer` | T-WAN real path, hidden, `e2e-hooks` | gui | 600 s | 45 s |
 | 15 | `e2e-mark` | T-MARK `mark_idle` real path, hidden, `e2e-hooks` (`docs/specs/result-mark.md` D208) | gui | 600 s | 30 s (unverified) |
+| 15b | `e2e-actor` | T-ACT real path, hidden, `e2e-hooks` (`docs/specs/ai-motion.md` section 5) | gui | 600 s | 25 s |
 | 16 | `e2e-sidebar` | T-SB-E2E `sidebar_e2e` (`docs/specs/sidebar.md` FR-SB-16, section 7): the workspace sidebar real path, hidden (`--bench-hidden`, `--no-flicker`), `e2e-hooks`, hook `INKTERM_SIDEBAR_E2E=script:<name>`: statuses and elapsed text from real zsh PTYs with OSC 133, two and three workspaces, 0 frames / applies / recomputes over 5 s idle (sidebar shown), no view built while hidden, a child keeps its pid when its tab moves to another window | gui | 600 s | 1 min (measured: 4 tests 17 s) |
 | 17 | `e2e-si` | shell integration without an rc edit: real binary, hidden, default login zsh with a temporary `ZDOTDIR` (`shell_integration.inject`), `e2e-hooks` | gui | 600 s | 30 s (unverified) |
 | 18 | `e2e-settings` | T-SET offscreen `NSWindow` | gui | 600 s | 20 s |
@@ -115,6 +116,7 @@ mostly in the first stage that builds each profile; the timeouts allow for it.
 | 22 | `bench` | T-BENCH, `tests/tools/bench.sh` in its default hidden mode; the max frame gap row is load-gated (D261, section 16); the settings drag rows (P-5, `docs/PERF.md` "Live settings drag", now including `sidebar.width`) run a second release binary built with `e2e-hooks` (`target/bench-e2e`); an informational hidden key-latency row (`docs/specs/refactor-step0.md`) uses the same binary | gui | 1800 s | 6-9 min |
 | 23 | `bench-wanderer` | T-BENCH `wan_cpu` (FR-WAN-8), release; an honest FAIL until the M9 WP2 GPU port (D195 status, section 16) | gui | 1200 s | 3-4 min |
 | 24 | `bench-mark` | T-BENCH `mark_cost` (FR-MARK-9, D241), release, hidden, median of 5 rounds against 150 ms | gui | 1200 s | 2-4 min (unverified) |
+| 24b | `bench-actor` | T-BENCH `actor_cpu` (`docs/specs/ai-motion.md` section 4), release, hidden, 3 rounds, step median against 0.50 ms | gui | 1200 s | 1 min |
 | 25 | `bench-sidebar` | T-BENCH `sb_cpu`, `sb_mem`, `sb_mem64` (FR-SB-15, FR-SB-16 R6 and R7, D264), release, hidden, `--no-flicker`, `e2e-hooks`: 5 rounds of shown vs hidden (60 s warm-up + 60 s measured, both runs of a round at once), CPU <= 0.3% of one core and <= 2 frames, memory delta <= 2 MB; 64 panes <= 40 MB per additional pane, 0 frames idle | gui | 1500 s | 12-13 min (unverified) |
 | 26 | `bench-stroke-gpu` | T-BENCH `stroke_gpu` (FR-MARK-9), headless Metal; its early-return skip lines are FAIL, except unusable timestamps: SKIP with `proxy=` (5) | - | 900 s | 1 min |
 | 27 | `bench-session-prov` | PROVISIONAL T-BENCH `session_provisional` (`docs/specs/session-server.md` D-SS-73): replay serialise + apply and a flood-resize step, in-process; a miss is WARN, never FAIL; the summary line carries `provisional=session-prov warn= discarded= loadavg=` | - | 900 s | 5 s |

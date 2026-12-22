@@ -272,9 +272,9 @@ volume = 0.5
 # Silent while Secure Keyboard Entry is on.
 mute_on_secure_input = true
 
-# Letter fall (FR-FX), wanderer (FR-WAN), result mark (FR-MARK) and weather. Global only,
-# not in profiles. `enabled`, `sound`, `wanderer`, `result_mark` and `weather` apply at once;
-# the physics keys apply to the next clear.
+# Letter fall (FR-FX), wanderer (FR-WAN), result mark (FR-MARK), weather and AI status
+# animations. Global only, not in profiles. `enabled`, `sound`, `wanderer`, `result_mark`,
+# `weather` and `ai_motion*` apply at once; the physics keys apply to the next clear.
 [effects]
 # Letters fall when the screen is cleared; off: clears are instant (also off while macOS
 # Reduce Motion is on).
@@ -308,6 +308,26 @@ result_mark = true
 # button on the right of the window cycles it; off while macOS Reduce Motion is on. One of:
 # clear | rain | snow.
 weather = "clear"
+# Animated status of AI tools (OSC 7501) in the pane's corner; off in plain mode.
+ai_motion = true
+# Night, long-session and welcome animations while an AI tool waits.
+ai_motion_mood = true
+# Animation when an AI tool works; random picks a new one each time. One of: random |
+# thinking-face | brain | robot | monocle | nerd-face | writing-hand | laptop | gear |
+# hourglass | light-bulb | crystal-ball | magic-wand | sparkles | magnifying-glass | eyes |
+# speech-bubble | books | cooking | snail.
+ai_motion_working = "random"
+# Animation when an AI tool waits for you; random picks a new one each time. One of: random |
+# bellhop-bell | bell | wave | raised-eyebrow | locked | warning | folded-hands.
+ai_motion_blocked = "random"
+# Animation when an AI tool finished; random picks a new one each time. One of: random |
+# check-mark | party-popper | confetti-ball | partying-face | rocket | trophy | 100 | clap |
+# thumbs-up | salute | direct-hit | fireworks | star-struck | sunglasses | heart-eyes-cat.
+ai_motion_done = "random"
+# Animation when an AI tool failed; random picks a new one each time. One of: random |
+# cross-mark | skull | x-eyes | melting | mind-blown | collision | bomb | bug | fire |
+# broken-chain | sweat | rolling-eyes | scream-cat.
+ai_motion_error = "random"
 
 # Shell integration (FR-SH).
 [shell_integration]

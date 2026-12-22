@@ -107,6 +107,8 @@ pub(crate) struct Pane {
     pub(crate) label_cache: std::cell::RefCell<Option<(Instant, Option<String>)>>,
     /// The command-result mark of this pane (FR-MARK-6; `win/mark.rs` feeds it).
     pub(crate) mark: crate::mark::MarkDriver,
+    /// The AI status actor of this pane (OSC 7501; `win/actor.rs` feeds it).
+    pub(crate) actor: crate::actor::Driver,
     /// What the lamp last targeted in this pane (cell as an absolute line, offset, alt flag,
     /// erase serial): the next cursor move is classified against it (SPEC 3.3, D245).
     pub(crate) lamp_track: Option<inkterm_render::skin::CursorStamp>,
@@ -245,6 +247,7 @@ impl Pane {
             track_alpha: 0.0,
             label_cache: std::cell::RefCell::new(None),
             mark: crate::mark::MarkDriver::default(),
+            actor: crate::actor::Driver::default(),
             lamp_track: None,
             lamp_reset: false,
             name: None,

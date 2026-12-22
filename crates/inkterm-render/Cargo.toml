@@ -13,6 +13,8 @@ readme.workspace = true
 doctest = false
 
 [dependencies]
+# The AI status actor's animated WebP files (docs/specs/ai-motion.md section 4).
+image = { workspace = true, features = ["webp"] }
 wgpu.workspace = true
 cosmic-text.workspace = true
 swash.workspace = true

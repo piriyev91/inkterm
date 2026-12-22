@@ -10,6 +10,7 @@ macro_rules! content {
 }
 
 mod acquire;
+mod actor;
 mod banner;
 mod config;
 mod events;
@@ -304,6 +305,7 @@ impl Drop for Win {
         fall_e2e::finish(self);
         wanderer::e2e_finish(self);
         mark::e2e_finish(self);
+        actor::e2e_finish(self);
         weather::e2e_finish(self);
         // The hotkey panel gets its original class back before winit releases the window.
         self.restore_class();
@@ -577,6 +579,8 @@ pub(crate) struct Win {
     pub(crate) gfx: mark::MarkGfx,
     /// Mark frames drawn (every due frame of every pane; the e2e report and tests).
     pub(crate) mark_frames: u64,
+    /// The AI status actors: picks, places, pixels (`win/actor.rs`).
+    pub(crate) actors: actor::ActorGfx,
 }
 
 /// Size of a window that is not sized by a grid: the hotkey window (full width of a screen,
@@ -1310,6 +1314,7 @@ impl Win {
             wan_output: std::cell::Cell::new(None),
             gfx: mark::MarkGfx::default(),
             mark_frames: 0,
+            actors: actor::ActorGfx::new(wanderer::seed()),
             sidebar: sidebar_glue::SidebarFeed::new(opts.bench_hidden),
             sidebar_paint: sidebar::SidebarPaint::default(),
         };
@@ -1318,6 +1323,7 @@ impl Win {
         }
         win.fall_sync();
         win.wan_sync();
+        win.actor_config();
         win.wan_force_due();
         // A new window is visible; it is key when it is bench-hidden or pinned key (D-SB-s).
         win.sidebar_visible(true);

@@ -274,6 +274,62 @@ fn the_first_pane_runs_in_the_server_and_outlives_the_gui() {
     assert!(!kids.contains(&gui));
 }
 
+/// The clips a hidden run played with a shell that reports working, blocked and then `last`, and
+/// those of a second GUI that attaches to the same pane of the server.
+fn actor_runs(last: &str) -> [Vec<String>; 2] {
+    let exe = mux_exe();
+    let tmp = tempfile::Builder::new()
+        .prefix("ik-ss-e2e-")
+        .tempdir()
+        .unwrap();
+    let mux = mux_root();
+    let home = Home::new(tmp.path(), "a");
+    let shell = home.dir.join("shell");
+    // Only the first pane reports: a hidden second run opens one of its own as well.
+    let script = format!(
+        r#"#!/bin/sh
+say() {{ printf '\033]7501;state=%s\033\\' "$1"; }}
+mkdir '{}' || exec sleep 60
+sleep 1; say working; sleep 2; say blocked; sleep 2; say {last}; sleep 60
+"#,
+        home.dir.join("first").display()
+    );
+    std::fs::write(&shell, script).unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |ms| {
+        let mut cmd = home.command(mux.path(), ms);
+        cmd.env("INKTERM_MUX_EXE", &exe)
+            .env("INKTERM_TEST_SHELL", &shell)
+            .env("INKTERM_ACTOR_E2E", "1");
+        let (_, err) = finish(cmd.spawn().unwrap());
+        err.lines()
+            .filter_map(|l| l.strip_prefix("actor e2e: started group="))
+            .map(|l| l.split(' ').next().unwrap().to_owned())
+            .collect()
+    };
+    let runs = [run(9000), run(3000)];
+    let log = home.log();
+    if let Some(pid) = server_pid(&log) {
+        kill(pid);
+    }
+    assert!(log.contains("remote pane attached"), "{log}");
+    runs
+}
+
+/// T-ACT with a pane of the session server (docs/specs/ai-motion.md FR-PS-2, FR-ACT-2): the states
+/// play like in an in-app pane; after a reattach a result that was seen does not play again, a
+/// program that still works does.
+#[test]
+#[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
+fn a_server_pane_plays_the_status_and_a_reattach_does_not_repeat_the_result() {
+    let [first, again] = actor_runs("done");
+    assert_eq!(first, ["Working", "Blocked", "Done"]);
+    assert!(again.is_empty(), "{again:?}");
+    let [first, again] = actor_runs("working");
+    assert_eq!(first, ["Working", "Blocked", "Working"]);
+    assert_eq!(again, ["Working"]);
+}
+
 /// One GUI run of a window scenario (`INKTERM_WINDOW_E2E`), its stderr read line by line.
 struct Scripted {
     child: Child,

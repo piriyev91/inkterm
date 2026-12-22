@@ -210,6 +210,12 @@ e2e-snow:
 e2e-mark:
     cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 mark_e2e::
 
+# AI status actor real path (docs/specs/ai-motion.md): the real binary, hidden (--bench-hidden, never a
+# visible window), a shell reporting states with OSC 7501: the episodes in order, a pin, the switch,
+# no frame after the last end (needs a GUI session).
+e2e-actor:
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 actor_e2e::
+
 # T-SB-E2E (FR-SB-7, FR-SB-15, FR-SB-16 R2 and R7): the workspace sidebar through the production path: the real
 # binary, hidden (--bench-hidden, never a visible window), the hook INKTERM_SIDEBAR_E2E=script:<name>: three
 # workspaces with `true` / `false` / `sleep 3` in real zsh PTYs (OSC 133), a workspace switch, 0 frames / applies /
@@ -335,6 +341,11 @@ mux-guard:
 # e2e hook minus a no-hook baseline) against the D192 budgets (12% over the appearance, 1.5% over 60 s hard); needs a GUI session.
 bench-wanderer:
     cargo test --release --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --nocapture --test-threads=1 wanderer_cpu::
+
+# T-BENCH actor_cpu: the application's CPU while an AI status clip loops, and its step on the main
+# thread (<= 0.50 ms). Run it alone.
+bench-actor:
+    cargo test --release --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --nocapture --test-threads=1 actor_cpu::
 
 # T-BENCH stroke_gpu (FR-MARK-9): GPU time of a frame that renders the synthetic stroke figure
 # (stroke passes + composite) minus a plain frame at 2x, <= 0.10 ms, with wgpu timestamp queries on

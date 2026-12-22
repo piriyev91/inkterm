@@ -10,4 +10,5 @@ mod t_img_core;
 mod t_ref;
 mod t_sec;
 mod t_sh;
+mod t_status;
 mod vttest;

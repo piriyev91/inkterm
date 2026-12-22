@@ -20,6 +20,7 @@
 //! - [`window`]: the window scene (N pane sheets, one lamp), chrome layer, pane ids.
 #![deny(unsafe_code)]
 
+pub mod actor;
 pub mod atlas;
 pub mod boxdraw;
 pub mod chrome;

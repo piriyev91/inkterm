@@ -98,6 +98,7 @@ impl Win {
             }
             PaneEventKind::Exit { .. } => {
                 self.sidebar_status(id, id, Event::ChildExit);
+                self.actor_child_exited(id);
                 // The on-exit rule runs on the mirror's end: a pane without one subscribes now.
                 if !subscribed
                     && let Some(slot) = self.panes.get(id)

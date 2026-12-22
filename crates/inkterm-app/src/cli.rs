@@ -106,6 +106,14 @@ pub struct Effects {
     pub result_mark: bool,
     /// `effects.weather`: rain or snow in the dark part of the sheet (docs/specs/weather.md).
     pub weather: inkterm_config::schema::Weather,
+    /// `effects.ai_motion*`: the AI status actor, its mood clips and its pinned clips
+    /// (docs/specs/ai-motion.md FR-ACT-6).
+    pub ai_motion: bool,
+    pub ai_mood: bool,
+    pub ai_working: inkterm_config::schema::AiWorking,
+    pub ai_blocked: inkterm_config::schema::AiBlocked,
+    pub ai_done: inkterm_config::schema::AiDone,
+    pub ai_error: inkterm_config::schema::AiError,
     /// Physics, glyph cap and timing of the next trigger.
     pub params: inkterm_render::fall::Params,
 }
@@ -118,6 +126,12 @@ impl Default for Effects {
             wanderer: true,
             result_mark: true,
             weather: inkterm_config::schema::Weather::Clear,
+            ai_motion: true,
+            ai_mood: true,
+            ai_working: inkterm_config::schema::AiWorking::Random,
+            ai_blocked: inkterm_config::schema::AiBlocked::Random,
+            ai_done: inkterm_config::schema::AiDone::Random,
+            ai_error: inkterm_config::schema::AiError::Random,
             params: inkterm_render::fall::Params::default(),
         }
     }

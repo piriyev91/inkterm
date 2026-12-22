@@ -4,8 +4,8 @@
 #   scripts/release-guard.sh [ROOT]     ROOT defaults to the repository root (tests use fixtures)
 #
 # - a `TODO(owner)` placeholder in assets/ASSETS.md or NOTICE;
-# - a shipped asset assets/lottie/<name>.json without a credit line "(shipped as
-#   assets/lottie/<name>.json)" in NOTICE (a bare mention does not count);
+# - a shipped asset assets/lottie/<name>.json or assets/motion/<name>.webp without a credit line
+#   "(shipped as <path>)" in NOTICE (a bare mention does not count);
 # - any tracked file under assets/lottie-src/ (the owner's downloads are never committed);
 # - ROOT is not a git work tree, or git is missing (the tracked-file check cannot run: fail closed).
 
@@ -27,13 +27,11 @@ for f in assets/ASSETS.md NOTICE; do
     fi
 done
 
-if [ -d "$ROOT/assets/lottie" ]; then
-    for a in "$ROOT"/assets/lottie/*.json; do
-        [ -f "$a" ] || continue
-        name="assets/lottie/$(basename "$a")"
-        grep -qF "(shipped as $name)" "$ROOT/NOTICE" 2>/dev/null || finding notice "$name"
-    done
-fi
+for a in "$ROOT"/assets/lottie/*.json "$ROOT"/assets/motion/*.webp; do
+    [ -f "$a" ] || continue
+    name="${a#"$ROOT"/}"
+    grep -qF "(shipped as $name)" "$ROOT/NOTICE" 2>/dev/null || finding notice "$name"
+done
 
 if ! git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     finding git "$ROOT is not a git work tree or git is missing"

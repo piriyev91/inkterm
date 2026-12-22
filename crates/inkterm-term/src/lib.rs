@@ -24,6 +24,7 @@ mod pane;
 mod preparse;
 mod reports;
 mod snapshot;
+mod status;
 mod sys;
 mod terminal;
 mod types;

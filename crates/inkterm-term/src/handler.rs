@@ -30,6 +30,7 @@ use crate::lines::LineTracker;
 use crate::listener::{Listener, Pending};
 use crate::logical::{self, SavedAnchors};
 use crate::modes::{KittySet, ModeStore};
+use crate::status::StatusStore;
 use crate::types::{LineId, PromptMark, PromptMarkKind, Screen};
 
 /// Prompt marks kept per pane.
@@ -113,6 +114,8 @@ pub(crate) struct CoreState {
     pub(crate) erase_serial: u32,
     /// The active character set (SO / SI): the core does not expose it, `replay` needs it.
     pub(crate) active_charset: CharsetIndex,
+    /// OSC 7501 records (docs/specs/ai-motion.md FR-PS-2).
+    pub(crate) status: StatusStore,
 }
 
 impl CoreState {
@@ -139,6 +142,7 @@ impl CoreState {
             fall: FallState::new(),
             erase_serial: 0,
             active_charset: CharsetIndex::default(),
+            status: StatusStore::default(),
         }
     }
 
@@ -148,6 +152,13 @@ impl CoreState {
 
     pub(crate) fn emit(&self, event: crate::types::TermEvent) {
         self.queue.lock().push_back(Pending::Event(event));
+    }
+
+    /// Reports the shown program status when it changed.
+    pub(crate) fn status_changed(&mut self) {
+        if let Some(shown) = self.status.changed() {
+            self.emit(crate::types::TermEvent::ProgramStatus(shown));
+        }
     }
 
     pub(crate) fn add_mark(&mut self, mark: StoredMark) {
@@ -1106,6 +1117,8 @@ impl Handler for Wrapper<'_> {
         self.st.active_charset = CharsetIndex::default();
         self.term.reset_state();
         self.st.img.clear_all();
+        self.st.status.clear("");
+        self.st.status_changed();
         self.st.cursor_style_set = false;
         self.st.cursor_blink = None;
         let lines = self.lines();

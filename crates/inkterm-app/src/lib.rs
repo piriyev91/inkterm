@@ -8,6 +8,7 @@
 
 mod a11y;
 mod act;
+mod actor;
 mod app;
 #[cfg(test)]
 mod arch_rules;

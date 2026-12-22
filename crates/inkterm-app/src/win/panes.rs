@@ -941,6 +941,7 @@ impl Win {
                         "session server: a pane did not start again: {e}"
                     );
                     self.panes.at_mut(id).pane.hold = Some("[session server stopped]".to_owned());
+                    self.actor_child_exited(id);
                 }
             }
         }

@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.18](https://github.com/piriyev91/inkterm/compare/v0.1.17...v0.1.18) - 2026-12-22
+
+### Fixed
+
+- *(app)* keep the result mark clear of the Games button, smaller DMG ([#58](https://github.com/piriyev91/inkterm/pull/58))
+
 ## [0.1.17](https://github.com/piriyev91/inkterm/compare/v0.1.16...v0.1.17) - 2026-12-22
 
 ### Added

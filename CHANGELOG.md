@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.17](https://github.com/piriyev91/inkterm/compare/v0.1.16...v0.1.17) - 2026-12-22
+
+### Added
+
+- *(motion)* animated AI status in the pane corner ([#56](https://github.com/piriyev91/inkterm/pull/56))
+
 ## [0.1.16](https://github.com/piriyev91/inkterm/compare/v0.1.15...v0.1.16) - 2026-12-21
 
 ### Fixed

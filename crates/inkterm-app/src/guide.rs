@@ -114,31 +114,6 @@ pub(crate) fn mark_seen(dir: &Path) {
     }
 }
 
-/// The folder of the clips: `Contents/Resources/guide/` of the app bundle when `exe` is
-/// `Contents/MacOS/<binary>`, else (a development build) the repository's `assets/guide/`.
-fn clips_dir(exe: Option<&Path>, repo_assets: Option<&Path>) -> Option<PathBuf> {
-    exe.and_then(Path::parent)
-        .and_then(Path::parent)
-        .map(|contents| contents.join("Resources").join("guide"))
-        .filter(|dir| dir.is_dir())
-        .or_else(|| {
-            let dir = repo_assets?.join("guide");
-            dir.is_dir().then_some(dir)
-        })
-}
-
-/// The clip folder of the running app.
-fn running_clips_dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe()
-        .ok()
-        .map(|p| p.canonicalize().unwrap_or(p));
-    #[cfg(debug_assertions)]
-    let repo = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"));
-    #[cfg(not(debug_assertions))]
-    let repo: Option<PathBuf> = None;
-    clips_dir(exe.as_deref(), repo.as_deref())
-}
-
 /// Content size of the window, in points.
 const WINDOW: (f64, f64) = (640.0, 560.0);
 /// The clip's frame: the recordings are 3002 x 1724.
@@ -212,7 +187,7 @@ impl GuideWindow {
             target: OnceCell::new(),
             ui: OnceCell::new(),
             step: Cell::new(0),
-            clips: running_clips_dir(),
+            clips: crate::resources::dir("guide"),
             playing: RefCell::new(None),
             close_token: RefCell::new(None),
             placed: Cell::new(false),
@@ -512,27 +487,5 @@ mod tests {
             "a user from before the guide has a session"
         );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_bundle_folder_wins_over_the_repository() {
-        let root = std::env::temp_dir().join(format!("inkterm-guide-dir-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let bundle = root.join("Inkterm.app/Contents");
-        std::fs::create_dir_all(bundle.join("MacOS")).unwrap();
-        std::fs::create_dir_all(bundle.join("Resources/guide")).unwrap();
-        std::fs::create_dir_all(root.join("assets/guide")).unwrap();
-        let exe = bundle.join("MacOS/inkterm");
-        let repo = root.join("assets");
-        assert_eq!(
-            clips_dir(Some(&exe), Some(&repo)),
-            Some(bundle.join("Resources/guide"))
-        );
-        let loose = root.join("bin/inkterm");
-        assert_eq!(
-            clips_dir(Some(&loose), Some(&repo)),
-            Some(repo.join("guide"))
-        );
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

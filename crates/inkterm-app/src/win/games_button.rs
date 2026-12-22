@@ -4,15 +4,20 @@
 use super::Win;
 use crate::app::UserEvent;
 use inkterm_render::chrome::{self, Metrics};
+use inkterm_render::mark::{MAX_BOX_PT, RIGHT_INSET_PT};
 use inkterm_render::model::geometry::{Rect, TITLEBAR_PT};
 use inkterm_render::window::{Chrome, ChromeText};
 use winit::dpi::PhysicalPosition;
 use winit::window::CursorIcon;
 
-/// Pill size and its inset from the window's right edge (pt).
+/// Pill size (pt).
 pub(crate) const PILL_W_PT: f32 = 72.0;
 const PILL_H_PT: f32 = 20.0;
-const RIGHT_PT: f32 = 12.0;
+/// Inset of the pill from the window's right edge in the tab bar (pt).
+const BAR_RIGHT_PT: f32 = 12.0;
+/// The same in the title strip, where the command result mark plays at the right end: the
+/// mark's box and a 7 pt gap stay free (pt).
+const STRIP_RIGHT_PT: f32 = RIGHT_INSET_PT + MAX_BOX_PT + 7.0;
 /// Room the tab bar keeps free for the pill: its width and an 8 pt gap (pt).
 pub(crate) const PILL_ROOM_PT: f64 = PILL_W_PT as f64 + 8.0;
 /// Windows narrower than this show no pill (pt).
@@ -22,17 +27,17 @@ const PANEL: u32 = 0x1E_18_15;
 const RING: u32 = 0xE8_B4_5A;
 const CREAM: u32 = 0xE6_DA_C6;
 
-/// The pill in points for a window `width_pt` wide whose title band is `band_pt` high; `None`
-/// when the window is too narrow.
-pub(crate) fn pill_rect_pt(width_pt: f32, band_pt: f32) -> Option<Rect> {
+/// The pill in points for a window `width_pt` wide, `right_pt` from its right edge in a band
+/// `band_pt` high; `None` when the window is too narrow.
+fn pill_rect_pt(width_pt: f32, band_pt: f32, right_pt: f32) -> Option<Rect> {
     if width_pt < MIN_WINDOW_PT {
         return None;
     }
     let y0 = ((band_pt - PILL_H_PT) / 2.0).max(0.0);
     Some(Rect {
-        x0: width_pt - RIGHT_PT - PILL_W_PT,
+        x0: width_pt - right_pt - PILL_W_PT,
         y0,
-        x1: width_pt - RIGHT_PT,
+        x1: width_pt - right_pt,
         y1: y0 + PILL_H_PT,
     })
 }
@@ -45,12 +50,12 @@ impl Win {
         }
         let s = self.window.scale_factor() as f32;
         let width_pt = self.window.inner_size().width as f32 / s;
-        let band = if self.model.tab_bar_visible() {
-            crate::layout::TAB_BAR_PT as f32
+        let (band, right) = if self.model.tab_bar_visible() {
+            (crate::layout::TAB_BAR_PT as f32, BAR_RIGHT_PT)
         } else {
-            TITLEBAR_PT
+            (TITLEBAR_PT, STRIP_RIGHT_PT)
         };
-        pill_rect_pt(width_pt, band).map(|r| Rect {
+        pill_rect_pt(width_pt, band, right).map(|r| Rect {
             x0: r.x0 * s,
             y0: r.y0 * s,
             x1: r.x1 * s,
@@ -129,12 +134,19 @@ mod tests {
 
     #[test]
     fn the_pill_sits_at_the_right_end_of_the_band() {
-        let r = pill_rect_pt(800.0, 28.0).expect("shown");
-        assert!((r.x1 - 788.0).abs() < 1e-3);
-        assert!((r.w() - PILL_W_PT).abs() < 1e-3);
+        let bar = pill_rect_pt(800.0, 30.0, BAR_RIGHT_PT).expect("shown");
+        assert!((bar.x1 - 788.0).abs() < 1e-3);
+        assert!((bar.w() - PILL_W_PT).abs() < 1e-3);
+        assert!((bar.y0 - 5.0).abs() < 1e-3 && (bar.y1 - 25.0).abs() < 1e-3);
+        assert!(pill_rect_pt(399.0, 28.0, STRIP_RIGHT_PT).is_none());
+    }
+
+    /// The result mark of the title strip is not covered: its largest box, `RIGHT_INSET_PT`
+    /// from the edge, starts right of the pill and its hover ring (2 pt).
+    #[test]
+    fn the_pill_leaves_the_result_mark_free_in_the_title_strip() {
+        let r = pill_rect_pt(800.0, 28.0, STRIP_RIGHT_PT).expect("shown");
         assert!((r.y0 - 4.0).abs() < 1e-3 && (r.y1 - 24.0).abs() < 1e-3);
-        let bar = pill_rect_pt(800.0, 30.0).expect("shown");
-        assert!((bar.y0 - 5.0).abs() < 1e-3);
-        assert!(pill_rect_pt(399.0, 28.0).is_none());
+        assert!(r.x1 + 2.0 < 800.0 - RIGHT_INSET_PT - MAX_BOX_PT);
     }
 }

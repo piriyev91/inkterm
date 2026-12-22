@@ -52,6 +52,7 @@ mod notify;
 mod pane;
 mod paste;
 mod print;
+mod resources;
 mod responder;
 mod search;
 mod select;

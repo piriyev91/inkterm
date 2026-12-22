@@ -64,14 +64,15 @@ impl ActorGfx {
     }
 }
 
-/// Decodes `file` on a thread of its own (a few ms; nothing is kept once the actor is gone).
+/// Reads and decodes `file` on a thread of its own (a few ms; nothing is kept once the actor is
+/// gone).
 fn load(file: &'static ClipFile) -> Loading {
     let (tx, rx) = std::sync::mpsc::channel();
     // Without a thread the sender is dropped and the episode ends unseen.
     let _ = std::thread::Builder::new()
         .name("actor-clip".to_owned())
         .spawn(move || {
-            let _ = tx.send(Clip::decode(file.webp));
+            let _ = tx.send(crate::resources::clip(file));
         });
     rx
 }

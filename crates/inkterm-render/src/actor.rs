@@ -24,13 +24,19 @@ pub enum Group {
     Mood,
 }
 
-/// One shipped file.
+/// One shipped file of `assets/motion/`; the application reads it from its bundle.
 #[derive(Debug)]
 pub struct ClipFile {
     /// File name without extension; the value of the pin keys in the config file.
     pub name: &'static str,
     pub group: Group,
-    pub webp: &'static [u8],
+}
+
+impl ClipFile {
+    #[must_use]
+    pub fn file_name(&self) -> String {
+        format!("{}.webp", self.name)
+    }
 }
 
 macro_rules! clip {
@@ -38,7 +44,6 @@ macro_rules! clip {
         ClipFile {
             name: $name,
             group: Group::$group,
-            webp: include_bytes!(concat!("../../../assets/motion/", $name, ".webp")),
         }
     };
 }
@@ -251,13 +256,17 @@ mod tests {
         let listed = listed();
         assert_eq!(listed.len(), CLIPS.len());
         let notice = include_str!("../../../NOTICE");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/motion");
+        let dir = &dir;
         std::thread::scope(|s| {
             for (chunk, rows) in CLIPS.chunks(16).zip(listed.chunks(16)) {
                 s.spawn(move || {
                     for (c, (name, group, frames, ms)) in chunk.iter().zip(rows) {
                         assert_eq!(c.name, name);
                         assert_eq!(format!("{:?}", c.group).to_lowercase(), *group, "{name}");
-                        let clip = Clip::decode(c.webp).expect(name);
+                        let clip =
+                            Clip::decode(&std::fs::read(dir.join(c.file_name())).expect(name))
+                                .expect(name);
                         assert_eq!(clip.frames(), *frames, "{name}");
                         let want = f64::from(*ms) / 1000.0;
                         assert!((clip.seconds() - want).abs() < 1e-6, "{name}");

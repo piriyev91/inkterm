@@ -553,7 +553,7 @@ mod tests {
 
     fn load(file: &'static ClipFile) -> Loading {
         let (tx, rx) = channel();
-        tx.send(Clip::decode(file.webp)).unwrap();
+        tx.send(crate::resources::clip(file)).unwrap();
         rx
     }
 

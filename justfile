@@ -445,6 +445,9 @@ bundle:
     # The guide window's clips (src/guide.rs).
     mkdir -p "$app/Contents/Resources/guide"
     install -m 0644 assets/guide/*.mp4 "$app/Contents/Resources/guide/"
+    # The AI status clips (src/win/actor.rs): here and not in the binary, which holds two slices.
+    mkdir -p "$app/Contents/Resources/motion"
+    install -m 0644 assets/motion/*.webp "$app/Contents/Resources/motion/"
     # Sparkle 2 for updates (src/update.rs), fetched and verified by `just sparkle`.
     test -d target/sparkle/Sparkle.framework || { echo "run just sparkle first"; exit 1; }
     mkdir -p "$app/Contents/Frameworks"
@@ -461,7 +464,7 @@ bundle:
 # Homebrew rustc on PATH is not used) with home and workspace paths remapped (D124), joins the
 # slices with `lipo`, assembles the bundle like `just bundle`, signs it ad hoc with the hardened
 # runtime and one entitlement, library validation off for Sparkle (D125; no notarization, no network) and runs `hdiutil create` on
-# Inkterm.app plus an /Applications symlink (D126; `hdiutil create` is deprecated in favour of
+# Inkterm.app plus an /Applications symlink (D126; LZMA, readable from macOS 10.15 on; `hdiutil create` is deprecated in favour of
 # `diskutil image` and is kept on purpose). The x86_64 slice is only inspected locally (no
 # Rosetta, D104); its smoke run is a CI job.
 dist_toolchain := "1.98.1"
@@ -531,6 +534,9 @@ dist:
     # The guide window's clips (src/guide.rs).
     mkdir -p "$app/Contents/Resources/guide"
     install -m 0644 assets/guide/*.mp4 "$app/Contents/Resources/guide/"
+    # The AI status clips (src/win/actor.rs): here and not in the binary, which holds two slices.
+    mkdir -p "$app/Contents/Resources/motion"
+    install -m 0644 assets/motion/*.webp "$app/Contents/Resources/motion/"
     # Sparkle 2 for updates (src/update.rs), fetched and verified by `just sparkle`.
     test -d target/sparkle/Sparkle.framework || { echo "run just sparkle first"; exit 1; }
     mkdir -p "$app/Contents/Frameworks"
@@ -551,7 +557,7 @@ dist:
     mkdir -p "$stage"
     cp -R "$app" "$stage/Inkterm.app"
     ln -s /Applications "$stage/Applications"
-    hdiutil create -volname Inkterm -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg" >/dev/null
+    hdiutil create -volname Inkterm -srcfolder "$stage" -fs HFS+ -format ULMO -ov "$dmg" >/dev/null
     rm -rf "$stage"
     echo "dist: $app $version ($(lipo -archs "$app/Contents/MacOS/inkterm"))"
     echo "dist: $dmg ($(du -h "$dmg" | cut -f1))"

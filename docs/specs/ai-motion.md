@@ -236,7 +236,10 @@ No macOS notification is posted by this feature (D356).
   `NOTICE` section 6: credit, licence URL, "resized to 96 px and re-encoded as WebP", and one
   "(shipped as assets/motion/<name>.webp)" line per file. `scripts/release-guard.sh` checks those
   lines for `assets/motion/*.webp` as it does for `assets/lottie/*.json`.
-- Embedding: `include_bytes!` per file in the catalog of `crates/inkterm-render/src/actor.rs`.
+- Shipping: the files lie in `Contents/Resources/motion/` of the bundle (`just bundle`, `just dist`)
+  and are read when a clip is picked (`crates/inkterm-app/src/resources.rs`; a development build
+  reads `assets/motion/`). They are not compiled in: a universal binary would hold them twice.
+  The catalog of names is in `crates/inkterm-render/src/actor.rs`.
 
 ---
 

@@ -8,10 +8,10 @@ the reference) and two grilling rounds.
 
 ## Opening
 
-- A "Games" pill sits at the right end of every terminal window's title strip: 12 pt from the
-  right edge, vertically centred in the strip (28 pt), 72 x 20 pt, a dark panel (#1E1815) with
+- A "Games" pill sits at the right end of every terminal window's title strip: 46 pt from the
+  right edge (the command result mark plays in that corner and stays visible), vertically centred in the strip (28 pt), 72 x 20 pt, a dark panel (#1E1815) with
   an amber ring (#E8B45A, 1 pt; 2 pt on hover) and cream text (#E6DAC6). With the tab bar shown
-  it sits at the right end of the tab bar (30 pt band) and the tabs end 8 pt before it (the
+  it sits 12 pt from the right end of the tab bar (30 pt band) and the tabs end 8 pt before it (the
   tab layout keeps that room whenever the pill can show). Not in the hotkey window, in full screen, or in a window
   narrower than 400 pt. A press on it is the pill's, not the title bar's (no window drag).
 - A click opens the Games window, or brings it to the front when it is open. There is one Games

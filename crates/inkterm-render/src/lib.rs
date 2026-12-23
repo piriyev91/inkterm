@@ -37,6 +37,7 @@ pub mod mark;
 pub mod maze;
 pub mod maze_overlay;
 pub mod model;
+pub mod picture;
 pub mod scene;
 pub mod skin;
 pub mod stroke;

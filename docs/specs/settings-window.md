@@ -153,7 +153,10 @@ rows follow them under sub-headings in the artboard's style ("Paper and ink", "K
 | Theme (artboard) | `appearance.theme` | Segmented Lamp / Daylight | |
 | Follow system appearance (artboard) | `appearance.follow_system` | Toggle | |
 | Plain mode (artboard) | `appearance.plain` | Toggle | |
-| Scheme | `appearance.scheme` | Select: Paper, Night and the nine themes of `ready-themes.md` | |
+| Scheme | `appearance.scheme` | Select: Paper, Night and the themes of `ready-themes.md` | |
+| *Sub-heading "Background"* | | | |
+| Picture blur, Picture strength, Calm behind text | `background.blur`, `background.strength`, `background.calm_text` | Slider 0..1, step 0.05 (three rows) | No picture in the scheme, daylight, plain mode |
+| Darkness outside the light | `background.shadow` | Slider 0..1, step 0.05 | Lamp off, fan model, daylight, plain mode |
 | *"Paper and ink" (artboard)* | | | |
 | Paper texture (artboard) | `paper.texture` | Slider 0..2, step 0.1 | |
 | Ink (artboard) | `ink.style` | Segmented Fresh / Seasoned / Worn / Clean | |

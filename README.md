@@ -42,7 +42,7 @@ There is nothing to configure for the states: Claude Code 2.1.295 or later repor
 Any other tool that speaks the OSC 7501 program status protocol works the same way. Press
 **Cmd+B** if the sidebar is hidden.
 
-## Eleven looks
+## Forty-one looks
 
 ![Nine terminal windows: warm brown, blueprint blue with a grid, emerald, darkroom red, amber with scan lines, green and violet, indigo with stars, parchment, pink](docs/readme/themes.webp)
 
@@ -55,6 +55,19 @@ ink and light.
   not reach.
 - **Parchment** and **Sakura** are light: an old manuscript and pale pink paper.
 - **Paper** and **Night** are the originals, and take any paper colour you like.
+
+Thirty more came later, 29 of them with a picture behind the text:
+
+![Twelve terminal windows with a picture behind the text: fireflies in a forest, black marble with gold, the Baku skyline, a nebula, sky lanterns, a pink dawn, burning hills, crystals, northern lights, maple leaves, a geode, gold-mended stone](docs/readme/picture-themes.webp)
+
+- **Night scenes**: Firefly, Baku, Highlands, Rain, Lanterns, Mushroom, Lagoon, Polar, Bamboo, Hanami,
+  Maple, Meteor, Yanardag, Nebula, Abyss, Caspian, Sahara.
+- **Stone and light**: Onyx, Magma, Crystal, Malachite, Lapis, Geode, Kintsugi, Garnet.
+- **Drawn by hand**: Shebeke, Chalkboard, Circuit, and the light ones, Dawn and Newsprint.
+
+The picture turns soft and dim behind letters, so text stays easy to read. **Settings > Appearance >
+Background** has the blur, the strength, that calm behind text, and how dark it gets where the lamp
+does not reach.
 
 ## Things to play with
 
@@ -78,7 +91,7 @@ animations have their own switches in Settings, and macOS Reduce Motion is respe
 
 ## Features
 
-- **The look**: two themes (lamp and daylight), eleven colour schemes, ink styles, paper texture, a lamp that follows
+- **The look**: two themes (lamp and daylight), 41 colour schemes, 29 with a picture, ink styles, paper texture, a lamp that follows
   the cursor, and a one-switch plain mode that removes every legibility-affecting effect.
 - **AI sessions**: live state of Claude Code in the sidebar and the pane's corner, Cmd+J to the
   one that waits, sessions that survive a quit and resume after a reboot (both optional).

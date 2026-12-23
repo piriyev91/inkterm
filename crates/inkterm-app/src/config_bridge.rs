@@ -19,7 +19,7 @@ use inkterm_config::{
     Config, ConfigWatcher, Diagnostic, LiveConfig, LoadResult, Loaded, Resolved, load_or_default,
 };
 use inkterm_render::model::look::{
-    BottomGates, InkStyle, LampModel, LampParams, Look, Scheme, ThemeKind,
+    Background, BottomGates, InkStyle, LampModel, LampParams, Look, Scheme, ThemeKind,
 };
 use inkterm_render::model::palette::ColorMode;
 use inkterm_render::model::ready::ReadyTheme;
@@ -73,6 +73,7 @@ impl Tuning {
         look.ready = self.ready;
         look.strike_animation = self.strike_animation;
         look.lit_clean = self.lit_clean;
+        look.background = self.background;
     }
 }
 
@@ -160,6 +161,12 @@ fn tuning(c: &Config) -> Tuning {
         night_paper: c.paper.night_color.map(|colour| colour.0),
         strike_animation: c.ink.strike_animation,
         lit_clean: c.ink.lit_clean,
+        background: Background {
+            blur: c.background.blur,
+            strength: c.background.strength,
+            calm_text: c.background.calm_text,
+            shadow: c.background.shadow,
+        },
     }
 }
 

@@ -30,6 +30,7 @@ mod latency_e2e;
 mod mark;
 mod pace;
 mod panes;
+mod picture;
 mod point;
 mod quickbar;
 mod remote_glue;
@@ -432,6 +433,8 @@ pub(crate) struct Win {
     pub(crate) config: wgpu::SurfaceConfiguration,
     pub(crate) gpu: Gpu,
     pub(crate) renderer: Renderer,
+    /// The theme picture the renderer has.
+    picture: picture::Loaded,
     /// Look settings (theme, plain mode, style, lamp, accessibility overrides).
     pub(crate) look: Look,
     /// Lamp parameters of the preset (and `--lamp-follow-ms`) before the candidate and the
@@ -1104,6 +1107,8 @@ impl Win {
         );
         renderer.add_pane(rid(first)).set_layout(&geo);
         renderer.set_look(&eff, o.colors);
+        let mut shown = None;
+        picture::sync(&mut renderer, &mut shown, &eff);
         renderer.set_cursor_colour(o.cursor_colour);
         renderer.set_selection_colour(o.selection_colour);
         let mut skin = Skin::new();
@@ -1240,6 +1245,7 @@ impl Win {
             config,
             gpu,
             renderer,
+            picture: shown,
             look,
             base_lamp,
             lamp_candidate: opts.lamp_candidate,
@@ -1369,6 +1375,7 @@ impl Win {
             self.window.set_theme(Some(theme));
         }
         self.renderer.set_look(&eff, self.mode);
+        picture::sync(&mut self.renderer, &mut self.picture, &eff);
         self.each_skin(|s, _| s.settings_changed());
         self.force_frame = true;
         // The bottom padding holds the fixture only while it is shown (SPEC 3.3.3): the grid is

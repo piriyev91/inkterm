@@ -231,6 +231,7 @@ const VISIBLE: &[(&str, &str)] = &[
         "[appearance]\nscheme = \"night\"\n[paper]\nnight_color = \"#707070\"\n",
     ),
     ("paper.texture", "[paper]\ntexture = 2.0\n"),
+    ("background.shadow", "[background]\nshadow = 0.0\n"),
     ("ink.style", "[ink]\nstyle = \"worn\"\n"),
     ("ink.darkness", "[ink]\ndarkness = 0.7\n"),
     (

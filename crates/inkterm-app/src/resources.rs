@@ -1,5 +1,5 @@
 //! Folders of data files that ship next to the binary, in `Contents/Resources/` of the app bundle:
-//! the guide's recordings and the AI status clips. A universal binary would hold them twice.
+//! the guide's recordings, the AI status clips and the themes' pictures. A universal binary would hold them twice.
 
 use inkterm_render::actor::{Clip, ClipFile};
 use std::path::{Path, PathBuf};

@@ -33,8 +33,11 @@ struct Post {
     fixture2: vec4<f32>,   // bottom padding top y, bottom y (px), desk visible (0/1), flicker multiplier
     clip: vec4<f32>,       // fixture glow clip: left x, right x (px), fixture deferred (1: drawn by `fs_fixture` above the falling glyphs, 0: here), turn of the fixture (rad, clockwise)
     sel: vec4<f32>,        // selection highlighter rgb (linear), its mix with the paper (D338)
-    right: vec4<f32>,      // ready-made theme (docs/specs/ready-themes.md): light on the right of the lamp rgb, effect (0 none, 1 grid, 2 scan lines, 3 stars)
+    right: vec4<f32>,      // ready-made theme (docs/specs/ready-themes.md): light on the right of the lamp rgb, effect (0 none, 1 grid, 2 scan lines, 3 stars, 4 halftone dots)
     body: vec4<f32>,       // its fixture body rgb, 0 = no theme, 1 = theme, 2 = theme with two lights
+    scene: vec4<f32>,      // the theme's picture: drawn (0/1), strength, calm behind text, strength of the effects
+    scene_uv: vec4<f32>,   // window px to picture coordinates: scale x, y, offset x, y
+    shade: vec4<f32>,      // `background.shadow`: darkening of the sheet and of lit chrome where the lamp does not reach, the light it starts and ends at
     fig: array<FigBox, 12>, // figures: the wanderer, the result marks (FR-MARK-5), the AI actors (D358)
     fig_count: vec4<u32>,  // figures in use (entries 0 .. count), unused x3
     // Per pane, 6 vec4: sheet rect (x0, y0, x1, y1), grid (origin x, y, cell w, h), info (cols,

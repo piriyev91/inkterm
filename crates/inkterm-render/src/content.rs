@@ -183,6 +183,37 @@ pub struct Preedit {
     pub selected: Option<(usize, usize)>,
 }
 
+/// Blanks between two words that still count as text in [`Content::text_mask`].
+const MASK_GAP: usize = 4;
+/// The mask one and two cells away from text. The shader takes 0.68 as full, so every pixel of
+/// a text cell is.
+const MASK_NEAR: u32 = 168;
+const MASK_FAR: u32 = 84;
+
+/// One row of [`Content::text_mask`]: the text cells, the short gaps between them, two cells
+/// around.
+fn spread_row(on: &[bool], out: &mut [u8]) {
+    let mut last: Option<usize> = None;
+    for (x, _) in on.iter().enumerate().filter(|(_, on)| **on) {
+        let gap = last.filter(|l| x - l <= MASK_GAP + 1).map_or(x, |l| l + 1);
+        out[gap..=x].fill(255);
+        last = Some(x);
+    }
+    let full: Vec<bool> = out.iter().map(|v| *v == 255).collect();
+    for x in (0..on.len()).filter(|x| !full[*x]) {
+        let has = |d: usize| {
+            x.checked_sub(d).is_some_and(|i| full[i]) || full.get(x + d).copied().unwrap_or(false)
+        };
+        out[x] = if has(1) {
+            MASK_NEAR as u8
+        } else if has(2) {
+            MASK_FAR as u8
+        } else {
+            0
+        };
+    }
+}
+
 /// Glyph key bit of the sharp, padded rasters of `ink.lit_clean` (no baked bleed).
 const LIT_CLEAN_KEY: u32 = 0x100;
 
@@ -333,6 +364,8 @@ pub struct Content {
     overlay_box: Option<[f32; 4]>,
     /// Instance count of the rows as last concatenated.
     rows_instances: u32,
+    /// The rows or the composition changed since the renderer took [`Content::text_mask`].
+    pub(crate) mask_dirty: bool,
     stats: PrepareStats,
 }
 
@@ -375,6 +408,7 @@ impl Content {
             overlay_region: None,
             overlay_box: None,
             rows_instances: 0,
+            mask_dirty: true,
             stats: PrepareStats::default(),
         }
     }
@@ -510,6 +544,7 @@ impl Content {
         if self.preedit != preedit {
             self.preedit = preedit;
             self.cursor_dirty = true;
+            self.mask_dirty = true;
         }
     }
 
@@ -621,6 +656,7 @@ impl Content {
         self.globals_dirty = false;
         self.epoch = g.epoch;
         rows_changed |= rebuilt > 0;
+        self.mask_dirty |= rows_changed;
         self.concat(rows_changed);
         self.rows_changed = rows_changed;
         self.overlay_region = if rows_changed {
@@ -630,6 +666,52 @@ impl Content {
         };
         self.stats.rows_rebuilt = rebuilt;
         true
+    }
+
+    /// Where the text is, one byte per cell (docs/specs/ready-themes.md FR-RT-9): 255 on text
+    /// and in gaps of up to [`MASK_GAP`] blanks, less in the cells around it, 0 far from it.
+    pub(crate) fn text_mask(&self) -> Vec<u8> {
+        let Some(geo) = self.geo else {
+            return Vec::new();
+        };
+        let (cols, rows) = (geo.cols.max(1) as usize, geo.rows.max(1) as usize);
+        let mut on = vec![false; cols * rows];
+        for (row, line) in self.rows.iter().zip(on.chunks_exact_mut(cols)) {
+            for (cell, on) in row.cells.iter().zip(line) {
+                *on = cell.flags & flags::HIDDEN == 0
+                    && ((cell.ch != ' ' && cell.ch != '\0')
+                        || cell.flags & (flags::SPACER | flags::STRIKE | flags::ANY_UNDERLINE)
+                            != 0);
+            }
+        }
+        if let Some(p) = &self.preedit {
+            let from = p.row as usize * cols + p.col as usize;
+            // Double-width characters take two cells.
+            let to = (from + 2 * p.text.chars().count()).min((p.row as usize + 1) * cols);
+            if let Some(cells) = on.get_mut(from..to) {
+                cells.fill(true);
+            }
+        }
+        let mut flat = vec![0u8; cols * rows];
+        for (line, out) in on.chunks_exact(cols).zip(flat.chunks_exact_mut(cols)) {
+            spread_row(line, out);
+        }
+        let mut out = flat.clone();
+        for y in 0..rows {
+            for (dy, k) in [(1, MASK_NEAR), (2, MASK_FAR)] {
+                for from in [y.checked_sub(dy), Some(y + dy).filter(|r| *r < rows)]
+                    .into_iter()
+                    .flatten()
+                {
+                    for x in 0..cols {
+                        let v = (u32::from(flat[from * cols + x]) * k / 255) as u8;
+                        let cell = &mut out[y * cols + x];
+                        *cell = (*cell).max(v);
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Concatenates the rows' instances into `staging` (only when `rows` changed) and the

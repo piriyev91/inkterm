@@ -11,6 +11,7 @@ pub mod lamp;
 pub mod look;
 pub mod palette;
 pub mod ready;
+mod ready_table;
 pub mod seed;
 #[cfg(test)]
 mod sheet_contrast_tests;

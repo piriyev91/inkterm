@@ -10,7 +10,7 @@ use std::time::Duration;
 use inkterm_config::keys::{Binding, Chord};
 
 use inkterm_render::model::look::{
-    BottomGates, InkStyle, LampCandidate, LampModel, Preset, Scheme, ThemeKind,
+    Background, BottomGates, InkStyle, LampCandidate, LampModel, Preset, Scheme, ThemeKind,
 };
 use inkterm_render::model::palette::ColorMode;
 use inkterm_render::model::ready::ReadyTheme;
@@ -73,6 +73,8 @@ pub struct Tuning {
     pub strike_animation: bool,
     /// `ink.lit_clean`: ink in the lamp's light is drawn clean.
     pub lit_clean: bool,
+    /// `[background]`.
+    pub background: Background,
 }
 
 impl Default for Tuning {
@@ -92,6 +94,7 @@ impl Default for Tuning {
             strike_animation: true,
             // The schema default (`ink.lit_clean = true`).
             lit_clean: true,
+            background: Background::default(),
         }
     }
 }
@@ -494,7 +497,11 @@ S soft lamp, 1 / 2 / 9 / 0 lamp cone):
       --theme lamp|daylight      theme (default lamp)
       --scheme NAME              colour scheme of the lamp theme (default: appearance.scheme):
                              paper | night | dusk | blueprint | emerald | darkroom | phosphor |
-                             aurora | cosmos | parchment | sakura
+                             aurora | cosmos | parchment | sakura | firefly | onyx | baku |
+                             nebula | highlands | rain | dawn | caspian | abyss | magma |
+                             shebeke | chalkboard | circuit | sahara | newsprint | lanterns |
+                             mushroom | crystal | lagoon | polar | bamboo | hanami | maple |
+                             meteor | yanardag | malachite | lapis | geode | kintsugi | garnet
       --follow-system            macOS Light selects daylight, Dark selects lamp
       --plain                    plain mode (no legibility-reducing effect)
       --ink-style STYLE          fresh | seasoned | worn | clean (default fresh)

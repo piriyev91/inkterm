@@ -17,6 +17,8 @@ pub enum Effect {
     Scan = 2,
     /// Stars in the shadow, never beside a letter.
     Stars = 3,
+    /// Halftone dots in the shadow, never beside a letter.
+    Dots = 4,
 }
 
 /// One ready-made theme. Colours are sRGB `0xRRGGBB`.
@@ -46,6 +48,9 @@ pub struct ReadyTheme {
     pub dots: u32,
     /// What it draws on the sheet.
     pub effect: Effect,
+    /// It has a picture, `assets/themes/<name>.webp` ([`crate::picture`]). `paper` is then the
+    /// plain sheet without it (plain mode, sidebar tones) and what it is held to behind text.
+    pub picture: bool,
 }
 
 impl ReadyTheme {
@@ -64,180 +69,7 @@ impl ReadyTheme {
     }
 }
 
-/// The themes, in the order of the Settings menu.
-pub static READY: [ReadyTheme; 9] = [
-    ReadyTheme {
-        name: "dusk",
-        // Warm night, after the owner's picture.
-        scheme: Scheme::Night,
-        paper: 0x47_43_41,
-        light: 0xF9_E3_DD,
-        light_right: None,
-        floor: 0.39,
-        ink: 0xF0_E6_D8,
-        inks: [
-            0x9E_94_8B, 0xFE_9C_93, 0xA4_CC_92, 0xF2_C1_4E, 0x9C_C0_E6, 0xE0_A8_CE, 0x8F_CA_C4,
-            0xDD_D2_C5, 0xB9_AD_A1, 0xF0_B1_A7, 0xBF_D5_AB, 0xF1_CE_7E, 0xB9_CD_E1, 0xE3_BC_D0,
-            0xB1_D4_CB, 0xF8_F3_EC,
-        ],
-        tint: 0.0,
-        body: 0x6B_51_40,
-        dots: 0xF7_B0_4A,
-        effect: Effect::None,
-    },
-    ReadyTheme {
-        name: "blueprint",
-        // Pale lines on blue drafting paper, with its grid.
-        scheme: Scheme::Night,
-        paper: 0x1F_4C_8A,
-        light: 0xE6_F2_FF,
-        light_right: None,
-        floor: 0.42,
-        ink: 0xEA_F4_FF,
-        inks: [
-            0x8F_AD_D3, 0xFF_B4_AA, 0x9B_E8_C0, 0xFF_D1_66, 0x9F_DC_FF, 0xF3_B8_E6, 0x9B_EE_F0,
-            0xD7_E6_F8, 0xB4_CD_EA, 0xF8_C8_C5, 0xB7_EC_D6, 0xF8_DD_9C, 0xB9_E4_FF, 0xF0_CD_EF,
-            0xB7_F0_F5, 0xF5_FA_FF,
-        ],
-        tint: 0.0,
-        body: 0x0D_27_47,
-        dots: 0xDF_F0_FF,
-        effect: Effect::Grid,
-    },
-    ReadyTheme {
-        name: "emerald",
-        // The maze: green marble under golden light.
-        scheme: Scheme::Night,
-        paper: 0x1F_51_41,
-        light: 0xFF_F0_C8,
-        light_right: None,
-        floor: 0.32,
-        ink: 0xF3_E7_C4,
-        inks: [
-            0x95_B0_94, 0xFF_B0_9A, 0x9B_E8_B8, 0xEE_C6_5E, 0x9A_D8_E4, 0xE8_B6_D8, 0x8F_E6_D6,
-            0xE0_DE_BC, 0xBC_CD_AE, 0xFB_C3_A9, 0xBA_E8_BC, 0xF0_D2_82, 0xB9_DD_D9, 0xEC_C7_D1,
-            0xB2_E6_D0, 0xF9_F3_E2,
-        ],
-        tint: 0.0,
-        body: 0x8A_6A_24,
-        dots: 0xF7_C4_5A,
-        effect: Effect::None,
-    },
-    ReadyTheme {
-        name: "darkroom",
-        // A photographer's red safelight.
-        scheme: Scheme::Night,
-        paper: 0x5C_1D_1A,
-        light: 0xFF_C4_B6,
-        light_right: None,
-        floor: 0.40,
-        ink: 0xFF_D9_CF,
-        inks: [
-            0xBE_85_7D, 0xFF_9D_8F, 0xDC_C7_93, 0xFF_BD_6B, 0xEC_B4_CD, 0xFF_A0_C0, 0xE6_C3_B8,
-            0xF1_C7_BD, 0xD8_A6_9C, 0xFF_B2_A5, 0xE8_CD_A8, 0xFF_C7_8E, 0xF3_C1_CE, 0xFF_B4_C5,
-            0xEF_CB_C0, 0xFF_EC_E7,
-        ],
-        tint: 0.6,
-        body: 0x3A_0D_0B,
-        dots: 0xFF_5A_48,
-        effect: Effect::None,
-    },
-    ReadyTheme {
-        name: "phosphor",
-        // An old amber monitor with scan lines.
-        scheme: Scheme::Night,
-        paper: 0x33_27_0B,
-        light: 0xFF_D8_90,
-        light_right: None,
-        floor: 0.42,
-        ink: 0xFF_BE_45,
-        inks: [
-            0xA7_81_3F, 0xFF_9A_5E, 0xDC_C6_50, 0xFF_E4_9A, 0xEC_B2_6E, 0xF0_A0_70, 0xD8_C8_80,
-            0xEA_B0_43, 0xC4_95_3E, 0xFF_A7_55, 0xE8_C3_4C, 0xFF_D7_7C, 0xF3_B6_60, 0xF5_AB_61,
-            0xE6_C5_6B, 0xFF_DF_A2,
-        ],
-        tint: 0.7,
-        body: 0x5A_40_10,
-        dots: 0xFF_BE_45,
-        effect: Effect::Scan,
-    },
-    ReadyTheme {
-        name: "aurora",
-        // Two lights: green on the left of the lamp, violet on the right.
-        scheme: Scheme::Night,
-        paper: 0x2B_3A_49,
-        light: 0xB4_FF_E2,
-        light_right: Some(0xD9_BA_FF),
-        floor: 0.38,
-        ink: 0xEE_FC_FF,
-        inks: [
-            0x9B_B5_C1, 0xFF_A2_9A, 0xA2_F5_C8, 0xFF_D9_86, 0xB3_D4_FF, 0xE6_B8_FF, 0x8F_F0_E6,
-            0xDD_EE_F3, 0xBD_D3_DE, 0xFF_C6_BC, 0xBD_F7_DB, 0xF9_E5_B0, 0xC8_E2_FF, 0xE9_D0_FF,
-            0xB0_F4_EF, 0xF7_FE_FF,
-        ],
-        tint: 0.0,
-        body: 0x1A_34_40,
-        dots: 0x8D_FF_D6,
-        effect: Effect::None,
-    },
-    ReadyTheme {
-        name: "cosmos",
-        // Stars come out where the lamp does not reach.
-        scheme: Scheme::Night,
-        paper: 0x3A_36_68,
-        light: 0xDF_E0_FF,
-        light_right: None,
-        floor: 0.31,
-        ink: 0xEC_EB_FF,
-        inks: [
-            0x9C_9A_C3, 0xFF_A3_B5, 0x9B_E8_C8, 0xFF_D3_6B, 0xB0_C2_FF, 0xE2_B0_FF, 0x96_E0_F0,
-            0xD9_D8_F2, 0xB6_B4_DA, 0xF8_BC_CF, 0xB7_E9_DB, 0xF8_DB_9F, 0xC5_D0_FF, 0xE6_C5_FF,
-            0xB4_E4_F5, 0xF6_F5_FF,
-        ],
-        tint: 0.0,
-        body: 0x6A_62_B0,
-        dots: 0xF7_D0_8A,
-        effect: Effect::Stars,
-    },
-    ReadyTheme {
-        name: "parchment",
-        // An old manuscript by candle light.
-        scheme: Scheme::Paper,
-        paper: 0xF6_E6_C4,
-        light: 0xFF_F0_D2,
-        light_right: None,
-        floor: 0.76,
-        ink: 0x2A_18_0A,
-        inks: [
-            0x2A_18_0A, 0x86_1C_12, 0x2F_4A_0D, 0x5C_36_00, 0x1A_3F_62, 0x6B_1F_55, 0x14_50_4F,
-            0x52_3A_22, 0x5F_48_2F, 0x91_30_24, 0x43_5A_1F, 0x6B_48_14, 0x30_50_6C, 0x79_33_60,
-            0x2B_5F_5B, 0x3A_26_14,
-        ],
-        tint: 0.0,
-        body: 0x4A_2F_17,
-        dots: 0xF7_B0_4A,
-        effect: Effect::None,
-    },
-    ReadyTheme {
-        name: "sakura",
-        // Pale pink paper with plum ink.
-        scheme: Scheme::Paper,
-        paper: 0xFB_E0_E6,
-        light: 0xFF_F4_F2,
-        light_right: None,
-        floor: 0.78,
-        ink: 0x33_13_28,
-        inks: [
-            0x33_13_28, 0x8C_12_38, 0x1F_4A_34, 0x66_35_00, 0x2C_3A_80, 0x7C_1A_66, 0x17_50_5C,
-            0x5C_38_52, 0x69_45_5E, 0x97_27_49, 0x35_59_46, 0x75_46_17, 0x41_4B_8A, 0x89_2E_73,
-            0x2E_5E_6A, 0x43_22_39,
-        ],
-        tint: 0.0,
-        body: 0x5B_2A_48,
-        dots: 0xF7_9A_B0,
-        effect: Effect::None,
-    },
-];
+pub use super::ready_table::READY;
 
 #[cfg(test)]
 mod tests {
@@ -253,15 +85,22 @@ mod tests {
         }
     }
 
-    /// Contrast of `ink` on the sheet at light `l`, the worse of the theme's lights.
+    /// Contrast of `ink` on the sheet at light `l`, the worst of the theme's lights and, with a
+    /// picture, of the two ways the paper is lit: the picture is held to it lit linearly.
     fn at(eff: &EffectiveLook, ink: Rgb, l: f32) -> f32 {
-        let paper_l = if eff.night { l * l } else { l };
+        at_paper(eff, eff.theme.paper, ink, l)
+    }
+
+    fn at_paper(eff: &EffectiveLook, paper: Rgb, ink: Rgb, l: f32) -> f32 {
+        let squared = if eff.night { l * l } else { l };
+        let linear = if eff.picture { l } else { squared };
         [Some(eff.light_colour), eff.light_right]
             .into_iter()
             .flatten()
-            .map(|light| {
+            .flat_map(|light| [(light, squared), (light, linear)])
+            .map(|(light, paper_l)| {
                 contrast(
-                    luminance(mul(eff.theme.paper, light)) * paper_l,
+                    luminance(mul(paper, light)) * paper_l,
                     luminance(mul(ink, light)) * l,
                 )
             })
@@ -309,6 +148,91 @@ mod tests {
         }
     }
 
+    fn with_shadow(base: Look, shadow: f32) -> EffectiveLook {
+        let mut look = base;
+        look.background.shadow = shadow;
+        look.effective()
+    }
+
+    /// `background.shadow` never costs the rules of the shadow: at 0 the floor rises, at 1 the
+    /// paper darkens as far as the inks allow.
+    #[test]
+    fn every_ink_reads_at_every_shadow() {
+        let strict = |scheme| {
+            let mut l = Look {
+                scheme,
+                ..Look::default()
+            };
+            l.lamp.bottom.gates = crate::model::look::BottomGates::Strict;
+            l
+        };
+        let own = [strict(Scheme::Paper), strict(Scheme::Night)];
+        let mut bad = Vec::new();
+        for base in READY.iter().map(look).chain(own) {
+            let name = base.ready.map_or(base.scheme.name(), |t| t.name);
+            for s in [0.0, 0.25, 0.75, 1.0] {
+                let eff = with_shadow(base, s);
+                let low = eff.floor.max(eff.lamp.ambient);
+                for l in [low, low.max(eff.shade.from), 1.0] {
+                    let share = 1.0
+                        - ((l - eff.shade.from) / (eff.shade.to - eff.shade.from)).clamp(0.0, 1.0);
+                    let paper = eff.theme.paper.map(|c| c * (1.0 - eff.shade.sheet * share));
+                    for i in 0..=16u8 {
+                        let (ink, need) = match i {
+                            16 => (eff.default_ink(), 4.5),
+                            0 | 8 => (
+                                map_fg(TermColor::Indexed(i), ColorMode::Ink, eff.inks()),
+                                2.4,
+                            ),
+                            _ => (
+                                map_fg(TermColor::Indexed(i), ColorMode::Ink, eff.inks()),
+                                3.0,
+                            ),
+                        };
+                        let c = at_paper(&eff, paper, ink, l);
+                        // The originals' colours have their own, older rules.
+                        if c < need - 0.01 && (base.ready.is_some() || i == 16) {
+                            bad.push(format!("{name} {s} ink {i} at {l:.2}: {c:.2}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    #[test]
+    fn the_shadow_setting_goes_from_no_shadow_to_black() {
+        use crate::model::look::Shade;
+        for t in &READY {
+            let half = with_shadow(look(t), 0.5);
+            assert_eq!(
+                (half.floor, half.shade),
+                (t.floor, Shade::NONE),
+                "{}",
+                t.name
+            );
+            let none = with_shadow(look(t), 0.0);
+            assert!(none.floor > 0.9 && none.shade.effect == 0.0, "{}", t.name);
+            let full = with_shadow(look(t), 1.0).shade;
+            if t.scheme == Scheme::Night {
+                assert_eq!((full.sheet, full.chrome), (1.0, 1.0));
+            } else {
+                assert!(
+                    full.sheet > 0.15 && full.chrome <= full.sheet,
+                    "{} {full:?}",
+                    t.name
+                );
+            }
+            assert!(full.to < 1.0 && full.from < full.to);
+        }
+        let calm = Look {
+            increase_contrast: true,
+            ..look(&READY[0])
+        };
+        assert_eq!(with_shadow(calm, 1.0).shade, Shade::NONE);
+    }
+
     #[test]
     fn the_light_still_stands_out() {
         use crate::model::color::linear_to_oklab;
@@ -331,6 +255,7 @@ mod tests {
             assert_eq!(ReadyTheme::parse(t.name), Some(t));
             let eff = look(t).effective();
             assert_eq!((eff.scheme(), eff.effect), (t.scheme, t.effect));
+            assert_eq!(eff.picture, t.picture);
             let day = Look {
                 theme: ThemeKind::Daylight,
                 ..look(t)
@@ -345,6 +270,7 @@ mod tests {
                 }
                 .effective();
                 assert_eq!((calm.ready, calm.effect), (Some(t), Effect::None));
+                assert!(!calm.picture);
             }
         }
         assert_eq!(ReadyTheme::parse("night"), None);

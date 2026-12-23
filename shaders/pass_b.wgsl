@@ -20,6 +20,15 @@
 // figure runs. No sampler.
 @group(0) @binding(6) var figure_tex: texture_2d<f32>;
 
+// The theme's picture (docs/specs/ready-themes.md FR-RT-7): layer 0 is lit by the lamp, layer 1
+// shines by itself. The soft one is its small blurred copy, drawn behind text. Stand-ins while
+// `scene.x` is 0.
+@group(0) @binding(7) var scene_tex: texture_2d_array<f32>;
+@group(0) @binding(8) var soft_tex: texture_2d_array<f32>;
+@group(0) @binding(9) var scene_sampler: sampler;
+// Where the text is, one texel per cell, stacked like `ink_state` (`Content::text_mask`).
+@group(0) @binding(10) var text_mask: texture_2d<f32>;
+
 const EMISSIVE_HUE_SHIFT: f32 = 0.5;
 const EMISSIVE_MIN_Y: f32 = 0.45;
 const WASH_STRENGTH: f32 = 0.55;
@@ -160,6 +169,70 @@ fn floored(l: f32) -> f32 {
     return sqrt(sqrt(sqrt(l4 * l4 + f4 * f4)));
 }
 
+// Share of the shadow at light `ls`: 1 where the lamp does not reach, 0 in its light.
+fn shadow_share(ls: f32) -> f32 {
+    return 1.0 - smoothstep(u.shade.z, u.shade.w, ls);
+}
+
+// The picture's two layers under the light `lit`, darkened by `k`, over the flat paper by the
+// picture's strength.
+fn scene_sum(lit_layer: vec3<f32>, glow: vec3<f32>, lit: vec3<f32>, k: f32) -> vec3<f32> {
+    return (mix(u.paper.rgb, lit_layer, u.scene.y) * lit + glow * u.scene.y) * k;
+}
+
+fn scene_uv(px: vec2<f32>) -> vec2<f32> {
+    return px * u.scene_uv.xy + u.scene_uv.zw;
+}
+
+fn scene_sharp(px: vec2<f32>, lit: vec3<f32>, k: f32) -> vec3<f32> {
+    let uv = scene_uv(px);
+    return scene_sum(textureSampleLevel(scene_tex, scene_sampler, uv, 0, 0.0).rgb,
+        textureSampleLevel(scene_tex, scene_sampler, uv, 1, 0.0).rgb, lit, k);
+}
+
+// The picture behind text: soft, and never brighter (dark theme) or darker (light theme) than
+// the flat paper there, so the inks' contrast on the flat paper holds (FR-RT-9).
+fn scene_calm(px: vec2<f32>, lit: vec3<f32>, k: f32) -> vec3<f32> {
+    let uv = scene_uv(px);
+    let a = textureSampleLevel(soft_tex, scene_sampler, uv, 0, 0.0).rgb;
+    let glow = textureSampleLevel(soft_tex, scene_sampler, uv, 1, 0.0).rgb;
+    // No brighter than the output can show, so the luminance is the one seen.
+    var s = min((a * lit + glow) * k, vec3<f32>(1.0));
+    let flat_paper = u.paper.rgb * lit * k;
+    let c = luminance(flat_paper);
+    let y = luminance(s);
+    let knee = 0.6 * c;
+    if (u.strike_n.w < 0.5) {
+        s = mix(s, vec3<f32>(1.0), clamp((c - y) / max(1.0 - y, 1e-4), 0.0, 1.0));
+    } else if (y > knee) {
+        let room = max(0.4 * c, 1e-6);
+        let to = knee + room * (1.0 - exp(-(y - knee) / room));
+        // The more a colour is dimmed the more it takes the paper's: dim yellow reads as olive.
+        s = mix(flat_paper * (to / max(c, 1e-6)), s * (to / y), 0.45 + 0.55 * to / y);
+    }
+    return mix(flat_paper, s, u.scene.y);
+}
+
+fn mask_texel(cell: vec2<f32>, info: vec4<f32>) -> f32 {
+    let c = clamp(cell, vec2<f32>(0.0), info.xy - 1.0);
+    return textureLoad(text_mask, vec2<i32>(i32(c.x), i32(c.y + info.z)), 0).r;
+}
+
+// How much of the calm background the text at `px` needs: 1 on and beside it, 0 far from it.
+fn text_near(px: vec2<f32>, grid: vec4<f32>, info: vec4<f32>) -> f32 {
+    let g = (px - grid.xy) / grid.zw - 0.5;
+    let at = clamp(g, vec2<f32>(0.0), info.xy - 1.0);
+    let i = floor(at);
+    let f = at - i;
+    let m = mix(
+        mix(mask_texel(i, info), mask_texel(i + vec2<f32>(1.0, 0.0), info), f.x),
+        mix(mask_texel(i + vec2<f32>(0.0, 1.0), info), mask_texel(i + vec2<f32>(1.0, 1.0), info), f.x),
+        f.y);
+    // Outside the grid the edge cells' value fades within three cells.
+    let away = max(abs(g - at) - 0.5, vec2<f32>(0.0));
+    return clamp(m / 0.68, 0.0, 1.0) * clamp(1.0 - max(away.x / 3.0, away.y / 1.5), 0.0, 1.0);
+}
+
 fn pill_sdf(p: vec2<f32>, c: vec2<f32>, half_w: f32, r: f32) -> f32 {
     let q = vec2<f32>(max(abs(p.x - c.x) - (half_w - r), 0.0), p.y - c.y);
     return length(q) - r;
@@ -199,6 +272,11 @@ fn dot_rgb(fp: vec2<f32>) -> vec3<f32> {
 const EFFECT_GRID: f32 = 1.0;
 const EFFECT_SCAN: f32 = 2.0;
 const EFFECT_STARS: f32 = 3.0;
+const EFFECT_DOTS: f32 = 4.0;
+// Linear value of #16161A, the halftone's ink.
+const DOT_INK: vec3<f32> = vec3<f32>(0.0080232, 0.0080232, 0.0103298);
+const DOT_PITCH_PT: f32 = 5.0;
+const DOT_ALPHA: f32 = 0.24;
 // Linear value of #BEDCFF.
 const GRID_LINE: vec3<f32> = vec3<f32>(0.5149177, 0.7156935, 1.0);
 const SCAN_PT: f32 = 3.0;
@@ -384,11 +462,27 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // Night scheme (SPEC 2.1, D307): paper, washes and lit chrome are lit by L^2, ink, images
         // and the fall stay linear (`lit`).
         let night = u.strike_n.w > 0.5;
-        let lp = select(ls, ls * ls, night);
+        // A picture is lit linearly, like ink.
+        let scene = u.scene.x > 0.5;
+        let lp = select(ls, ls * ls, night && !scene);
         let lit_p = light_c * lp;
         lit = light_c * ls;
         let q = (px - rect.xy) / u.window.z;
-        var albedo = u.paper.rgb * (1.0 + paper_texture(q));
+        let k_shade = 1.0 - u.shade.x * shadow_share(ls);
+        let texture = 1.0 + paper_texture(q);
+        var near = 0.0;
+        if (scene || u.right.w == EFFECT_DOTS) {
+            near = text_near(px, grid, info);
+        }
+        var albedo = u.paper.rgb * texture * k_shade;
+        if (scene) {
+            var seen = scene_sharp(px, lit_p, k_shade);
+            let calm = near * u.scene.z;
+            if (calm > 0.0) {
+                seen = mix(seen, scene_calm(px, lit_p, k_shade), calm);
+            }
+            albedo = seen * texture / max(lit_p, vec3<f32>(1e-3));
+        }
         if (u.hdr.y > 0.0) {
             // Darker 1 px edge only on the sides that face desk: the others are pushed away.
             let e = u.panes[pane * 6 + 4];
@@ -402,7 +496,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             }
         }
         if (u.right.w == EFFECT_GRID) {
-            albedo = mix(albedo, GRID_LINE, grid_line(q));
+            albedo = mix(albedo, GRID_LINE, grid_line(q) * u.scene.w);
+        }
+        if (u.right.w == EFFECT_DOTS) {
+            // Halftone: the darker the paper, the larger the dots; none beside a letter.
+            let row = floor(q.y / DOT_PITCH_PT);
+            let x = q.x / DOT_PITCH_PT + 0.5 * (row - 2.0 * floor(row / 2.0));
+            let d = length(vec2<f32>(fract(x), fract(q.y / DOT_PITCH_PT)) - 0.5) * DOT_PITCH_PT;
+            let dark = 1.0 - smoothstep(u.bottom.y - 0.02, u.bottom.y + 0.13, ls);
+            let r = 1.5 * dark * (1.0 - near) * u.scene.w;
+            if (r > 0.05 && u.light_col.w > 0.5) {
+                albedo = mix(albedo, DOT_INK, DOT_ALPHA * clamp((r - d) * u.window.z + 0.5, 0.0, 1.0));
+            }
         }
         var tint = vec3<f32>(1.0);
         if (u.bottom.w > 0.5) {
@@ -416,7 +521,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             // Images replace the paper albedo (FR-IMG-4), so washes (selection, search) and
             // the lamp act on them like on paper: source * lit(p) incl. the tint.
             // Night: divided by `ls` so that the `L^2` paper term leaves it lit by `L`, like ink.
-            let k_img = select(1.0, 1.0 / max(ls, 1e-3), night);
+            let k_img = select(1.0, 1.0 / max(ls, 1e-3), night && !scene);
             let im = textureLoad(img_tex, ip, 0);
             albedo = albedo * (1.0 - im.a) + im.rgb * tint * k_img;
         }
@@ -439,7 +544,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             paper = selected_paper(albedo, plain, lit_p, night);
         }
         if (u.right.w == EFFECT_STARS && u.light_col.w > 0.5) {
-            paper += star(q, rect.xy, grid.zw) * (1.0 - smoothstep(u.bottom.y + 0.04, u.bottom.y + 0.25, ls));
+            paper += star(q, rect.xy, grid.zw) * (1.0 - smoothstep(u.bottom.y + 0.04, u.bottom.y + 0.25, ls)) * u.scene.w;
         }
         // Figures (the wanderer, the result marks): unlit, above the paper and below the ink, in
         // index order. The atlas texel is premultiplied; the colour and the fade come from the box.

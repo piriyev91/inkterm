@@ -944,8 +944,101 @@ fn ready_themes_draw_and_their_effects_are_sparse() {
             Effect::Grid => 0.02..=0.15,
             Effect::Scan => 0.2..=0.4,
             Effect::Stars => 0.000_02..=0.01,
+            Effect::Dots => 0.02..=0.3,
         };
         assert!(range.contains(&share), "{}: {share}", t.name);
+    }
+}
+
+/// Text cells everywhere, without ink: what is behind text is seen bare.
+fn blank_text(rows: &mut [GridRow]) {
+    for row in rows {
+        for cell in &mut row.cells {
+            cell.ch = '\u{A0}';
+        }
+    }
+}
+
+fn no_text(_: &mut [GridRow]) {}
+
+/// FR-RT-9: behind text no picture is brighter (dark themes) or darker (light ones) than the
+/// theme's plain paper there, which is what the inks are tested on. Without text it is seen.
+#[test]
+fn a_picture_never_costs_the_text_its_contrast() {
+    use inkterm_render::model::color::{hex, luminance};
+    use inkterm_render::model::look::{Background, Scheme};
+    use inkterm_render::model::ready::READY;
+    use inkterm_render::picture::Picture;
+    let Some(gpu) = gpu() else { return };
+    let mut g = Golden {
+        gpu,
+        renderers: Vec::new(),
+    };
+    let lum = |p: &image::Rgba<u8>| {
+        luminance(hex(u32::from(p[0]) << 16
+            | u32::from(p[1]) << 8
+            | u32::from(p[2])))
+    };
+    // The text cells of the window the scenes are drawn in.
+    let m = g.renderer(1.0).cell_metrics();
+    let opts = LayoutOpts {
+        desk_margin_pt: 0.0,
+        fixture: true,
+        ..LayoutOpts::default()
+    };
+    let (w, h) = Geometry::window_for_grid_with(COLS, ROWS, 1.0, m.cell_w, m.cell_h, opts);
+    let geo = Geometry::fit_with(w, h, 1.0, m.cell_w, m.cell_h, opts);
+    let in_text = |x: u32, y: u32| {
+        let (x, y) = (x as f32 + 0.5 - geo.grid_x, y as f32 + 0.5 - geo.grid_y);
+        x > 0.0 && y > 0.0 && x < geo.cols as f32 * geo.cell_w && y < geo.rows as f32 * geo.cell_h
+    };
+    for t in READY.iter().filter(|t| t.picture) {
+        let webp = std::fs::read(repo().join(format!("assets/themes/{}.webp", t.name))).unwrap();
+        let picture = Picture::decode(&webp).unwrap();
+        g.renderer(1.0).set_picture(Some((&picture, 0.0)));
+        let mut draw = |fill: Fill, strength: f32, shadow: f32| {
+            let look = Look {
+                ready: Some(t),
+                texture: 0.0,
+                background: Background {
+                    strength,
+                    shadow,
+                    ..Background::default()
+                },
+                ..Look::default()
+            };
+            g.render(&Scene {
+                look,
+                cursor: Some((21, 8, CursorStyle::IBeam)),
+                ..Scene::new(t.name, fill)
+            })
+        };
+        for shadow in [0.5, 1.0] {
+            let (plain, behind) = (draw(blank_text, 0.0, shadow), draw(blank_text, 1.0, shadow));
+            let worst = plain
+                .enumerate_pixels()
+                .zip(behind.pixels())
+                .filter(|((x, y, _), _)| in_text(*x, *y))
+                .map(|((_, _, p), b)| {
+                    let (p, b) = (lum(p) + 0.05, lum(b) + 0.05);
+                    if t.scheme == Scheme::Night {
+                        b / p
+                    } else {
+                        p / b
+                    }
+                })
+                .fold(0.0, f32::max);
+            // About one step of the 8-bit output.
+            assert!(worst < 1.02, "{} at shadow {shadow}: {worst:.3}", t.name);
+        }
+        let (plain, seen) = (draw(no_text, 0.0, 0.5), draw(no_text, 1.0, 0.5));
+        let differ = plain
+            .pixels()
+            .zip(seen.pixels())
+            .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 3))
+            .count() as f32
+            / (plain.width() * plain.height()) as f32;
+        assert!(differ > 0.5, "{}: the picture shows on {differ:.2}", t.name);
     }
 }
 

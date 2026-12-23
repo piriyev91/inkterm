@@ -448,6 +448,9 @@ bundle:
     # The AI status clips (src/win/actor.rs): here and not in the binary, which holds two slices.
     mkdir -p "$app/Contents/Resources/motion"
     install -m 0644 assets/motion/*.webp "$app/Contents/Resources/motion/"
+    # The pictures of the ready-made themes (src/win/picture.rs).
+    mkdir -p "$app/Contents/Resources/themes"
+    install -m 0644 assets/themes/*.webp "$app/Contents/Resources/themes/"
     # Sparkle 2 for updates (src/update.rs), fetched and verified by `just sparkle`.
     test -d target/sparkle/Sparkle.framework || { echo "run just sparkle first"; exit 1; }
     mkdir -p "$app/Contents/Frameworks"
@@ -537,6 +540,9 @@ dist:
     # The AI status clips (src/win/actor.rs): here and not in the binary, which holds two slices.
     mkdir -p "$app/Contents/Resources/motion"
     install -m 0644 assets/motion/*.webp "$app/Contents/Resources/motion/"
+    # The pictures of the ready-made themes (src/win/picture.rs).
+    mkdir -p "$app/Contents/Resources/themes"
+    install -m 0644 assets/themes/*.webp "$app/Contents/Resources/themes/"
     # Sparkle 2 for updates (src/update.rs), fetched and verified by `just sparkle`.
     test -d target/sparkle/Sparkle.framework || { echo "run just sparkle first"; exit 1; }
     mkdir -p "$app/Contents/Frameworks"

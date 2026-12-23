@@ -502,6 +502,31 @@ fn a_ready_theme_dims_the_colours_it_brings() {
 }
 
 #[test]
+fn the_picture_rows_dim_without_a_picture() {
+    const PICTURE: [&str; 3] = [
+        "background.blur",
+        "background.strength",
+        "background.calm_text",
+    ];
+    for (file, picture, shadow) in [
+        ("scheme = \"firefly\"", true, true),
+        ("scheme = \"garnet\"", true, true),
+        ("scheme = \"newsprint\"", false, true),
+        ("scheme = \"dusk\"", false, true),
+        ("scheme = \"paper\"", false, true),
+        ("scheme = \"firefly\"\n[lamp]\nmodel = \"fan\"", true, false),
+        ("scheme = \"firefly\"\nplain = true", false, false),
+        ("scheme = \"firefly\"\ntheme = \"daylight\"", false, false),
+    ] {
+        let r = rig(&format!("[appearance]\n{file}\n"));
+        for key in PICTURE {
+            assert_eq!(dimmed(&r, key), !picture, "{file}: {key}");
+        }
+        assert_eq!(dimmed(&r, "background.shadow"), !shadow, "{file}: shadow");
+    }
+}
+
+#[test]
 fn audit_a017_fan_only_lamp_rows_dim_in_the_bottom_model() {
     let r = rig("");
     for key in ["lamp.below_ratio", "lamp.tail", "lamp.core_radius"] {

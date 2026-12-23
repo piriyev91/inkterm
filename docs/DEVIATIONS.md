@@ -386,6 +386,12 @@ Implementation notes of the same change (no deviation from the SPEC): instance, 
 | D374 | FR-RT-4 | Static effects, off in plain mode. | Battery and readability. | Builder default |
 | D375 | FR-RT-5 | Two new uniform rows. | The default look stays bit-exact. | Builder default |
 | D376 | FR-RT-6 | A menu instead of two segments. | Eleven names do not fit. | Builder default |
+| D377 | FR-RT-7 | Thirty more themes, 29 with a picture of our own scenes, drawn once and shipped as files. | The owner approved the mockups; a scene drawn by a shader every frame would cost battery. | Owner choice of the thirty; files are a builder default |
+| D378 | FR-RT-7 | Each picture has a lit layer and a glowing layer. | The lamp must light the scene, and a firefly must shine without it. | Builder default |
+| D379 | FR-RT-8 | Blur and strength of the picture are settings. | Letters must be easy to see. | Owner (2026-12-23) |
+| D380 | FR-RT-9 | Behind text the picture is soft and never costs contrast; on by default. | Blur alone does not dim a bright moon. | Owner asked for a way; the way is a builder default |
+| D381 | FR-RT-10 | `background.shadow` darkens what the lamp does not light, for every scheme of the lamp theme. | One setting from no shadow to black. | Owner (2026-12-23); the default 0.5 is a builder default |
+| D382 | FR-RT-10 | Light paper stops at the contrast of its inks. | Dark ink on a black sheet cannot be read. | Builder default |
 
 ## M6 closeout (WP13, 2026-11-18)
 

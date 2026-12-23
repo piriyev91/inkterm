@@ -1,7 +1,7 @@
 //! Look settings (SPEC 3.3 - 3.5, 3.10) and their effective values after theme and plain-mode
 //! overrides. The effective values are what both the CPU model and the shaders consume.
 
-use super::color::{Rgb, contrast, hex, linear_to_oklab, luminance, mix, oklab_to_linear};
+use super::color::{Rgb, contrast, hex, linear_to_oklab, luminance, mix, mul, oklab_to_linear};
 use super::palette::Inks;
 use super::ready::{Effect, ReadyTheme};
 
@@ -716,6 +716,8 @@ pub struct Look {
     pub increase_contrast: bool,
     /// Luminance of emissive ink (`None` = cream `#CDB9A6`, Y about 0.50; D53).
     pub emissive_y: Option<f32>,
+    /// `[background]`.
+    pub background: Background,
 }
 
 /// Named starting points for the M0 tuning review.
@@ -902,10 +904,90 @@ impl Default for Look {
             reduce_motion: false,
             increase_contrast: false,
             emissive_y: None,
+            background: Background::default(),
             strike_animation: true,
             lit_clean: false,
         }
     }
+}
+
+/// `[background]` (docs/specs/ready-themes.md FR-RT-8..10), each 0..1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Background {
+    /// Blur of the theme's picture.
+    pub blur: f32,
+    /// How much of the picture shows over the plain paper.
+    pub strength: f32,
+    /// How calm the picture is behind text.
+    pub calm_text: f32,
+    /// How dark the sheet is where the lamp does not reach: 0 = as light as in the lamp's
+    /// light, 0.5 = the scheme's own shadow, 1 = black on a dark sheet.
+    pub shadow: f32,
+}
+
+impl Default for Background {
+    fn default() -> Self {
+        Self {
+            blur: 0.0,
+            strength: 1.0,
+            calm_text: 1.0,
+            shadow: 0.5,
+        }
+    }
+}
+
+impl Background {
+    fn clamped(self) -> Self {
+        Self {
+            blur: self.blur.clamp(0.0, 1.0),
+            strength: self.strength.clamp(0.0, 1.0),
+            calm_text: self.calm_text.clamp(0.0, 1.0),
+            shadow: self.shadow.clamp(0.0, 1.0),
+        }
+    }
+}
+
+/// `background.shadow` resolved: how much the paper darkens where the lamp does not reach.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shade {
+    /// Share of its light the sheet loses there (0 = none, 1 = black).
+    pub sheet: f32,
+    /// The same for the sidebar and the tab bar.
+    pub chrome: f32,
+    /// Full at this light and below.
+    pub from: f32,
+    /// None at this light and above.
+    pub to: f32,
+    /// Strength of the theme's effect in the shadow: gone when the shadow is.
+    pub effect: f32,
+}
+
+impl Shade {
+    /// The scheme's own shadow.
+    pub const NONE: Self = Self {
+        sheet: 0.0,
+        chrome: 0.0,
+        from: 0.0,
+        to: 1.0,
+        effect: 1.0,
+    };
+}
+
+/// The light floor at `background.shadow = 0`.
+const NO_SHADOW_FLOOR: f32 = 0.92;
+/// The darkest lit ground of the sidebar and the tab bar against the sheet, light schemes.
+const CHROME_GROUND: f32 = 0.75;
+
+/// Share of its light a light sheet with luminance `paper` (lit, at light 1) can lose at light
+/// `l` while the scheme's inks still read on it: 4.5:1 for the default ink, 3:1 for the colours.
+fn light_sheet_shade(paper: f32, light: Rgb, l: f32, inks: Inks) -> f32 {
+    let y = |c: u32| luminance(mul(hex(c), light)) * l + 0.05;
+    let mut need = 4.5 * y(inks.default_ink());
+    for i in 0..16 {
+        let ratio = if i % 8 == 0 { 2.4 } else { 3.0 };
+        need = need.max(ratio * y(inks.indexed(i)));
+    }
+    (1.0 - (need - 0.05) / (paper * l).max(1e-6)).clamp(0.0, 1.0)
 }
 
 /// Look after applying theme defaults, daylight overrides and plain mode (SPEC 3.3, 3.10).
@@ -966,6 +1048,12 @@ pub struct EffectiveLook {
     pub light_right: Option<Rgb>,
     /// What the theme draws on the sheet (nothing in plain mode or under Increase Contrast).
     pub effect: Effect,
+    /// The theme's picture is drawn (not in plain mode or under Increase Contrast).
+    pub picture: bool,
+    /// `[background]`, each value in its range.
+    pub background: Background,
+    /// `background.shadow` resolved.
+    pub shade: Shade,
 }
 
 impl EffectiveLook {
@@ -1048,6 +1136,40 @@ impl Look {
         }
     }
 
+    /// `background.shadow` over the light `floor` of the bottom model: the floor to draw with
+    /// and the darkening. Contrast never drops below the inks' rules: a dark sheet only gets
+    /// darker, a light one as far as [`light_sheet_shade`] lets it.
+    fn shadow(&self, floor: f32, ambient: f32, paper: Rgb, light: Rgb, inks: Inks) -> (f32, Shade) {
+        let s = self.background.shadow.clamp(0.0, 1.0);
+        if s <= 0.5 {
+            let t = 1.0 - 2.0 * s;
+            return (
+                floor + (NO_SHADOW_FLOOR - floor).max(0.0) * t,
+                Shade {
+                    effect: 1.0 - t,
+                    ..Shade::NONE
+                },
+            );
+        }
+        let t = 2.0 * s - 1.0;
+        let from = (floor.max(ambient) + 0.02).min(0.95);
+        let (sheet, chrome) = if inks.scheme == Scheme::Night {
+            (1.0, 1.0)
+        } else {
+            let y = luminance(mul(paper, light));
+            let most = |ground| light_sheet_shade(y * ground, light, floor.max(ambient), inks);
+            (most(1.0), most(CHROME_GROUND))
+        };
+        let shade = Shade {
+            sheet: sheet * t,
+            chrome: chrome * t,
+            from,
+            to: from + (0.75 * (1.0 - from)).min(0.35),
+            effect: 1.0,
+        };
+        (floor, shade)
+    }
+
     /// Whether the night scheme is drawn, and its paper colour. A dark `paper.color` in the
     /// paper scheme is drawn as the night scheme with that colour as its night paper: light ink,
     /// the night floor and `L^2` paper light. Dark ink on a dark sheet cannot be read, and a
@@ -1068,6 +1190,17 @@ impl Look {
             ),
         };
         (night, lift_night_paper(colour))
+    }
+
+    fn vignette_in(&self, theme: &Theme) -> f32 {
+        if self.plain || self.increase_contrast {
+            return 0.0;
+        }
+        let theme_default = match theme.kind {
+            ThemeKind::Lamp => self.lamp_theme_vignette,
+            ThemeKind::Daylight => theme.vignette,
+        };
+        self.vignette.unwrap_or(theme_default).clamp(0.0, 1.0)
     }
 
     /// Resolves overrides.
@@ -1095,15 +1228,6 @@ impl Look {
             // light = ambient + brightness * f >= ambient, and the vignette is 0.
             lamp.ambient = lamp.ambient.max(INCREASE_CONTRAST_MIN_LIGHT);
         }
-        let vignette = if self.plain || self.increase_contrast {
-            0.0
-        } else {
-            let theme_default = match theme.kind {
-                ThemeKind::Lamp => self.lamp_theme_vignette,
-                ThemeKind::Daylight => theme.vignette,
-            };
-            self.vignette.unwrap_or(theme_default).clamp(0.0, 1.0)
-        };
         let bottom = lamp_on && lamp.model == LampModel::Bottom;
         let ready = self.ready_in(theme.kind);
         let light_colour = if !lamp_on {
@@ -1124,20 +1248,31 @@ impl Look {
             .filter(|_| lamp_on)
             .and_then(|t| t.light_right)
             .map(hex);
-        let bottom_gates = match (bottom, lamp.bottom.gates) {
-            (false, _) if night && lamp_on && !self.increase_contrast => GateSet::NightRelaxed,
-            (false, _) => GateSet::Table,
-            (true, BottomGates::Strict) => GateSet::Strict,
-            (true, BottomGates::Midway) => GateSet::Midway,
-            (true, BottomGates::Mock) if night && !self.increase_contrast => GateSet::NightRelaxed,
-            (true, BottomGates::Mock) => GateSet::Relaxed,
+        let gates = gate_set(
+            bottom,
+            lamp.bottom.gates,
+            night && lamp_on && !self.increase_contrast,
+        );
+        let inks = Inks {
+            scheme: if night { Scheme::Night } else { Scheme::Paper },
+            ready,
+        };
+        let floor = if bottom {
+            bottom_floor(&lamp, ready, night, theme.paper, light_colour)
+        } else {
+            0.0
+        };
+        let (floor, shade) = if bottom && !daylight && !self.increase_contrast {
+            self.shadow(floor, lamp.ambient, theme.paper, light_colour, inks)
+        } else {
+            (floor, Shade::NONE)
         };
         EffectiveLook {
+            vignette: self.vignette_in(&theme),
             theme,
             lamp_on,
             lamp,
             light_colour,
-            vignette,
             style: if self.plain || self.increase_contrast {
                 InkStyle::Clean
             } else {
@@ -1168,18 +1303,28 @@ impl Look {
             crossfade_follow: self.reduce_motion,
             emissive_y: self.emissive_y.map(|y| y.clamp(0.30, 0.95)),
             bottom,
-            gates: bottom_gates,
-            floor: if bottom {
-                bottom_floor(&lamp, ready, night, theme.paper, light_colour)
-            } else {
-                0.0
-            },
+            gates,
+            floor,
             night,
             night_paper,
             ready,
             light_right,
             effect: self.effect(ready),
+            picture: ready.is_some_and(|t| t.picture) && !self.plain && !self.increase_contrast,
+            background: self.background.clamped(),
+            shade,
         }
+    }
+}
+
+/// The contrast gates; `night`: the night scheme, lit and without Increase Contrast.
+fn gate_set(bottom: bool, gates: BottomGates, night: bool) -> GateSet {
+    match (bottom, gates) {
+        (false, _) | (true, BottomGates::Mock) if night => GateSet::NightRelaxed,
+        (false, _) => GateSet::Table,
+        (true, BottomGates::Strict) => GateSet::Strict,
+        (true, BottomGates::Midway) => GateSet::Midway,
+        (true, BottomGates::Mock) => GateSet::Relaxed,
     }
 }
 

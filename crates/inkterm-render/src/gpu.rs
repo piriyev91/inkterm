@@ -20,6 +20,8 @@ use crate::model::ink::InkStateMap;
 use crate::model::lamp::{LampField, LampPose, LightState};
 use crate::model::look::{EffectiveLook, InkStyle};
 use crate::model::palette::ColorMode;
+use crate::model::ready::Effect;
+use crate::picture::{Picture, PictureTex};
 #[cfg(feature = "single-pane")]
 use crate::scene::{CursorShape, Screen, attr};
 use crate::stroke::{self, ActorDraw, FIGURES, FigureDraw, Figures};
@@ -42,9 +44,9 @@ const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const IMG_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Amber of the type-guide dots (SPEC 3.8).
 const AMBER: u32 = 0xF2_A3_3A;
-/// Parameter rows of the pass B uniforms before the pane table (21 rows, the figure boxes at 4
+/// Parameter rows of the pass B uniforms before the pane table (26 rows, the figure boxes at 4
 /// rows each, the figure count).
-const POST_PARAM_VEC4S: usize = 23 + 4 * FIGURES + 1;
+const POST_PARAM_VEC4S: usize = 26 + 4 * FIGURES + 1;
 /// Rows of the pane table (5 `vec4`s per pane).
 const POST_PANE_VEC4S: usize = MAX_PANES * 6;
 /// `vec4`s in pass B's uniform block: parameters, pane table, strike cells.
@@ -568,6 +570,9 @@ struct InkAtlas {
     rows: u32,
     tex: wgpu::Texture,
     view: wgpu::TextureView,
+    /// Where the text is ([`Content::text_mask`]), stacked the same way.
+    mask: wgpu::Texture,
+    mask_view: wgpu::TextureView,
     /// `(pane, cols, rows)` per stacked pane, in order.
     layout: Vec<(PaneId, u32, u32)>,
 }
@@ -632,6 +637,10 @@ pub struct Renderer {
     fig_dummy: wgpu::TextureView,
     /// The window's figures (wanderer region, marks): atlas and stroke layer (M9).
     figs: Figures,
+    /// The theme's picture, bound while there is one, and its stand-in.
+    picture: Option<PictureTex>,
+    picture_dummy: wgpu::TextureView,
+    picture_sampler: wgpu::Sampler,
     /// Atlas generation the pass B bind group was built with.
     fig_gen: u64,
     chrome_buf: wgpu::Buffer,
@@ -827,6 +836,16 @@ impl Renderer {
             },
             count: None,
         };
+        let array_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        };
         let bgl_post = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("pass_b"),
             entries: &[
@@ -846,6 +865,15 @@ impl Renderer {
                 tex_entry(4),
                 tex_entry(5),
                 tex_entry(6),
+                array_entry(7),
+                array_entry(8),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                tex_entry(10),
             ],
         });
 
@@ -1144,6 +1172,13 @@ impl Renderer {
             .create_view(&wgpu::TextureViewDescriptor::default());
         let fig_dummy = stroke::stand_in(&device);
         let figs = Figures::new(&device, &queue);
+        let picture_dummy = crate::picture::stand_in(&device, &queue);
+        let picture_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("theme_picture"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         Self {
             device,
             queue,
@@ -1186,6 +1221,9 @@ impl Renderer {
             img_dummy,
             fig_dummy,
             figs,
+            picture: None,
+            picture_dummy,
+            picture_sampler,
             fig_gen: 0,
             chrome_buf,
             chrome_cap,
@@ -1388,7 +1426,7 @@ impl Renderer {
             .panes
             .iter()
             .find(|p| p.id == pane)
-            .and_then(|p| Some((*p.content.look()?, p.content.mode())));
+            .and_then(|p| Some((p.content.look()?, p.content.mode())));
         self.fall.register(&mut self.glyphs, pane, look, glyph)
     }
 
@@ -1504,6 +1542,14 @@ impl Renderer {
         for p in &mut self.panes {
             p.content.set_look(eff, mode);
         }
+    }
+
+    /// The picture of the ready-made theme (`EffectiveLook::picture`), blurred by
+    /// `background.blur`; `None` draws the theme's plain paper. The caller sets it when the
+    /// theme or the blur changes: blurring takes tens of milliseconds.
+    pub fn set_picture(&mut self, picture: Option<(&Picture, f32)>) {
+        self.picture = picture.map(|(p, blur)| PictureTex::new(&self.device, &self.queue, p, blur));
+        self.bind_post = None;
     }
 
     /// `colors.selection`: sRGB `0xRRGGBB` of the selection highlighter in every pane
@@ -2038,7 +2084,8 @@ impl Renderer {
 
     /// Stacks the maps of the visible panes in one texture and writes the changed ones.
     /// Returns the row offset of each pane in `panes` order.
-    fn sync_ink(&mut self, panes: &[PaneFrame]) -> Vec<u32> {
+    /// The text masks beside them are written only while `masked` (a picture or the halftone).
+    fn sync_ink(&mut self, panes: &[PaneFrame], masked: bool) -> Vec<u32> {
         let layout: Vec<(PaneId, u32, u32)> = panes
             .iter()
             .map(|p| (p.id, p.geo.cols.max(1), p.geo.rows.max(1)))
@@ -2055,26 +2102,30 @@ impl Renderer {
             off += l.2;
         }
         if recreate {
-            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("ink_state"),
-                size: wgpu::Extent3d {
-                    width: cols,
-                    height: rows,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let make = |label| {
+                self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: cols,
+                        height: rows,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::R8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                })
+            };
+            let (tex, mask) = (make("ink_state"), make("text_mask"));
             self.ink = Some(InkAtlas {
                 cols,
                 rows,
+                view: tex.create_view(&wgpu::TextureViewDescriptor::default()),
                 tex,
-                view,
+                mask_view: mask.create_view(&wgpu::TextureViewDescriptor::default()),
+                mask,
                 layout: layout.clone(),
             });
             self.bind_post = None;
@@ -2084,37 +2135,48 @@ impl Renderer {
                 let Some(pane) = self.panes.iter_mut().find(|p| p.id == pf.id) else {
                     continue;
                 };
+                let (c, r) = (pf.geo.cols.max(1), pf.geo.rows.max(1));
+                let write = |texture: &wgpu::Texture, cells: &[u8]| {
+                    if cells.len() as u32 != c * r {
+                        return;
+                    }
+                    self.queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d {
+                                x: 0,
+                                y: *off,
+                                z: 0,
+                            },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        cells,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(c),
+                            rows_per_image: Some(r),
+                        },
+                        wgpu::Extent3d {
+                            width: c,
+                            height: r,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                };
+                // A mask not written now stays dirty until it is needed.
+                pane.content.mask_dirty |= recreate;
+                if masked && pane.content.mask_dirty {
+                    pane.content.mask_dirty = false;
+                    write(&atlas.mask, &pane.content.text_mask());
+                }
                 if !(recreate || pane.ink_dirty) {
                     continue;
                 }
                 pane.ink_dirty = false;
-                let (c, r) = (pf.geo.cols.max(1), pf.geo.rows.max(1));
-                if pane.ink_dims != (c, r) || pane.ink_bytes.len() as u32 != c * r {
-                    continue;
+                if pane.ink_dims == (c, r) {
+                    write(&atlas.tex, &pane.ink_bytes);
                 }
-                self.queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &atlas.tex,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: 0,
-                            y: *off,
-                            z: 0,
-                        },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &pane.ink_bytes,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(c),
-                        rows_per_image: Some(r),
-                    },
-                    wgpu::Extent3d {
-                        width: c,
-                        height: r,
-                        depth_or_array_layers: 1,
-                    },
-                );
             }
         }
         offsets
@@ -2376,6 +2438,16 @@ impl Renderer {
         };
         u.extend_from_slice(&[right[0], right[1], right[2], f32::from(eff.effect as u8)]);
         u.extend_from_slice(&[body[0], body[1], body[2], kind]);
+        // The picture and `[background]`.
+        let (bg, shade) = (eff.background, eff.shade);
+        let uv = self
+            .picture
+            .as_ref()
+            .map_or([0.0; 4], |p| p.uv(geo.window_w as f32, geo.window_h as f32));
+        let on = f32::from(u8::from(self.draws_picture(eff)));
+        u.extend_from_slice(&[on, bg.strength, bg.calm_text, shade.effect]);
+        u.extend_from_slice(&uv);
+        u.extend_from_slice(&[shade.sheet, shade.chrome, shade.from, shade.to]);
         // Figures (FR-MARK-5): the wanderer's box and the marks, then their count.
         let (boxes, count) = self.figs.boxes();
         for b in boxes {
@@ -2422,6 +2494,10 @@ impl Renderer {
             u.extend_from_slice(&f.strikes.get(i));
         }
         u
+    }
+
+    fn draws_picture(&self, eff: &EffectiveLook) -> bool {
+        eff.picture && self.picture.is_some()
     }
 
     /// Marks pass A of every pane for re-render (content unchanged, e.g. forced full redraw
@@ -2502,7 +2578,8 @@ impl Renderer {
             self.fig_gen = self.figs.generation();
             self.bind_post = None;
         }
-        let ink_off = self.sync_ink(panes);
+        let masked = self.draws_picture(&scene.eff) || scene.eff.effect == Effect::Dots;
+        let ink_off = self.sync_ink(panes, masked);
         let mut want = [false; 2];
         for p in self.panes.iter().filter(|p| ids.contains(&p.id)) {
             for im in p.content.images() {
@@ -2578,46 +2655,72 @@ impl Renderer {
             return FrameTiming::default();
         };
         if self.bind_post.is_none() {
-            self.bind_post = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("pass_b"),
-                layout: &self.bgl_post,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.post_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&targets.wash),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&targets.ink),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&ink.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(
-                            targets.img[0].as_ref().unwrap_or(&self.img_dummy),
-                        ),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(
-                            targets.img[1].as_ref().unwrap_or(&self.img_dummy),
-                        ),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(
-                            self.figs.view().unwrap_or(&self.fig_dummy),
-                        ),
-                    },
-                ],
-            }));
+            self.bind_post = Some(
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("pass_b"),
+                    layout: &self.bgl_post,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.post_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&targets.wash),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&targets.ink),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&ink.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(
+                                targets.img[0].as_ref().unwrap_or(&self.img_dummy),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(
+                                targets.img[1].as_ref().unwrap_or(&self.img_dummy),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::TextureView(
+                                self.figs.view().unwrap_or(&self.fig_dummy),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 7,
+                            resource: wgpu::BindingResource::TextureView(
+                                self.picture
+                                    .as_ref()
+                                    .map_or(&self.picture_dummy, |p| &p.sharp),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 8,
+                            resource: wgpu::BindingResource::TextureView(
+                                self.picture
+                                    .as_ref()
+                                    .map_or(&self.picture_dummy, |p| &p.calm),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 9,
+                            resource: wgpu::BindingResource::Sampler(&self.picture_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 10,
+                            resource: wgpu::BindingResource::TextureView(&ink.mask_view),
+                        },
+                    ],
+                }),
+            );
         }
         // The pass B uniform goes up before pass A: `ink.lit_clean` reads the lamp from it.
         let mut uniforms = self.post_uniforms(scene, panes, &ink_off, n_fall);

@@ -311,10 +311,16 @@ pub fn row_enabled(row: &Row, config: &Config) -> bool {
             .enabled
             .unwrap_or(config.appearance.theme == Theme::Lamp),
         Dep::Fan => config.lamp.model == crate::schema::LampModel::Fan,
+        Dep::Bottom => config.lamp.model == crate::schema::LampModel::Bottom,
         Dep::NotPlain => !config.appearance.plain,
         Dep::NotNight => !config.appearance.scheme.is_dark(),
         Dep::OwnColours => {
             config.appearance.theme != Theme::Lamp || !config.appearance.scheme.is_ready()
+        }
+        Dep::Picture => {
+            config.appearance.theme == Theme::Lamp
+                && config.appearance.scheme.has_picture()
+                && !config.appearance.plain
         }
         Dep::ManualTheme => !config.appearance.follow_system,
         Dep::SidebarShown => config.sidebar.mode != SidebarMode::Never,

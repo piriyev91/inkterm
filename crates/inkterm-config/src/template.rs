@@ -140,8 +140,8 @@ pub fn default_config_toml() -> String {
         "Profiles (FR-CFG-2): named override sets. `default` applies to every window; another\n\
          profile is chosen with `--profile NAME`, the menu or general.default_profile, and is\n\
          applied over `default`. A profile may set command, cwd, env and the tables\n\
-         [appearance] [lamp] [lamp.bottom] [paper] [ink] [colors] [font] [cursor] [scrollback]\n\
-         nested under it, for example [profiles.work.font] or [profiles.work.lamp.bottom].",
+         [appearance] [lamp] [lamp.bottom] [paper] [background] [ink] [colors] [font] [cursor]\n\
+         [scrollback] nested under it, for example [profiles.work.font] or [profiles.work.lamp.bottom].",
     );
     out.push_str("[profiles.default]\n");
     out.push_str("# command = [\"/bin/zsh\", \"-l\"]\n");

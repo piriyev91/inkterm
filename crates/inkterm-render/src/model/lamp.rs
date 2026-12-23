@@ -154,13 +154,37 @@ pub const GAME_HALF_ANGLE_DEG: f32 = 9.0;
 /// Penumbra half-width of the lamp game's beam (degrees).
 pub const GAME_EDGE_DEG: f32 = 3.0;
 
-/// The lamp game's beam over the bottom cone ([`LampField::with_beam`]).
+/// A beam over the bottom cone ([`LampField::with_beam`]): the lamp game's gun or the lamp
+/// that points to a waiting session. Angles in radians.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Beam {
-    /// 0 = the lamp's own cone, 1 = the game's narrow beam.
+    /// 0 = the lamp's own cone, 1 = the beam's.
     pub mix: f32,
-    /// Aim of the narrow beam: radians from up, positive to the right.
+    /// Half angle of the beam; it never widens the lamp's own cone.
+    pub half_angle: f32,
+    /// Penumbra half-width; `None` = the lamp's own.
+    pub edge: Option<f32>,
+    /// 0 = the lamp's own tilt, 1 = [`tilt`](Self::tilt).
+    pub turn: f32,
+    /// Aim of the beam from up, positive to the right.
     pub tilt: f32,
+    /// Turn of the drawn fixture, positive clockwise.
+    pub fixture: f32,
+}
+
+impl Beam {
+    /// The lamp game's narrow beam: `mix` narrows and turns it together.
+    #[must_use]
+    pub fn game(mix: f32, tilt: f32) -> Self {
+        Self {
+            mix,
+            half_angle: GAME_HALF_ANGLE_DEG.to_radians(),
+            edge: Some(GAME_EDGE_DEG.to_radians()),
+            turn: mix,
+            tilt,
+            fixture: 0.0,
+        }
+    }
 }
 
 /// Precomputed lamp constants for one frame (px units).
@@ -324,9 +348,9 @@ impl LampField {
         }
     }
 
-    /// The field with the beam of the lamp game (`docs/specs/lamp-game.md`): the bottom cone
-    /// narrowed to [`GAME_HALF_ANGLE_DEG`] and turned to `beam.tilt`, both by `beam.mix`
-    /// (0 = the lamp's own cone). The fan model has no beam and is returned unchanged.
+    /// The field with a beam (`docs/specs/lamp-game.md`, `docs/specs/lamp-points.md`): the bottom
+    /// cone narrowed to `beam.half_angle` by `beam.mix` and turned to `beam.tilt` by
+    /// `beam.turn` (0 = the lamp's own). The fan model has no beam and is returned unchanged.
     #[must_use]
     pub fn with_beam(mut self, beam: Beam) -> Self {
         if !self.bottom {
@@ -334,9 +358,9 @@ impl LampField {
         }
         let k = beam.mix.clamp(0.0, 1.0);
         let lerp = |a: f32, b: f32| a + (b - a) * k;
-        self.half_angle = lerp(self.half_angle, GAME_HALF_ANGLE_DEG.to_radians());
-        self.edge = lerp(self.edge, GAME_EDGE_DEG.to_radians());
-        self.tilt = lerp(self.tilt, beam.tilt);
+        self.half_angle = lerp(self.half_angle, beam.half_angle.min(self.half_angle));
+        self.edge = lerp(self.edge, beam.edge.unwrap_or(self.edge));
+        self.tilt += (beam.tilt - self.tilt) * beam.turn.clamp(0.0, 1.0);
         self.tilt_sc = [self.tilt.sin(), self.tilt.cos()];
         let (lo, hi) = (self.half_angle - self.edge, self.half_angle + self.edge);
         self.cos_lo = if lo > 0.0 { lo.cos() } else { 2.0 };
@@ -798,15 +822,9 @@ mod tests {
         let (geo, eff) = setup();
         let own = LampField::new(&geo, &eff);
         assert!(own.bottom);
-        assert_eq!(
-            own.with_beam(Beam {
-                mix: 0.0,
-                tilt: 0.7
-            }),
-            own
-        );
+        assert_eq!(own.with_beam(Beam::game(0.0, 0.7)), own);
         let tilt = 0.6_f32;
-        let beam = own.with_beam(Beam { mix: 1.0, tilt });
+        let beam = own.with_beam(Beam::game(1.0, tilt));
         assert!((beam.half_angle - GAME_HALF_ANGLE_DEG.to_radians()).abs() < 1e-6);
         assert!((beam.tilt - tilt).abs() < 1e-6);
         assert!((beam.tilt_sc[0] - tilt.sin()).abs() < 1e-6);
@@ -823,7 +841,32 @@ mod tests {
         let mut fan = Look::default();
         fan.lamp.model = crate::model::look::LampModel::Fan;
         let ff = LampField::new(&geo, &fan.effective());
-        assert_eq!(ff.with_beam(Beam { mix: 1.0, tilt }), ff);
+        assert_eq!(ff.with_beam(Beam::game(1.0, tilt)), ff);
+    }
+
+    #[test]
+    fn a_pointing_beam_turns_without_narrowing_and_never_widens() {
+        let (geo, eff) = setup();
+        let own = LampField::new(&geo, &eff);
+        let beam = Beam {
+            mix: 0.0,
+            half_angle: 0.5,
+            edge: None,
+            turn: 1.0,
+            tilt: -0.6,
+            fixture: -0.3,
+        };
+        let shaken = own.with_beam(beam);
+        assert_eq!((shaken.half_angle, shaken.edge), (own.half_angle, own.edge));
+        assert!((shaken.tilt + 0.6).abs() < 1e-6);
+        let narrow = own.with_beam(Beam { mix: 1.0, ..beam });
+        assert!((narrow.half_angle - 0.5).abs() < 1e-6 && (narrow.edge - own.edge).abs() < 1e-6);
+        let wide = own.with_beam(Beam {
+            mix: 1.0,
+            half_angle: 1.5,
+            ..beam
+        });
+        assert!((wide.half_angle - own.half_angle).abs() < 1e-6);
     }
 
     #[test]

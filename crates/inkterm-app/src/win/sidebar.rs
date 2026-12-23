@@ -161,6 +161,15 @@ impl SidebarPaint {
         self.dirty.set(true);
     }
 
+    /// The rectangle (points) of the first of `rows` that is in view, as drawn last.
+    pub(crate) fn row_rect(&self, rows: &[RowTarget]) -> Option<PtRect> {
+        let cached = self.view.borrow();
+        let view = &cached.as_ref()?.view;
+        rows.iter()
+            .find_map(|t| view.rows.iter().find(|r| r.target == *t))
+            .map(|r| r.rect)
+    }
+
     /// The step of the moving marks as drawn; `None` when nothing in the sidebar moves.
     pub(crate) fn moving(&self) -> Option<u32> {
         self.moving.get()
@@ -448,6 +457,7 @@ fn row(r: &RowView) -> SidebarRow {
         tile: is_space.then(|| tile_letter(&r.label)),
         count: r.count,
         chip: None,
+        glow: 0.0,
     }
 }
 
@@ -572,6 +582,7 @@ pub(crate) fn sidebar_spec(
         increase_contrast: colours.contrast,
         rect: rect(view.rect),
         step: None,
+        ready: None,
         body,
     })
 }
@@ -731,8 +742,17 @@ impl Win {
                             && (row.disclosure.is_none_or(|d| !d.expanded)
                                 || !matches!(row.target, RowTarget::Space(_)))
                     };
+                    spec.ready = eff.ready;
                     spec.step = step.filter(|_| view.rows.iter().any(moves));
                     self.sidebar_paint.moving.set(spec.step);
+                    if let (Some((targets, glow)), SidebarBody::Expanded { rows, .. }) =
+                        (self.point_glow(), &mut spec.body)
+                        && let Some(i) = targets
+                            .iter()
+                            .find_map(|t| view.rows.iter().position(|r| r.target == *t))
+                    {
+                        rows[i].glow = glow;
+                    }
                     chrome::sidebar(ch, m, &spec);
                 }
                 if let Some(row) =
@@ -790,7 +810,7 @@ mod tests {
 
     #[test]
     fn a_shell_prompt_title_shows_only_its_folder() {
-        assert_eq!(short_title("piriyevazer@KapMac1:~/Documents/work"), "work");
+        assert_eq!(short_title("user@mac:~/Documents/work"), "work");
         assert_eq!(short_title("me@host: ~/src/inkterm/"), "inkterm");
         assert_eq!(short_title("me@host:~"), "~");
         assert_eq!(short_title("me@host:/"), "/");

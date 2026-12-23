@@ -96,6 +96,8 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - crates/inkterm-app/tests/it/hook_guard.rs - a default build has no trace of the e2e hook strings, wanderer, snow (`INKTERM_SNOW_E2E`), mark (`INKTERM_MARK_E2E`) and sidebar (`INKTERM_SIDEBAR_E2E`, `INKTERM_SIDEBAR_E2E_SPAN`, `script:bench64`) (`just test`; `just wanderer-hook-guard` for release)
 - crates/inkterm-app/tests/it/lib_api.rs - the library `inkterm` is reachable from the integration tests (`inkterm::run` named, never called)
 - docs/specs/sidebar-program-status.md (D359..D366) - a program's state in the sidebar and Cmd+J: `inkterm-workspace/src/status.rs` (`ProgramState`, `Mark`), `sidebar.rs` (`Attention`, the pill), test `t_sb_program`; drawing in `inkterm-render/src/chrome_sidebar.rs` (`program_mark`); app side `win/actor.rs` (`sidebar_state`), `win/sidebar_glue.rs` (motion steps), `win/remote_glue.rs` (`want_mirror`), `app.rs` (`go_to_waiting`)
+- docs/specs/lamp-points.md (D367..D370) - the lamp leans to the session that waits: `crates/inkterm-app/src/point.rs` (`Point`, window-free motion), `src/win/point.rs` (`Pointing`, `step_point`, `point_deadline`, `point_beam`), `Sidebar::longest_waiting`, `lamp::Beam`
+- docs/specs/ready-themes.md (D371..D382) - the ready-made themes: `crates/inkterm-render/src/model/ready.rs` (`ReadyTheme`, `Effect`), `ready_table.rs` (`READY`), pictures in `picture.rs` and `inkterm-app/src/win/picture.rs`, `Look::background` (`Background`, `Shade`), the text mask in `content.rs`, `palette.rs` (`Inks`), `Look::ready`, `light_rgb` in `shaders/lamp_common.wgsl`, effects in `shaders/pass_b.wgsl`; render test `ready_themes_draw_and_their_effects_are_sparse` in `tests/it/t_gold.rs`
 - crates/inkterm-app/src/win/sidebar_e2e.rs - `e2e-hooks` only: the gallery hook `INKTERM_SIDEBAR_E2E=rows|hover` (scripted two-workspace model for the render check) and the scripted scenarios `script:status|status2|idle|move|cpu|bench64` (steps after the first output through the real action dispatch / PTY, `sidebar e2e: ...` lines on stderr: rows, counters of a span, the tab move); called from `win/frame.rs`
 - crates/inkterm-app/src/sidebar_pty.rs - test only, T-SB-PTY `sidebar_pty_real`: real PTY + real engine feeding `inkterm_workspace::Sidebar` (zsh, /bin/bash, Homebrew bash >= 4.4 and fish when installed; marks on and off)
 - crates/inkterm-app/src/sidebar_record_tests.rs - test only, T-R7-REC (refactor step 7): recordings of the sidebar's focus-mode key routes (from `winit` keys, through `win::sidebar_focus::focus_route`), of the name a committed rename stores and of the row double-click rule, compared with `tests/data/r7/*.txt`
@@ -246,6 +248,10 @@ File list below is a snapshot; another agent is doing multi-pane work here (wind
 - crates/inkterm-render/src/model/ink.rs (415) - ink state with hysteresis, contrast; `InkLuma`, `Thresholds`
 - crates/inkterm-render/src/model/contrast.rs (147) - T-CONTRAST gate evaluation; `GateReport`, `evaluate`
 - crates/inkterm-render/src/model/palette.rs (210) - colour mapping (3.6), OKLab tone map; `ColorMode`, `TermColor`, `MappedColors`
+- crates/inkterm-render/src/model/ready.rs - the ready-made themes; `ReadyTheme`, `Effect`
+- crates/inkterm-render/src/model/ready_table.rs - their colours; `READY`
+- crates/inkterm-render/src/picture.rs - the picture of a theme: decode, blur, soft copy, textures; `Picture`, `PictureTex`
+- crates/inkterm-app/src/win/picture.rs - reads the picture when the theme or the blur changes; `sync`
 - crates/inkterm-render/src/model/color.rs (142) - linear-light colour math, WCAG contrast; `Rgb`, `contrast`, `luminance`
 - crates/inkterm-render/src/model/blink.rs (390) - cursor blink state machine (3.8); `CursorBlink`, `BlinkConfig`
 - crates/inkterm-render/src/model/seed.rs (47) - stable per-glyph ink seed; `cell_seed`
@@ -304,8 +310,10 @@ File list below is a snapshot; another agent is doing multi-pane work here (wind
   - result mark (M9 WP1e, D208): `e2e-mark` (T-MARK `mark_idle`, `--features e2e-hooks --test it mark_e2e::`), `bench-mark` (T-BENCH `mark_cost`, release, `--test it mark_cpu::`); both are `just ci` `full` stages
   - workspace sidebar (M10 WP-SB10, D-SB-at): `e2e-sidebar` (T-SB-E2E, `--features e2e-hooks --test it sidebar_e2e::`), `bench-sidebar` (T-BENCH `sb_cpu` / `sb_mem` / `sb_mem64`, release, `--test it sidebar_cpu::`); both are `just ci` `full` stages (`scripts/ci/run.sh`: `FULL_STAGES`, `stage_timeout` 600 s / 1500 s, `stage_needs_gui`, `stage_kind`)
 - assets/macos/Info.plist, Inkterm.icns, icon.svg - app bundle metadata and icon (`just bundle`, `just icon`)
+- AGENTS.md - entry point for whoever continues the work: current state, rules, checks, recipes; keep its state section current
 - assets/ASSETS.md - licences, sources and SHA-256 of every asset (fonts, icon, sounds); assets/fonts/ - bundled font files (compiled into the binary)
 - assets/motion/*.webp (62 files, 10 MB) - AI status animations, made by scripts/noto-motion.py from scripts/noto-motion.tsv; group list in docs/specs/ai-motion-catalog.md
+- assets/themes/*.webp (29 files, 2.1 MB) - pictures of the ready-made themes, bundled at `Contents/Resources/themes/`; made by assets/themes-src/build.py from assets/themes-src/scenes.js
 - assets/shell-integration/inkterm.{zsh,bash,fish} - shell integration scripts (OSC 133 A/B/C/D, OSC 7), active only when `TERM_PROGRAM=Inkterm`, once per shell; bundled at `Contents/Resources/shell-integration/` (FR-SH-4, `cli.rs` `scripts_dir`)
 - clippy.toml, rustfmt.toml, deny.toml, Cargo.toml (workspace lints), Cargo.lock
 - tests/tools/m5/images.sh (137) - image acceptance helper: `test` (headless), `scene`, `png`, `shot`

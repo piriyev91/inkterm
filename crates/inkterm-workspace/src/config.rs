@@ -82,6 +82,10 @@ impl Detail {
 }
 
 /// The `[sidebar]` table.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches, one per config key"
+)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SidebarConfig {
     /// `sidebar.mode`.
@@ -98,6 +102,8 @@ pub struct SidebarConfig {
     pub status_motion: bool,
     /// `sidebar.status_detail`: a program's waiting reason and time (FR-SP-7).
     pub status_detail: bool,
+    /// `sidebar.lamp_points`: the lamp points to a session that waits (docs/specs/lamp-points.md).
+    pub lamp_points: bool,
 }
 
 impl Default for SidebarConfig {
@@ -110,6 +116,7 @@ impl Default for SidebarConfig {
             elapsed: false,
             status_motion: true,
             status_detail: true,
+            lamp_points: true,
         }
     }
 }

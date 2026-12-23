@@ -1308,7 +1308,7 @@ T-LAYOUT. Not yet wired into `app.rs`.
   `clipboard.osc52_max_bytes` 0..786432 (D60: larger values act as 786 432). Lamp, ink and
   vignette ranges are SPEC 3.3 / 3.5 (same as `LampParams::clamp`).
 - **Profiles.** `[profiles.NAME]` with `command`, `cwd`, `env` and the nested tables
-  `[appearance] [lamp] [lamp.bottom] [paper] [ink] [colors] [font] [cursor] [scrollback]`,
+  `[appearance] [lamp] [lamp.bottom] [paper] [background] [ink] [colors] [font] [cursor] [scrollback]`,
   validated with the same field table; other tables inside a profile warn and are ignored.
   `Config::resolve(name)`: base, then `[profiles.default]`, then the named profile (env merged
   per variable); `None` = `general.default_profile` (a missing one warns at load and falls

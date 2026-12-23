@@ -10,9 +10,10 @@ use std::time::Duration;
 use inkterm_config::keys::{Binding, Chord};
 
 use inkterm_render::model::look::{
-    BottomGates, InkStyle, LampCandidate, LampModel, Preset, Scheme, ThemeKind,
+    Background, BottomGates, InkStyle, LampCandidate, LampModel, Preset, Scheme, ThemeKind,
 };
 use inkterm_render::model::palette::ColorMode;
+use inkterm_render::model::ready::ReadyTheme;
 use inkterm_render::text::FontWeight;
 
 use crate::layout::window::TabBarMode;
@@ -64,12 +65,16 @@ pub struct Tuning {
     pub paper_colour: Option<u32>,
     /// `appearance.scheme`, or the `--scheme` flag (D298; applies in the lamp theme only).
     pub scheme: Scheme,
+    /// The ready-made theme `appearance.scheme` names; `scheme` is the one it stands on.
+    pub ready: Option<&'static ReadyTheme>,
     /// `paper.night_color` as sRGB `0xRRGGBB` (D302), `None` = the default grey.
     pub night_paper: Option<u32>,
     /// `ink.strike_animation`: the struck-through text animates (off under Reduce Motion).
     pub strike_animation: bool,
     /// `ink.lit_clean`: ink in the lamp's light is drawn clean.
     pub lit_clean: bool,
+    /// `[background]`.
+    pub background: Background,
 }
 
 impl Default for Tuning {
@@ -83,11 +88,13 @@ impl Default for Tuning {
             paper_texture: None,
             paper_colour: None,
             scheme: Scheme::default(),
+            ready: None,
             night_paper: None,
             // The schema default (`ink.strike_animation = true`).
             strike_animation: true,
             // The schema default (`ink.lit_clean = true`).
             lit_clean: true,
+            background: Background::default(),
         }
     }
 }
@@ -488,7 +495,13 @@ Cmd+Shift+P plain mode; comparison: Cmd+Option+Shift + M lamp model, G gates, B 
 S soft lamp, 1 / 2 / 9 / 0 lamp cone):
       --look-preset spec|ref     lamp preset (default: $INKTERM_LOOK_PRESET, else spec)
       --theme lamp|daylight      theme (default lamp)
-      --scheme paper|night       colour scheme of the lamp theme (default: appearance.scheme)
+      --scheme NAME              colour scheme of the lamp theme (default: appearance.scheme):
+                             paper | night | dusk | blueprint | emerald | darkroom | phosphor |
+                             aurora | cosmos | parchment | sakura | firefly | onyx | baku |
+                             nebula | highlands | rain | dawn | caspian | abyss | magma |
+                             shebeke | chalkboard | circuit | sahara | newsprint | lanterns |
+                             mushroom | crystal | lagoon | polar | bamboo | hanami | maple |
+                             meteor | yanardag | malachite | lapis | geode | kintsugi | garnet
       --follow-system            macOS Light selects daylight, Dark selects lamp
       --plain                    plain mode (no legibility-reducing effect)
       --ink-style STYLE          fresh | seasoned | worn | clean (default fresh)

@@ -101,7 +101,7 @@ impl FallState {
         &mut self,
         g: &mut GlyphCache,
         pane: PaneId,
-        look: Option<(EffectiveLook, ColorMode)>,
+        look: Option<(&EffectiveLook, ColorMode)>,
         glyph: FallGlyph,
     ) -> u64 {
         let quads = look.map_or_else(Vec::new, |(eff, mode)| {
@@ -112,7 +112,7 @@ impl FallState {
                 glyph.line_id,
                 glyph.col,
                 mode,
-                &eff,
+                eff,
             )
         });
         let t = Template {

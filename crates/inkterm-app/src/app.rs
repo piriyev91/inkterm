@@ -2805,6 +2805,7 @@ impl ApplicationHandler<UserEvent> for App {
             .sum();
         for w in self.wins.values_mut() {
             w.sidebar_waiting(waiting);
+            w.point_refresh();
         }
         #[cfg(feature = "e2e-hooks")]
         self.burst_timed(t_event);

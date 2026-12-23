@@ -118,6 +118,20 @@ fn default_build_has_no_test_shell_hook() {
     );
 }
 
+/// The pointing lamp's shorter wait (`INKTERM_POINT_AFTER_MS`, `win/point.rs`) is compiled in only
+/// with the cargo feature `e2e-hooks`.
+#[test]
+fn default_build_has_no_point_hook() {
+    let bin = std::fs::read(Path::new(env!("CARGO_BIN_EXE_inkterm"))).expect("read the binary");
+    let has = contains(&bin, b"INKTERM_POINT_AFTER_MS");
+    assert_eq!(
+        has,
+        cfg!(feature = "e2e-hooks"),
+        "hook string present: {has}, feature e2e-hooks: {}",
+        cfg!(feature = "e2e-hooks")
+    );
+}
+
 /// The live-settings perf gate (P-5): the burst hook and its report switch are compiled in only
 /// with the cargo feature `e2e-hooks`.
 #[test]

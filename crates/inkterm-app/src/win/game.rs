@@ -166,8 +166,9 @@ impl Win {
         } else {
             self.game_at = None;
         }
-        self.renderer
-            .set_beam(self.game.beam().map(|(mix, tilt)| Beam { mix, tilt }));
+        let beam = self.game.beam().map(|(mix, tilt)| Beam::game(mix, tilt));
+        let beam = beam.or_else(|| self.point_beam());
+        self.renderer.set_beam(beam);
     }
 
     /// Starts a game: the carry ends where it is (the lamp does not go back to the cursor),

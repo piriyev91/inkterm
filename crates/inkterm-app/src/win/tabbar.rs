@@ -8,7 +8,7 @@ use crate::layout::tab::Tab;
 use inkterm_macos::macos;
 use inkterm_render::chrome::{self, Metrics, TabBarSpec, TabSpec};
 use inkterm_render::model::geometry::Rect;
-use inkterm_render::model::look::Scheme;
+use inkterm_render::model::palette::Inks;
 use inkterm_render::window::Chrome;
 use std::time::Instant;
 
@@ -155,11 +155,11 @@ pub(crate) fn tab_reorder_allowed(
 
 /// The activity or bell dot of a tab on a scheme (D295): the bell dot wins over the activity dot.
 #[must_use]
-pub(crate) fn tab_dot(scheme: Scheme, bell: bool, activity: bool) -> Option<u32> {
+pub(crate) fn tab_dot(inks: impl Into<Inks>, bell: bool, activity: bool) -> Option<u32> {
     if bell {
-        Some(chrome::tab_dot_ink(scheme, true))
+        Some(chrome::tab_dot_ink(inks, true))
     } else if activity {
-        Some(chrome::tab_dot_ink(scheme, false))
+        Some(chrome::tab_dot_ink(inks, false))
     } else {
         None
     }
@@ -460,14 +460,13 @@ impl Win {
             return;
         };
         let active = self.model.active_index();
-        let scheme = self.eff().scheme();
         let tabs = self
             .model
             .tab_cells()
             .into_iter()
             .filter_map(|cell| {
                 let tab = self.model.tab_at(cell.index)?;
-                let dot = tab_dot(scheme, tab.bell, tab.activity);
+                let dot = tab_dot(self.eff().inks(), tab.bell, tab.activity);
                 Some(TabSpec {
                     rect: px_rect(cell.rect),
                     close: px_rect(cell.close),
@@ -486,7 +485,7 @@ impl Win {
             ink: srgb_u32(eff.default_ink()),
             tabs,
         };
-        chrome::tab_bar_scheme(ch, m, &spec, eff.scheme());
+        chrome::tab_bar_scheme(ch, m, &spec, eff.inks());
     }
 }
 
@@ -662,6 +661,7 @@ mod dot_tests {
     //! D295: the tab bar's activity and bell dots use the AA inks of the scheme's palette.
 
     use super::*;
+    use inkterm_render::model::look::Scheme;
 
     #[test]
     fn paper_dots_are_the_d295_inks() {

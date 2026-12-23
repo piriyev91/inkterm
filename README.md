@@ -28,6 +28,8 @@ that stopped to ask something.
   have not looked at since the launch count too.
 - **Cmd+J takes you there.** It jumps to the session that has waited the longest, in any window.
   Press it again for the next one. The **N waiting** pill in the sidebar does the same.
+- **The lamp points the way.** When a session has waited for 30 seconds, the lamp shakes and leans
+  its light to that row in the sidebar, once a minute and never while you type.
 - **A little company in the corner.** 62 animations react to what Claude is doing: a robot or a
   brain while it thinks, a bell when it needs you, confetti when it is done, a skull or a bug when
   it fails. A new one is picked at random each time, or pin your favourites in Settings.
@@ -39,6 +41,33 @@ that stopped to ask something.
 There is nothing to configure for the states: Claude Code 2.1.295 or later reports them by itself.
 Any other tool that speaks the OSC 7501 program status protocol works the same way. Press
 **Cmd+B** if the sidebar is hidden.
+
+## Forty-one looks
+
+![Nine terminal windows: warm brown, blueprint blue with a grid, emerald, darkroom red, amber with scan lines, green and violet, indigo with stars, parchment, pink](docs/readme/themes.webp)
+
+Pick one in **Settings > Scheme**. The lamp lights every one of them, and each brings its own paper,
+ink and light.
+
+- **Dusk**, **Emerald** and **Darkroom**: a warm brown night, green marble with gold, a red safelight.
+- **Blueprint** has its drafting grid, **Phosphor** the scan lines of an old amber monitor.
+- **Aurora** has two lights, green and violet. In **Cosmos** the stars come out where the lamp does
+  not reach.
+- **Parchment** and **Sakura** are light: an old manuscript and pale pink paper.
+- **Paper** and **Night** are the originals, and take any paper colour you like.
+
+Thirty more came later, 29 of them with a picture behind the text:
+
+![Twelve terminal windows with a picture behind the text: fireflies in a forest, black marble with gold, the Baku skyline, a nebula, sky lanterns, a pink dawn, burning hills, crystals, northern lights, maple leaves, a geode, gold-mended stone](docs/readme/picture-themes.webp)
+
+- **Night scenes**: Firefly, Baku, Highlands, Rain, Lanterns, Mushroom, Lagoon, Polar, Bamboo, Hanami,
+  Maple, Meteor, Yanardag, Nebula, Abyss, Caspian, Sahara.
+- **Stone and light**: Onyx, Magma, Crystal, Malachite, Lapis, Geode, Kintsugi, Garnet.
+- **Drawn by hand**: Shebeke, Chalkboard, Circuit, and the light ones, Dawn and Newsprint.
+
+The picture turns soft and dim behind letters, so text stays easy to read. **Settings > Appearance >
+Background** has the blur, the strength, that calm behind text, and how dark it gets where the lamp
+does not reach.
 
 ## Things to play with
 
@@ -62,7 +91,7 @@ animations have their own switches in Settings, and macOS Reduce Motion is respe
 
 ## Features
 
-- **The look**: two themes (lamp and daylight), ink styles, paper texture, a lamp that follows
+- **The look**: two themes (lamp and daylight), 41 colour schemes, 29 with a picture, ink styles, paper texture, a lamp that follows
   the cursor, and a one-switch plain mode that removes every legibility-affecting effect.
 - **AI sessions**: live state of Claude Code in the sidebar and the pane's corner, Cmd+J to the
   one that waits, sessions that survive a quit and resume after a reboot (both optional).

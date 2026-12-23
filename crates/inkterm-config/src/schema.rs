@@ -429,6 +429,107 @@ config_enum! {
         Paper = "paper",
         /// Dark grey paper lit by the lamp, black outside it, light ink.
         Night = "night",
+        /// Warm brown night.
+        Dusk = "dusk",
+        /// Blue drafting paper with a grid.
+        Blueprint = "blueprint",
+        /// Green marble and gold.
+        Emerald = "emerald",
+        /// Red safelight.
+        Darkroom = "darkroom",
+        /// Amber monitor with scan lines.
+        Phosphor = "phosphor",
+        /// Green and violet light.
+        Aurora = "aurora",
+        /// Stars in the shadow.
+        Cosmos = "cosmos",
+        /// Old manuscript, candle light.
+        Parchment = "parchment",
+        /// Pale pink paper, plum ink.
+        Sakura = "sakura",
+        /// A wood at night with fireflies.
+        Firefly = "firefly",
+        /// Black marble with golden veins.
+        Onyx = "onyx",
+        /// Baku at night: the bay and the Flame Towers.
+        Baku = "baku",
+        /// Gas clouds and bright stars.
+        Nebula = "nebula",
+        /// Mountains in mist under the moon.
+        Highlands = "highlands",
+        /// City lights behind a wet window.
+        Rain = "rain",
+        /// Clouds at sunrise.
+        Dawn = "dawn",
+        /// The sea floor under moving light.
+        Caspian = "caspian",
+        /// Jellyfish in the deep sea.
+        Abyss = "abyss",
+        /// Cooling lava with glowing cracks.
+        Magma = "magma",
+        /// The coloured glass of a Sheki window.
+        Shebeke = "shebeke",
+        /// A school blackboard with chalk.
+        Chalkboard = "chalkboard",
+        /// A circuit board with golden tracks.
+        Circuit = "circuit",
+        /// Dunes at sunset, a caravan.
+        Sahara = "sahara",
+        /// Newspaper with halftone dots in the shadow.
+        Newsprint = "newsprint",
+        /// Sky lanterns over a lake.
+        Lanterns = "lanterns",
+        /// Glowing mushrooms in a dark wood.
+        Mushroom = "mushroom",
+        /// An amethyst cave.
+        Crystal = "crystal",
+        /// Glowing waves under the stars.
+        Lagoon = "lagoon",
+        /// Northern lights over snowy mountains.
+        Polar = "polar",
+        /// A bamboo grove in moonlight.
+        Bamboo = "bamboo",
+        /// Cherry blossom at night, paper lanterns.
+        Hanami = "hanami",
+        /// Autumn leaves and warm lights.
+        Maple = "maple",
+        /// The Milky Way, falling stars, a tent.
+        Meteor = "meteor",
+        /// The burning hillside near Baku.
+        Yanardag = "yanardag",
+        /// Green malachite with a golden vein.
+        Malachite = "malachite",
+        /// Blue lapis with golden specks.
+        Lapis = "lapis",
+        /// Agate rings around an amethyst heart.
+        Geode = "geode",
+        /// Dark pottery mended with gold.
+        Kintsugi = "kintsugi",
+        /// Red marble with rose gold.
+        Garnet = "garnet",
+    }
+}
+
+impl Scheme {
+    /// A ready-made theme (docs/specs/ready-themes.md), which brings its own paper and light.
+    #[must_use]
+    pub fn is_ready(self) -> bool {
+        !matches!(self, Self::Paper | Self::Night)
+    }
+
+    /// Light ink on dark paper.
+    #[must_use]
+    pub fn is_dark(self) -> bool {
+        !matches!(
+            self,
+            Self::Paper | Self::Parchment | Self::Sakura | Self::Dawn | Self::Newsprint
+        )
+    }
+
+    /// It has a background picture, which `[background]` adjusts.
+    #[must_use]
+    pub fn has_picture(self) -> bool {
+        self as usize >= Self::Firefly as usize && self != Self::Newsprint
     }
 }
 
@@ -743,6 +844,30 @@ impl Default for Paper {
             color: None,
             night_color: None,
             texture: 1.0,
+        }
+    }
+}
+
+/// `[background]` (docs/specs/ready-themes.md FR-RT-8..10), each 0..1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Background {
+    /// Blur of a theme's picture.
+    pub blur: f32,
+    /// How much of the picture shows.
+    pub strength: f32,
+    /// How calm the picture is behind text.
+    pub calm_text: f32,
+    /// How dark the sheet is where the lamp does not reach.
+    pub shadow: f32,
+}
+
+impl Default for Background {
+    fn default() -> Self {
+        Self {
+            blur: 0.0,
+            strength: 1.0,
+            calm_text: 1.0,
+            shadow: 0.5,
         }
     }
 }
@@ -1221,6 +1346,10 @@ config_enum! {
 }
 
 /// `[sidebar]` (FR-SB-13). Window-level: profiles cannot override it.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches, one per config key"
+)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sidebar {
     /// When the sidebar is shown.
@@ -1237,6 +1366,8 @@ pub struct Sidebar {
     pub status_motion: bool,
     /// Why a session waits and for how long.
     pub status_detail: bool,
+    /// The lamp points to a session that waits.
+    pub lamp_points: bool,
 }
 
 impl Default for Sidebar {
@@ -1249,6 +1380,7 @@ impl Default for Sidebar {
             elapsed: false,
             status_motion: true,
             status_detail: true,
+            lamp_points: true,
         }
     }
 }
@@ -1268,6 +1400,8 @@ pub struct Config {
     pub lamp: Lamp,
     /// `[paper]`.
     pub paper: Paper,
+    /// `[background]`.
+    pub background: Background,
     /// `[ink]`.
     pub ink: Ink,
     /// `[colors]`.
@@ -1321,6 +1455,7 @@ impl Default for Config {
             appearance: Appearance::default(),
             lamp: Lamp::default(),
             paper: Paper::default(),
+            background: Background::default(),
             ink: Ink::default(),
             colors: Colors::default(),
             font: Font::default(),
@@ -1403,6 +1538,10 @@ pub const SECTIONS: &[(&str, &str)] = &[
         "Bottom lamp model (SPEC 3.3.2): fixture in the bottom padding under the cursor column.",
     ),
     ("paper", "The paper sheet (SPEC 3.4)."),
+    (
+        "background",
+        "The picture of a theme that has one, and the shadow around the lamp's light.",
+    ),
     ("ink", "Ink rendering (SPEC 3.5)."),
     (
         "colors",
@@ -1441,6 +1580,7 @@ pub const PROFILE_SECTIONS: &[&str] = &[
     "lamp",
     "lamp.bottom",
     "paper",
+    "background",
     "ink",
     "colors",
     "font",
@@ -1514,9 +1654,11 @@ pub static FIELDS: &[Field] = &[
         "Animate the marks of sessions that work or wait for you (still with Reduce Motion)."),
     field!("sidebar"."status_detail" => sidebar.status_detail: Kind::Bool,
         "Show why a session waits for you and for how long."),
+    field!("sidebar"."lamp_points" => sidebar.lamp_points: Kind::Bool,
+        "The lamp leans to a session that has waited for you for 30 seconds, once a minute."),
     field!("appearance"."theme" => appearance.theme: Kind::Enum(Theme::NAMES), "Theme."),
     field!("appearance"."scheme" => appearance.scheme: Kind::Enum(Scheme::NAMES),
-        "Colour scheme of the lamp theme: paper (light paper, dark ink) or night (dark grey under the lamp, black outside it, light ink); ignored in daylight."),
+        "Colour scheme of the lamp theme: paper (light paper, dark ink), night (dark grey under the lamp, black outside it, light ink) or a ready-made theme with its own paper, light and inks: dusk, blueprint, emerald, darkroom, phosphor, aurora, cosmos, parchment, sakura, newsprint, and with a background picture firefly, onyx, baku, nebula, highlands, rain, dawn, caspian, abyss, magma, shebeke, chalkboard, circuit, sahara, lanterns, mushroom, crystal, lagoon, polar, bamboo, hanami, maple, meteor, yanardag, malachite, lapis, geode, kintsugi, garnet; ignored in daylight."),
     field!("appearance"."follow_system" => appearance.follow_system: Kind::Bool,
         "Follow macOS: Light selects daylight, Dark selects lamp."),
     field!("appearance"."plain" => appearance.plain: Kind::Bool,
@@ -1579,6 +1721,14 @@ pub static FIELDS: &[Field] = &[
         "Night scheme: the paper's grey where the lamp is brightest (default #3A3A3A); it falls off toward black. Any colour is accepted; text contrast is guaranteed only for dark greys.",
         example "\"#3A3A3A\""),
     field!("paper"."texture" => paper.texture: num(0.0, 2.0), "Paper texture strength."),
+    field!("background"."blur" => background.blur: num(0.0, 1.0),
+        "Blur of the theme's picture (0 = sharp)."),
+    field!("background"."strength" => background.strength: num(0.0, 1.0),
+        "How much of the picture shows over the plain paper."),
+    field!("background"."calm_text" => background.calm_text: num(0.0, 1.0),
+        "How soft and dim the picture is behind text; below 1 text can be hard to read on bright places."),
+    field!("background"."shadow" => background.shadow: num(0.0, 1.0),
+        "Darkness where the lamp does not reach: 0 = as light as in the lamp's light, 0.5 = the scheme's own shadow, 1 = black on dark paper, as dark as the ink allows on light paper. Every scheme of the lamp theme."),
     field!("ink"."style" => ink.style: Kind::Enum(InkStyle::NAMES), "Ink style."),
     field!("ink"."darkness" => ink.darkness: num(0.6, 1.2),
         "Ink alpha multiplier (capped at full density)."),

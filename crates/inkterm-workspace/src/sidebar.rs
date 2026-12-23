@@ -596,6 +596,20 @@ impl Sidebar {
             .count()
     }
 
+    /// The session that waits for the user the longest, `except` left out, and since when
+    /// (`None`: not known, older than any known one). The first one Cmd+J goes to.
+    #[must_use]
+    pub fn longest_waiting(&self, except: PaneRef) -> Option<(PaneRef, Option<Duration>)> {
+        self.status
+            .iter()
+            .filter(|(pane, status)| {
+                *pane != except && matches!(status.program(), Some(ProgramState::Waiting(_)))
+            })
+            .map(|(pane, status)| (status.program_since(), pane))
+            .min()
+            .map(|(since, pane)| (pane, since))
+    }
+
     fn aggregate(&self, panes: impl Iterator<Item = PaneRef>) -> Aggregate {
         status::aggregate(panes.map(|pane| self.status.pane(pane)))
     }

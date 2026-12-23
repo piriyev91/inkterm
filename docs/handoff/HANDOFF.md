@@ -1,5 +1,7 @@
 # Inkterm hand-off (2026-12-09)
 
+> **Historical.** bugfix-1 and bugfix-2 are done and merged. The current state is in `AGENTS.md`.
+
 Entry point for whoever continues the work from a fresh clone of the repository. Every fact
 below names its source. "verified" = checked on 2026-12-09 by a read-only command in the owner's
 checkout; "sourced" = taken from a spec or record, not re-checked; **NOT VERIFIED** = could not

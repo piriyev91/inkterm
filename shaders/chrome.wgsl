@@ -58,13 +58,25 @@ fn chrome_shade(px: vec2<f32>) -> f32 {
 // tint; no texture, washes or ink.
 fn sheet_luminance(px: vec2<f32>) -> f32 {
     let ls = floored(lamp_light(px, 1.0) * vignette(px));
+    let k = 1.0 - u.shade.x * shadow_share(ls);
+    if (u.scene.x > 0.5) {
+        return luminance(scene_sharp(px, light_rgb(px) * ls, k));
+    }
     let lp = select(ls, ls * ls, u.strike_n.w > 0.5);
-    var albedo = u.paper.rgb;
+    var albedo = u.paper.rgb * k;
     if (u.bottom.w > 0.5) {
         let m = clamp(1.0 - ls, 0.0, 1.0);
         albedo = albedo * vec3<f32>(1.0 + 0.10 * m, 1.0, 1.0 - 0.20 * m);
     }
-    return dot(albedo * u.light_col.rgb * lp, CHROME_LUMA);
+    return dot(albedo * light_rgb(px) * lp, CHROME_LUMA);
+}
+
+// How many times the paper's tone `c` is (the sidebar, the tab bar, a pill), 0 for any other
+// colour: only these grounds carry the picture and darken in the shadow, never a mark or ink.
+fn paper_factor(c: vec3<f32>) -> f32 {
+    let f = luminance(c) / max(luminance(u.paper.rgb), 1e-5);
+    let off = abs(c - f * u.paper.rgb);
+    return select(0.0, f, f > 0.3 && f < 2.2 && max(off.r, max(off.g, off.b)) < 0.004);
 }
 
 @vertex
@@ -110,9 +122,11 @@ fn fs_chrome(in: ChromeVs) -> @location(0) vec4<f32> {
         // the bar stays at full light on purpose, it is window chrome, not pane content.
         let l = floored(lamp_light(px, 1.0) * vignette(px));
         // Night scheme (SPEC 2.2, D307): lit rectangles are lit by `L^2`; lit glyphs stay linear.
+        // With a picture the sheet is lit linearly, and so are they.
         let night_rect = u.strike_n.w > 0.5 && in.misc.x < 0.5;
+        let scene = u.scene.x > 0.5;
         var lb = l;
-        if (night_rect) {
+        if (night_rect && !scene) {
             lb = l * l;
         }
         var mm = lb;
@@ -120,7 +134,17 @@ fn fs_chrome(in: ChromeVs) -> @location(0) vec4<f32> {
             // Floored element (night marks, D296 follow-up): never darker than the contrast needs.
             mm = contrast_floor_light(lb, in.fl.x, in.col.rgb, in.fl.y);
         }
-        colour = colour * u.light_col.rgb * mm;
+        let factor = select(0.0, paper_factor(in.col.rgb), in.misc.x < 0.5 && (scene || u.shade.y > 0.0));
+        if (factor > 0.0) {
+            let k = 1.0 - u.shade.y * shadow_share(l);
+            if (scene) {
+                colour = scene_calm(px, light_rgb(px) * lb, k) * factor;
+            } else {
+                colour = colour * light_rgb(px) * lb * k;
+            }
+        } else {
+            colour = colour * light_rgb(px) * mm;
+        }
     } else if (in.misc.x < 0.5 && in.fl.y > 0.0) {
         // Unlit rectangle with a contrast ratio (the lamp game's bullets): shown everywhere,
         // moved lighter or darker against the lit paper behind it. Glyphs carry atlas

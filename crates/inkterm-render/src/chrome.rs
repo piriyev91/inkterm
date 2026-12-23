@@ -10,7 +10,7 @@
 use crate::model::color::srgb8;
 use crate::model::geometry::Rect;
 use crate::model::look::Scheme;
-use crate::model::palette::{INK_PALETTE, NIGHT_INK_PALETTE};
+use crate::model::palette::Inks;
 use crate::window::{Chrome, ChromeRect, ChromeText, ContrastFloor};
 
 pub use crate::chrome_sidebar::{
@@ -65,6 +65,17 @@ pub fn tab_factors(scheme: Scheme) -> (f32, f32, f32) {
     match scheme {
         Scheme::Paper => (0.85, 0.88, 0.92),
         Scheme::Night => (2.0, 1.75, 1.5),
+    }
+}
+
+/// [`tab_factors`] of the scheme or of a ready-made theme. The dark themes have a lighter paper
+/// than night, so a smaller lift does (docs/specs/ready-themes.md FR-RT-3).
+#[must_use]
+pub fn pill_factors(inks: impl Into<Inks>) -> (f32, f32, f32) {
+    let inks = inks.into();
+    match (inks.scheme, inks.ready) {
+        (Scheme::Night, Some(_)) => (1.7, 1.55, 1.4),
+        (scheme, _) => tab_factors(scheme),
     }
 }
 
@@ -277,21 +288,18 @@ pub(crate) fn text_centred(
     );
 }
 
-/// The status ink of palette `index` on a scheme (FR-SB-6, D315): the paper palette on the
-/// paper scheme, the night palette on the night one. Index 1 red, 2 green, 3 yellow, 4 blue.
+/// The status ink of palette `index` (FR-SB-6, D315): the palette of the scheme or of the
+/// ready-made theme. Index 1 red, 2 green, 3 yellow, 4 blue.
 #[must_use]
-pub fn status_ink(scheme: Scheme, index: usize) -> u32 {
-    match scheme {
-        Scheme::Paper => INK_PALETTE[index],
-        Scheme::Night => NIGHT_INK_PALETTE[index],
-    }
+pub fn status_ink(inks: impl Into<Inks>, index: usize) -> u32 {
+    inks.into().indexed(index)
 }
 
 /// Tab bar dot colour on a scheme (D295): the bell dot is palette red (1), the activity dot
 /// palette yellow (3).
 #[must_use]
-pub fn tab_dot_ink(scheme: Scheme, bell: bool) -> u32 {
-    status_ink(scheme, if bell { 1 } else { 3 })
+pub fn tab_dot_ink(inks: impl Into<Inks>, bell: bool) -> u32 {
+    status_ink(inks, if bell { 1 } else { 3 })
 }
 
 /// The device scissor `(x, y, w, h)` of a clip `[x0, y0, x1, y1]` in window px, inside a
@@ -404,7 +412,9 @@ pub struct TabBarSpec {
 }
 
 /// Adds the tab bar.
-pub fn tab_bar_scheme(ch: &mut Chrome, m: &Metrics, spec: &TabBarSpec, scheme: Scheme) {
+pub fn tab_bar_scheme(ch: &mut Chrome, m: &Metrics, spec: &TabBarSpec, inks: impl Into<Inks>) {
+    let inks = inks.into();
+    let scheme = inks.scheme;
     fill(ch, spec.bar, 0.0, colour(spec.paper, 1.0, 1.0), true);
     // A hairline where the bar meets the sheet.
     let hair = m.pt(0.5).max(1.0);
@@ -427,7 +437,7 @@ pub fn tab_bar_scheme(ch: &mut Chrome, m: &Metrics, spec: &TabBarSpec, scheme: S
             x1: tab.rect.x1.min(spec.bar.x1),
             y1: tab.rect.y1,
         };
-        let (active, hover, inactive) = tab_factors(scheme);
+        let (active, hover, inactive) = pill_factors(inks);
         let k = if tab.active {
             active
         } else if tab.hover {
@@ -1320,10 +1330,43 @@ mod tab_bar_tests {
 
     #[test]
     fn tab_dots_use_the_palette_red_for_bell_and_yellow_for_activity() {
+        use crate::model::palette::NIGHT_INK_PALETTE;
         assert_eq!(tab_dot_ink(Scheme::Paper, true), 0x008A_2216);
         assert_eq!(tab_dot_ink(Scheme::Paper, false), 0x006A_4A12);
         assert_eq!(tab_dot_ink(Scheme::Night, true), NIGHT_INK_PALETTE[1]);
         assert_eq!(tab_dot_ink(Scheme::Night, false), NIGHT_INK_PALETTE[3]);
+    }
+
+    /// Labels and dots on the tab pills of every ready-made theme, in full light.
+    #[test]
+    fn tabs_read_in_every_ready_made_theme() {
+        use crate::model::color::{contrast, hex, luminance, mul};
+        use crate::model::ready::READY;
+        for t in &READY {
+            let inks = Inks {
+                scheme: t.scheme,
+                ready: Some(t),
+            };
+            let (active, hover, inactive) = pill_factors(inks);
+            for light in [Some(t.light), t.light_right]
+                .into_iter()
+                .flatten()
+                .map(hex)
+            {
+                for (k, density) in [(active, 1.0), (hover, 1.0), (inactive, TAB_LABEL_DENSITY)] {
+                    let pill = luminance(mul(hex(t.paper).map(|c| c * k), light));
+                    let ink = luminance(mul(hex(t.ink), light));
+                    let label = density * ink + (1.0 - density) * pill;
+                    let c = contrast(pill, label);
+                    assert!(c >= 4.5, "{} label x{k}: {c:.2}", t.name);
+                    for bell in [true, false] {
+                        let dot = luminance(mul(hex(tab_dot_ink(inks, bell)), light));
+                        let c = contrast(pill, dot);
+                        assert!(c >= 3.0, "{} dot x{k}: {c:.2}", t.name);
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -136,6 +136,7 @@ rows follow them under sub-headings in the artboard's style ("Paper and ink", "K
 | Show running time | `sidebar.elapsed` | Toggle | `sidebar.mode` is Never, or Detail is Minimal |
 | Animate session status | `sidebar.status_motion` | Toggle (FR-SP-8) | `sidebar.mode` is Never |
 | Show waiting reason and time | `sidebar.status_detail` | Toggle (FR-SP-8) | `sidebar.mode` is Never, or Detail is Minimal |
+| Lamp points to waiting session | `sidebar.lamp_points` | Toggle (FR-LP-2) | `sidebar.mode` is Never |
 | *Sub-heading "Windows"* | | | |
 | Columns / Rows of a new window | `window.columns`, `window.rows` | Number 2..1000 / 1..500 | |
 | Confirm closing running programs | `general.confirm_close_running` | Toggle | |
@@ -152,7 +153,10 @@ rows follow them under sub-headings in the artboard's style ("Paper and ink", "K
 | Theme (artboard) | `appearance.theme` | Segmented Lamp / Daylight | |
 | Follow system appearance (artboard) | `appearance.follow_system` | Toggle | |
 | Plain mode (artboard) | `appearance.plain` | Toggle | |
-| Scheme | `appearance.scheme` | Segmented Paper / Night (writes `paper` / `night`) | |
+| Scheme | `appearance.scheme` | Select: Paper, Night and the themes of `ready-themes.md` | |
+| *Sub-heading "Background"* | | | |
+| Picture blur, Picture strength, Calm behind text | `background.blur`, `background.strength`, `background.calm_text` | Slider 0..1, step 0.05 (three rows) | No picture in the scheme, daylight, plain mode |
+| Darkness outside the light | `background.shadow` | Slider 0..1, step 0.05 | Lamp off, fan model, daylight, plain mode |
 | *"Paper and ink" (artboard)* | | | |
 | Paper texture (artboard) | `paper.texture` | Slider 0..2, step 0.1 | |
 | Ink (artboard) | `ink.style` | Segmented Fresh / Seasoned / Worn / Clean | |

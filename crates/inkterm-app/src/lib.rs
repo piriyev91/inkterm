@@ -51,6 +51,7 @@ mod mux_link;
 mod notify;
 mod pane;
 mod paste;
+mod point;
 mod print;
 mod resources;
 mod responder;

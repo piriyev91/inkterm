@@ -30,6 +30,8 @@ mod latency_e2e;
 mod mark;
 mod pace;
 mod panes;
+mod picture;
+mod point;
 mod quickbar;
 mod remote_glue;
 mod shell_e2e;
@@ -431,6 +433,8 @@ pub(crate) struct Win {
     pub(crate) config: wgpu::SurfaceConfiguration,
     pub(crate) gpu: Gpu,
     pub(crate) renderer: Renderer,
+    /// The theme picture the renderer has.
+    picture: picture::Loaded,
     /// Look settings (theme, plain mode, style, lamp, accessibility overrides).
     pub(crate) look: Look,
     /// Lamp parameters of the preset (and `--lamp-follow-ms`) before the candidate and the
@@ -472,6 +476,8 @@ pub(crate) struct Win {
     pub(crate) game_drag: bool,
     /// The game's button under the pointer.
     pub(crate) game_hover: Option<crate::game::Button>,
+    /// The lamp that points to a waiting session (docs/specs/lamp-points.md).
+    pub(crate) pointing: point::Pointing,
     /// Time of the last skin step.
     pub(crate) last_step: Instant,
     /// The skin was animating after the last rendered frame.
@@ -1101,6 +1107,8 @@ impl Win {
         );
         renderer.add_pane(rid(first)).set_layout(&geo);
         renderer.set_look(&eff, o.colors);
+        let mut shown = None;
+        picture::sync(&mut renderer, &mut shown, &eff);
         renderer.set_cursor_colour(o.cursor_colour);
         renderer.set_selection_colour(o.selection_colour);
         let mut skin = Skin::new();
@@ -1237,6 +1245,7 @@ impl Win {
             config,
             gpu,
             renderer,
+            picture: shown,
             look,
             base_lamp,
             lamp_candidate: opts.lamp_candidate,
@@ -1260,6 +1269,7 @@ impl Win {
             game_pane: None,
             game_drag: false,
             game_hover: None,
+            pointing: point::Pointing::default(),
             last_step: Instant::now(),
             was_animating: false,
             last_flicker: 1.0,
@@ -1365,6 +1375,7 @@ impl Win {
             self.window.set_theme(Some(theme));
         }
         self.renderer.set_look(&eff, self.mode);
+        picture::sync(&mut self.renderer, &mut self.picture, &eff);
         self.each_skin(|s, _| s.settings_changed());
         self.force_frame = true;
         // The bottom padding holds the fixture only while it is shown (SPEC 3.3.3): the grid is
@@ -1638,6 +1649,23 @@ mod notice_tests {
             answer_colours(&look.effective(), None),
             (INK_BLACK, 0xF0_E8_D8, INK_BLACK)
         );
+    }
+
+    /// A program picks its light or dark colours from these answers.
+    #[test]
+    fn osc_answers_follow_a_ready_made_theme() {
+        use inkterm_render::model::color::{hex, luminance};
+        use inkterm_render::model::look::Scheme;
+        for t in &inkterm_render::model::ready::READY {
+            let look = Look {
+                ready: Some(t),
+                ..Look::default()
+            };
+            let (fg, bg, cursor) = answer_colours(&look.effective(), None);
+            assert_eq!((fg, cursor), (t.ink, t.ink));
+            let dark = luminance(hex(bg)) < 0.18;
+            assert_eq!(dark, t.scheme == Scheme::Night, "{} {bg:06x}", t.name);
+        }
     }
 
     #[test]

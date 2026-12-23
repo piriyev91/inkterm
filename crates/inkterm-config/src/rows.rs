@@ -220,10 +220,16 @@ pub enum Dep {
     Lamp,
     /// The lamp model is the fan.
     Fan,
+    /// The lamp model is the one at the bottom edge.
+    Bottom,
     /// Plain mode is off (`appearance.plain`); plain mode draws no lamp.
     NotPlain,
     /// The scheme is not the night scheme (`appearance.scheme`).
     NotNight,
+    /// The theme drawn has a background picture.
+    Picture,
+    /// The scheme is not a ready-made theme, which brings its own paper and light.
+    OwnColours,
     /// `appearance.follow_system` is off: the file's theme is the one drawn.
     ManualTheme,
     /// The sidebar can show: `sidebar.mode` is not `never` (FR-SB-13).
@@ -242,9 +248,14 @@ impl Dep {
         match self {
             Self::LampTheme => key == "appearance.theme",
             Self::Lamp => matches!(key, "lamp.enabled" | "appearance.theme"),
-            Self::Fan => key == "lamp.model",
+            Self::Fan | Self::Bottom => key == "lamp.model",
             Self::NotPlain => key == "appearance.plain",
             Self::NotNight => key == "appearance.scheme",
+            Self::OwnColours => matches!(key, "appearance.scheme" | "appearance.theme"),
+            Self::Picture => matches!(
+                key,
+                "appearance.scheme" | "appearance.theme" | "appearance.plain"
+            ),
             Self::ManualTheme => key == "appearance.follow_system",
             Self::SidebarShown => key == "sidebar.mode",
             Self::SidebarStandard => key == "sidebar.detail",
@@ -387,8 +398,16 @@ const LAMP_THEME: &[Dep] = &[Dep::LampTheme];
 const FAN: &[Dep] = &[Dep::Lamp, Dep::Fan];
 /// Brightness and ambient: the render ignores them in Daylight (forced values) and in plain mode.
 const LAMP_LIT: &[Dep] = &[Dep::Lamp, Dep::LampTheme, Dep::NotPlain];
+/// The shadow around the light: drawn by the bottom model only.
+const SHADOW: &[Dep] = &[Dep::Lamp, Dep::Bottom, Dep::LampTheme, Dep::NotPlain];
 /// Glow in shadow: fan model only, and not under the night scheme.
 const GLOW: &[Dep] = &[Dep::Lamp, Dep::Fan, Dep::NotNight];
+/// Paper colour: a ready-made theme brings its own.
+const OWN_COLOURS: &[Dep] = &[Dep::OwnColours];
+/// Light colour: the same, and the lamp is on.
+const LAMP_COLOUR: &[Dep] = &[Dep::Lamp, Dep::OwnColours];
+/// The picture settings: a theme without a picture has nothing to adjust.
+const PICTURE: &[Dep] = &[Dep::Picture];
 const MANUAL_THEME: &[Dep] = &[Dep::ManualTheme];
 /// Hint of a row that is dimmed because `appearance.follow_system` picks the theme (D-FIX-10).
 pub const FOLLOW_SYSTEM_HINT: &str = "Follows the system appearance";
@@ -556,6 +575,15 @@ pub static ROWS: &[Row] = &[
     .dep(SIDEBAR_STANDARD),
     Row::new(
         General,
+        "Sidebar",
+        "Lamp points to waiting session",
+        "sidebar.lamp_points",
+        Toggle,
+    )
+    .hint("After 30 seconds, once a minute, not while you type")
+    .dep(SIDEBAR_SHOWN),
+    Row::new(
+        General,
         "Windows",
         "Columns of a new window",
         "window.columns",
@@ -617,8 +645,51 @@ pub static ROWS: &[Row] = &[
         "",
         "Scheme",
         "appearance.scheme",
-        Segmented(&[("Paper", "paper"), ("Night", "night")]),
+        Select(Options::Fixed(&[
+            ("Paper", "paper"),
+            ("Night", "night"),
+            ("Dusk", "dusk"),
+            ("Blueprint", "blueprint"),
+            ("Emerald", "emerald"),
+            ("Darkroom", "darkroom"),
+            ("Phosphor", "phosphor"),
+            ("Aurora", "aurora"),
+            ("Cosmos", "cosmos"),
+            ("Parchment", "parchment"),
+            ("Sakura", "sakura"),
+            ("Firefly", "firefly"),
+            ("Onyx", "onyx"),
+            ("Baku", "baku"),
+            ("Nebula", "nebula"),
+            ("Highlands", "highlands"),
+            ("Rain", "rain"),
+            ("Dawn", "dawn"),
+            ("Caspian", "caspian"),
+            ("Abyss", "abyss"),
+            ("Magma", "magma"),
+            ("Shebeke", "shebeke"),
+            ("Chalkboard", "chalkboard"),
+            ("Circuit", "circuit"),
+            ("Sahara", "sahara"),
+            ("Newsprint", "newsprint"),
+            ("Lanterns", "lanterns"),
+            ("Mushroom", "mushroom"),
+            ("Crystal", "crystal"),
+            ("Lagoon", "lagoon"),
+            ("Polar", "polar"),
+            ("Bamboo", "bamboo"),
+            ("Hanami", "hanami"),
+            ("Maple", "maple"),
+            ("Meteor", "meteor"),
+            ("Yanardag", "yanardag"),
+            ("Malachite", "malachite"),
+            ("Lapis", "lapis"),
+            ("Geode", "geode"),
+            ("Kintsugi", "kintsugi"),
+            ("Garnet", "garnet"),
+        ])),
     )
+    .hint("Paper and Night take the colours below; the others bring their own")
     .dep(LAMP_THEME),
     Row::new(
         Appearance,
@@ -628,6 +699,41 @@ pub static ROWS: &[Row] = &[
         Toggle,
     ),
     Row::new(Appearance, "", "Plain mode", "appearance.plain", Toggle),
+    Row::new(
+        Appearance,
+        "Background",
+        "Picture blur",
+        "background.blur",
+        slider(0.0, 1.0, 0.05, Percent),
+    )
+    .hint("For the themes with a picture, Firefly to Garnet")
+    .dep(PICTURE),
+    Row::new(
+        Appearance,
+        "Background",
+        "Picture strength",
+        "background.strength",
+        slider(0.0, 1.0, 0.05, Percent),
+    )
+    .dep(PICTURE),
+    Row::new(
+        Appearance,
+        "Background",
+        "Calm behind text",
+        "background.calm_text",
+        slider(0.0, 1.0, 0.05, Percent),
+    )
+    .hint("The picture is soft and dim where there is text")
+    .dep(PICTURE),
+    Row::new(
+        Appearance,
+        "Background",
+        "Darkness outside the light",
+        "background.shadow",
+        slider(0.0, 1.0, 0.05, Percent),
+    )
+    .hint("50% is the scheme's own; 100% is black, or on light paper as dark as text allows")
+    .dep(SHADOW),
     Row::new(
         Appearance,
         "Paper and ink",
@@ -667,6 +773,7 @@ pub static ROWS: &[Row] = &[
         label: "Night paper",
         hint: NIGHT_HINT,
     })
+    .dep(OWN_COLOURS)
     .default(),
     Row::new(
         Appearance,
@@ -906,7 +1013,7 @@ pub static ROWS: &[Row] = &[
         "lamp.bottom.colour",
         Swatches(LAMP_SWATCHES),
     )
-    .dep(LAMP),
+    .dep(LAMP_COLOUR),
     Row::new(
         LampSection,
         "",
@@ -1531,7 +1638,7 @@ mod tests {
 
     #[test]
     fn sidebar_keys_have_rows_in_one_group_after_the_ungrouped_rows() {
-        // FR-SB-13, FR-SP-8: seven rows, none file-only, one contiguous "Sidebar" group of General.
+        // FR-SB-13, FR-SP-8: eight rows, none file-only, one contiguous "Sidebar" group of General.
         let keys = [
             "sidebar.mode",
             "sidebar.collapsed",
@@ -1540,6 +1647,7 @@ mod tests {
             "sidebar.elapsed",
             "sidebar.status_motion",
             "sidebar.status_detail",
+            "sidebar.lamp_points",
         ];
         for k in keys {
             assert!(!FILE_ONLY.contains(&k), "{k} is still file only");
@@ -1688,10 +1796,11 @@ mod tests {
     fn scheme_row_is_dimmed_only_in_daylight_and_writes_the_enum_names() {
         let row = row_for("appearance.scheme").unwrap();
         assert_eq!(row.deps, &[Dep::LampTheme]);
-        assert_eq!(
-            row.control,
-            Control::Segmented(&[("Paper", "paper"), ("Night", "night")])
-        );
+        let Control::Select(Options::Fixed(options)) = row.control else {
+            panic!("{:?}", row.control);
+        };
+        let values: Vec<&str> = options.iter().map(|o| o.1).collect();
+        assert_eq!(values, Scheme::NAMES);
         assert!(row.alt.is_none());
     }
 

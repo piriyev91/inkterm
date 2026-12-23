@@ -1500,6 +1500,7 @@ fn gallery_sidebar(
             tile: None,
             count: None,
             chip: None,
+            glow: 0.0,
         }
     };
     let mut rows = vec![row(0, "api-server", false), row(1, "docs", false)];
@@ -1545,6 +1546,7 @@ fn gallery_sidebar(
             y1: w.size.1 as f32 / SCALE,
         },
         step: None,
+        ready: None,
         body: SidebarBody::Expanded {
             header: SidebarHeader {
                 rect: Rect {
@@ -1608,6 +1610,7 @@ fn gallery_strip(w: &Window, scheme: Scheme) -> inkterm_render::chrome::SidebarS
             y1: w.size.1 as f32 / SCALE,
         },
         step: None,
+        ready: None,
         body: SidebarBody::Strip { cells },
     }
 }

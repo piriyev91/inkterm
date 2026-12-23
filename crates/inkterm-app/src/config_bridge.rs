@@ -19,9 +19,10 @@ use inkterm_config::{
     Config, ConfigWatcher, Diagnostic, LiveConfig, LoadResult, Loaded, Resolved, load_or_default,
 };
 use inkterm_render::model::look::{
-    BottomGates, InkStyle, LampModel, LampParams, Look, Scheme, ThemeKind,
+    Background, BottomGates, InkStyle, LampModel, LampParams, Look, Scheme, ThemeKind,
 };
 use inkterm_render::model::palette::ColorMode;
+use inkterm_render::model::ready::ReadyTheme;
 use inkterm_render::text::FontWeight;
 use inkterm_workspace::config::{Collapse, Detail, Mode, SidebarConfig, clamp_width};
 
@@ -43,6 +44,9 @@ impl Tuning {
     #[must_use]
     pub fn night_in_effect(&self) -> bool {
         use inkterm_render::model::look::{Scheme, is_dark_paper};
+        if self.ready.is_some() {
+            return self.scheme == Scheme::Night;
+        }
         self.scheme == Scheme::Night || self.paper_colour.is_some_and(is_dark_paper)
     }
 
@@ -66,8 +70,10 @@ impl Tuning {
         look.paper_colour = self.paper_colour.or(preset.paper_colour);
         look.scheme = self.scheme;
         look.night_paper = self.night_paper;
+        look.ready = self.ready;
         look.strike_animation = self.strike_animation;
         look.lit_clean = self.lit_clean;
+        look.background = self.background;
     }
 }
 
@@ -134,6 +140,7 @@ fn lamp_overrides(l: &schema::Lamp) -> Vec<(String, f32)> {
 }
 
 fn tuning(c: &Config) -> Tuning {
+    let ready = ReadyTheme::parse(c.appearance.scheme.name());
     let d = Config::default();
     Tuning {
         reading_mode: (c.lamp.reading_mode != d.lamp.reading_mode).then_some(c.lamp.reading_mode),
@@ -146,10 +153,20 @@ fn tuning(c: &Config) -> Tuning {
             .then_some(c.ink.glow_hysteresis),
         paper_texture: differs(c.paper.texture, d.paper.texture).then_some(c.paper.texture),
         paper_colour: c.paper.color.or(c.colors.background).map(|colour| colour.0),
-        scheme: Scheme::parse(c.appearance.scheme.name()).unwrap_or_default(),
+        scheme: ready.map_or_else(
+            || Scheme::parse(c.appearance.scheme.name()).unwrap_or_default(),
+            |t| t.scheme,
+        ),
+        ready,
         night_paper: c.paper.night_color.map(|colour| colour.0),
         strike_animation: c.ink.strike_animation,
         lit_clean: c.ink.lit_clean,
+        background: Background {
+            blur: c.background.blur,
+            strength: c.background.strength,
+            calm_text: c.background.calm_text,
+            shadow: c.background.shadow,
+        },
     }
 }
 
@@ -368,6 +385,7 @@ pub(crate) fn sidebar_of(s: &schema::Sidebar) -> SidebarConfig {
         elapsed: s.elapsed,
         status_motion: s.status_motion,
         status_detail: s.status_detail,
+        lamp_points: s.lamp_points,
     }
 }
 
@@ -1041,6 +1059,40 @@ mod tests {
         let (_, f) = ConfigState::load(&with_config(&[], &night)).unwrap();
         assert_eq!(f.tuning.scheme, Scheme::Night);
         assert!(!f.layer.pins("appearance.scheme"));
+        // A ready-made theme works as a flag too, and a plain scheme takes one back off.
+        let (_, t) = ConfigState::load(&with_config(&["--scheme", "sakura"], &night)).unwrap();
+        assert_eq!(t.tuning.ready.map(|t| t.name), Some("sakura"));
+        assert_eq!(t.tuning.scheme, Scheme::Paper);
+        let dusk = dir.file("[appearance]\nscheme = \"dusk\"\n");
+        let (_, n) = ConfigState::load(&with_config(&["--scheme", "night"], &dusk)).unwrap();
+        assert_eq!((n.tuning.scheme, n.tuning.ready), (Scheme::Night, None));
+    }
+
+    #[test]
+    fn every_scheme_name_of_the_configuration_draws() {
+        use inkterm_render::model::look::Scheme;
+        use inkterm_render::model::ready::READY;
+        let names: Vec<&str> = ["paper", "night"]
+            .into_iter()
+            .chain(READY.iter().map(|t| t.name))
+            .collect();
+        assert_eq!(names, schema::Scheme::NAMES);
+        let dir = TempDir::new("ready-themes");
+        for t in &READY {
+            let file = dir.file(&format!(
+                "[appearance]\nscheme = \"{}\"\n[paper]\ncolor = \"#FFFFFF\"\n",
+                t.name
+            ));
+            let (_, o) = ConfigState::load(&with_config(&[], &file)).unwrap();
+            let mut look = Look::preset(o.preset);
+            o.tuning.apply_look(&mut look, &Look::preset(o.preset));
+            let eff = look.effective();
+            assert_eq!(eff.ready, Some(t), "the theme wins over paper.color");
+            assert_eq!(eff.night, t.scheme == Scheme::Night);
+            assert_eq!(o.tuning.night_in_effect(), eff.night, "{}", t.name);
+            let dark = schema::Scheme::parse(t.name).unwrap().is_dark();
+            assert_eq!(dark, eff.night, "{}", t.name);
+        }
     }
 
     #[test]
@@ -1218,7 +1270,7 @@ mod tests {
         state.apply(inkterm_config::parse(
             "[sidebar]\nmode = \"never\"\ncollapsed = \"hidden\"\nwidth = 300\n\
              detail = \"minimal\"\nelapsed = true\n\
-             status_motion = false\nstatus_detail = false\n",
+             status_motion = false\nstatus_detail = false\nlamp_points = false\n",
             Some(&file),
         ));
         let s = state.sidebar_settings();
@@ -1227,7 +1279,7 @@ mod tests {
         assert!((s.width_pt - 300.0).abs() < f64::EPSILON);
         assert_eq!(s.detail, Detail::Minimal);
         assert!(s.elapsed);
-        assert!(!s.status_motion && !s.status_detail);
+        assert!(!s.status_motion && !s.status_detail && !s.lamp_points);
     }
 
     #[test]

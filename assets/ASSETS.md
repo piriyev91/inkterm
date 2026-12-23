@@ -289,3 +289,10 @@ window and sample text, and are under the project licence (MIT OR Apache-2.0).
 | `fall.mp4` | Ctrl+L: the letters fall off the page (lamp theme). |
 | `carry.mp4` | Option + click: the lamp carried with the mouse. |
 | `daylight.mp4` | Ctrl+L on the daylight sheet. |
+
+## Pictures of the ready-made themes
+
+Shipped in the application (docs/specs/ready-themes.md, D377). `assets/themes/*.webp` are our own
+work, under the project licence: drawn by `assets/themes-src/scenes.js` and rendered by
+`python3 assets/themes-src/build.py`. No picture from elsewhere is in them; the chalk
+letters of `chalkboard.webp` are written with the macOS font Chalkduster and shipped as pixels only.

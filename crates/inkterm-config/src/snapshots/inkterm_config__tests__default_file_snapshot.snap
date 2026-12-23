@@ -58,6 +58,8 @@ elapsed = false
 status_motion = true
 # Show why a session waits for you and for how long.
 status_detail = true
+# The lamp leans to a session that has waited for you for 30 seconds, once a minute.
+lamp_points = true
 
 # Theme and plain mode (SPEC 3.10, 3.11).
 [appearance]

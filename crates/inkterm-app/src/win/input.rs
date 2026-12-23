@@ -359,6 +359,7 @@ impl Win {
         }
         if pn == self.model.focused() {
             self.wan_input.set(Some(std::time::Instant::now()));
+            self.point_typed();
         }
         let queued = self.panes.at(pn).pane.term.write_input(bytes);
         if queued.is_err() {

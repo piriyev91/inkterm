@@ -769,6 +769,7 @@ uses of these chords are unverified:
 # elapsed = false        # running time beside running commands (D-SB-bf)
 # status_motion = true   # the marks of working and waiting programs move (D366)
 # status_detail = true   # why a program waits and for how long (D366)
+# lamp_points = true     # the lamp leans to a session that waits (D368)
 ```
 
 - Applies live (FR-CFG-1). Out-of-range `width` clamps with a diagnostic; unknown strings are

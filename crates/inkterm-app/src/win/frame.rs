@@ -152,6 +152,7 @@ impl Win {
         };
         take(self.weather_deadline());
         take(self.game_deadline());
+        take(self.point_deadline());
         take(super::lamp_e2e::deadline(self));
         take(super::shell_e2e::deadline(self));
         // The copied pill goes away on its own frame.
@@ -907,6 +908,7 @@ impl Win {
         let wan = self.wan_frame(now);
         let mark_draw = self.mark_frame(now);
         let actor_draw = self.actor_frame(now);
+        let pointing = self.step_point(now);
         // The visual bell pulse runs its frames to its end (D-FIX-03).
         let bell = self.bell_frame();
         let animating = bell
@@ -942,6 +944,7 @@ impl Win {
             && !wan.draw
             && !mark_draw
             && !actor_draw
+            && !pointing
             && !weather
             && !game
         {

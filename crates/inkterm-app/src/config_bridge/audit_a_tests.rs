@@ -91,6 +91,7 @@ const OUTSIDE_OPTIONS: &[&str] = &[
     "sidebar.elapsed",
     "sidebar.status_motion",
     "sidebar.status_detail",
+    "sidebar.lamp_points",
 ];
 
 #[test]

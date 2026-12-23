@@ -31,7 +31,7 @@ struct Post {
     bottom: vec4<f32>,     // bottom model (0/1), light floor, vignette radius factor, paper tint (0/1)
     fixture: vec4<f32>,    // fixture centre x, y (px), font size px, drawn (0/1)
     fixture2: vec4<f32>,   // bottom padding top y, bottom y (px), desk visible (0/1), flicker multiplier
-    clip: vec4<f32>,       // fixture glow clip: left x, right x (px), fixture deferred (1: drawn by `fs_fixture` above the falling glyphs, 0: here), unused
+    clip: vec4<f32>,       // fixture glow clip: left x, right x (px), fixture deferred (1: drawn by `fs_fixture` above the falling glyphs, 0: here), turn of the fixture (rad, clockwise)
     sel: vec4<f32>,        // selection highlighter rgb (linear), its mix with the paper (D338)
     fig: array<FigBox, 12>, // figures: the wanderer, the result marks (FR-MARK-5), the AI actors (D358)
     fig_count: vec4<u32>,  // figures in use (entries 0 .. count), unused x3

@@ -136,6 +136,7 @@ rows follow them under sub-headings in the artboard's style ("Paper and ink", "K
 | Show running time | `sidebar.elapsed` | Toggle | `sidebar.mode` is Never, or Detail is Minimal |
 | Animate session status | `sidebar.status_motion` | Toggle (FR-SP-8) | `sidebar.mode` is Never |
 | Show waiting reason and time | `sidebar.status_detail` | Toggle (FR-SP-8) | `sidebar.mode` is Never, or Detail is Minimal |
+| Lamp points to waiting session | `sidebar.lamp_points` | Toggle (FR-LP-2) | `sidebar.mode` is Never |
 | *Sub-heading "Windows"* | | | |
 | Columns / Rows of a new window | `window.columns`, `window.rows` | Number 2..1000 / 1..500 | |
 | Confirm closing running programs | `general.confirm_close_running` | Toggle | |

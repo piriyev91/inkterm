@@ -368,6 +368,7 @@ pub(crate) fn sidebar_of(s: &schema::Sidebar) -> SidebarConfig {
         elapsed: s.elapsed,
         status_motion: s.status_motion,
         status_detail: s.status_detail,
+        lamp_points: s.lamp_points,
     }
 }
 
@@ -1218,7 +1219,7 @@ mod tests {
         state.apply(inkterm_config::parse(
             "[sidebar]\nmode = \"never\"\ncollapsed = \"hidden\"\nwidth = 300\n\
              detail = \"minimal\"\nelapsed = true\n\
-             status_motion = false\nstatus_detail = false\n",
+             status_motion = false\nstatus_detail = false\nlamp_points = false\n",
             Some(&file),
         ));
         let s = state.sidebar_settings();
@@ -1227,7 +1228,7 @@ mod tests {
         assert!((s.width_pt - 300.0).abs() < f64::EPSILON);
         assert_eq!(s.detail, Detail::Minimal);
         assert!(s.elapsed);
-        assert!(!s.status_motion && !s.status_detail);
+        assert!(!s.status_motion && !s.status_detail && !s.lamp_points);
     }
 
     #[test]

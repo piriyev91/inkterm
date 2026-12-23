@@ -1221,6 +1221,10 @@ config_enum! {
 }
 
 /// `[sidebar]` (FR-SB-13). Window-level: profiles cannot override it.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches, one per config key"
+)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sidebar {
     /// When the sidebar is shown.
@@ -1237,6 +1241,8 @@ pub struct Sidebar {
     pub status_motion: bool,
     /// Why a session waits and for how long.
     pub status_detail: bool,
+    /// The lamp points to a session that waits.
+    pub lamp_points: bool,
 }
 
 impl Default for Sidebar {
@@ -1249,6 +1255,7 @@ impl Default for Sidebar {
             elapsed: false,
             status_motion: true,
             status_detail: true,
+            lamp_points: true,
         }
     }
 }
@@ -1514,6 +1521,8 @@ pub static FIELDS: &[Field] = &[
         "Animate the marks of sessions that work or wait for you (still with Reduce Motion)."),
     field!("sidebar"."status_detail" => sidebar.status_detail: Kind::Bool,
         "Show why a session waits for you and for how long."),
+    field!("sidebar"."lamp_points" => sidebar.lamp_points: Kind::Bool,
+        "The lamp leans to a session that has waited for you for 30 seconds, once a minute."),
     field!("appearance"."theme" => appearance.theme: Kind::Enum(Theme::NAMES), "Theme."),
     field!("appearance"."scheme" => appearance.scheme: Kind::Enum(Scheme::NAMES),
         "Colour scheme of the lamp theme: paper (light paper, dark ink) or night (dark grey under the lamp, black outside it, light ink); ignored in daylight."),

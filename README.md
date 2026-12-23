@@ -28,6 +28,8 @@ that stopped to ask something.
   have not looked at since the launch count too.
 - **Cmd+J takes you there.** It jumps to the session that has waited the longest, in any window.
   Press it again for the next one. The **N waiting** pill in the sidebar does the same.
+- **The lamp points the way.** When a session has waited for 30 seconds, the lamp shakes and leans
+  its light to that row in the sidebar, once a minute and never while you type.
 - **A little company in the corner.** 62 animations react to what Claude is doing: a robot or a
   brain while it thinks, a bell when it needs you, confetti when it is done, a skull or a bug when
   it fails. A new one is picked at random each time, or pin your favourites in Settings.

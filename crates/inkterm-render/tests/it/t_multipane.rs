@@ -1500,6 +1500,7 @@ fn gallery_sidebar(
             tile: None,
             count: None,
             chip: None,
+            glow: 0.0,
         }
     };
     let mut rows = vec![row(0, "api-server", false), row(1, "docs", false)];

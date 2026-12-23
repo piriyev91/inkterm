@@ -556,6 +556,15 @@ pub static ROWS: &[Row] = &[
     .dep(SIDEBAR_STANDARD),
     Row::new(
         General,
+        "Sidebar",
+        "Lamp points to waiting session",
+        "sidebar.lamp_points",
+        Toggle,
+    )
+    .hint("After 30 seconds, once a minute, not while you type")
+    .dep(SIDEBAR_SHOWN),
+    Row::new(
+        General,
         "Windows",
         "Columns of a new window",
         "window.columns",
@@ -1531,7 +1540,7 @@ mod tests {
 
     #[test]
     fn sidebar_keys_have_rows_in_one_group_after_the_ungrouped_rows() {
-        // FR-SB-13, FR-SP-8: seven rows, none file-only, one contiguous "Sidebar" group of General.
+        // FR-SB-13, FR-SP-8: eight rows, none file-only, one contiguous "Sidebar" group of General.
         let keys = [
             "sidebar.mode",
             "sidebar.collapsed",
@@ -1540,6 +1549,7 @@ mod tests {
             "sidebar.elapsed",
             "sidebar.status_motion",
             "sidebar.status_detail",
+            "sidebar.lamp_points",
         ];
         for k in keys {
             assert!(!FILE_ONLY.contains(&k), "{k} is still file only");

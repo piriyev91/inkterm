@@ -195,6 +195,8 @@ pub struct SidebarRow {
     pub count: Option<usize>,
     /// The shortcut chip shown while Command is held (`⌘1`), at the right end.
     pub chip: Option<String>,
+    /// The lamp points to this row (0..1): warm light on its pill (docs/specs/lamp-points.md).
+    pub glow: f32,
 }
 
 /// The header row: the title and the `+` box.
@@ -279,6 +281,15 @@ fn mark_ink(scheme: Scheme, index: usize) -> u32 {
     match scheme {
         Scheme::Paper => INK_PALETTE[index],
         Scheme::Night => NIGHT_INK_PALETTE[index + 8],
+    }
+}
+
+/// The warm light on the row the lamp points to and its strength: pale on paper, where it lifts
+/// the ground under dark ink; faint on night, where the ink is light.
+fn glow_tint(scheme: Scheme) -> (u32, f32) {
+    match scheme {
+        Scheme::Paper => (0xFF_DF_9E, 0.75),
+        Scheme::Night => (chrome::AMBER, 0.10),
     }
 }
 
@@ -487,6 +498,11 @@ fn list_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, row: &SidebarRow, 
             colour(spec.paper, k, 1.0),
             true,
         );
+    }
+    if row.glow > 0.0 {
+        let (tint, alpha) = glow_tint(spec.scheme);
+        let warm = colour(tint, 1.0, alpha * row.glow.min(1.0));
+        chrome::fill(ch, pill, m.pt(ROUND_PILL_PT), warm, true);
     }
     if row.active && spec.increase_contrast {
         outline(ch, &pill, ink(spec, 1.0));
@@ -1067,6 +1083,7 @@ mod tests {
             tile: None,
             count: None,
             chip: None,
+            glow: 0.0,
         }
     }
 
@@ -1374,10 +1391,15 @@ mod tests {
                 selected_factor(scheme),
                 tab_factors(scheme).1,
             ] {
-                let back = luminance_of(colour(paper, k, 1.0));
-                let (hi, lo) = (amber.max(back), amber.min(back));
-                let ratio = (hi + 0.05) / (lo + 0.05);
-                assert!(ratio >= 4.5, "{scheme:?} {paper:06x} x{k}: {ratio:.2}");
+                let plain = luminance_of(colour(paper, k, 1.0));
+                // Also under the light of the pointing lamp.
+                let (tint, alpha) = glow_tint(scheme);
+                let warm = luminance_of(colour(tint, 1.0, 1.0));
+                for back in [plain, plain + (warm - plain) * alpha] {
+                    let (hi, lo) = (amber.max(back), amber.min(back));
+                    let ratio = (hi + 0.05) / (lo + 0.05);
+                    assert!(ratio >= 4.5, "{scheme:?} {paper:06x} x{k}: {ratio:.2}");
+                }
             }
         }
     }

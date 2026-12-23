@@ -1529,7 +1529,8 @@ impl Renderer {
         self.selection_inverted = on;
     }
 
-    /// The lamp game's beam (`docs/specs/lamp-game.md`): pass B lights the sheets with the
+    /// The lamp game's or the pointing lamp's beam (`docs/specs/lamp-game.md`,
+    /// `docs/specs/lamp-points.md`): pass B lights the sheets with the
     /// bottom cone narrowed and turned by it; `None` restores the lamp's own cone. The look,
     /// the config and the ink-state map are not touched.
     pub fn set_beam(&mut self, beam: Option<crate::model::lamp::Beam>) {
@@ -2354,7 +2355,7 @@ impl Renderer {
             clip_x[1],
             // The fixture is drawn above the falling glyphs while any fall.
             if n_fall > 0 { 1.0 } else { 0.0 },
-            0.0,
+            self.beam.map_or(0.0, |b| b.fixture),
         ];
         // Selection highlighter (D338): colour (linear) and its mix with the paper; no mix
         // when the rows draw the selected cells in reverse video.

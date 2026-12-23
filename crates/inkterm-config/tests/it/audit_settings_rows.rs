@@ -631,6 +631,7 @@ fn sidebar_rows_dim_with_the_mode_and_the_detail() {
         "sidebar.elapsed",
         "sidebar.status_motion",
         "sidebar.status_detail",
+        "sidebar.lamp_points",
     ] {
         assert!(!dimmed(&r, key), "{key} is enabled by default");
     }
@@ -655,6 +656,7 @@ fn sidebar_rows_dim_with_the_mode_and_the_detail() {
         "sidebar.elapsed",
         "sidebar.status_motion",
         "sidebar.status_detail",
+        "sidebar.lamp_points",
     ] {
         assert!(dimmed(&r, key), "{key} is enabled while the mode is never");
     }

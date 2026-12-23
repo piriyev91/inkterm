@@ -367,6 +367,15 @@ Implementation notes of the same change (no deviation from the SPEC): instance, 
 | D365 | FR-SP-7 | The reason gives way to the label in a narrow sidebar. | The label says which session. | Builder default |
 | D366 | FR-SP-8 | Two switches, both on. | Owner mockup. | Owner mockup |
 
+## From the pointing lamp (2026-12-23, docs/specs/lamp-points.md)
+
+| ID | Where | Decision | Why | Source |
+|---|---|---|---|---|
+| D367 | FR-LP-1 | The longest waiting session, without the focused pane. | The lamp and Cmd+J mean the same one. | Owner mockup |
+| D368 | FR-LP-2 | 30 s, once a minute, never while typing; one switch, on. | It darkens the text side for three seconds. | Owner mockup |
+| D369 | FR-LP-3 | A spring in its own module, through the lamp game's beam. | No new GPU pass. | Builder default |
+| D370 | FR-LP-4 | The light floor stays. | Readability. | Builder default |
+
 ## M6 closeout (WP13, 2026-11-18)
 
 - Numbering: D1..D266 (D142..D182 added 2026-11-19 with the clear-fall, Settings window and sound pack specs; D183..D196 added 2026-11-19 with the wanderer spec and build; D197..D214 added 2026-11-19 with the M9 result-mark and wanderer-on-GPU spec, D215 on 2026-11-20 from the result-mark artboard; D216..D233 and D242..D244 on 2026-11-20 with the Lottie corner-actor spec, D234..D241 and D246 with result-mark Amendment 2 (the owner's Lottie clips; D246 after its third review), all drafts, rows synced from `docs/specs/result-mark.md` and `docs/specs/lottie.md`), D245 on 2026-11-20 (owner bug: the lamp always slides on Enter), D247..D248 on 2026-11-20 from the WP1c review, D249 on 2026-11-20 (owner: keep the love cat), D250..D260 on 2026-11-20 with the ci automation spec (`docs/specs/ci.md`, rows synced from it), D261..D264 on 2026-11-20 with its Amendment 1 (max frame gap load gating, GPU-time bench gate, idle redraw gate, SPEC 9 memory metric; rows synced from `docs/specs/ci.md` section 13, D250, D253, D254 amended there and here), D265 on 2026-11-20 (velato missing-rotation fix and parser panic guard; row synced from `docs/specs/lottie.md`, D228 and D243 amended there and here); D266 on 2026-11-20 (shell integration auto-injection by default; owner/coordinator decision after the `.zsh_history` leak; row in this file and the FR-SH-4 paragraph of SPEC.md); each number used once, no gap. Rows D52..D59 of the M2 table are not in

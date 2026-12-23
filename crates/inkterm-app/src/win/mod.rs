@@ -30,6 +30,7 @@ mod latency_e2e;
 mod mark;
 mod pace;
 mod panes;
+mod point;
 mod quickbar;
 mod remote_glue;
 mod shell_e2e;
@@ -472,6 +473,8 @@ pub(crate) struct Win {
     pub(crate) game_drag: bool,
     /// The game's button under the pointer.
     pub(crate) game_hover: Option<crate::game::Button>,
+    /// The lamp that points to a waiting session (docs/specs/lamp-points.md).
+    pub(crate) pointing: point::Pointing,
     /// Time of the last skin step.
     pub(crate) last_step: Instant,
     /// The skin was animating after the last rendered frame.
@@ -1260,6 +1263,7 @@ impl Win {
             game_pane: None,
             game_drag: false,
             game_hover: None,
+            pointing: point::Pointing::default(),
             last_step: Instant::now(),
             was_animating: false,
             last_flicker: 1.0,

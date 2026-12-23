@@ -237,6 +237,28 @@ fn done_stays_until_the_session_was_looked_at_and_left() {
 }
 
 #[test]
+fn the_longest_waiting_session_is_the_first_of_cmd_j() {
+    let mut sb = sidebar(5);
+    let me = PaneRef::new(1);
+    assert_eq!(sb.longest_waiting(me), None);
+    for pane in 1..=4 {
+        send(&mut sb, pane, RUN, at(0));
+    }
+    send(&mut sb, 1, report(PERMISSION), at(1));
+    assert_eq!(sb.longest_waiting(me), None, "not the pane the user is in");
+    send(&mut sb, 2, report(P::Error), at(1));
+    send(&mut sb, 3, report(PERMISSION), at(9));
+    send(&mut sb, 4, report(PERMISSION), at(5));
+    assert_eq!(sb.longest_waiting(me), Some((PaneRef::new(4), Some(at(5)))));
+    let mut list: Vec<_> = sb.attention().into_iter().map(|a| (a, 0)).collect();
+    let next = Attention::next(&mut list, Some((me, 0)));
+    assert_eq!(next, Some((PaneRef::new(4), 0)));
+    // A start that is not known counts as the oldest.
+    send(&mut sb, 5, replay(P::Waiting(None)), at(9));
+    assert_eq!(sb.longest_waiting(me), Some((PaneRef::new(5), None)));
+}
+
+#[test]
 fn the_row_says_why_and_how_long() {
     let mut sb = sidebar(3);
     for pane in 1..=3 {

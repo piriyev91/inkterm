@@ -165,6 +165,18 @@ fn pill_sdf(p: vec2<f32>, c: vec2<f32>, half_w: f32, r: f32) -> f32 {
     return length(q) - r;
 }
 
+// The pixel in the fixture's own frame: turned back about its centre while the lamp leans.
+fn fixture_px(px: vec2<f32>) -> vec2<f32> {
+    if (u.clip.w == 0.0) {
+        return px;
+    }
+    let c = u.fixture.xy;
+    let s = sin(u.clip.w);
+    let k = cos(u.clip.w);
+    let d = px - c;
+    return c + vec2<f32>(d.x * k + d.y * s, d.y * k - d.x * s);
+}
+
 // Fixture colours (linear): body #1B1411.
 const FIXTURE_BODY: vec3<f32> = vec3<f32>(0.010960094, 0.0069954102, 0.0056053917);
 
@@ -416,10 +428,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (u.fixture.w > 0.5 && u.clip.z < 0.5) {
         let fs = u.fixture.z;
         let c = u.fixture.xy;
-        let body = pill_sdf(px, c, fs, fs / 3.0);
+        let fp = fixture_px(px);
+        let body = pill_sdf(fp, c, fs, fs / 3.0);
         colour = mix(colour, FIXTURE_BODY, clamp(0.5 - body, 0.0, 1.0));
         let r = 0.113 * fs;
-        let d = min(length(px - (c - vec2<f32>(0.333 * fs, 0.0))), length(px - (c + vec2<f32>(0.333 * fs, 0.0))));
+        let d = min(length(fp - (c - vec2<f32>(0.333 * fs, 0.0))), length(fp - (c + vec2<f32>(0.333 * fs, 0.0))));
         if (px.y >= u.fixture2.x && px.y <= u.fixture2.y && px.x >= u.clip.x && px.x <= u.clip.y) {
             // CSS box-shadow of the dot, blur radius 0.4 fs (Gaussian sigma = half of it) at
             // 90% opacity: the blurred disc of radius r peaks at 1 - exp(-r^2 / 2 sigma^2).
@@ -445,9 +458,10 @@ fn fs_fixture(in: VsOut) -> @location(0) vec4<f32> {
     let px = in.pos.xy;
     let fs = u.fixture.z;
     let c = u.fixture.xy;
-    let body = pill_sdf(px, c, fs, fs / 3.0);
+    let fp = fixture_px(px);
+    let body = pill_sdf(fp, c, fs, fs / 3.0);
     let r = 0.113 * fs;
-    let d = min(length(px - (c - vec2<f32>(0.333 * fs, 0.0))), length(px - (c + vec2<f32>(0.333 * fs, 0.0))));
+    let d = min(length(fp - (c - vec2<f32>(0.333 * fs, 0.0))), length(fp - (c + vec2<f32>(0.333 * fs, 0.0))));
     var col = vec3<f32>(0.0);
     var a = 0.0;
     let cb = clamp(0.5 - body, 0.0, 1.0);

@@ -491,6 +491,17 @@ fn dimmed(r: &Rig, key: &str) -> bool {
 }
 
 #[test]
+fn a_ready_theme_dims_the_colours_it_brings() {
+    for (scheme, off) in [("paper", false), ("night", false), ("dusk", true)] {
+        let r = rig(&format!("[appearance]\nscheme = \"{scheme}\"\n"));
+        for key in ["paper.color", "lamp.bottom.colour"] {
+            assert_eq!(dimmed(&r, key), off, "{key} under {scheme}");
+        }
+        assert!(!dimmed(&r, "appearance.scheme"));
+    }
+}
+
+#[test]
 fn audit_a017_fan_only_lamp_rows_dim_in_the_bottom_model() {
     let r = rig("");
     for key in ["lamp.below_ratio", "lamp.tail", "lamp.core_radius"] {

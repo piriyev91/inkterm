@@ -33,6 +33,8 @@ struct Post {
     fixture2: vec4<f32>,   // bottom padding top y, bottom y (px), desk visible (0/1), flicker multiplier
     clip: vec4<f32>,       // fixture glow clip: left x, right x (px), fixture deferred (1: drawn by `fs_fixture` above the falling glyphs, 0: here), turn of the fixture (rad, clockwise)
     sel: vec4<f32>,        // selection highlighter rgb (linear), its mix with the paper (D338)
+    right: vec4<f32>,      // ready-made theme (docs/specs/ready-themes.md): light on the right of the lamp rgb, effect (0 none, 1 grid, 2 scan lines, 3 stars)
+    body: vec4<f32>,       // its fixture body rgb, 0 = no theme, 1 = theme, 2 = theme with two lights
     fig: array<FigBox, 12>, // figures: the wanderer, the result marks (FR-MARK-5), the AI actors (D358)
     fig_count: vec4<u32>,  // figures in use (entries 0 .. count), unused x3
     // Per pane, 6 vec4: sheet rect (x0, y0, x1, y1), grid (origin x, y, cell w, h), info (cols,
@@ -130,6 +132,16 @@ fn lamp_f(pose: vec4<f32>, p: vec2<f32>) -> f32 {
     let rational = 1.0 / (1.0 + 4.0 * d2);
     let radial = mix(gauss, rational, u.lamp3.z);
     return radial * (u.lamp3.x + (1.0 - u.lamp3.x) * shape);
+}
+
+// The light colour at `p`: one, or two that meet above the lamp (theme with two lights).
+fn light_rgb(p: vec2<f32>) -> vec3<f32> {
+    if (u.body.w < 1.5) {
+        return u.light_col.rgb;
+    }
+    let x = mix(u.pose_a.x, u.pose_b.x, u.lamp3.w);
+    let r = 0.28 * u.window.x;
+    return mix(u.light_col.rgb, u.right.rgb, smoothstep(-r, r, p.x - x));
 }
 
 // `k` multiplies the lamp term only (unfocused panes: `lamp.unfocused_dim`); ambient stays.

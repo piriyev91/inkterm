@@ -44,7 +44,7 @@ const IMG_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const AMBER: u32 = 0xF2_A3_3A;
 /// Parameter rows of the pass B uniforms before the pane table (21 rows, the figure boxes at 4
 /// rows each, the figure count).
-const POST_PARAM_VEC4S: usize = 21 + 4 * FIGURES + 1;
+const POST_PARAM_VEC4S: usize = 23 + 4 * FIGURES + 1;
 /// Rows of the pane table (5 `vec4`s per pane).
 const POST_PANE_VEC4S: usize = MAX_PANES * 6;
 /// `vec4`s in pass B's uniform block: parameters, pane table, strike cells.
@@ -2217,7 +2217,7 @@ impl Renderer {
             },
             None => (0.0, [-100.0; 4]),
         };
-        let amber: Rgb = hex(AMBER);
+        let amber: Rgb = hex(eff.ready.map_or(AMBER, |t| t.dots));
         let pa = f.light.a;
         let pb = f.light.b;
         // The fixture sits at the origin of the pose the light mostly shows.
@@ -2366,6 +2366,16 @@ impl Renderer {
             crate::content::SELECTION_MIX
         };
         u.extend_from_slice(&[sel[0], sel[1], sel[2], mix]);
+        // The ready-made theme: the right light and the effect, the fixture body and the kind.
+        let right = eff.light_right.unwrap_or(eff.light_colour);
+        let body = eff.ready.map_or([0.0; 3], |t| hex(t.body));
+        let kind = match (eff.ready, eff.light_right) {
+            (None, _) => 0.0,
+            (Some(_), None) => 1.0,
+            (Some(_), Some(_)) => 2.0,
+        };
+        u.extend_from_slice(&[right[0], right[1], right[2], f32::from(eff.effect as u8)]);
+        u.extend_from_slice(&[body[0], body[1], body[2], kind]);
         // Figures (FR-MARK-5): the wanderer's box and the marks, then their count.
         let (boxes, count) = self.figs.boxes();
         for b in boxes {

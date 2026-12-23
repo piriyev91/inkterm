@@ -78,10 +78,10 @@ pub(super) fn exercise(dir: &Path) -> Result<Vec<Check>, String> {
         );
     }
 
-    // Switch to the night scheme through the real segmented control.
-    if let Controls::Segmented(c) = &ui("appearance.scheme")?.controls {
-        c.set_selected_segment(1);
-        fire(c);
+    // Switch to the night scheme through the real menu (Paper, Night, then the themes).
+    if let Controls::Select { popup, .. } = &ui("appearance.scheme")?.controls {
+        popup.selectItemAtIndex(1);
+        fire(popup);
     }
     expect(
         &mut out,

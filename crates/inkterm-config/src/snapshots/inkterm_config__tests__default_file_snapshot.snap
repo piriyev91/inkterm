@@ -65,8 +65,11 @@ lamp_points = true
 [appearance]
 # Theme. One of: lamp | daylight.
 theme = "lamp"
-# Colour scheme of the lamp theme: paper (light paper, dark ink) or night (dark grey under the
-# lamp, black outside it, light ink); ignored in daylight. One of: paper | night.
+# Colour scheme of the lamp theme: paper (light paper, dark ink), night (dark grey under the
+# lamp, black outside it, light ink) or a ready-made theme with its own paper, light and inks:
+# dusk, blueprint, emerald, darkroom, phosphor, aurora, cosmos, parchment, sakura; ignored in
+# daylight. One of: paper | night | dusk | blueprint | emerald | darkroom | phosphor | aurora
+# | cosmos | parchment | sakura.
 scheme = "paper"
 # Follow macOS: Light selects daylight, Dark selects lamp.
 follow_system = false

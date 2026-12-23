@@ -42,6 +42,20 @@ There is nothing to configure for the states: Claude Code 2.1.295 or later repor
 Any other tool that speaks the OSC 7501 program status protocol works the same way. Press
 **Cmd+B** if the sidebar is hidden.
 
+## Eleven looks
+
+![Nine terminal windows: warm brown, blueprint blue with a grid, emerald, darkroom red, amber with scan lines, green and violet, indigo with stars, parchment, pink](docs/readme/themes.webp)
+
+Pick one in **Settings > Scheme**. The lamp lights every one of them, and each brings its own paper,
+ink and light.
+
+- **Dusk**, **Emerald** and **Darkroom**: a warm brown night, green marble with gold, a red safelight.
+- **Blueprint** has its drafting grid, **Phosphor** the scan lines of an old amber monitor.
+- **Aurora** has two lights, green and violet. In **Cosmos** the stars come out where the lamp does
+  not reach.
+- **Parchment** and **Sakura** are light: an old manuscript and pale pink paper.
+- **Paper** and **Night** are the originals, and take any paper colour you like.
+
 ## Things to play with
 
 | Try this | What happens |
@@ -64,7 +78,7 @@ animations have their own switches in Settings, and macOS Reduce Motion is respe
 
 ## Features
 
-- **The look**: two themes (lamp and daylight), ink styles, paper texture, a lamp that follows
+- **The look**: two themes (lamp and daylight), eleven colour schemes, ink styles, paper texture, a lamp that follows
   the cursor, and a one-switch plain mode that removes every legibility-affecting effect.
 - **AI sessions**: live state of Claude Code in the sidebar and the pane's corner, Cmd+J to the
   one that waits, sessions that survive a quit and resume after a reboot (both optional).

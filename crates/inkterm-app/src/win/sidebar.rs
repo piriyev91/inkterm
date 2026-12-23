@@ -582,6 +582,7 @@ pub(crate) fn sidebar_spec(
         increase_contrast: colours.contrast,
         rect: rect(view.rect),
         step: None,
+        ready: None,
         body,
     })
 }
@@ -741,6 +742,7 @@ impl Win {
                             && (row.disclosure.is_none_or(|d| !d.expanded)
                                 || !matches!(row.target, RowTarget::Space(_)))
                     };
+                    spec.ready = eff.ready;
                     spec.step = step.filter(|_| view.rows.iter().any(moves));
                     self.sidebar_paint.moving.set(spec.step);
                     if let (Some((targets, glow)), SidebarBody::Expanded { rows, .. }) =

@@ -3,6 +3,7 @@
 
 use super::color::{Rgb, hex, linear_to_oklab, oklab_to_linear, srgb8};
 use super::look::{NIGHT_INK, Scheme};
+use super::ready::ReadyTheme;
 
 /// A terminal colour as sent by the application.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +120,58 @@ fn tone_map(c: Rgb, chroma: f32, l0: f32, l1: f32) -> Rgb {
     oklab_to_linear([l0 + l1 * lab[0], lab[1] * chroma, lab[2] * chroma])
 }
 
+/// Where inks come from: a scheme's palette, or a ready-made theme standing on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Inks {
+    /// The scheme: light paper or dark.
+    pub scheme: Scheme,
+    /// The theme, when one is drawn.
+    pub ready: Option<&'static ReadyTheme>,
+}
+
+impl From<Scheme> for Inks {
+    fn from(scheme: Scheme) -> Self {
+        Self {
+            scheme,
+            ready: None,
+        }
+    }
+}
+
+impl Inks {
+    /// The default ink.
+    #[must_use]
+    pub fn default_ink(self) -> u32 {
+        match (self.ready, self.scheme) {
+            (Some(t), _) => t.ink,
+            (None, Scheme::Paper) => INK_PALETTE[0],
+            (None, Scheme::Night) => NIGHT_INK,
+        }
+    }
+
+    /// The ink of colour `index` (0..=15).
+    #[must_use]
+    pub fn indexed(self, index: usize) -> u32 {
+        match (self.ready, self.scheme) {
+            (Some(t), _) => t.inks[index],
+            (None, Scheme::Paper) => INK_PALETTE[index],
+            (None, Scheme::Night) => NIGHT_INK_PALETTE[index],
+        }
+    }
+
+    /// `c` (linear RGB) with its hue moved toward the default ink's by the theme's tint.
+    fn tinted(self, c: Rgb) -> Rgb {
+        let Some(t) = self.ready.filter(|t| t.tint > 0.0) else {
+            return c;
+        };
+        let (mut lab, ink) = (linear_to_oklab(c), linear_to_oklab(hex(t.ink)));
+        for i in 1..3 {
+            lab[i] += (ink[i] - lab[i]) * t.tint;
+        }
+        oklab_to_linear(lab)
+    }
+}
+
 /// Foreground tone map `(l0, l1)` of a scheme (SPEC 3.6; night SPEC 1.1).
 const fn fg_map(scheme: Scheme) -> (f32, f32) {
     match scheme {
@@ -137,22 +190,19 @@ const fn bg_map(scheme: Scheme) -> (f32, f32, f32) {
 
 /// Maps a foreground colour.
 #[must_use]
-pub fn map_fg(c: TermColor, mode: ColorMode, scheme: Scheme) -> Rgb {
-    let (l0, l1) = fg_map(scheme);
+pub fn map_fg(c: TermColor, mode: ColorMode, inks: impl Into<Inks>) -> Rgb {
+    let inks = inks.into();
+    let (l0, l1) = fg_map(inks.scheme);
     match (c, mode) {
-        (TermColor::Default, _) => match scheme {
-            Scheme::Paper => hex(INK_PALETTE[0]),
-            Scheme::Night => hex(NIGHT_INK),
-        },
-        (TermColor::Indexed(i), ColorMode::Ink) if i < 16 => match scheme {
-            Scheme::Paper => hex(INK_PALETTE[usize::from(i)]),
-            Scheme::Night => hex(NIGHT_INK_PALETTE[usize::from(i)]),
-        },
+        (TermColor::Default, _) => hex(inks.default_ink()),
+        (TermColor::Indexed(i), ColorMode::Ink) if i < 16 => hex(inks.indexed(usize::from(i))),
         (TermColor::Indexed(i), ColorMode::Ink) => {
             let (r, g, b) = xterm256(i);
-            tone_map(srgb8(r, g, b), FG_CHROMA, l0, l1)
+            inks.tinted(tone_map(srgb8(r, g, b), FG_CHROMA, l0, l1))
         }
-        (TermColor::Rgb(r, g, b), ColorMode::Ink) => tone_map(srgb8(r, g, b), FG_CHROMA, l0, l1),
+        (TermColor::Rgb(r, g, b), ColorMode::Ink) => {
+            inks.tinted(tone_map(srgb8(r, g, b), FG_CHROMA, l0, l1))
+        }
         (TermColor::Indexed(i), ColorMode::Exact) => {
             let (r, g, b) = xterm256(i);
             srgb8(r, g, b)
@@ -163,7 +213,8 @@ pub fn map_fg(c: TermColor, mode: ColorMode, scheme: Scheme) -> Rgb {
 
 /// Maps a background colour to a wash.
 #[must_use]
-pub fn map_bg(c: TermColor, mode: ColorMode, scheme: Scheme) -> Option<Rgb> {
+pub fn map_bg(c: TermColor, mode: ColorMode, inks: impl Into<Inks>) -> Option<Rgb> {
+    let inks = inks.into();
     let src = match c {
         TermColor::Default => return None,
         TermColor::Indexed(i) => {
@@ -174,8 +225,8 @@ pub fn map_bg(c: TermColor, mode: ColorMode, scheme: Scheme) -> Option<Rgb> {
     };
     Some(match mode {
         ColorMode::Ink => {
-            let (chroma, l0, l1) = bg_map(scheme);
-            tone_map(src, chroma, l0, l1)
+            let (chroma, l0, l1) = bg_map(inks.scheme);
+            inks.tinted(tone_map(src, chroma, l0, l1))
         }
         ColorMode::Exact => src,
     })
@@ -184,9 +235,15 @@ pub fn map_bg(c: TermColor, mode: ColorMode, scheme: Scheme) -> Option<Rgb> {
 /// Maps a cell's pair and applies the contrast guard (OKLab L difference >= 0.30). Paper pushes
 /// the ink darker first; night pushes it lighter first (SPEC 1.1), since its washes are dark.
 #[must_use]
-pub fn map_cell(fg: TermColor, bg: TermColor, mode: ColorMode, scheme: Scheme) -> MappedColors {
-    let f = map_fg(fg, mode, scheme);
-    let b = map_bg(bg, mode, scheme);
+pub fn map_cell(
+    fg: TermColor,
+    bg: TermColor,
+    mode: ColorMode,
+    inks: impl Into<Inks>,
+) -> MappedColors {
+    let inks = inks.into();
+    let f = map_fg(fg, mode, inks);
+    let b = map_bg(bg, mode, inks);
     let Some(b) = b else {
         return MappedColors { fg: f, bg: None };
     };
@@ -196,7 +253,7 @@ pub fn map_cell(fg: TermColor, bg: TermColor, mode: ColorMode, scheme: Scheme) -
     let mut fl = linear_to_oklab(f);
     let bl = linear_to_oklab(b);
     if (fl[0] - bl[0]).abs() < 0.30 {
-        fl[0] = guard_l(bl[0], scheme);
+        fl[0] = guard_l(bl[0], inks.scheme);
     }
     MappedColors {
         fg: oklab_to_linear(fl),

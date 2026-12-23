@@ -2,6 +2,8 @@
 //! overrides. The effective values are what both the CPU model and the shaders consume.
 
 use super::color::{Rgb, contrast, hex, linear_to_oklab, luminance, mix, oklab_to_linear};
+use super::palette::Inks;
+use super::ready::{Effect, ReadyTheme};
 
 /// Theme selection (SPEC 3.10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -698,6 +700,9 @@ pub struct Look {
     /// `paper.night_color` (sRGB `0xRRGGBB`, D302): the lit-centre grey of the night scheme;
     /// `None` = [`NIGHT_PAPER`]. Used only in the night scheme.
     pub night_paper: Option<u32>,
+    /// A ready-made theme (`docs/specs/ready-themes.md`): its scheme, paper, light and inks
+    /// replace the ones above; lamp theme only.
+    pub ready: Option<&'static ReadyTheme>,
     /// Flicker switch of the prototype (amplitude itself is `lamp.flicker`).
     pub flicker_on: bool,
     /// Vignette of the lamp theme when `vignette` is not overridden (theme property; the
@@ -891,6 +896,7 @@ impl Default for Look {
             paper_colour: None,
             scheme: Scheme::Paper,
             night_paper: None,
+            ready: None,
             flicker_on: true,
             lamp_theme_vignette: ThemeKind::Lamp.theme().vignette,
             reduce_motion: false,
@@ -954,16 +960,33 @@ pub struct EffectiveLook {
     /// Resolved `paper.night_color` (linear RGB, [`NIGHT_PAPER`] by default). Always set; it is
     /// the paper colour only while [`night`](Self::night) is on.
     pub night_paper: Rgb,
+    /// The ready-made theme drawn, if any.
+    pub ready: Option<&'static ReadyTheme>,
+    /// The light on the right of the lamp when it differs from `light_colour`.
+    pub light_right: Option<Rgb>,
+    /// What the theme draws on the sheet (nothing in plain mode or under Increase Contrast).
+    pub effect: Effect,
 }
 
 impl EffectiveLook {
     /// Default foreground ink: [`NIGHT_INK`] in the night scheme, [`INK_BLACK`] otherwise.
     #[must_use]
     pub fn default_ink(&self) -> Rgb {
-        if self.night {
+        if let Some(t) = self.ready {
+            hex(t.ink)
+        } else if self.night {
             hex(NIGHT_INK)
         } else {
             hex(INK_BLACK)
+        }
+    }
+
+    /// The scheme and the theme the inks come from.
+    #[must_use]
+    pub fn inks(&self) -> Inks {
+        Inks {
+            scheme: self.scheme(),
+            ready: self.ready,
         }
     }
 
@@ -1012,11 +1035,27 @@ pub const NIGHT_RELAXED_GATES: (f32, f32, f32) = (1.74, 1.74, 1.69);
 pub const INCREASE_CONTRAST_MIN_LIGHT: f32 = 0.40;
 
 impl Look {
+    /// The ready-made theme, which only the lamp theme draws.
+    fn ready_in(&self, kind: ThemeKind) -> Option<&'static ReadyTheme> {
+        self.ready.filter(|_| kind == ThemeKind::Lamp)
+    }
+
+    /// What `ready` draws on the sheet: nothing in plain mode or under Increase Contrast.
+    fn effect(&self, ready: Option<&ReadyTheme>) -> Effect {
+        match ready {
+            Some(t) if !self.plain && !self.increase_contrast => t.effect,
+            _ => Effect::None,
+        }
+    }
+
     /// Whether the night scheme is drawn, and its paper colour. A dark `paper.color` in the
     /// paper scheme is drawn as the night scheme with that colour as its night paper: light ink,
     /// the night floor and `L^2` paper light. Dark ink on a dark sheet cannot be read, and a
     /// floor for it only flattens the lamp's cone.
     fn night_and_paper(&self, kind: ThemeKind) -> (bool, Rgb) {
+        if let Some(t) = self.ready_in(kind) {
+            return (t.scheme == Scheme::Night, t.lit_paper());
+        }
         let lamp = kind == ThemeKind::Lamp;
         let (night, colour) = match (self.scheme, self.paper_colour) {
             // A dark sheet in either theme: dark ink would be unreadable on it.
@@ -1066,16 +1105,25 @@ impl Look {
             self.vignette.unwrap_or(theme_default).clamp(0.0, 1.0)
         };
         let bottom = lamp_on && lamp.model == LampModel::Bottom;
+        let ready = self.ready_in(theme.kind);
         let light_colour = if !lamp_on {
             [1.0; 3]
+        } else if let Some(t) = ready {
+            hex(t.light)
         } else if bottom {
             hex(lamp.bottom.colour)
         } else {
             lamp.colour()
         };
-        if night {
+        if let Some(t) = ready {
+            theme.paper = hex(t.paper);
+        } else if night {
             theme.paper = night_albedo(night_paper, light_colour);
         }
+        let light_right = ready
+            .filter(|_| lamp_on)
+            .and_then(|t| t.light_right)
+            .map(hex);
         let bottom_gates = match (bottom, lamp.bottom.gates) {
             (false, _) if night && lamp_on && !self.increase_contrast => GateSet::NightRelaxed,
             (false, _) => GateSet::Table,
@@ -1122,12 +1170,15 @@ impl Look {
             bottom,
             gates: bottom_gates,
             floor: if bottom {
-                bottom_floor(&lamp, night, theme.paper, light_colour)
+                bottom_floor(&lamp, ready, night, theme.paper, light_colour)
             } else {
                 0.0
             },
             night,
             night_paper,
+            ready,
+            light_right,
+            effect: self.effect(ready),
         }
     }
 }
@@ -1159,7 +1210,17 @@ pub const MAX_LIGHT_FLOOR: f32 = 0.70;
 
 /// Light floor of the bottom model (SPEC 3.3.2): `lamp.bottom.floor`, else the one the gates
 /// need on `paper` under `light`, at most [`MAX_LIGHT_FLOOR`].
-fn bottom_floor(lamp: &LampParams, night: bool, paper: Rgb, light: Rgb) -> f32 {
+fn bottom_floor(
+    lamp: &LampParams,
+    ready: Option<&ReadyTheme>,
+    night: bool,
+    paper: Rgb,
+    light: Rgb,
+) -> f32 {
+    // A theme is tuned with its own floor (`ready::tests`), whatever the gates.
+    if let (None, Some(t)) = (lamp.bottom.floor, ready) {
+        return t.floor;
+    }
     match (lamp.bottom.floor, lamp.bottom.gates) {
         (Some(v), _) => v,
         (None, BottomGates::Strict) if night => night_floor(paper, light, STRICT_GATES),

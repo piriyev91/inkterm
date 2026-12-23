@@ -7,13 +7,14 @@
 //! converts its `SidebarView` into a [`SidebarSpec`]. Rectangles are in points with the origin
 //! at the window content's top left and are converted with [`Metrics::pt`]. Every item is lit
 //! (D296) in the tab bar's colour set of the scheme: the bar tone `paper`, the label ink `ink`
-//! and the pill factors of [`tab_factors`]. Status inks come from the scheme's palette (D315).
+//! and the pill factors of [`pill_factors`]. Status inks come from the scheme's palette (D315).
 
-use crate::chrome::{self, Metrics, colour, tab_factors, text, text_centred};
+use crate::chrome::{self, Metrics, colour, pill_factors, text, text_centred};
 use crate::model::color::luminance;
 use crate::model::geometry::Rect;
 use crate::model::look::Scheme;
-use crate::model::palette::{INK_PALETTE, NIGHT_INK_PALETTE};
+use crate::model::palette::Inks;
+use crate::model::ready::ReadyTheme;
 use crate::window::{Chrome, ChromeText, ContrastFloor};
 
 /// Secondary ink density over the pill (FR-SB-6); full ink with Increase Contrast.
@@ -250,6 +251,8 @@ pub enum SidebarBody {
 pub struct SidebarSpec {
     /// The colour scheme (pill factors and status palette).
     pub scheme: Scheme,
+    /// The ready-made theme, whose inks the marks take.
+    pub ready: Option<&'static ReadyTheme>,
     /// The tab bar's bar tone (sRGB, `eff.theme.paper`).
     pub paper: u32,
     /// The tab bar's label ink (sRGB, `eff.default_ink()`).
@@ -265,31 +268,47 @@ pub struct SidebarSpec {
     pub body: SidebarBody,
 }
 
-/// Pill factor of the selected row: stronger than the hover tint (0.88) on paper; night keeps
-/// the tab bar's active lift (2.0), which already sits above the hover lift (1.75). Marks are
-/// checked against it (see the contrast test).
-fn selected_factor(scheme: Scheme) -> f32 {
-    match scheme {
-        Scheme::Paper => SELECTED_PAPER_FACTOR,
-        Scheme::Night => tab_factors(Scheme::Night).0,
+impl SidebarSpec {
+    fn inks(&self) -> Inks {
+        Inks {
+            scheme: self.scheme,
+            ready: self.ready,
+        }
+    }
+}
+
+/// Pill factors of a row: hovered and selected. The selected one is stronger than the hover tint
+/// (0.88) on paper; night keeps the tab bar's lifts (1.75 and 2.0). The dark themes have a lighter
+/// paper than night, so theirs are smaller. Marks and the amber label are checked against them
+/// (see the contrast tests).
+fn row_factors(inks: impl Into<Inks>) -> (f32, f32) {
+    let inks = inks.into();
+    let (active, hover, _) = pill_factors(inks);
+    match (inks.scheme, inks.ready) {
+        (Scheme::Paper, _) => (hover, SELECTED_PAPER_FACTOR),
+        (Scheme::Night, None) => (hover, active),
+        // Less than a tab: the amber label must read on it.
+        (Scheme::Night, Some(_)) => (1.2, 1.35),
     }
 }
 
 /// Status ink of a mark (FR-SB-7). Paper: the palette red 1, green 2, yellow 3, blue 4. Night:
 /// the bright variants 9, 10, 11, 12, which keep >= 3:1 on the lifted pills.
-fn mark_ink(scheme: Scheme, index: usize) -> u32 {
-    match scheme {
-        Scheme::Paper => INK_PALETTE[index],
-        Scheme::Night => NIGHT_INK_PALETTE[index + 8],
-    }
+fn mark_ink(inks: impl Into<Inks>, index: usize) -> u32 {
+    let inks = inks.into();
+    inks.indexed(match inks.scheme {
+        Scheme::Paper => index,
+        Scheme::Night => index + 8,
+    })
 }
 
 /// The warm light on the row the lamp points to and its strength: pale on paper, where it lifts
 /// the ground under dark ink; faint on night, where the ink is light.
-fn glow_tint(scheme: Scheme) -> (u32, f32) {
-    match scheme {
-        Scheme::Paper => (0xFF_DF_9E, 0.75),
-        Scheme::Night => (chrome::AMBER, 0.10),
+fn glow_tint(inks: Inks) -> (u32, f32) {
+    match (inks.scheme, inks.ready) {
+        (Scheme::Paper, _) => (0xFF_DF_9E, 0.75),
+        (Scheme::Night, None) => (chrome::AMBER, 0.10),
+        (Scheme::Night, Some(_)) => (chrome::AMBER, 0.04),
     }
 }
 
@@ -436,7 +455,7 @@ fn header_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, header: &Sidebar
         let b = px(m, &pill.rect);
         let (back, front) = if pill.any {
             (
-                colour(mark_ink(spec.scheme, YELLOW), 1.0, 1.0),
+                colour(mark_ink(spec.inks(), YELLOW), 1.0, 1.0),
                 colour(spec.paper, 1.0, 1.0),
             )
         } else {
@@ -469,12 +488,12 @@ fn header_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, header: &Sidebar
     reason = "one row: pill, mark, label, right end, buttons"
 )]
 fn list_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, row: &SidebarRow, hovered: bool) {
-    let (_, hover_k, _) = tab_factors(spec.scheme);
+    let (hover_k, selected_k) = row_factors(spec.inks());
     let r = px(m, &row.rect);
     // The pill: the selected row always, the hover tint unless Increase Contrast is on. It is
     // inset from the row's indent and the right edge and rounded, as a macOS source list.
     let pill_k = if row.active {
-        Some(selected_factor(spec.scheme))
+        Some(selected_k)
     } else if hovered && !spec.increase_contrast {
         Some(hover_k)
     } else {
@@ -500,7 +519,7 @@ fn list_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, row: &SidebarRow, 
         );
     }
     if row.glow > 0.0 {
-        let (tint, alpha) = glow_tint(spec.scheme);
+        let (tint, alpha) = glow_tint(spec.inks());
         let warm = colour(tint, 1.0, alpha * row.glow.min(1.0));
         chrome::fill(ch, pill, m.pt(ROUND_PILL_PT), warm, true);
     }
@@ -520,8 +539,8 @@ fn list_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, row: &SidebarRow, 
                 y1: r.y1 - m.pt(ACCENT_V_PT),
             },
             w / 2.0,
-            colour(mark_ink(spec.scheme, RED), 1.0, 1.0),
-            mark_floor(spec, selected_factor(spec.scheme)),
+            colour(mark_ink(spec.inks(), RED), 1.0, 1.0),
+            mark_floor(spec, row_factors(spec.inks()).1),
         );
     }
 
@@ -573,7 +592,7 @@ fn list_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, row: &SidebarRow, 
         y: ty,
         text: row.label.clone(),
         colour: if waits && row.tile.is_none() {
-            colour(mark_ink(spec.scheme, YELLOW), 1.0, 1.0)
+            colour(mark_ink(spec.inks(), YELLOW), 1.0, 1.0)
         } else {
             ink(spec, 1.0)
         },
@@ -647,7 +666,7 @@ fn right_items(
         let fits = |s: &String| s.chars().count() <= avail;
         if let Some(s) = full.filter(fits).or_else(|| time.filter(fits)) {
             let col = if p.reason.is_some() {
-                colour(mark_ink(spec.scheme, YELLOW), 1.0, 1.0)
+                colour(mark_ink(spec.inks(), YELLOW), 1.0, 1.0)
             } else {
                 secondary(spec)
             };
@@ -722,7 +741,7 @@ fn status_dot(
             ch,
             centred(cx, cy, d, d),
             d / 2.0,
-            colour(mark_ink(spec.scheme, index), 1.0, 1.0),
+            colour(mark_ink(spec.inks(), index), 1.0, 1.0),
             false,
         );
     };
@@ -734,7 +753,7 @@ fn status_dot(
                 ch,
                 centred(cx, cy, halo, halo),
                 halo / 2.0,
-                colour(mark_ink(spec.scheme, GREEN), 1.0, HALO_ALPHA),
+                colour(mark_ink(spec.inks(), GREEN), 1.0, HALO_ALPHA),
                 false,
             );
             dot(ch, GREEN);
@@ -765,7 +784,7 @@ fn program_mark(
     cx: f32,
     cy: f32,
 ) {
-    let of = |index: usize, alpha: f32| colour(mark_ink(spec.scheme, index), 1.0, alpha);
+    let of = |index: usize, alpha: f32| colour(mark_ink(spec.inks(), index), 1.0, alpha);
     let disc = |ch: &mut Chrome, x: f32, y: f32, d: f32, col: [f32; 4]| {
         chrome::fill(ch, centred(x, y, d, d), d / 2.0, col, false);
     };
@@ -961,7 +980,7 @@ fn status_mark(
                 cx,
                 cy,
                 d,
-                colour(mark_ink(spec.scheme, YELLOW), 1.0, 1.0),
+                colour(mark_ink(spec.inks(), YELLOW), 1.0, 1.0),
                 mark_floor_at(spec, bg_k, crate::chrome::BADGE_FLOOR_RATIO),
             );
             text_centred(ch, m, &centred(cx, cy, d, d), "!", paper, true);
@@ -973,7 +992,7 @@ fn status_mark(
                 cx,
                 cy,
                 d,
-                colour(mark_ink(spec.scheme, BLUE), 1.0, 1.0),
+                colour(mark_ink(spec.inks(), BLUE), 1.0, 1.0),
                 floor,
             );
             let inner = m.pt(RING_PT - 2.0 * RING_WIDTH_PT);
@@ -985,7 +1004,7 @@ fn status_mark(
                 ch,
                 centred(cx, cy, d, d),
                 m.pt(SQUARE_RADIUS_PT),
-                colour(mark_ink(spec.scheme, RED), 1.0, 1.0),
+                colour(mark_ink(spec.inks(), RED), 1.0, 1.0),
                 floor,
             );
         }
@@ -995,7 +1014,7 @@ fn status_mark(
                 cx,
                 cy,
                 m.pt(OK_DOT_PT),
-                colour(mark_ink(spec.scheme, GREEN), 1.0, 1.0),
+                colour(mark_ink(spec.inks(), GREEN), 1.0, 1.0),
                 floor,
             );
         }
@@ -1008,7 +1027,7 @@ fn status_mark(
 fn strip_cell(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, cell: &SidebarCell) {
     let r = px(m, &cell.rect);
     let bg_k = if cell.active {
-        selected_factor(spec.scheme)
+        row_factors(spec.inks()).1
     } else {
         1.0
     };
@@ -1095,6 +1114,7 @@ mod tests {
             increase_contrast: false,
             rect: r(0.0, 0.0, 220.0, 600.0),
             step: None,
+            ready: None,
             body,
         }
     }
@@ -1380,25 +1400,31 @@ mod tests {
     /// The amber label reads on every background a row can have, in both schemes.
     #[test]
     fn the_waiting_label_keeps_its_contrast() {
-        for (scheme, paper) in [
-            (Scheme::Paper, LAMP_PAPER),
-            (Scheme::Paper, DAYLIGHT_PAPER),
-            (Scheme::Night, 0x1E_1A_18),
-        ] {
-            let amber = luminance_of(colour(mark_ink(scheme, YELLOW), 1.0, 1.0));
-            for k in [
-                panel_k(scheme),
-                selected_factor(scheme),
-                tab_factors(scheme).1,
-            ] {
+        let mut looks = vec![
+            (Inks::from(Scheme::Paper), LAMP_PAPER),
+            (Inks::from(Scheme::Paper), DAYLIGHT_PAPER),
+            (Inks::from(Scheme::Night), 0x1E_1A_18),
+        ];
+        looks.extend(crate::model::ready::READY.iter().map(|t| {
+            let (scheme, ready) = (t.scheme, Some(t));
+            (Inks { scheme, ready }, t.paper)
+        }));
+        for (inks, paper) in looks {
+            let scheme = inks.scheme;
+            let amber = luminance_of(colour(mark_ink(inks, YELLOW), 1.0, 1.0));
+            for k in [panel_k(scheme), row_factors(inks).0, row_factors(inks).1] {
                 let plain = luminance_of(colour(paper, k, 1.0));
                 // Also under the light of the pointing lamp.
-                let (tint, alpha) = glow_tint(scheme);
+                let (tint, alpha) = glow_tint(inks);
                 let warm = luminance_of(colour(tint, 1.0, 1.0));
                 for back in [plain, plain + (warm - plain) * alpha] {
                     let (hi, lo) = (amber.max(back), amber.min(back));
                     let ratio = (hi + 0.05) / (lo + 0.05);
-                    assert!(ratio >= 4.5, "{scheme:?} {paper:06x} x{k}: {ratio:.2}");
+                    let name = inks.ready.map_or("", |t| t.name);
+                    assert!(
+                        ratio >= 4.5,
+                        "{name} {scheme:?} {paper:06x} x{k}: {ratio:.2}"
+                    );
                 }
             }
         }
@@ -1782,9 +1808,10 @@ mod tests {
 
     /// The lamp at the sidebar's darkest point for the default lamp settings: the lit scalar
     /// of the chrome shader (`floored(lamp * vignette)`, CPU mirror) and the light colour.
-    fn darkest_lamp(scheme: Scheme) -> (f32, Rgb) {
+    fn darkest_lamp(inks: Inks) -> (f32, Rgb) {
         let eff = Look {
-            scheme,
+            scheme: inks.scheme,
+            ready: inks.ready,
             ..Look::default()
         }
         .effective();
@@ -1858,13 +1885,14 @@ mod tests {
         clippy::too_many_lines,
         reason = "one table: surfaces x elements, kept together"
     )]
-    fn table(name: &'static str, scheme: Scheme, paper: u32, ink: u32) -> (Vec<Entry>, f32) {
-        let (l, light) = darkest_lamp(scheme);
+    fn table(name: &'static str, inks: impl Into<Inks>, paper: u32, ink: u32) -> (Vec<Entry>, f32) {
+        let inks = inks.into();
+        let scheme = inks.scheme;
+        let (l, light) = darkest_lamp(inks);
         let night = scheme == Scheme::Night;
         let rect_s = if night { l * l } else { l };
         let lc = luminance(light);
-        let (_, hover_k, _) = tab_factors(scheme);
-        let sel_k = selected_factor(scheme);
+        let (hover_k, sel_k) = row_factors(inks);
         let mut out = Vec::new();
         // (surface, pill factor, expanded?)
         let surfaces = [
@@ -1874,10 +1902,10 @@ mod tests {
             ("strip", 1.0, false),
             ("strip selected", sel_k, false),
         ];
-        let red = colour(mark_ink(scheme, RED), 1.0, 1.0);
-        let green = colour(mark_ink(scheme, GREEN), 1.0, 1.0);
-        let blue = colour(mark_ink(scheme, BLUE), 1.0, 1.0);
-        let yellow = colour(mark_ink(scheme, YELLOW), 1.0, 1.0);
+        let red = colour(mark_ink(inks, RED), 1.0, 1.0);
+        let green = colour(mark_ink(inks, GREEN), 1.0, 1.0);
+        let blue = colour(mark_ink(inks, BLUE), 1.0, 1.0);
+        let yellow = colour(mark_ink(inks, YELLOW), 1.0, 1.0);
         let paper_c = colour(paper, 1.0, 1.0);
         for (state, k, expanded) in surfaces {
             let bg = colour(paper, k, 1.0);
@@ -1996,6 +2024,10 @@ mod tests {
         all.extend(paper_lamp);
         all.extend(paper_day);
         all.extend(night);
+        for t in &crate::model::ready::READY {
+            let (scheme, ready) = (t.scheme, Some(t));
+            all.extend(table(t.name, Inks { scheme, ready }, t.paper, t.ink).0);
+        }
         println!(
             "darkest lit scalar at the sidebar (default lamp): paper lamp {l_paper:.3}, daylight {l_day:.3}, night {l_night:.3} (night rectangles x L^2)"
         );

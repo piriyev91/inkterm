@@ -64,7 +64,7 @@ fn sheet_luminance(px: vec2<f32>) -> f32 {
         let m = clamp(1.0 - ls, 0.0, 1.0);
         albedo = albedo * vec3<f32>(1.0 + 0.10 * m, 1.0, 1.0 - 0.20 * m);
     }
-    return dot(albedo * u.light_col.rgb * lp, CHROME_LUMA);
+    return dot(albedo * light_rgb(px) * lp, CHROME_LUMA);
 }
 
 @vertex
@@ -120,7 +120,7 @@ fn fs_chrome(in: ChromeVs) -> @location(0) vec4<f32> {
             // Floored element (night marks, D296 follow-up): never darker than the contrast needs.
             mm = contrast_floor_light(lb, in.fl.x, in.col.rgb, in.fl.y);
         }
-        colour = colour * u.light_col.rgb * mm;
+        colour = colour * light_rgb(px) * mm;
     } else if (in.misc.x < 0.5 && in.fl.y > 0.0) {
         // Unlit rectangle with a contrast ratio (the lamp game's bullets): shown everywhere,
         // moved lighter or darker against the lit paper behind it. Glyphs carry atlas

@@ -76,7 +76,7 @@ fn fs_fall(in: FallVs) -> @location(0) vec4<f32> {
     let px = in.pos.xy;
     let dim = u.panes[in.slot * 6u + 5u].x;
     let l = floored(lamp_light(px, dim) * vignette(px));
-    let lit = u.light_col.rgb * l;
+    let lit = light_rgb(px) * l;
     let ink = rgb * lit;
     let src = finish_with(ink, px, false);
     var alpha = a;

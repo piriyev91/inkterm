@@ -1546,6 +1546,7 @@ fn gallery_sidebar(
             y1: w.size.1 as f32 / SCALE,
         },
         step: None,
+        ready: None,
         body: SidebarBody::Expanded {
             header: SidebarHeader {
                 rect: Rect {
@@ -1609,6 +1610,7 @@ fn gallery_strip(w: &Window, scheme: Scheme) -> inkterm_render::chrome::SidebarS
             y1: w.size.1 as f32 / SCALE,
         },
         step: None,
+        ready: None,
         body: SidebarBody::Strip { cells },
     }
 }

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::diag::{Diagnostic, Severity};
 use crate::parse::{LoadResult, load_file, load_or_default, out_of_range_message};
 use crate::rows::{self, Control, Dep, Row, Slider, Unit};
-use crate::schema::{Config, Kind, Scheme, SidebarDetail, SidebarMode, Theme, Val};
+use crate::schema::{Config, Kind, SidebarDetail, SidebarMode, Theme, Val};
 use crate::store::{self, Change, Hooks, Policy, Refusal, SaveError, Saved};
 
 /// Whether the window may write.
@@ -312,7 +312,10 @@ pub fn row_enabled(row: &Row, config: &Config) -> bool {
             .unwrap_or(config.appearance.theme == Theme::Lamp),
         Dep::Fan => config.lamp.model == crate::schema::LampModel::Fan,
         Dep::NotPlain => !config.appearance.plain,
-        Dep::NotNight => config.appearance.scheme != Scheme::Night,
+        Dep::NotNight => !config.appearance.scheme.is_dark(),
+        Dep::OwnColours => {
+            config.appearance.theme != Theme::Lamp || !config.appearance.scheme.is_ready()
+        }
         Dep::ManualTheme => !config.appearance.follow_system,
         Dep::SidebarShown => config.sidebar.mode != SidebarMode::Never,
         Dep::SidebarStandard => config.sidebar.detail == SidebarDetail::Standard,

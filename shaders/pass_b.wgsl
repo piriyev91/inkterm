@@ -180,6 +180,72 @@ fn fixture_px(px: vec2<f32>) -> vec2<f32> {
 // Fixture colours (linear): body #1B1411.
 const FIXTURE_BODY: vec3<f32> = vec3<f32>(0.010960094, 0.0069954102, 0.0056053917);
 
+fn fixture_body() -> vec3<f32> {
+    if (u.body.w > 0.5) {
+        return u.body.rgb;
+    }
+    return FIXTURE_BODY;
+}
+
+// The colour of the fixture's dot nearest to `fp`: a lamp with two lights shows both.
+fn dot_rgb(fp: vec2<f32>) -> vec3<f32> {
+    if (u.body.w > 1.5 && fp.x > u.fixture.x) {
+        return u.right.rgb;
+    }
+    return u.amber.rgb;
+}
+
+// Effects of the ready-made themes; `model::ready::Effect`.
+const EFFECT_GRID: f32 = 1.0;
+const EFFECT_SCAN: f32 = 2.0;
+const EFFECT_STARS: f32 = 3.0;
+// Linear value of #BEDCFF.
+const GRID_LINE: vec3<f32> = vec3<f32>(0.5149177, 0.7156935, 1.0);
+const SCAN_PT: f32 = 3.0;
+const SCAN_DARKEN: f32 = 0.65;
+const STAR_CELL_PT: f32 = 30.0;
+
+// Strength of the drafting grid at `q` (points in the sheet): a 1 pt line every 20 pt, a
+// stronger one every 100 pt.
+fn grid_line(q: vec2<f32>) -> f32 {
+    let small = q - 20.0 * floor(q / 20.0);
+    let large = q - 100.0 * floor(q / 100.0);
+    if (min(large.x, large.y) < 1.0) {
+        return 0.07;
+    }
+    return select(0.0, 0.028, min(small.x, small.y) < 1.0);
+}
+
+// Light of the star at `q` (points in the sheet at `origin`), black where there is none. One star
+// in about half of the cells; none within a character of any ink, so a star never reads as a dot.
+fn star(q: vec2<f32>, origin: vec2<f32>, cell: vec2<f32>) -> vec3<f32> {
+    let id = floor(q / STAR_CELL_PT);
+    let v = hash2(id + vec2<f32>(11.0, 53.0));
+    if (v < 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let at = vec2<f32>(hash2(id + vec2<f32>(201.0, 7.0)), hash2(id + vec2<f32>(5.0, 307.0)));
+    let c = (id + 0.1 + 0.8 * at) * STAR_CELL_PT;
+    let b = 2.0 * v - 1.0;
+    let r = 0.45 + 0.75 * b * b;
+    let cov = clamp((r - length(q - c)) * u.window.z + 0.5, 0.0, 1.0);
+    if (cov <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let centre = origin + c * u.window.z;
+    for (var j = -4; j <= 4; j++) {
+        for (var i = -10; i <= 10; i++) {
+            let p = centre + vec2<f32>(f32(i) * cell.x, f32(j) * cell.y) * 0.125;
+            if (textureLoad(ink_tex, vec2<i32>(max(p, vec2<f32>(0.0))), 0).a > 0.0) {
+                return vec3<f32>(0.0);
+            }
+        }
+    }
+    let warm = hash2(id + vec2<f32>(77.0, 19.0)) > 0.75;
+    let col = select(vec3<f32>(0.79, 0.81, 1.0), vec3<f32>(1.0, 0.81, 0.53), warm);
+    return col * cov * (0.12 + 0.88 * b * b);
+}
+
 fn hash2(p: vec2<f32>) -> f32 {
     var x = u32(i32(p.x) & 0xFFFF) * 73856093u ^ u32(i32(p.y) & 0xFFFF) * 19349663u;
     x = x * 747796405u + 2891336453u;
@@ -297,7 +363,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (pane >= 0 && sheet_cov < 1.0 && pane_dim != 1.0) {
         light = lamp_light(px, 1.0) * vig;
     }
-    var lit = u.light_col.rgb * light;
+    let light_c = light_rgb(px);
+    var lit = light_c * light;
 
     // Desk.
     var colour = u.desk.rgb * lit;
@@ -306,7 +373,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // around the sheet (SPEC 3.3.2).
         let dist = max(sdf, 0.0);
         let shadow = 1.0 - 0.55 * exp(-dist / (7.0 * u.window.z));
-        colour = (u.desk.rgb + 0.045 * light * u.paper.rgb * u.light_col.rgb) * shadow;
+        colour = (u.desk.rgb + 0.045 * light * u.paper.rgb * light_c) * shadow;
     }
 
     if (pane >= 0) {
@@ -318,8 +385,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // and the fall stay linear (`lit`).
         let night = u.strike_n.w > 0.5;
         let lp = select(ls, ls * ls, night);
-        let lit_p = u.light_col.rgb * lp;
-        lit = u.light_col.rgb * ls;
+        let lit_p = light_c * lp;
+        lit = light_c * ls;
         let q = (px - rect.xy) / u.window.z;
         var albedo = u.paper.rgb * (1.0 + paper_texture(q));
         if (u.hdr.y > 0.0) {
@@ -333,6 +400,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             if (rounded_rect_sdf4(px, ext, u.panes[pane * 6 + 3]) > -u.hdr.y) {
                 albedo = albedo * EDGE_DARKEN;
             }
+        }
+        if (u.right.w == EFFECT_GRID) {
+            albedo = mix(albedo, GRID_LINE, grid_line(q));
         }
         var tint = vec3<f32>(1.0);
         if (u.bottom.w > 0.5) {
@@ -367,6 +437,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         var paper = albedo * lit_p;
         if (selected) {
             paper = selected_paper(albedo, plain, lit_p, night);
+        }
+        if (u.right.w == EFFECT_STARS && u.light_col.w > 0.5) {
+            paper += star(q, rect.xy, grid.zw) * (1.0 - smoothstep(u.bottom.y + 0.04, u.bottom.y + 0.25, ls));
         }
         // Figures (the wanderer, the result marks): unlit, above the paper and below the ink, in
         // index order. The atlas texel is premultiplied; the colour and the fade come from the box.
@@ -409,6 +482,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let im = textureLoad(img_above_tex, ip, 0);
             paper = paper * (1.0 - im.a) + im.rgb * lit * tint;
         }
+        if (u.right.w == EFFECT_SCAN && q.y - SCAN_PT * floor(q.y / SCAN_PT) < 1.0) {
+            paper = paper * SCAN_DARKEN;
+        }
         colour = mix(colour, paper, sheet_cov);
     }
 
@@ -430,7 +506,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let c = u.fixture.xy;
         let fp = fixture_px(px);
         let body = pill_sdf(fp, c, fs, fs / 3.0);
-        colour = mix(colour, FIXTURE_BODY, clamp(0.5 - body, 0.0, 1.0));
+        colour = mix(colour, fixture_body(), clamp(0.5 - body, 0.0, 1.0));
         let r = 0.113 * fs;
         let d = min(length(fp - (c - vec2<f32>(0.333 * fs, 0.0))), length(fp - (c + vec2<f32>(0.333 * fs, 0.0))));
         if (px.y >= u.fixture2.x && px.y <= u.fixture2.y && px.x >= u.clip.x && px.x <= u.clip.y) {
@@ -439,9 +515,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let sigma = 0.2 * fs;
             let k = 2.0 * sigma * sigma;
             let glow = 0.9 * (1.0 - exp(-(r * r) / k)) * exp(-(d * d) / k) * u.fixture2.w;
-            colour = mix(colour, u.amber.rgb, clamp(glow, 0.0, 1.0));
+            colour = mix(colour, dot_rgb(fp), clamp(glow, 0.0, 1.0));
         }
-        colour = mix(colour, u.amber.rgb, clamp(r + 0.5 - d, 0.0, 1.0));
+        colour = mix(colour, dot_rgb(fp), clamp(r + 0.5 - d, 0.0, 1.0));
     }
 
     return vec4<f32>(finish(colour, px), 1.0);
@@ -465,17 +541,17 @@ fn fs_fixture(in: VsOut) -> @location(0) vec4<f32> {
     var col = vec3<f32>(0.0);
     var a = 0.0;
     let cb = clamp(0.5 - body, 0.0, 1.0);
-    col = FIXTURE_BODY * cb;
+    col = fixture_body() * cb;
     a = cb;
     if (px.y >= u.fixture2.x && px.y <= u.fixture2.y && px.x >= u.clip.x && px.x <= u.clip.y) {
         let sigma = 0.2 * fs;
         let k = 2.0 * sigma * sigma;
         let glow = clamp(0.9 * (1.0 - exp(-(r * r) / k)) * exp(-(d * d) / k) * u.fixture2.w, 0.0, 1.0);
-        col = u.amber.rgb * glow + col * (1.0 - glow);
+        col = dot_rgb(fp) * glow + col * (1.0 - glow);
         a = glow + a * (1.0 - glow);
     }
     let core = clamp(r + 0.5 - d, 0.0, 1.0);
-    col = u.amber.rgb * core + col * (1.0 - core);
+    col = dot_rgb(fp) * core + col * (1.0 - core);
     a = core + a * (1.0 - core);
     if (a <= 0.0) {
         return vec4<f32>(0.0);

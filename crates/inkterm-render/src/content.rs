@@ -738,7 +738,7 @@ impl Content {
         let x = geo.grid_x + col as f32 * geo.cell_w;
         let centre = [x + geo.cell_w * 0.5, y + geo.cell_h * 0.5];
         let cell_rect = [x, y, geo.cell_w, geo.cell_h];
-        let colors = map_cell(cell.fg, cell.bg, self.mode, eff.scheme());
+        let colors = map_cell(cell.fg, cell.bg, self.mode, eff.inks());
         let fg = colors.fg;
         if let Some(bg) = colors.bg {
             out.push(
@@ -784,7 +784,7 @@ impl Content {
         }
         let ucol = cell
             .underline
-            .map_or(fg, |c| map_fg(c, self.mode, eff.scheme()));
+            .map_or(fg, |c| map_fg(c, self.mode, eff.inks()));
         let ucol = [ucol[0], ucol[1], ucol[2], 1.0];
         let stroke = (geo.cell_h * 0.06).round().max(1.0);
         let uy = (y + m.baseline + m.descent * 0.35).round();
@@ -1304,7 +1304,7 @@ impl Content {
                     let zw = row.zerowidth_of(cell);
                     let hidden = cell.flags & (flags::HIDDEN | flags::SPACER) != 0;
                     if !hidden && (cell.ch != ' ' || !zw.is_empty()) {
-                        let fg = map_cell(cell.fg, cell.bg, self.mode, eff.scheme()).fg;
+                        let fg = map_cell(cell.fg, cell.bg, self.mode, eff.inks()).fg;
                         let seed = row.seed(c.col as usize);
                         Self::emit_glyphs(
                             g,
@@ -1429,7 +1429,7 @@ pub(crate) fn fall_quads(
             1.0
         };
     let (bx, by) = (box_w * 0.5, m.cell_h as f32 * 0.5);
-    let fg = map_cell(cell.fg, cell.bg, mode, eff.scheme()).fg;
+    let fg = map_cell(cell.fg, cell.bg, mode, eff.inks()).fg;
     let seed = crate::model::seed::cell_seed(line_id, col, cell.ch as u32, u32::from(cell.flags));
     let (mut wash, mut ink, mut knock, mut over) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut out = Out {

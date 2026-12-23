@@ -904,6 +904,51 @@ fn rendering_is_deterministic() {
     assert_eq!(compare(&a, &b).0, 1.0);
 }
 
+/// Every ready-made theme draws its own picture, and an effect changes only some of its pixels
+/// (`docs/specs/ready-themes.md`).
+#[test]
+fn ready_themes_draw_and_their_effects_are_sparse() {
+    use inkterm_render::model::ready::{Effect, READY, ReadyTheme};
+    let Some(gpu) = gpu() else { return };
+    let mut g = Golden {
+        gpu,
+        renderers: Vec::new(),
+    };
+    let mut draw = |t: &'static ReadyTheme| {
+        let look = Look {
+            ready: Some(t),
+            ..Look::default()
+        };
+        g.render(&Scene {
+            look,
+            ..Scene::new(t.name, shell)
+        })
+    };
+    let changed = |a: &RgbaImage, b: &RgbaImage| {
+        let n = a.pixels().zip(b.pixels()).filter(|(x, y)| x != y).count();
+        n as f32 / (a.width() * a.height()) as f32
+    };
+    let images: Vec<RgbaImage> = READY.iter().map(&mut draw).collect();
+    for (i, a) in images.iter().enumerate() {
+        for b in &images[i + 1..] {
+            assert!(changed(a, b) > 0.9);
+        }
+        let t = &READY[i];
+        let bare = draw(Box::leak(Box::new(ReadyTheme {
+            effect: Effect::None,
+            ..*t
+        })));
+        let share = changed(a, &bare);
+        let range = match t.effect {
+            Effect::None => 0.0..=0.0,
+            Effect::Grid => 0.02..=0.15,
+            Effect::Scan => 0.2..=0.4,
+            Effect::Stars => 0.000_02..=0.01,
+        };
+        assert!(range.contains(&share), "{}: {share}", t.name);
+    }
+}
+
 /// Box drawing tiles with no gaps (M2 acceptance): along the full-width `U+2500` row of the
 /// box scene the stroke's darkest row stays equally dark across every cell boundary.
 #[test]

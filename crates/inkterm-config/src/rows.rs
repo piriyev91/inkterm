@@ -224,6 +224,8 @@ pub enum Dep {
     NotPlain,
     /// The scheme is not the night scheme (`appearance.scheme`).
     NotNight,
+    /// The scheme is not a ready-made theme, which brings its own paper and light.
+    OwnColours,
     /// `appearance.follow_system` is off: the file's theme is the one drawn.
     ManualTheme,
     /// The sidebar can show: `sidebar.mode` is not `never` (FR-SB-13).
@@ -245,6 +247,7 @@ impl Dep {
             Self::Fan => key == "lamp.model",
             Self::NotPlain => key == "appearance.plain",
             Self::NotNight => key == "appearance.scheme",
+            Self::OwnColours => matches!(key, "appearance.scheme" | "appearance.theme"),
             Self::ManualTheme => key == "appearance.follow_system",
             Self::SidebarShown => key == "sidebar.mode",
             Self::SidebarStandard => key == "sidebar.detail",
@@ -389,6 +392,10 @@ const FAN: &[Dep] = &[Dep::Lamp, Dep::Fan];
 const LAMP_LIT: &[Dep] = &[Dep::Lamp, Dep::LampTheme, Dep::NotPlain];
 /// Glow in shadow: fan model only, and not under the night scheme.
 const GLOW: &[Dep] = &[Dep::Lamp, Dep::Fan, Dep::NotNight];
+/// Paper colour: a ready-made theme brings its own.
+const OWN_COLOURS: &[Dep] = &[Dep::OwnColours];
+/// Light colour: the same, and the lamp is on.
+const LAMP_COLOUR: &[Dep] = &[Dep::Lamp, Dep::OwnColours];
 const MANUAL_THEME: &[Dep] = &[Dep::ManualTheme];
 /// Hint of a row that is dimmed because `appearance.follow_system` picks the theme (D-FIX-10).
 pub const FOLLOW_SYSTEM_HINT: &str = "Follows the system appearance";
@@ -626,8 +633,21 @@ pub static ROWS: &[Row] = &[
         "",
         "Scheme",
         "appearance.scheme",
-        Segmented(&[("Paper", "paper"), ("Night", "night")]),
+        Select(Options::Fixed(&[
+            ("Paper", "paper"),
+            ("Night", "night"),
+            ("Dusk", "dusk"),
+            ("Blueprint", "blueprint"),
+            ("Emerald", "emerald"),
+            ("Darkroom", "darkroom"),
+            ("Phosphor", "phosphor"),
+            ("Aurora", "aurora"),
+            ("Cosmos", "cosmos"),
+            ("Parchment", "parchment"),
+            ("Sakura", "sakura"),
+        ])),
     )
+    .hint("Paper and Night take the colours below; the others bring their own")
     .dep(LAMP_THEME),
     Row::new(
         Appearance,
@@ -676,6 +696,7 @@ pub static ROWS: &[Row] = &[
         label: "Night paper",
         hint: NIGHT_HINT,
     })
+    .dep(OWN_COLOURS)
     .default(),
     Row::new(
         Appearance,
@@ -915,7 +936,7 @@ pub static ROWS: &[Row] = &[
         "lamp.bottom.colour",
         Swatches(LAMP_SWATCHES),
     )
-    .dep(LAMP),
+    .dep(LAMP_COLOUR),
     Row::new(
         LampSection,
         "",
@@ -1698,10 +1719,11 @@ mod tests {
     fn scheme_row_is_dimmed_only_in_daylight_and_writes_the_enum_names() {
         let row = row_for("appearance.scheme").unwrap();
         assert_eq!(row.deps, &[Dep::LampTheme]);
-        assert_eq!(
-            row.control,
-            Control::Segmented(&[("Paper", "paper"), ("Night", "night")])
-        );
+        let Control::Select(Options::Fixed(options)) = row.control else {
+            panic!("{:?}", row.control);
+        };
+        let values: Vec<&str> = options.iter().map(|o| o.1).collect();
+        assert_eq!(values, Scheme::NAMES);
         assert!(row.alt.is_none());
     }
 

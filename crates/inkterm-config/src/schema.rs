@@ -429,6 +429,38 @@ config_enum! {
         Paper = "paper",
         /// Dark grey paper lit by the lamp, black outside it, light ink.
         Night = "night",
+        /// Warm brown night.
+        Dusk = "dusk",
+        /// Blue drafting paper with a grid.
+        Blueprint = "blueprint",
+        /// Green marble and gold.
+        Emerald = "emerald",
+        /// Red safelight.
+        Darkroom = "darkroom",
+        /// Amber monitor with scan lines.
+        Phosphor = "phosphor",
+        /// Green and violet light.
+        Aurora = "aurora",
+        /// Stars in the shadow.
+        Cosmos = "cosmos",
+        /// Old manuscript, candle light.
+        Parchment = "parchment",
+        /// Pale pink paper, plum ink.
+        Sakura = "sakura",
+    }
+}
+
+impl Scheme {
+    /// A ready-made theme (docs/specs/ready-themes.md), which brings its own paper and light.
+    #[must_use]
+    pub fn is_ready(self) -> bool {
+        !matches!(self, Self::Paper | Self::Night)
+    }
+
+    /// Light ink on dark paper.
+    #[must_use]
+    pub fn is_dark(self) -> bool {
+        !matches!(self, Self::Paper | Self::Parchment | Self::Sakura)
     }
 }
 
@@ -1525,7 +1557,7 @@ pub static FIELDS: &[Field] = &[
         "The lamp leans to a session that has waited for you for 30 seconds, once a minute."),
     field!("appearance"."theme" => appearance.theme: Kind::Enum(Theme::NAMES), "Theme."),
     field!("appearance"."scheme" => appearance.scheme: Kind::Enum(Scheme::NAMES),
-        "Colour scheme of the lamp theme: paper (light paper, dark ink) or night (dark grey under the lamp, black outside it, light ink); ignored in daylight."),
+        "Colour scheme of the lamp theme: paper (light paper, dark ink), night (dark grey under the lamp, black outside it, light ink) or a ready-made theme with its own paper, light and inks: dusk, blueprint, emerald, darkroom, phosphor, aurora, cosmos, parchment, sakura; ignored in daylight."),
     field!("appearance"."follow_system" => appearance.follow_system: Kind::Bool,
         "Follow macOS: Light selects daylight, Dark selects lamp."),
     field!("appearance"."plain" => appearance.plain: Kind::Bool,

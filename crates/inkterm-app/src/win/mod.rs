@@ -1644,6 +1644,23 @@ mod notice_tests {
         );
     }
 
+    /// A program picks its light or dark colours from these answers.
+    #[test]
+    fn osc_answers_follow_a_ready_made_theme() {
+        use inkterm_render::model::color::{hex, luminance};
+        use inkterm_render::model::look::Scheme;
+        for t in &inkterm_render::model::ready::READY {
+            let look = Look {
+                ready: Some(t),
+                ..Look::default()
+            };
+            let (fg, bg, cursor) = answer_colours(&look.effective(), None);
+            assert_eq!((fg, cursor), (t.ink, t.ink));
+            let dark = luminance(hex(bg)) < 0.18;
+            assert_eq!(dark, t.scheme == Scheme::Night, "{} {bg:06x}", t.name);
+        }
+    }
+
     #[test]
     fn info_does_not_replace_a_live_error_banner() {
         let now = Instant::now();

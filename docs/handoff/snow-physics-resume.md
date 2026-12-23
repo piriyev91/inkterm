@@ -14,16 +14,16 @@ The progress log at the end is the current truth; append a dated line after each
   INKTERM_MUX_DIR in the short directory `/private/tmp/ikiso` (Unix socket paths overflow in
   long paths); delete it at the end with `find /private/tmp/ikiso -depth -delete`.
 - zsh: a glob with no match aborts the command line; use `find` for deletions.
-- One checkout only (no git worktrees). No commit, no push, no PR. No AI attribution anywhere.
+- One checkout only (no git worktrees). No commit, no push, no PR.
 - All code, comments and docs in English.
 
 Isolated runner used for every cargo command:
 
 ```sh
 mkdir -p /private/tmp/ikiso/h /private/tmp/ikiso/t /private/tmp/ikiso/m
-cd /Users/piriyevazer/Documents/inkterm
+cd $HOME/Documents/inkterm
 env HOME=/private/tmp/ikiso/h TMPDIR=/private/tmp/ikiso/t INKTERM_MUX_DIR=/private/tmp/ikiso/m \
-    CARGO_HOME=/Users/piriyevazer/.cargo RUSTUP_HOME=/Users/piriyevazer/.rustup \
+    CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup \
     cargo test ...
 ```
 
@@ -148,7 +148,7 @@ Goldens: `INKTERM_UPDATE_GOLDEN=1 cargo test -p inkterm-render --test it wan_gol
 
 ### Captures
 
-Into `/private/tmp/claude-501/-Users-piriyevazer-Documents-work/e7d06dcc-68d9-4f80-9fe1-4d80e77afa67/scratchpad/snow-check/`
+Into `/private/tmp/claude-501/-work/e7d06dcc-68d9-4f80-9fe1-4d80e77afa67/scratchpad/snow-check/`
 (clear the old PNGs first, with `find`), each cropped and zoomed 3x:
 
 1. fresh grains lying on a half-grown layer; 2. full layer; 3. he stands with no snow, soles

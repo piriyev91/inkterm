@@ -810,7 +810,7 @@ mod tests {
 
     #[test]
     fn a_shell_prompt_title_shows_only_its_folder() {
-        assert_eq!(short_title("piriyevazer@KapMac1:~/Documents/work"), "work");
+        assert_eq!(short_title("user@mac:~/Documents/work"), "work");
         assert_eq!(short_title("me@host: ~/src/inkterm/"), "inkterm");
         assert_eq!(short_title("me@host:~"), "~");
         assert_eq!(short_title("me@host:/"), "/");

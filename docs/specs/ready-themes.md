@@ -1,7 +1,7 @@
 # Ready-made themes
 
-Decisions D371..D382. The owner chose the first nine from the mockup on 2026-12-23 ("Hamisini
-qur") and the thirty of FR-RT-7 the same day ("he hamisi eladi").
+Decisions D371..D382. The owner chose the first nine from the mockup on 2026-12-23 and the
+thirty of FR-RT-7 the same day.
 A theme is one more value of `appearance.scheme`, beside `paper` and `night`: it brings its own
 paper, light, inks and lamp, and three of them draw something on the sheet.
 

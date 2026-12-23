@@ -310,6 +310,7 @@ File list below is a snapshot; another agent is doing multi-pane work here (wind
   - result mark (M9 WP1e, D208): `e2e-mark` (T-MARK `mark_idle`, `--features e2e-hooks --test it mark_e2e::`), `bench-mark` (T-BENCH `mark_cost`, release, `--test it mark_cpu::`); both are `just ci` `full` stages
   - workspace sidebar (M10 WP-SB10, D-SB-at): `e2e-sidebar` (T-SB-E2E, `--features e2e-hooks --test it sidebar_e2e::`), `bench-sidebar` (T-BENCH `sb_cpu` / `sb_mem` / `sb_mem64`, release, `--test it sidebar_cpu::`); both are `just ci` `full` stages (`scripts/ci/run.sh`: `FULL_STAGES`, `stage_timeout` 600 s / 1500 s, `stage_needs_gui`, `stage_kind`)
 - assets/macos/Info.plist, Inkterm.icns, icon.svg - app bundle metadata and icon (`just bundle`, `just icon`)
+- AGENTS.md - entry point for whoever continues the work: current state, rules, checks, recipes; keep its state section current
 - assets/ASSETS.md - licences, sources and SHA-256 of every asset (fonts, icon, sounds); assets/fonts/ - bundled font files (compiled into the binary)
 - assets/motion/*.webp (62 files, 10 MB) - AI status animations, made by scripts/noto-motion.py from scripts/noto-motion.tsv; group list in docs/specs/ai-motion-catalog.md
 - assets/themes/*.webp (29 files, 2.1 MB) - pictures of the ready-made themes, bundled at `Contents/Resources/themes/`; made by assets/themes-src/build.py from assets/themes-src/scenes.js

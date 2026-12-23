@@ -428,7 +428,7 @@ its edge and remembered.
   by `L^2`, glyphs by `L`. This narrows D296 for these marks only: they keep their contrast even
   where the sheet has no floor. Labels and secondary text get no per-element floor; the
   contrast test checks them at the sidebar's darkest point for the default lamp settings (below).
-- **Lighting (D296, owner 2026-11-20: "Lampa onlara da tesir etsin").** Every sidebar and tab-bar
+- **Lighting (D296, owner 2026-11-20).** Every sidebar and tab-bar
   item - paper, pills, labels, marks - is **always drawn lit** (`ChromeRect.lit = true`,
   `ChromeText.lit = true`), with the same light falloff as the terminal text, under every gate
   level and lamp model, `"mock"` included. The chrome shader multiplies each lit colour by the

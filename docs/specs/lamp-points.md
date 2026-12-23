@@ -1,6 +1,6 @@
 # The lamp points to the session that waits
 
-Decisions D367..D370. The owner approved the mockup on 2026-12-23 ("Lampa eyilir"). When a Claude
+Decisions D367..D370. The owner approved the mockup on 2026-12-23. When a Claude
 session has waited for an answer for a while, the lamp shakes twice, leans to its row in the
 sidebar, stays for about three seconds and goes back.
 

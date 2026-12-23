@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.20](https://github.com/piriyev91/inkterm/compare/v0.1.19...v0.1.20) - 2026-12-23
+
+### Added
+
+- *(look)* a lamp that points to the waiting session, 39 themes and background settings ([#63](https://github.com/piriyev91/inkterm/pull/63))
+
 ## [0.1.19](https://github.com/piriyev91/inkterm/compare/v0.1.18...v0.1.19) - 2026-12-23
 
 ### Added

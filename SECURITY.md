@@ -13,7 +13,7 @@ Fixes are released as a new patch version of the latest minor release.
 
 Report vulnerabilities through **GitHub private vulnerability reporting** on this repository:
 open the repository's "Security" tab and choose "Report a vulnerability"
-(`https://github.com/<GITHUB_USER>/<REPO>/security/advisories/new`). This is the only
+(`https://github.com/piriyev91/inkterm/security/advisories/new`). This is the only
 reporting channel; please do not open a public issue, pull request or discussion for a
 security problem.
 

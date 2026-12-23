@@ -21,7 +21,7 @@ rust-version = "1.91"
 publish = false
 license = "MIT OR Apache-2.0"
 # D101: placeholders until the owner fixes the public identity at publish time.
-repository = "https://github.com/<GITHUB_USER>/<REPO>"
+repository = "https://github.com/piriyev91/inkterm"
 readme = "README.md"
 
 # Exact pins verified in docs/STACK.md. A crate only compiles what it lists itself.

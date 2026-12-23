@@ -6,7 +6,7 @@
 //! per unseen transition, and the sidebar's next elapsed-text deadline is cached on the window and
 //! recomputed only when the sidebar is dirty or the deadline fires (R3).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use inkterm_workspace::config::{Detail, Mode, SidebarConfig};
 use inkterm_workspace::{Command, Event, Labels, PaneRef, Sidebar, TabRef, ViewInput};
@@ -15,6 +15,9 @@ use super::Win;
 use crate::layout::space::pane_ref;
 use crate::layout::tree::PaneId;
 use inkterm_render::model::geometry::TITLEBAR_PT;
+
+/// One step of the working and waiting marks (FR-SP-6).
+const STEP: Duration = Duration::from_millis(125);
 
 /// The texts of rows are not needed for the next deadline: it depends on rows and their states
 /// only. The rows are drawn by the view (FR-SB-5), which reads the real labels.
@@ -98,6 +101,8 @@ pub(crate) struct SidebarFeed {
     bench_hidden: bool,
     /// The key state the OS reported through `focus`, without the bench rule (L4).
     key_reported: bool,
+    /// Sessions of all windows that wait for the user (FR-SP-5).
+    waiting: usize,
     /// The model's sidebar revision the cached deadline was computed for (M2).
     model_rev: u64,
 }
@@ -123,6 +128,12 @@ pub(crate) fn wake_step(occluded: bool, render_occluded: bool) -> WakeStep {
 }
 
 impl SidebarFeed {
+    /// The number in the header's pill, for the e2e report.
+    #[cfg(feature = "e2e-hooks")]
+    pub(crate) fn waiting(&self) -> usize {
+        self.waiting
+    }
+
     /// The feed of a window; `bench_hidden` is `--bench-hidden` (D-SB-s).
     pub(crate) fn new(bench_hidden: bool) -> Self {
         Self {
@@ -281,6 +292,8 @@ impl Win {
             window_w: f64::from(self.panes.at(pn).geo.window_w) / scale,
             content_h: f64::from(self.panes.at(pn).geo.window_h) / scale,
             cell_h,
+            cell_w,
+            waiting: self.sidebar.waiting,
             title_inset: f64::from(TITLEBAR_PT),
             pane_area_min_w: crate::layout::min_pane_size(cell_w, cell_h, pad).0 + 20.0 * cell_w,
             narrow: Some(self.model.sidebar_narrow()),
@@ -296,7 +309,7 @@ impl Win {
         let quiet = config.mode == Mode::Never
             || self.occluded
             || config.detail == Detail::Minimal
-            || !config.elapsed;
+            || !(config.elapsed || config.status_detail);
         self.sidebar
             .refresh(&self.model.sidebar, &input, quiet, self.started, now);
     }
@@ -305,6 +318,40 @@ impl Win {
     /// Read only; it never asks the sidebar (FR-SB-16 R3).
     pub(crate) fn sidebar_deadline(&self) -> Option<Instant> {
         self.sidebar.deadline()
+    }
+
+    /// The next step of the working and waiting marks (FR-SP-6): only while the drawn sidebar
+    /// shows one and may move it. None while the window's frames are gated.
+    pub(crate) fn sidebar_motion_deadline(&self) -> Option<Instant> {
+        let step = self.sidebar_paint.moving()?;
+        self.gated(Some(self.started + STEP * (step + 1)))
+    }
+
+    /// The step the marks are drawn in at `now`; `None` when they stand still.
+    pub(crate) fn sidebar_step(&self, now: Instant) -> Option<u32> {
+        let config = &self.sidebar.config;
+        (config.status_motion && !self.look.reduce_motion).then(|| {
+            let steps = now.saturating_duration_since(self.started).as_millis() / STEP.as_millis();
+            u32::try_from(steps).unwrap_or(0)
+        })
+    }
+
+    /// How many sessions of all windows wait for the user (FR-SP-5).
+    pub(crate) fn sidebar_waiting(&mut self, waiting: usize) {
+        if self.sidebar.waiting == waiting {
+            return;
+        }
+        self.sidebar.waiting = waiting;
+        self.sidebar_paint.mark_dirty();
+        if SidebarFeed::frame_wanted(self.occluded, self.render_occluded) {
+            self.force_frame = true;
+            self.window.request_redraw();
+        }
+    }
+
+    /// The pane with the focus, as the sidebar names it.
+    pub(crate) fn focused_pane_ref(&self) -> PaneRef {
+        pane_ref(self.model.focused())
     }
 
     /// The deadline passed: the elapsed text changes, so the window redraws.
@@ -503,7 +550,6 @@ mod tests {
     use super::*;
     use crate::layout::model::{Metrics, Model};
     use crate::layout::window::TabBarMode;
-    use std::time::Duration;
 
     fn cfg(mode: Mode, width: f64) -> SidebarConfig {
         SidebarConfig {
@@ -808,6 +854,8 @@ mod tests {
             window_w: 1200.0,
             content_h: 800.0,
             cell_h: 16.0,
+            cell_w: 8.0,
+            waiting: 0,
             title_inset: 28.0,
             pane_area_min_w: 400.0,
             narrow: None,
@@ -976,6 +1024,8 @@ mod tests {
             window_w: 1200.0,
             content_h: 800.0,
             cell_h: 16.0,
+            cell_w: 8.0,
+            waiting: 0,
             title_inset: 28.0,
             pane_area_min_w: 400.0,
             narrow: None,
@@ -1044,6 +1094,8 @@ mod tests {
             window_w: 1200.0,
             content_h: 800.0,
             cell_h: 16.0,
+            cell_w: 8.0,
+            waiting: 0,
             title_inset: 28.0,
             pane_area_min_w: 400.0,
             narrow: None,

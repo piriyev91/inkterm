@@ -38,6 +38,15 @@ impl Win {
         }
     }
 
+    /// Go to Waiting Session (Cmd+J, the sidebar's pill): the session may be in another window,
+    /// so the application goes there (FR-SP-4).
+    #[allow(clippy::unused_self, reason = "one arm of the exhaustive action table")]
+    pub(crate) fn go_to_waiting(&mut self) {
+        if !menu_glue::post_app_action(Action::NextWaiting) {
+            tracing::warn!("sidebar: no event loop to go to a session");
+        }
+    }
+
     /// Check for Updates (bindable, no default chord): the updater belongs to the application.
     #[allow(clippy::unused_self, reason = "one arm of the exhaustive action table")]
     pub(crate) fn check_for_updates(&mut self) {

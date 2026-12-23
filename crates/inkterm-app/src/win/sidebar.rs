@@ -11,7 +11,8 @@ use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 use inkterm_render::chrome::{
-    self, Metrics, SidebarBody, SidebarCell, SidebarHeader, SidebarRow, SidebarSpec, StatusMark,
+    self, Metrics, SidebarBody, SidebarCell, SidebarHeader, SidebarPill, SidebarProgram,
+    SidebarRow, SidebarSpec, StatusMark,
 };
 use inkterm_render::model::geometry::Rect;
 use inkterm_render::model::look::Scheme;
@@ -133,6 +134,9 @@ pub(crate) struct SidebarPaint {
     row_drag: Option<RowDrag>,
     /// The sidebar has the keyboard focus (FR-SB-11 focus mode) and this row is selected.
     focus: Option<RowTarget>,
+    /// The step the working and waiting marks were drawn in last; `None` when none moves
+    /// (FR-SP-6).
+    moving: Cell<Option<u32>>,
     /// Views built, for the e2e harness (FR-SB-16 R2: 0 while the sidebar is hidden).
     #[cfg(feature = "e2e-hooks")]
     builds: Cell<u64>,
@@ -155,6 +159,11 @@ impl SidebarPaint {
     /// Something the view depends on changed: the next draw rebuilds it.
     pub(crate) fn mark_dirty(&self) {
         self.dirty.set(true);
+    }
+
+    /// The step of the moving marks as drawn; `None` when nothing in the sidebar moves.
+    pub(crate) fn moving(&self) -> Option<u32> {
+        self.moving.get()
     }
 
     /// The row under the pointer.
@@ -401,6 +410,10 @@ fn rect(r: PtRect) -> Rect {
 /// A status mark as the renderer's mark (FR-SB-7).
 fn status_mark(mark: Mark) -> StatusMark {
     match mark {
+        Mark::Waiting => StatusMark::Waiting,
+        Mark::ProgramError => StatusMark::Error,
+        Mark::ProgramDone => StatusMark::Done,
+        Mark::Working => StatusMark::Working,
         Mark::Bell => StatusMark::Bell,
         Mark::Running => StatusMark::Running,
         Mark::Failed(code) => StatusMark::Failed(code),
@@ -425,6 +438,10 @@ fn row(r: &RowView) -> SidebarRow {
         unseen: r.unseen,
         elapsed: r.elapsed.clone(),
         exit_text: r.exit_text.clone(),
+        program: r.program.as_ref().map(|p| SidebarProgram {
+            reason: p.reason.map(str::to_owned),
+            time: p.time.clone(),
+        }),
         active: r.active && !is_space,
         current: r.active && is_space,
         divider: r.divider,
@@ -530,6 +547,11 @@ pub(crate) fn sidebar_spec(
                     rect: rect(header.rect),
                     title: header.title.to_owned(),
                     plus: rect(header.plus.draw),
+                    waiting: header.waiting.as_ref().map(|p| SidebarPill {
+                        rect: rect(p.rect),
+                        text: p.text.clone(),
+                        any: p.any,
+                    }),
                 },
                 rows: {
                     let mut rows: Vec<SidebarRow> = view.rows.iter().map(row).collect();
@@ -549,6 +571,7 @@ pub(crate) fn sidebar_spec(
         ink: colours.ink,
         increase_contrast: colours.contrast,
         rect: rect(view.rect),
+        step: None,
         body,
     })
 }
@@ -694,12 +717,22 @@ impl Win {
             .and_then(|drag| drag.drop)
             .map(|(_, preview)| preview);
         let now = Instant::now();
+        let step = self.sidebar_step(now);
+        self.sidebar_paint.moving.set(None);
         self.sidebar_paint.with_view(
             presentation,
             narrow,
             || self.build_sidebar_view(self.panes.active_id(), now),
             |view| {
-                if let Some(spec) = sidebar_spec(view, colours, hover, self.sidebar_chips()) {
+                if let Some(mut spec) = sidebar_spec(view, colours, hover, self.sidebar_chips()) {
+                    // Only the rows in view move, and only in the expanded sidebar (FR-SP-6).
+                    let moves = |row: &RowView| {
+                        matches!(row.mark, Some(Mark::Working | Mark::Waiting))
+                            && (row.disclosure.is_none_or(|d| !d.expanded)
+                                || !matches!(row.target, RowTarget::Space(_)))
+                    };
+                    spec.step = step.filter(|_| view.rows.iter().any(moves));
+                    self.sidebar_paint.moving.set(spec.step);
                     chrome::sidebar(ch, m, &spec);
                 }
                 if let Some(row) =
@@ -836,6 +869,8 @@ mod tests {
             window_w: 1200.0,
             content_h: 800.0,
             cell_h: 16.0,
+            cell_w: 8.0,
+            waiting: 0,
             title_inset: 28.0,
             pane_area_min_w: 300.0,
             narrow: Some(false),
@@ -1071,6 +1106,8 @@ mod tests {
             window_w: 1200.0,
             content_h: 800.0,
             cell_h: 16.0,
+            cell_w: 8.0,
+            waiting: 0,
             title_inset: 28.0,
             pane_area_min_w: 300.0,
             narrow: Some(false),

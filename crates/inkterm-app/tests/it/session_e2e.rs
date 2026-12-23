@@ -513,11 +513,45 @@ fn a_shell_that_exits_while_detached_is_not_restarted() {
     );
 }
 
-/// AC-2.3 (WP-SS6b, D-SS-11, D-SS-12): a command that fails and rings in a tab the relaunch never
-/// shows sets that pane's sidebar mark and rings the bell, with no mirror made for the pane.
+/// FR-SP-3, FR-SP-4 (docs/specs/sidebar-program-status.md): a program that waits in a tab the
+/// relaunch never showed is known to the sidebar, and Cmd+J goes to it. The server knows nothing
+/// of it: `INKTERM_E2E_MUX` runs this with the server of an older release.
 #[test]
 #[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
-fn a_command_in_a_never_shown_tab_sets_its_mark_without_a_mirror() {
+fn a_program_waiting_in_a_never_shown_tab_is_known_and_cmd_j_goes_there() {
+    let exe = std::env::var_os("INKTERM_E2E_MUX").map_or_else(mux_exe, PathBuf::from);
+    let tmp = tempfile::Builder::new()
+        .prefix("ik-ss-e2e-")
+        .tempdir()
+        .unwrap();
+    let mux = mux_root();
+    let home = Home::new(tmp.path(), "a");
+    let mut first = Scripted::start(&home, mux.path(), &exe, "session-hidden-waiting");
+    first.report("saved");
+    first.kill9();
+    let pid = server_pid(&home.log()).expect("the first GUI never attached");
+    let mut second = Scripted::start(&home, mux.path(), &exe, "session-report-jump");
+    let restored = second.report("restored");
+    let jumped = second.report("jumped");
+    let status = second.wait();
+    kill(pid);
+    let log = home.log();
+    assert_eq!(status.code(), Some(0), "{log}");
+    assert_eq!(field(&restored, "active"), "0", "{restored}\n{log}");
+    let marks = field(&restored, "marks");
+    assert!(marks.contains("Some(Waiting)"), "{restored}\n{log}");
+    assert_eq!(field(&jumped, "active"), "1", "{jumped}\n{log}");
+    assert!(
+        field(&jumped, "marks").contains("Some(Waiting)"),
+        "{jumped}"
+    );
+}
+
+/// AC-2.3 (WP-SS6b, D-SS-11, D-SS-12): a command that fails and rings in a tab the relaunch never
+/// shows sets that pane's sidebar mark and rings the bell.
+#[test]
+#[ignore = "needs a logged-in GUI session and the inkterm-mux binary; run with `just e2e-session`"]
+fn a_command_in_a_never_shown_tab_sets_its_mark() {
     let (log, restored, _) = crash_then(
         "session-hidden-finish",
         "saved",
@@ -526,7 +560,8 @@ fn a_command_in_a_never_shown_tab_sets_its_mark_without_a_mirror() {
     );
     assert_eq!(field(&restored, "tabs"), "2", "{restored}\n{log}");
     assert_eq!(field(&restored, "active"), "0", "{restored}\n{log}");
-    assert_eq!(field(&restored, "mirrors"), "1", "{restored}\n{log}");
+    // The shown tab's mirror and, as a command runs there, the hidden one's (D361).
+    assert_eq!(field(&restored, "mirrors"), "2", "{restored}\n{log}");
     let marks = field(&restored, "marks");
     assert!(marks.contains("Some(Bell)"), "{restored}\n{log}");
     assert_ne!(field(&restored, "bells"), "0", "{restored}\n{log}");

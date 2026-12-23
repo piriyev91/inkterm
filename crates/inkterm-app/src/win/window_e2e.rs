@@ -87,6 +87,8 @@ pub(crate) enum Step {
     QuitEvent(Option<[u8; 4]>),
     /// The red X of the first window, handled as `WindowEvent::CloseRequested` (AC-9.2).
     RedX,
+    /// The first tab is dropped outside every window: it gets a window of its own.
+    TearOff,
     /// A Dock icon click (`kAEReopenApplication`), handled as the real request (AC-9.2).
     Reopen,
     /// Print `window e2e: done` and end the run.
@@ -111,6 +113,56 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
             (800, Report("keyed")),
             (100, Act(Action::NewTab)),
             (800, Report("alive")),
+            (100, Exit),
+        ],
+        // FR-SP-2, FR-SP-4: a program of every state in its own tab (the done one with the reports
+        // of a real turn of Claude Code 2.1.357), then Cmd+J four times from a
+        // plain shell: the waiting ones, the error and the done one.
+        "program-states" => vec![
+            (1500, Type(b"printf '\\033]2;fix tests\\007\\033]133;C\\007\\033]7501;state=working:app=claude-code\\033\\\\'; sleep 60\r")),
+            (600, NewTab),
+            (900, Type(b"printf '\\033]2;deploy\\007\\033]133;C\\007\\033]7501;state=blocked:app=claude-code:kind=permission\\033\\\\'; sleep 60\r")),
+            (600, NewTab),
+            (900, Type(b"printf '\\033]2;docs\\007\\033]133;C\\007'; sleep 6; printf '\\033]7501;state=idle:app=claude-code\\007\\033]7501;state=working:app=claude-code\\007'; sleep 1; printf '\\033]7501;state=done:app=claude-code\\007'; sleep 60\r")),
+            (600, NewTab),
+            (900, Type(b"printf '\\033]2;api\\007\\033]133;C\\007'; sleep 3; printf '\\033]7501;state=error:app=claude-code\\033\\\\'; sleep 60\r")),
+            (600, NewTab),
+            (900, Type(b"printf '\\033]2;review\\007\\033]133;C\\007\\033]7501;state=idle:app=claude-code\\033\\\\'; sleep 60\r")),
+            (600, NewTab),
+            (900, Type(b"printf '\\033]2;schema\\007\\033]133;C\\007\\033]7501;state=blocked:app=claude-code:kind=question\\033\\\\'; sleep 60\r")),
+            (900, NewTab),
+            (4500, Report("states")),
+            (100, Act(Action::NextWaiting)),
+            (300, Report("jump1")),
+            (100, Act(Action::NextWaiting)),
+            (300, Report("jump2")),
+            (100, Act(Action::NextWaiting)),
+            (300, Report("jump3")),
+            (100, Act(Action::NextWaiting)),
+            (300, Report("jump4")),
+            (100, Act(Action::NewTab)),
+            (600, Report("after")),
+            (100, Exit),
+        ],
+        // FR-SP-4, FR-SP-5: a waiting program in each of two windows, then Cmd+J three times.
+        "program-windows" => vec![
+            (
+                1500,
+                Type(b"printf '\\033]133;C\\007\\033]7501;state=blocked:app=claude-code:kind=permission\\007'; sleep 60\r"),
+            ),
+            (600, NewTab),
+            (600, Step::TearOff),
+            (
+                1200,
+                Type(b"printf '\\033]133;C\\007\\033]7501;state=blocked:app=claude-code:kind=question\\007'; sleep 60\r"),
+            ),
+            (900, Report("states")),
+            (100, Act(Action::NextWaiting)),
+            (300, Report("jump1")),
+            (100, Act(Action::NextWaiting)),
+            (300, Report("jump2")),
+            (100, Act(Action::NextWaiting)),
+            (300, Report("jump3")),
             (100, Exit),
         ],
         // SK-2: Escape during a drag of the sidebar's width handle ends the drag only.
@@ -272,6 +324,27 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
         ],
         // AC-2.3: a relaunch that waits for the hidden tab's command to finish.
         "session-report-late" => vec![(7000, Report("restored")), (100, Exit)],
+        // FR-SP-3: a program in the second tab asks for a permission; the first tab is shown
+        // again and the state reaches the server (the test kills the GUI after `saved`).
+        "session-hidden-waiting" => vec![
+            (1500, NewTab),
+            (
+                300,
+                Type(
+                    b"printf '\\033]133;C\\007\\033]7501;state=blocked:app=claude-code:kind=permission\\033\\\\'; sleep 60\r",
+                ),
+            ),
+            (300, Act(Action::GotoTab1)),
+            (2000, Report("saved")),
+            (30_000, Exit),
+        ],
+        // FR-SP-3, FR-SP-4: what a relaunch knows of a tab it never showed, then Cmd+J.
+        "session-report-jump" => vec![
+            (2500, Report("restored")),
+            (100, Act(Action::NextWaiting)),
+            (500, Report("jumped")),
+            (100, Exit),
+        ],
         // AC-2.5 (WP-SS6): two tabs reach the server; the second tab's shell exits 2 s later,
         // after the GUI is killed.
         "session-exit-detached" => vec![
@@ -590,7 +663,8 @@ impl Win {
                     return None;
                 }
                 let width = window.contentView()?.frame().size.width;
-                (width - 60.0, 14.0)
+                // The right end holds the Games pill.
+                (width / 2.0, 14.0)
             }
             Spot::StripSide => {
                 // Right of the window's buttons, left of the width handle.
@@ -651,7 +725,12 @@ impl Win {
                 ];
                 deliver(window, events);
             }
-            Step::Report(_) | Step::Exit | Step::QuitEvent(_) | Step::RedX | Step::Reopen => {}
+            Step::Report(_)
+            | Step::Exit
+            | Step::QuitEvent(_)
+            | Step::RedX
+            | Step::TearOff
+            | Step::Reopen => {}
         }
         true
     }

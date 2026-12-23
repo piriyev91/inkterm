@@ -28,6 +28,14 @@ pub const ROW_GAP_PT: f64 = 2.0;
 pub const HANDLE_HIT_PT: f64 = 10.0;
 /// Pointer travel that starts a drag, in points.
 pub const DRAG_THRESHOLD_PT: f64 = 4.0;
+/// Where the header's title starts, in points.
+pub const TITLE_X_PT: f64 = 14.0;
+/// Gap between the header's title, its pill and its `+`, in points.
+pub const PILL_GAP_PT: f64 = 2.0;
+/// Horizontal padding inside the header's pill, in points.
+pub const PILL_PAD_PT: f64 = 4.0;
+/// Space above and below the header's pill, in points.
+pub const PILL_V_PT: f64 = 3.0;
 /// The header text.
 pub const HEADER_TITLE: &str = "Workspaces";
 
@@ -93,6 +101,28 @@ pub struct Header {
     pub title: &'static str,
     /// The button that adds a space.
     pub plus: Button,
+    /// How many sessions wait for the user (FR-SP-5); `None` when the header has no room.
+    pub waiting: Option<WaitingPill>,
+}
+
+/// The header's `N waiting` pill: a click goes to the next session that needs the user.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaitingPill {
+    /// The pill's rectangle, drawn and hit.
+    pub rect: Rect,
+    /// `2 waiting`, or the number alone in a narrow header.
+    pub text: String,
+    /// Someone waits: the pill is amber.
+    pub any: bool,
+}
+
+/// A program's text at the right end of its row (FR-SP-7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramText {
+    /// Why it waits; `None` while it works.
+    pub reason: Option<&'static str>,
+    /// How long; `None` when the start is not known.
+    pub time: Option<String>,
 }
 
 /// One row of the list, already scrolled into view.
@@ -122,6 +152,8 @@ pub struct RowView {
     pub elapsed: Option<String>,
     /// The exit status of a failed pane (standard detail only).
     pub exit_text: Option<String>,
+    /// The waiting reason and time of the row's program (standard detail and `status_detail`).
+    pub program: Option<ProgramText>,
     /// Whether this row is the shown space, the shown tab or the focused pane.
     pub active: bool,
     /// A group separator above this row: set on a space row after the first, so a workspace is
@@ -183,6 +215,8 @@ pub enum Hit {
     Handle,
     /// The header's `+`: add a space.
     NewSpace,
+    /// The header's `N waiting` pill: go to the next session that needs the user.
+    Waiting,
     /// A strip cell: switch to this space.
     Strip(crate::ids::SpaceId),
     /// Inside a row.
@@ -239,6 +273,12 @@ impl SidebarView {
         {
             return if header.plus.hit.contains(x, y) {
                 Hit::NewSpace
+            } else if header
+                .waiting
+                .as_ref()
+                .is_some_and(|p| p.rect.contains(x, y))
+            {
+                Hit::Waiting
             } else {
                 Hit::Empty
             };
@@ -362,6 +402,8 @@ mod tests {
             window_w: 1200.0,
             content_h: 800.0,
             cell_h: 16.0,
+            cell_w: 8.0,
+            waiting: 0,
             title_inset: 28.0,
             pane_area_min_w: 300.0,
             narrow: None,

@@ -1493,6 +1493,7 @@ fn gallery_sidebar(
             unseen: false,
             elapsed: None,
             exit_text: None,
+            program: None,
             active,
             current: false,
             divider: false,
@@ -1543,6 +1544,7 @@ fn gallery_sidebar(
             x1: 220.0,
             y1: w.size.1 as f32 / SCALE,
         },
+        step: None,
         body: SidebarBody::Expanded {
             header: SidebarHeader {
                 rect: Rect {
@@ -1558,6 +1560,7 @@ fn gallery_sidebar(
                     x1: 208.0,
                     y1: 21.0,
                 },
+                waiting: None,
             },
             rows,
             hover,
@@ -1604,6 +1607,7 @@ fn gallery_strip(w: &Window, scheme: Scheme) -> inkterm_render::chrome::SidebarS
             x1: 40.0,
             y1: w.size.1 as f32 / SCALE,
         },
+        step: None,
         body: SidebarBody::Strip { cells },
     }
 }

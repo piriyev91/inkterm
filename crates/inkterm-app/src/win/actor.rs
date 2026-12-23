@@ -8,7 +8,10 @@ use crate::layout::tree::PaneId;
 use inkterm_config::schema::{AiBlocked, AiDone, AiError, AiWorking};
 use inkterm_render::actor::{Clip, ClipFile, Group};
 use inkterm_render::stroke::{ACTOR_SLOTS, ActorDraw, AtlasLayout};
-use inkterm_term::{CellFlags, Color, NamedColor, ProgramState, ProgramStatus, Snapshot};
+use inkterm_term::{
+    CellFlags, Color, NamedColor, ProgramKind, ProgramState, ProgramStatus, Snapshot,
+};
+use inkterm_workspace::{Event, ProgramState as SidebarState, WaitReason};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -104,6 +107,21 @@ fn blank(snap: &Snapshot, row: usize, col: usize) -> bool {
     })
 }
 
+/// A program's report as the sidebar keeps it (docs/specs/sidebar-program-status.md FR-SP-1).
+fn sidebar_state(status: &ProgramStatus) -> SidebarState {
+    match status.state {
+        ProgramState::Idle => SidebarState::Idle,
+        ProgramState::Working => SidebarState::Working,
+        ProgramState::Blocked => SidebarState::Waiting(status.kind.map(|kind| match kind {
+            ProgramKind::Permission => WaitReason::Permission,
+            ProgramKind::Question => WaitReason::Question,
+            ProgramKind::Auth => WaitReason::SignIn,
+        })),
+        ProgramState::Done => SidebarState::Done,
+        ProgramState::Error => SidebarState::Error,
+    }
+}
+
 impl Win {
     /// The pins of `effects.ai_motion_*`, taken over with every configuration.
     pub(crate) fn actor_config(&mut self) {
@@ -142,6 +160,11 @@ impl Win {
         let status = status
             .filter(|s| !gone || !matches!(s.state, ProgramState::Working | ProgramState::Blocked));
         pane.actor.report(now, status, hour, moods);
+        let event = Event::Program {
+            state: status.map(sidebar_state),
+            replayed: status.is_some_and(|s| s.replayed),
+        };
+        self.sidebar_status(id, id, event);
         if !self.actor_open() {
             // Nobody sees it: a result is not shown later (FR-ACT-5).
             self.panes.at_mut(id).pane.actor.close();

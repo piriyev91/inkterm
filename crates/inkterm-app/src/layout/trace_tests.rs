@@ -204,7 +204,11 @@ pub(super) fn dump(k: usize, m: &mut Model, names: &mut Names) -> String {
             let statuses: Vec<String> = m
                 .tab_statuses(id)
                 .iter()
-                .map(|(p, s)| format!("{}={s:?}", names.pane(PaneId(p.get()))))
+                .map(|(p, s)| {
+                    // The record is older than the program state (D359), which no step sets.
+                    let s = format!("{s:?}").replace(", program: None", "");
+                    format!("{}={s}", names.pane(PaneId(p.get())))
+                })
                 .collect();
             let _ = writeln!(
                 out,

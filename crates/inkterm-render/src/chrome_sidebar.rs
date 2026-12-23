@@ -81,6 +81,23 @@ const SQUARE_PT: f32 = 7.0;
 const SQUARE_RADIUS_PT: f32 = 1.5;
 const OK_DOT_PT: f32 = 5.0;
 const BADGE_PT: f32 = 9.0;
+/// The marks of a program's state (docs/specs/sidebar-program-status.md FR-SP-2), in points:
+/// the working ring's dots, the waiting badge with its pulse and `!`, the done check, the error
+/// square.
+const SPIN_DOTS: u32 = 8;
+const SPIN_RADIUS_PT: f32 = 4.2;
+const SPIN_DOT_PT: f32 = 2.6;
+const SPIN_TAIL_ALPHA: f32 = 0.18;
+const WAIT_PT: f32 = 11.0;
+const WAIT_HALO_PT: f32 = 16.0;
+const WAIT_BAR_PT: f32 = 1.6;
+const PULSE_STEPS: u32 = 12;
+const PULSE_ALPHA: f32 = 0.5;
+const CHECK_PT: f32 = 1.9;
+const CHECK: [(f32, f32); 3] = [(-3.4, 0.2), (-1.1, 2.6), (3.6, -2.7)];
+const ERROR_PT: f32 = 8.0;
+/// Columns a row's label keeps before its program's reason gives way (FR-SP-7).
+const LABEL_KEEP_COLS: usize = 8;
 /// Selected pill factor on paper (the hover tint is 0.88).
 const SELECTED_PAPER_FACTOR: f32 = 0.80;
 /// Width of the selected row's accent bar, in points.
@@ -102,6 +119,34 @@ pub enum StatusMark {
     Failed(i32),
     /// The last command succeeded (green dot).
     Ok,
+    /// A program waits for the user (a large yellow badge with `!`, pulsing).
+    Waiting,
+    /// A program is working (a turning blue ring of dots).
+    Working,
+    /// A program finished its work (green check mark).
+    Done,
+    /// A program stopped with an error (red square).
+    Error,
+}
+
+/// A program's text at the right end of its row (FR-SP-7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidebarProgram {
+    /// Why it waits for the user; `None` while it works.
+    pub reason: Option<String>,
+    /// How long.
+    pub time: Option<String>,
+}
+
+/// The header's pill with the number of waiting sessions (FR-SP-5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SidebarPill {
+    /// The pill (points).
+    pub rect: Rect,
+    /// Its text.
+    pub text: String,
+    /// Someone waits: a yellow pill; else a muted one.
+    pub any: bool,
 }
 
 /// One row of the list. Button rectangles are the drawn boxes the view model gives.
@@ -135,6 +180,8 @@ pub struct SidebarRow {
     /// Exit status of a failed pane, right-aligned in secondary ink (the red square carries the
     /// failed state: night red text misses 4.5:1 on the lifted pills).
     pub exit_text: Option<String>,
+    /// The reason and time of the row's program; replaces the exit status and running time.
+    pub program: Option<SidebarProgram>,
     /// The selected row (the shown tab or the focused pane): a lifted pill, a bold label and
     /// the 2 pt accent bar.
     pub active: bool,
@@ -159,6 +206,8 @@ pub struct SidebarHeader {
     pub title: String,
     /// The `+` box.
     pub plus: Rect,
+    /// The number of waiting sessions, when the header has room.
+    pub waiting: Option<SidebarPill>,
 }
 
 /// One cell of the collapsed strip.
@@ -208,6 +257,8 @@ pub struct SidebarSpec {
     pub increase_contrast: bool,
     /// The sidebar rectangle, flush at the window's left edge (points).
     pub rect: Rect,
+    /// The step of the working and waiting marks; `None` = they stand still (FR-SP-6).
+    pub step: Option<u32>,
     /// The expanded list or the strip.
     pub body: SidebarBody,
 }
@@ -370,6 +421,21 @@ fn header_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, header: &Sidebar
         true,
         Some(cols_between(m, x, plus.x0 - m.pt(GAP_PT))),
     );
+    if let Some(pill) = &header.waiting {
+        let b = px(m, &pill.rect);
+        let (back, front) = if pill.any {
+            (
+                colour(mark_ink(spec.scheme, YELLOW), 1.0, 1.0),
+                colour(spec.paper, 1.0, 1.0),
+            )
+        } else {
+            (ink(spec, TINT_ALPHA), secondary(spec))
+        };
+        chrome::fill(ch, b, b.h() / 2.0, back, true);
+        let w = pill.text.chars().count() as f32 * m.cell_w;
+        let tx = b.x0 + (b.w() - w) / 2.0;
+        text(ch, tx, ty, &pill.text, front, true, None);
+    }
     // The `+` sits on a rounded tint, a button rather than a bare glyph.
     let side = plus.w().min(plus.h());
     chrome::fill(
@@ -387,6 +453,10 @@ fn header_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, header: &Sidebar
     text_centred(ch, m, &plus, "+", secondary(spec), true);
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one row: pill, mark, label, right end, buttons"
+)]
 fn list_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, row: &SidebarRow, hovered: bool) {
     let (_, hover_k, _) = tab_factors(spec.scheme);
     let r = px(m, &row.rect);
@@ -480,14 +550,19 @@ fn list_row(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec, row: &SidebarRow, 
         pill.x1 - m.pt(CHIP_PAD_PT)
     };
     let right = right_items(ch, m, spec, row, hovered, right, label_x, &r, bg_k);
-    // The selected label is bold, as the active tab label (D295).
+    // The selected label is bold, as the active tab label (D295); so is a waiting one, in amber.
+    let waits = row.mark == Some(StatusMark::Waiting);
     ch.text(ChromeText {
         x: label_x,
         y: ty,
         text: row.label.clone(),
-        colour: ink(spec, 1.0),
+        colour: if waits && row.tile.is_none() {
+            colour(mark_ink(spec.scheme, YELLOW), 1.0, 1.0)
+        } else {
+            ink(spec, 1.0)
+        },
         lit: true,
-        bold: row.active || row.current || row.tile.is_some(),
+        bold: row.active || row.current || row.tile.is_some() || waits,
         max_cols: Some(cols_between(m, label_x, right)),
     });
 
@@ -543,7 +618,26 @@ fn right_items(
             }
         }
     }
-    if let Some(s) = &row.exit_text {
+    if let Some(p) = &row.program {
+        // The label says which session it is: the reason gives way first.
+        let keep = row.label.chars().count().min(LABEL_KEEP_COLS) + 1;
+        let avail = cols_between(m, label_x, right).saturating_sub(keep);
+        let time = p.time.clone();
+        let full = match (&p.reason, &time) {
+            (Some(reason), Some(time)) => Some(format!("{reason} {time}")),
+            (Some(one), None) | (None, Some(one)) => Some(one.clone()),
+            (None, None) => None,
+        };
+        let fits = |s: &String| s.chars().count() <= avail;
+        if let Some(s) = full.filter(fits).or_else(|| time.filter(fits)) {
+            let col = if p.reason.is_some() {
+                colour(mark_ink(spec.scheme, YELLOW), 1.0, 1.0)
+            } else {
+                secondary(spec)
+            };
+            right = right_text(ch, m, &s, right, label_x, ty, col);
+        }
+    } else if let Some(s) = &row.exit_text {
         right = right_text(ch, m, s, right, label_x, ty, secondary(spec));
     } else if let Some(s) = &row.elapsed {
         right = right_text(ch, m, s, right, label_x, ty, secondary(spec));
@@ -630,12 +724,88 @@ fn status_dot(
             dot(ch, GREEN);
         }
         Some(StatusMark::Failed(_)) => dot(ch, RED),
+        Some(
+            mark @ (StatusMark::Waiting
+            | StatusMark::Working
+            | StatusMark::Done
+            | StatusMark::Error),
+        ) => program_mark(ch, m, spec, mark, cx, cy),
         _ if unseen => dot(ch, BLUE),
         _ => {
             chrome::disc_lit(ch, cx, cy, d, ink(spec, IDLE_ALPHA));
             let inner = (d - 2.0 * m.pt(IDLE_WIDTH_PT)).max(1.0);
             chrome::disc_lit(ch, cx, cy, inner, colour(spec.paper, bg_k, 1.0));
         }
+    }
+}
+
+/// The mark of a program's state centred on `(cx, cy)` (FR-SP-2): four shapes, so none is told by
+/// its colour alone. Unlit, as the coloured dots.
+fn program_mark(
+    ch: &mut Chrome,
+    m: &Metrics,
+    spec: &SidebarSpec,
+    mark: StatusMark,
+    cx: f32,
+    cy: f32,
+) {
+    let of = |index: usize, alpha: f32| colour(mark_ink(spec.scheme, index), 1.0, alpha);
+    let disc = |ch: &mut Chrome, x: f32, y: f32, d: f32, col: [f32; 4]| {
+        chrome::fill(ch, centred(x, y, d, d), d / 2.0, col, false);
+    };
+    match mark {
+        StatusMark::Working => {
+            // The brightest dot goes around clockwise with a fading tail behind it.
+            let head = spec.step.unwrap_or(0) % SPIN_DOTS;
+            for i in 0..SPIN_DOTS {
+                let age = (head + SPIN_DOTS - i) % SPIN_DOTS;
+                let fade = age as f32 / (SPIN_DOTS - 1) as f32;
+                let a = i as f32 / SPIN_DOTS as f32 * std::f32::consts::TAU;
+                let r = m.pt(SPIN_RADIUS_PT);
+                disc(
+                    ch,
+                    cx + r * a.sin(),
+                    cy - r * a.cos(),
+                    m.pt(SPIN_DOT_PT),
+                    of(BLUE, 1.0 - fade * (1.0 - SPIN_TAIL_ALPHA)),
+                );
+            }
+        }
+        StatusMark::Waiting => {
+            if let Some(step) = spec.step {
+                let half = PULSE_STEPS / 2;
+                let up = (step % PULSE_STEPS).abs_diff(half);
+                let alpha = PULSE_ALPHA * (1.0 - up as f32 / half as f32);
+                disc(ch, cx, cy, m.pt(WAIT_HALO_PT), of(YELLOW, alpha));
+            }
+            let d = m.pt(WAIT_PT);
+            disc(ch, cx, cy, d, of(YELLOW, 1.0));
+            // The `!` is drawn, not typed: a grid glyph is larger than the badge.
+            let w = m.pt(WAIT_BAR_PT);
+            let paper = colour(spec.paper, 1.0, 1.0);
+            let bar = chrome::rect(cx - w / 2.0, cy - d * 0.29, w, d * 0.34);
+            chrome::fill(ch, bar, w / 2.0, paper, false);
+            disc(ch, cx, cy + d * 0.25, w, paper);
+        }
+        StatusMark::Done => {
+            let d = m.pt(CHECK_PT);
+            for leg in CHECK.windows(2) {
+                let ((x0, y0), (x1, y1)) = (leg[0], leg[1]);
+                let n = ((x1 - x0).hypot(y1 - y0) / (CHECK_PT * 0.3)).ceil();
+                for i in 0..=n as usize {
+                    let t = i as f32 / n;
+                    let x = cx + m.pt(x0 + (x1 - x0) * t);
+                    let y = cy + m.pt(y0 + (y1 - y0) * t);
+                    disc(ch, x, y, d, of(GREEN, 1.0));
+                }
+            }
+        }
+        StatusMark::Error => {
+            let d = m.pt(ERROR_PT);
+            let r = centred(cx, cy, d, d);
+            chrome::fill(ch, r, m.pt(SQUARE_RADIUS_PT), of(RED, 1.0), false);
+        }
+        StatusMark::Bell | StatusMark::Running | StatusMark::Failed(_) | StatusMark::Ok => {}
     }
 }
 
@@ -813,6 +983,9 @@ fn status_mark(
                 floor,
             );
         }
+        StatusMark::Waiting | StatusMark::Working | StatusMark::Done | StatusMark::Error => {
+            program_mark(ch, m, spec, mark, cx, cy);
+        }
     }
 }
 
@@ -887,6 +1060,7 @@ mod tests {
             unseen: false,
             elapsed: None,
             exit_text: None,
+            program: None,
             active,
             current: false,
             divider: false,
@@ -903,6 +1077,7 @@ mod tests {
             ink: INK,
             increase_contrast: false,
             rect: r(0.0, 0.0, 220.0, 600.0),
+            step: None,
             body,
         }
     }
@@ -913,6 +1088,7 @@ mod tests {
                 rect: r(0.0, 0.0, 220.0, 25.0),
                 title: "Workspaces".to_owned(),
                 plus: r(190.0, 3.0, 208.0, 21.0),
+                waiting: None,
             },
             rows,
             hover,
@@ -1095,6 +1271,137 @@ mod tests {
             rs.iter()
                 .any(|r| same(r.colour, blue) && r.rect.w() == M.pt(DOT_PT))
         );
+    }
+
+    const PROGRAM: [StatusMark; 4] = [
+        StatusMark::Working,
+        StatusMark::Waiting,
+        StatusMark::Done,
+        StatusMark::Error,
+    ];
+
+    /// The rectangles of a mark: place and size, not the colour.
+    fn shape(scheme: Scheme, mark: Option<StatusMark>, step: Option<u32>) -> Vec<ChromeRect> {
+        let mut marked = row("api", 25.0, false);
+        marked.mark = mark;
+        let mut s = spec(scheme, expanded(vec![marked], None));
+        s.step = step;
+        // The mark's slot: before the label at 62 px, below the header.
+        rects(&draw(&s))
+            .into_iter()
+            .filter(|r| r.rect.x1 <= 62.0 && r.rect.y0 >= 50.0)
+            .copied()
+            .collect()
+    }
+
+    /// FR-SP-2: the four marks and the idle ring differ by shape, not by colour alone.
+    #[test]
+    fn every_program_state_has_its_own_shape() {
+        let bare = |m| -> Vec<(Rect, f32)> {
+            shape(Scheme::Paper, m, None)
+                .iter()
+                .map(|r| (r.rect, r.radius))
+                .collect()
+        };
+        let mut seen = vec![bare(None), bare(Some(StatusMark::Running))];
+        for mark in PROGRAM {
+            let s = bare(Some(mark));
+            assert!(!s.is_empty(), "{mark:?} draws something");
+            assert!(!seen.contains(&s), "{mark:?} looks like another mark");
+            seen.push(s);
+        }
+    }
+
+    /// FR-SP-6: a step changes the working and waiting marks only.
+    #[test]
+    fn only_working_and_waiting_marks_move() {
+        for mark in PROGRAM.into_iter().chain([StatusMark::Running]) {
+            let at = |step| shape(Scheme::Night, Some(mark), Some(step));
+            let moves = matches!(mark, StatusMark::Working | StatusMark::Waiting);
+            assert_eq!(at(1) != at(2), moves, "{mark:?}");
+        }
+        // One turn of the ring and one pulse end where they began.
+        let at = |mark, step| shape(Scheme::Night, Some(mark), Some(step));
+        assert_eq!(
+            at(StatusMark::Working, 3),
+            at(StatusMark::Working, 3 + SPIN_DOTS)
+        );
+        assert_eq!(
+            at(StatusMark::Waiting, 3),
+            at(StatusMark::Waiting, 3 + PULSE_STEPS)
+        );
+    }
+
+    /// FR-SP-7: the reason gives way to the label, then the time stays.
+    #[test]
+    fn the_reason_gives_way_to_a_long_label() {
+        let shown = |label: &str, width: f32| {
+            let mut w = row(label, 25.0, false);
+            w.rect.x1 = width;
+            w.mark = Some(StatusMark::Waiting);
+            w.program = Some(SidebarProgram {
+                reason: Some("permission".to_owned()),
+                time: Some("3m".to_owned()),
+            });
+            let ch = draw(&spec(Scheme::Paper, expanded(vec![w], None)));
+            let ts = texts(&ch);
+            let name = ts.iter().find(|t| t.text == label).expect("label");
+            assert!(name.bold && same(name.colour, colour(INK_PALETTE[YELLOW], 1.0, 1.0)));
+            assert!(name.max_cols.unwrap() >= label.chars().count().min(LABEL_KEEP_COLS));
+            ts.iter()
+                .map(|t| t.text.clone())
+                .find(|t| t.ends_with("3m"))
+        };
+        assert_eq!(shown("api", 220.0).as_deref(), Some("permission 3m"));
+        assert_eq!(shown("fix the parser", 220.0).as_deref(), Some("3m"));
+        assert_eq!(
+            shown("fix the parser", 300.0).as_deref(),
+            Some("permission 3m")
+        );
+    }
+
+    /// The amber label reads on every background a row can have, in both schemes.
+    #[test]
+    fn the_waiting_label_keeps_its_contrast() {
+        for (scheme, paper) in [
+            (Scheme::Paper, LAMP_PAPER),
+            (Scheme::Paper, DAYLIGHT_PAPER),
+            (Scheme::Night, 0x1E_1A_18),
+        ] {
+            let amber = luminance_of(colour(mark_ink(scheme, YELLOW), 1.0, 1.0));
+            for k in [
+                panel_k(scheme),
+                selected_factor(scheme),
+                tab_factors(scheme).1,
+            ] {
+                let back = luminance_of(colour(paper, k, 1.0));
+                let (hi, lo) = (amber.max(back), amber.min(back));
+                let ratio = (hi + 0.05) / (lo + 0.05);
+                assert!(ratio >= 4.5, "{scheme:?} {paper:06x} x{k}: {ratio:.2}");
+            }
+        }
+    }
+
+    fn luminance_of(c: [f32; 4]) -> f32 {
+        luminance([c[0], c[1], c[2]])
+    }
+
+    #[test]
+    fn the_header_pill_is_amber_only_when_someone_waits() {
+        let amber = colour(INK_PALETTE[YELLOW], 1.0, 1.0);
+        for any in [true, false] {
+            let mut s = spec(Scheme::Paper, expanded(Vec::new(), None));
+            if let SidebarBody::Expanded { header, .. } = &mut s.body {
+                header.waiting = Some(SidebarPill {
+                    rect: r(107.0, 3.0, 196.0, 22.0),
+                    text: "2 waiting".to_owned(),
+                    any,
+                });
+            }
+            let ch = draw(&s);
+            assert_eq!(rects(&ch).iter().any(|r| same(r.colour, amber)), any);
+            assert!(texts(&ch).iter().any(|t| t.text == "2 waiting"));
+        }
     }
 
     #[test]

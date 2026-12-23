@@ -320,6 +320,7 @@ actions! {
     LastTab = "last_tab", "Select the last tab";
     ToggleSidebar = "toggle_sidebar", "Show / collapse the sidebar (this window)";
     FocusSidebar = "focus_sidebar", "Move the keyboard focus to the sidebar and back (shows it if hidden)";
+    NextWaiting = "next_waiting", "Go to the session that waits for you the longest, in any window";
     NewWorkspace = "new_workspace", "Open a new workspace after the shown one";
     CloseWorkspace = "close_workspace", "Close the workspace (no default shortcut)";
     RenameWorkspace = "rename_workspace", "Rename the workspace (inline editor; no default shortcut)";
@@ -427,6 +428,7 @@ pub fn default_bindings() -> Vec<(&'static str, Action)> {
         ("cmd+9", A::LastTab),
         ("cmd+b", A::ToggleSidebar),
         ("cmd+shift+e", A::FocusSidebar),
+        ("cmd+j", A::NextWaiting),
         ("cmd+shift+n", A::NewWorkspace),
         ("cmd+ctrl+]", A::NextWorkspace),
         ("cmd+ctrl+[", A::PreviousWorkspace),
@@ -629,6 +631,7 @@ mod tests {
         let want = [
             ("cmd+b", Action::ToggleSidebar),
             ("cmd+shift+e", Action::FocusSidebar),
+            ("cmd+j", Action::NextWaiting),
             ("cmd+shift+n", Action::NewWorkspace),
             ("cmd+ctrl+]", Action::NextWorkspace),
             ("cmd+ctrl+[", Action::PreviousWorkspace),
@@ -660,6 +663,7 @@ mod tests {
         for name in [
             "toggle_sidebar",
             "focus_sidebar",
+            "next_waiting",
             "new_workspace",
             "close_workspace",
             "rename_workspace",

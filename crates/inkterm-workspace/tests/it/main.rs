@@ -7,5 +7,6 @@ mod t_sb_hit;
 mod t_sb_layout;
 mod t_sb_model;
 mod t_sb_narrow;
+mod t_sb_program;
 mod t_sb_session;
 mod t_sb_status;

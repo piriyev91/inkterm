@@ -5,32 +5,83 @@
 
 ![Typing in Inkterm, then Ctrl+L: the lamp follows the cursor and the cleared letters fall](docs/readme/hero.gif)
 
-A terminal for macOS that looks like a typewriter page under a lamp: heavy slab type with
-imperfect ink on textured paper, in a dark room where the only light is a warm cone that follows
-the cursor. Behind the look it is a full xterm-compatible terminal: login shell over a PTY,
-truecolor, scrollback, tabs and splits, search, image protocols and a global hotkey window.
+**The terminal that reacts.** Inkterm looks like a typewriter page under a lamp, and it is alive:
+the light follows your cursor, cleared letters fall off the page, snow piles up at the bottom, and
+when Claude Code needs you, the window tells you which session is waiting, why, and for how long.
+
+Behind the look it is a full xterm-compatible terminal for macOS: truecolor, tabs and splits,
+workspaces, search, image protocols and a global hotkey window, drawn on the GPU in Rust.
+
+**[Download](https://github.com/piriyev91/inkterm/releases)** ·
+[Claude Code](#made-for-claude-code) · [Things to play with](#things-to-play-with) ·
+[Shortcuts](#using-inkterm) · [Install](#install)
+
+## Made for Claude Code
+
+![Four sessions in the sidebar: one works, one is done, two wait for an answer; a robot, a bell and a party popper play in the corner](docs/readme/claude-status.webp)
+
+Run Claude in as many tabs as you like. You no longer have to click through them to find the one
+that stopped to ask something.
+
+- **See who waits for you.** Every session shows its state in the sidebar: working, waiting with
+  the reason and the time ("permission 3m"), done, or failed. Tabs you
+  have not looked at since the launch count too.
+- **Cmd+J takes you there.** It jumps to the session that has waited the longest, in any window.
+  Press it again for the next one. The **N waiting** pill in the sidebar does the same.
+- **A little company in the corner.** 62 animations react to what Claude is doing: a robot or a
+  brain while it thinks, a bell when it needs you, confetti when it is done, a skull or a bug when
+  it fails. A new one is picked at random each time, or pin your favourites in Settings.
+- **It notices you, too.** Late at night an owl or a ghost may show up; after two hours, a coffee.
+- **Your sessions can outlive the window.** Turn on **Keep sessions after quit** and Claude keeps
+  working while Inkterm is closed. Enable **Claude resume** as well, and conversations come back in
+  their own panes after a reboot.
+
+There is nothing to configure for the states: Claude Code 2.1.295 or later reports them by itself.
+Any other tool that speaks the OSC 7501 program status protocol works the same way. Press
+**Cmd+B** if the sidebar is hidden.
+
+## Things to play with
+
+| Try this | What happens |
+|---|---|
+| Press **Ctrl+L** | The letters lose their grip and fall off the page. |
+| **Option + click** on the light | You pick the lamp up and carry it with the mouse. |
+| Then click **Start game** | The lamp becomes a gun: its beam shoots down falling balloons. |
+| Click **Games** at the top right | A ray-traced emerald maze opens, 15 levels deep. |
+| Click the round button on the right | Rain, then snow, falling in the dark around the light. |
+| Click the plow below it when it snows | A snow plow drives in and clears the page. |
+| Run any command | A thumbs-up pops up when it works, a red X when it fails. |
+| Wait, in winter, in the lamp theme | Father Frost may fall into the dark corner, dust himself off and walk away. |
+
+| The lamp game | The emerald maze |
+|---|---|
+| ![Balloons falling around the lamp's narrow beam while it shoots](docs/readme/lamp-game.webp) | ![A corridor of polished emerald marble with gold veins and a mini map](docs/readme/maze.webp) |
+
+Need to concentrate? **Cmd+Shift+P** turns off every effect that touches legibility, the
+animations have their own switches in Settings, and macOS Reduce Motion is respected.
 
 ## Features
 
 - **The look**: two themes (lamp and daylight), ink styles, paper texture, a lamp that follows
   the cursor, and a one-switch plain mode that removes every legibility-affecting effect.
+- **AI sessions**: live state of Claude Code in the sidebar and the pane's corner, Cmd+J to the
+  one that waits, sessions that survive a quit and resume after a reboot (both optional).
 - **Terminal**: xterm/VT emulation on `alacritty_terminal`, truecolor, 10 000 lines of
   scrollback, kitty keyboard protocol, modifyOtherKeys, bracketed paste, mouse reporting.
 - **Work**: tabs, n-pane splits, a session sidebar with workspaces, profiles, live-reloaded TOML
   configuration, session restore (layout and working directories).
 - **Text**: selection with copy-on-select, search with regular expressions, links (OSC 8 and
   detected URLs), a paste guard for multi-line and control-character input.
-- **Shell integration**: OSC 133 marks, prompt jumps, command-finished notifications, shell
-  scripts for zsh, bash and fish.
+- **Shell integration**: OSC 133 marks, prompt jumps, result marks, command-finished
+  notifications; automatic in zsh, scripts for bash and fish.
 - **Images**: kitty graphics, iTerm2 inline images and sixel, with per-pane memory limits.
 - **Extras**: a global hotkey drop-down window, typewriter key sounds (off by default), IME,
   Secure Keyboard Entry.
 
 ## Using Inkterm
 
-The gestures that make Inkterm different from other terminals. On the first launch a short
-guide window shows the main ones with clips; it opens again from **Help > Inkterm Guide**
-(Cmd+Shift+/). Every keyboard shortcut can be rebound in `[keybindings]`;
+On the first launch a short guide window shows the main gestures with clips; it opens again from
+**Help > Inkterm Guide** (Cmd+Shift+/). Every keyboard shortcut can be rebound in `[keybindings]`;
 `inkterm --list-actions` prints the full list.
 
 ### The lamp and the page
@@ -58,7 +109,8 @@ cycles the weather: clear, rain, snow.
 - Rain and snow fall only where the lamp does not light the page; in daylight, and with the
   lamp off, they fall over the whole sheet.
 - Drops splash when they hit the bottom. Snow piles up along the bottom and now and then melts
-  away; switching back to clear melts what is left.
+  away; switching back to clear melts what is left. While it snows, a second button below the
+  first sends a snow plow across the page.
 - Their colours are picked per sheet (light rain and white snow on dark sheets, deep blue rain and
   outlined snow on paper), so both stay visible with any theme.
 - The choice is saved as `effects.weather` (`clear`, `rain` or `snow`) and is also in
@@ -95,6 +147,7 @@ These need the [shell integration](#shell-integration).
 | **Cmd+Shift+Enter** | Zooms the pane. |
 | **Cmd+1..9**, **Cmd+Shift+[ / ]** | Goes to a tab (hold Cmd to see the numbers in the sidebar). |
 | **Cmd+B** / **Cmd+Shift+E** | Shows / focuses the session sidebar. |
+| **Cmd+J** | Goes to the session that waits for you the longest, in any window. |
 | **Cmd+Shift+N**, **Cmd+Ctrl+1..9** | New workspace, goes to a workspace. |
 | **Cmd+,** | Settings. |
 | **Cmd+Shift+/** | Opens the guide window (Help > Inkterm Guide). |
@@ -135,12 +188,16 @@ and `inkterm --list-actions` lists every bindable action with its default chord.
 
 ## Shell integration
 
+Prompt marks, prompt jumps, result marks and command-finished notifications work out of the box in
+zsh and in interactive non-login bash. For login bash, fish, or with
+`shell_integration.inject = false`, add the line of your shell to its rc file:
+
 ```sh
-eval "$(inkterm shell-integration zsh)"    # or bash, fish
+eval "$(inkterm shell-integration bash)"    # or zsh
+inkterm shell-integration fish | source     # fish
 ```
 
-Add that line to your rc file; it enables prompt marks, prompt jumps and command-finished
-notifications. The scripts are inert unless `TERM_PROGRAM=Inkterm`.
+The scripts are inert unless `TERM_PROGRAM=Inkterm`.
 
 ## Documentation
 

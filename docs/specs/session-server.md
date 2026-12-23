@@ -234,7 +234,9 @@ Acceptance:
   and stays subscribed. Panes of tabs never shown have no mirror, so their scrollback is held
   once. The duplicated scrollback of a shown pane is accepted (owner, was Q-SS-6); a thin
   client or shared memory is reconsidered only on a failed `ss_mem` row, and eviction of
-  long-hidden mirrors is added only then (the D-SB-y approach).
+  long-hidden mirrors is added only then (the D-SB-y approach). Amended by D361: a pane that runs a
+  command is also subscribed while hidden, one pane per turn of the event loop, because only its mirror knows what
+  the program reports (OSC 7501); idle shells stay lazy.
 - **D-SS-13 Exited panes.** A child that exits while detached leaves a held pane (contents and
   exit status kept, key tombstoned, D-SS-53) until a GUI attaches and applies today's on-exit
   rule.

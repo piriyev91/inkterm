@@ -1233,6 +1233,10 @@ pub struct Sidebar {
     pub detail: SidebarDetail,
     /// Running time beside running commands.
     pub elapsed: bool,
+    /// The marks of working and waiting sessions move.
+    pub status_motion: bool,
+    /// Why a session waits and for how long.
+    pub status_detail: bool,
 }
 
 impl Default for Sidebar {
@@ -1243,6 +1247,8 @@ impl Default for Sidebar {
             width: 220,
             detail: SidebarDetail::Standard,
             elapsed: false,
+            status_motion: true,
+            status_detail: true,
         }
     }
 }
@@ -1504,6 +1510,10 @@ pub static FIELDS: &[Field] = &[
         "standard (labels, directory, running time) or minimal (status marks only)."),
     field!("sidebar"."elapsed" => sidebar.elapsed: Kind::Bool,
         "Show the running time beside running commands (off by default)."),
+    field!("sidebar"."status_motion" => sidebar.status_motion: Kind::Bool,
+        "Animate the marks of sessions that work or wait for you (still with Reduce Motion)."),
+    field!("sidebar"."status_detail" => sidebar.status_detail: Kind::Bool,
+        "Show why a session waits for you and for how long."),
     field!("appearance"."theme" => appearance.theme: Kind::Enum(Theme::NAMES), "Theme."),
     field!("appearance"."scheme" => appearance.scheme: Kind::Enum(Scheme::NAMES),
         "Colour scheme of the lamp theme: paper (light paper, dark ink) or night (dark grey under the lamp, black outside it, light ink); ignored in daylight."),

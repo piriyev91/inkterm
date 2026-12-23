@@ -559,6 +559,8 @@ pub(crate) struct Win {
     /// The app's feed of the window's sidebar model (`Model::sidebar`): the `[sidebar]` values,
     /// the cached deadline and the output gate (`win/sidebar_glue.rs`, FR-SB-7, FR-SB-16).
     pub(crate) sidebar: sidebar_glue::SidebarFeed,
+    /// Server panes that run a command and have no mirror yet (`win/remote_glue.rs`, FR-SP-3).
+    pub(crate) mirrors_wanted: std::collections::VecDeque<PaneId>,
     /// The sidebar's cached view and its dirty state (`win/sidebar.rs`, FR-SB-16 R1, R2).
     pub(crate) sidebar_paint: sidebar::SidebarPaint,
     /// The clear-screen letter fall of this window (`win/fall.rs`).
@@ -1316,6 +1318,7 @@ impl Win {
             mark_frames: 0,
             actors: actor::ActorGfx::new(wanderer::seed()),
             sidebar: sidebar_glue::SidebarFeed::new(opts.bench_hidden),
+            mirrors_wanted: std::collections::VecDeque::new(),
             sidebar_paint: sidebar::SidebarPaint::default(),
         };
         for (id, slot) in adopted_rest {

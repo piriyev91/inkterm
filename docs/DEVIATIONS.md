@@ -354,6 +354,19 @@ Implementation notes of the same change (no deviation from the SPEC): instance, 
 | D357 | section 3 | 62 Noto clips shipped as 96 px WebP (10 MB) instead of an extended Lottie engine. | velato ignores effects, expressions and merge paths some of them need, so they would look wrong. | Owner: "Ready WebP" (2026-12-22) |
 | D358 | section 4 | Actors are uploaded into 4 new atlas regions by the CPU, like the wanderer. | No new GPU pass; the marks are untouched. | Builder default |
 
+## From the program status in the sidebar (2026-12-23, docs/specs/sidebar-program-status.md)
+
+| # | Spec | Deviation / decision | Why | Status |
+|---|---|---|---|---|
+| D359 | FR-SP-1 | The sidebar keeps the program's own state per pane. | Never guessed. | Owner (2026-12-23) |
+| D360 | FR-SP-2 | The program state replaces the shell marks of its pane. | An idle Claude is not "running". | Owner mockup |
+| D361 | FR-SP-3 | Mirrors of panes with a running command are subscribed in the background; the server is unchanged. | No restart, no lost session. | Owner (2026-12-23) |
+| D362 | FR-SP-4 | Cmd+J searches all windows. | The waiting session may be in another window. | Owner (2026-12-23) |
+| D363 | FR-SP-5 | The pill counts what Cmd+J visits. | One meaning. | Builder default |
+| D364 | FR-SP-6 | Two marks move, 8 steps a second. | Owner mockup; about 1.2% of one core while a mark moves, over the 0.3% of FR-SB-15. | Owner mockup |
+| D365 | FR-SP-7 | The reason gives way to the label in a narrow sidebar. | The label says which session. | Builder default |
+| D366 | FR-SP-8 | Two switches, both on. | Owner mockup. | Owner mockup |
+
 ## M6 closeout (WP13, 2026-11-18)
 
 - Numbering: D1..D266 (D142..D182 added 2026-11-19 with the clear-fall, Settings window and sound pack specs; D183..D196 added 2026-11-19 with the wanderer spec and build; D197..D214 added 2026-11-19 with the M9 result-mark and wanderer-on-GPU spec, D215 on 2026-11-20 from the result-mark artboard; D216..D233 and D242..D244 on 2026-11-20 with the Lottie corner-actor spec, D234..D241 and D246 with result-mark Amendment 2 (the owner's Lottie clips; D246 after its third review), all drafts, rows synced from `docs/specs/result-mark.md` and `docs/specs/lottie.md`), D245 on 2026-11-20 (owner bug: the lamp always slides on Enter), D247..D248 on 2026-11-20 from the WP1c review, D249 on 2026-11-20 (owner: keep the love cat), D250..D260 on 2026-11-20 with the ci automation spec (`docs/specs/ci.md`, rows synced from it), D261..D264 on 2026-11-20 with its Amendment 1 (max frame gap load gating, GPU-time bench gate, idle redraw gate, SPEC 9 memory metric; rows synced from `docs/specs/ci.md` section 13, D250, D253, D254 amended there and here), D265 on 2026-11-20 (velato missing-rotation fix and parser panic guard; row synced from `docs/specs/lottie.md`, D228 and D243 amended there and here); D266 on 2026-11-20 (shell integration auto-injection by default; owner/coordinator decision after the `.zsh_history` leak; row in this file and the FR-SH-4 paragraph of SPEC.md); each number used once, no gap. Rows D52..D59 of the M2 table are not in

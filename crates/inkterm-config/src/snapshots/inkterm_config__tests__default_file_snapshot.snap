@@ -54,6 +54,10 @@ width = 220
 detail = "standard"
 # Show the running time beside running commands (off by default).
 elapsed = false
+# Animate the marks of sessions that work or wait for you (still with Reduce Motion).
+status_motion = true
+# Show why a session waits for you and for how long.
+status_detail = true
 
 # Theme and plain mode (SPEC 3.10, 3.11).
 [appearance]
@@ -417,6 +421,7 @@ resume_agents = "auto"
 # "cmd+9" = "last_tab"
 # "cmd+b" = "toggle_sidebar"
 # "cmd+shift+e" = "focus_sidebar"
+# "cmd+j" = "next_waiting"
 # "cmd+shift+n" = "new_workspace"
 # "cmd+ctrl+]" = "next_workspace"
 # "cmd+ctrl+[" = "previous_workspace"

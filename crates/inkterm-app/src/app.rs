@@ -980,6 +980,35 @@ impl App {
         self.sync_menu(false);
     }
 
+    /// Go to Waiting Session (Cmd+J, FR-SP-4): the session of any window that waits for the
+    /// user the longest, then one that failed, then one that is done; from such a session, the
+    /// next one. The hotkey window has no sidebar and is left out.
+    fn go_to_waiting(&mut self) {
+        let from = self.target_win();
+        let here = from.and_then(|id| Some((self.wins.get(&id)?.focused_pane_ref(), id)));
+        let mut list: Vec<_> = self
+            .wins
+            .iter()
+            .filter(|(_, w)| !w.is_hotkey())
+            .flat_map(|(id, w)| w.model.sidebar.attention().into_iter().map(|a| (a, *id)))
+            .collect();
+        let Some((pane, id)) = inkterm_workspace::Attention::next(&mut list, here) else {
+            if let Some(w) = from.and_then(|id| self.wins.get_mut(&id)) {
+                w.show_notice(
+                    w.panes.active_id(),
+                    " No other session is waiting for you. ",
+                );
+            }
+            return;
+        };
+        if from != Some(id) || !self.wins.get(&id).is_some_and(|w| w.focused) {
+            self.show_window(id);
+        }
+        if let Some(w) = self.wins.get_mut(&id) {
+            w.select_sidebar_row(inkterm_workspace::RowTarget::Pane(pane));
+        }
+    }
+
     /// The red X of window `id`: in session mode the window hides, no dialog (D-SS-41);
     /// otherwise it asks for its running programs, then closes.
     fn close_requested(&mut self, el: &ActiveEventLoop, id: WindowId) {
@@ -1511,6 +1540,7 @@ impl App {
             Dispatch::Settings => self.open_settings_window(),
             Dispatch::Guide => self.open_guide_window(),
             Dispatch::Weather => self.cycle_weather(),
+            Dispatch::NextWaiting => self.go_to_waiting(),
             Dispatch::CheckUpdates => {
                 if let Some(u) = &self.updater {
                     u.check();
@@ -2201,7 +2231,14 @@ impl App {
         let title = self.wins.values().filter_map(Win::title_poll_due).min();
         // The window's cached sidebar deadline (FR-SB-16 R3); never recomputed here.
         let sidebar = self.wins.values().filter_map(Win::sidebar_deadline).min();
+        let moving = self
+            .wins
+            .values()
+            .filter_map(Win::sidebar_motion_deadline)
+            .min();
         let now = Instant::now();
+        // The next background mirror, right after the events that are waiting (FR-SP-3).
+        let mirrors = self.wins.values().any(Win::mirrors_due).then_some(now);
         let preview = self
             .preview_pending
             .then(|| self.preview_last.map(|t| t + self.preview_gap()))
@@ -2238,7 +2275,7 @@ impl App {
             .min();
         [
             shot, exit, paced, skin, session, relief, prewarm, selftest, soak, wanderer, mark,
-            actor, title, scroll, preview, burst, sidebar, wake, key, window,
+            actor, title, scroll, preview, burst, sidebar, moving, mirrors, wake, key, window,
         ]
         .into_iter()
         .flatten()
@@ -2284,6 +2321,10 @@ impl App {
             if r.mark_deadline().is_some_and(|t| now >= t)
                 || r.actor_deadline().is_some_and(|t| now >= t)
             {
+                r.redraw();
+            }
+            if r.sidebar_motion_deadline().is_some_and(|t| now >= t) {
+                r.force_frame = true;
                 r.redraw();
             }
             r.sidebar_tick(now);
@@ -2753,6 +2794,17 @@ impl ApplicationHandler<UserEvent> for App {
             w.poll_title(now);
             w.scrollbar_tick(now);
             w.sidebar_model_moved(now);
+            w.subscribe_wanted();
+        }
+        // The header's pill counts what Cmd+J visits: every window's waiting sessions (FR-SP-5).
+        let waiting = self
+            .wins
+            .values()
+            .filter(|w| !w.is_hotkey())
+            .map(|w| w.model.sidebar.waiting())
+            .sum();
+        for w in self.wins.values_mut() {
+            w.sidebar_waiting(waiting);
         }
         #[cfg(feature = "e2e-hooks")]
         self.burst_timed(t_event);
@@ -2940,6 +2992,17 @@ impl App {
                 self.quit_all(el, kind);
                 return;
             }
+            Some(Step::TearOff) => {
+                if let Some((id, tab)) =
+                    first.and_then(|id| Some((id, self.wins.get(&id)?.model.tab_at(0)?.id)))
+                {
+                    let _ = self.proxy.send_event(UserEvent::TabDragReleased {
+                        window: id,
+                        tab,
+                        point: (-1.0e7, -1.0e7),
+                    });
+                }
+            }
             Some(Step::RedX) => {
                 if let Some(id) = first {
                     self.window_probe = Some(probe);
@@ -2960,7 +3023,19 @@ impl App {
                 let state = first
                     .and_then(|id| self.wins.get(&id))
                     .map_or_else(String::new, Win::window_e2e_state);
-                eprintln!("window e2e: {label} windows={windows} {state}");
+                let pills: Vec<String> = self
+                    .wins
+                    .values()
+                    .map(|w| w.sidebar.waiting().to_string())
+                    .collect();
+                let target = self
+                    .target_win()
+                    .and_then(|id| Some(self.wins.get(&id)?.model.focused().0));
+                eprintln!(
+                    "window e2e: {label} windows={windows} pills={} target={} {state}",
+                    pills.join(","),
+                    target.unwrap_or(0)
+                );
             }
             Some(step) => {
                 let ran = first

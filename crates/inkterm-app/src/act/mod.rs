@@ -25,6 +25,7 @@ impl Win {
             // The key handler returns to the event loop, which asks to close and quits.
             Action::Quit | Action::QuitEndSessions => {}
             Action::OpenSettings => self.open_settings(),
+            Action::NextWaiting => self.go_to_waiting(),
             Action::OpenConfigFile => self.open_config_file(),
 
             Action::Copy => self.copy_selection(self.panes.active_id()),

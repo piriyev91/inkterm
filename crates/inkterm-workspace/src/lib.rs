@@ -34,7 +34,9 @@ pub use error::Error;
 pub use ids::{PaneRef, SpaceId, TabRef};
 pub use nav::Dir;
 pub use session::{SidebarState, SpaceState, SpacesSession};
-pub use sidebar::{Applied, Labels, Sidebar, ViewInput};
+pub use sidebar::{Applied, Attention, Labels, Sidebar, ViewInput};
 pub use space::{PaneTarget, Removal, Space, Tab, Workspaces};
-pub use status::{Aggregate, Event, Mark, PaneStatus, StatusSnapshot, StatusTracker};
+pub use status::{
+    Aggregate, Event, Mark, PaneStatus, ProgramState, StatusSnapshot, StatusTracker, WaitReason,
+};
 pub use view::{Hit, RowPart, RowView, SidebarView};

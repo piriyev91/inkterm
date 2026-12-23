@@ -94,6 +94,10 @@ pub struct SidebarConfig {
     pub detail: Detail,
     /// `sidebar.elapsed`: running time beside running commands.
     pub elapsed: bool,
+    /// `sidebar.status_motion`: the working and waiting marks move (FR-SP-6).
+    pub status_motion: bool,
+    /// `sidebar.status_detail`: a program's waiting reason and time (FR-SP-7).
+    pub status_detail: bool,
 }
 
 impl Default for SidebarConfig {
@@ -104,6 +108,8 @@ impl Default for SidebarConfig {
             width_pt: DEFAULT_WIDTH_PT,
             detail: Detail::Standard,
             elapsed: false,
+            status_motion: true,
+            status_detail: true,
         }
     }
 }

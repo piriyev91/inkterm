@@ -95,5 +95,6 @@ are weighted toward pane growth to reach the limits, and of the shown-tab and be
 rules), `t_sb_session` (round trips, old v1 files, placeholders, repair, load-time limits),
 `t_sb_apply` (the `Applied` change flag, refused commands, `can_add_pane`, no-op status writes),
 `t_sb_status`, `t_sb_layout` (geometry, presentation, strip, deadlines, single-pane tab rows and the T-SB-NOAGENTS
-source guard), `t_sb_hit` (hit testing, drops, the header and handle cases). Shared fixtures are
+source guard), `t_sb_hit` (hit testing, drops, the header and handle cases), `t_sb_program` (program states, the
+order of Cmd+J, the header's pill). Shared fixtures are
 in `tests/common/mod.rs`.

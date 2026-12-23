@@ -405,6 +405,52 @@ fn hidden_a_focus_change_in_a_zoomed_tab_shows_every_pane_again() {
     assert!(shown.split(',').any(|p| p == focused), "shown={shown}");
 }
 
+/// FR-SP-2, FR-SP-4 (docs/specs/sidebar-program-status.md): the states programs report in
+/// background tabs, and what Cmd+J visits.
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_every_program_state_has_a_mark_and_cmd_j_visits_them() {
+    let ran = start(
+        &Run {
+            sidebar: "always",
+            ..Run::hidden("program-states")
+        },
+        |_| {},
+    );
+    let marks = ran.field("states", "marks");
+    for mark in ["Working", "Waiting", "ProgramDone", "ProgramError"] {
+        assert!(marks.contains(mark), "no {mark}: {marks}\n{}", ran.stderr);
+    }
+    // Longest waiting first (deploy, then schema), then the error (api), then the done one (docs).
+    let active = |label| ran.field(label, "active");
+    assert_eq!(active("states"), "6");
+    let visited = ["jump1", "jump2", "jump3", "jump4"].map(active);
+    assert_eq!(visited, ["1", "5", "3", "2"], "{}", ran.stderr);
+    // The done one was looked at and left: its mark is gone. The waiting ones still wait.
+    let after = ran.field("after", "marks");
+    assert!(!after.contains("ProgramDone"), "{after}");
+    assert!(after.contains("Waiting"), "{after}");
+}
+
+/// FR-SP-4, FR-SP-5: the pill of each window counts both windows, and Cmd+J goes from one window
+/// to the other and back.
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_cmd_j_and_the_pill_span_two_windows() {
+    let ran = start(
+        &Run {
+            sidebar: "always",
+            ..Run::hidden("program-windows")
+        },
+        |_| {},
+    );
+    assert_eq!(ran.field("states", "windows"), "2");
+    assert_eq!(ran.field("states", "pills"), "2,2", "{}", ran.stderr);
+    let [a, b, c] = ["jump1", "jump2", "jump3"].map(|l| ran.field(l, "target"));
+    assert_ne!(a, b, "{}", ran.stderr);
+    assert_eq!(a, c, "{}", ran.stderr);
+}
+
 /// The title-bar band, hidden part (D-BF1-41 to D-BF1-43): the window logic. The same scripts
 /// run on a visible window in the `visible_*` tests below, where AppKit's title bar takes part.
 fn band_double(run: &Run) {

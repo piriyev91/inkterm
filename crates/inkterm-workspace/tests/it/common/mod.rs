@@ -80,6 +80,8 @@ pub fn input(config: &SidebarConfig, window_w: f64) -> ViewInput<'_> {
         window_w,
         content_h: 800.0,
         cell_h: 16.0,
+        cell_w: 8.0,
+        waiting: 0,
         title_inset: 28.0,
         pane_area_min_w: 300.0,
         narrow: None,

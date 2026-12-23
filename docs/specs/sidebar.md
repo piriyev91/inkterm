@@ -521,15 +521,18 @@ its edge and remembered.
   unchanged.
 - **Increase Contrast:** secondary text at full ink, the selected row also gets a 1 px ink
   outline, the handle rule at 40% ink, hover tint off.
-- **Reduce Motion and in general (D278):** no animation at all - expand, collapse, show, hide,
+- **Reduce Motion and in general (D278, amended by D364):** no animation - expand, collapse, show, hide,
   reorder and switch are instant (VS Code behaviour; also avoids a PTY resize per animation frame).
-  Nothing in the sidebar ever animates, so Reduce Motion changes nothing here.
+  The one exception is the working and waiting marks of a program that reports its state
+  (`sidebar-program-status.md` FR-SP-6): they stand still under Reduce Motion.
 - Shapes are chrome rounded rectangles and text only (no font symbol glyphs, which the grid font
   may lack): ring = two concentric circles; dot = circle; square = rounded square (radius 1.5 pt).
 
 ### FR-SB-7 Status marks (D279, D280, D281, D294; owner SB-Q4 "standard", 2026-11-20)
 
-Per pane, from events only (never guessed, D197 spirit).
+Per pane, from events only (never guessed, D197 spirit). A pane whose program reports its own state
+(OSC 7501, Claude Code) shows that state instead of the marks below:
+`sidebar-program-status.md` (D359..D366).
 
 **Running source (D294, defined here, reused by the cats' D270).** `PromptMark` cannot carry the
 running state: the engine drops it when `shell_integration.prompt_marks` is off and de-duplicates
@@ -764,6 +767,8 @@ uses of these chords are unverified:
 # width = 220            # points, 160..400; dragging the edge changes the window's own width
 # detail = "standard"    # "standard" or "minimal" (marks only)
 # elapsed = false        # running time beside running commands (D-SB-bf)
+# status_motion = true   # the marks of working and waiting programs move (D366)
+# status_detail = true   # why a program waits and for how long (D366)
 ```
 
 - Applies live (FR-CFG-1). Out-of-range `width` clamps with a diagnostic; unknown strings are
@@ -776,7 +781,8 @@ uses of these chords are unverified:
   "Show sidebar" (popup Auto / Always / Never, `sidebar.mode`), "Collapse to" (Strip / Hidden),
   "Width" (slider 160..400 pt), "Detail" (Standard / Minimal), "Show running time"
   (toggle, dimmed when Detail is Minimal). The new actions appear in the shortcut list.
-  `set_every_key_is_placed` covers the five keys.
+  `set_every_key_is_placed` covers the five keys. Two more toggles came with D366: "Animate session
+  status" and "Show waiting reason and time".
 - **WP-SB9 as built (P10):** the group sits after the ungrouped General rows (not between the tab
   bar row and "New tab opens in", which would split the ungrouped block); "Collapse to", "Width"
   and "Detail" also dim while Show sidebar is Never (nothing to set); the new `rows::Dep`
@@ -828,6 +834,9 @@ uses of these chords are unverified:
   one per chunk.
 - **Running command:** at most 60 sidebar frames in its first minute and 1 per minute after,
   per window, only under the FR-SB-7 conditions (D280).
+- **Working or waiting program (D364):** 8 frames a second while its mark moves, about 1.2% of one
+  core; outside the gate below. Off with `sidebar.status_motion = false` or Reduce Motion; then
+  only the time text changes, as for a running command.
 - **CPU gate (`bench-sidebar`, release, hidden, `--no-flicker`):** 3 workspaces, sidebar expanded, one pane
   running `sleep 120` with OSC 133 marks: whole-window CPU over 60 s (after the first minute)
   minus a baseline with the sidebar hidden, median of 5 rounds, **<= 0.3% of one core** (hard);

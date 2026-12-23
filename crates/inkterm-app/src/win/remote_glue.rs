@@ -27,28 +27,59 @@ impl Win {
     /// subscribed when it is first shown in this run and stays subscribed. The pane asks for its
     /// own size at once, so the replay is reflowed to it.
     pub(crate) fn subscribe_shown(&self) {
-        let Some(c) = self.model.computed() else {
-            return;
-        };
-        for p in &c.panes {
-            let Some(slot) = self.panes.get(p.pane) else {
-                continue;
-            };
-            let Some(remote) = slot.pane.remote.as_ref().filter(|r| !r.is_subscribed()) else {
-                continue;
-            };
-            let size = slot.pane.term.size();
-            match remote.subscribe(size) {
-                Ok(true) => {
-                    slot.pane.term.resize(size);
-                    tracing::debug!(key = remote.key(), "mirror subscribed");
-                }
-                Ok(false) => {}
-                Err(e) => {
-                    tracing::warn!(key = remote.key(), "session server: subscribe failed: {e}");
-                }
+        if let Some(c) = self.model.computed() {
+            for p in &c.panes {
+                self.subscribe_pane(p.pane);
             }
         }
+    }
+
+    /// Whether panes wait for a mirror in the background and the window's layout knows their
+    /// sizes (FR-SP-3).
+    pub(crate) fn mirrors_due(&self) -> bool {
+        !self.mirrors_wanted.is_empty() && self.model.computed().is_some()
+    }
+
+    /// Subscribes the next pane that runs a command and was never shown: one a turn of the event
+    /// loop, so a relaunch with many tabs does not stall. Not tied to frames: a covered,
+    /// minimised or hidden window draws none.
+    pub(crate) fn subscribe_wanted(&mut self) {
+        if !self.mirrors_due() {
+            return;
+        }
+        while let Some(id) = self.mirrors_wanted.pop_front() {
+            if self.subscribe_pane(id) {
+                break;
+            }
+        }
+    }
+
+    /// Subscribes the mirror of pane `id`. False when there is nothing to subscribe.
+    fn subscribe_pane(&self, id: PaneId) -> bool {
+        let Some(slot) = self.panes.get(id) else {
+            return false;
+        };
+        let Some(remote) = slot.pane.remote.as_ref().filter(|r| !r.is_subscribed()) else {
+            return false;
+        };
+        let size = slot.pane.term.size();
+        match remote.subscribe(size) {
+            Ok(true) => {
+                slot.pane.term.resize(size);
+                tracing::debug!(key = remote.key(), "mirror subscribed");
+            }
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(key = remote.key(), "session server: subscribe failed: {e}");
+            }
+        }
+        true
+    }
+
+    /// A command runs in pane `id`, shown or not: its mirror tells what the program reports
+    /// (OSC 7501), which the server does not send (FR-SP-3).
+    fn want_mirror(&mut self, id: PaneId) {
+        self.mirrors_wanted.push_back(id);
     }
 
     /// What the server reports about pane `id` (D-SS-11): sidebar status, bell, sound, Dock
@@ -72,6 +103,9 @@ impl Win {
             }
             PaneEventKind::CommandRunning { running } => {
                 self.sidebar_status(id, id, Event::CommandRunning { running: *running });
+                if *running && !subscribed {
+                    self.want_mirror(id);
+                }
             }
             PaneEventKind::CommandFinished {
                 exit,
@@ -142,6 +176,9 @@ impl Win {
             let Some(snap) = crate::mux_link::status_of(key) else {
                 continue;
             };
+            if snap.running_for_ms.is_some() {
+                self.want_mirror(id);
+            }
             let status = PaneStatus::from_snapshot(snap, now);
             if status != PaneStatus::default()
                 && self

@@ -134,6 +134,8 @@ rows follow them under sub-headings in the artboard's style ("Paper and ink", "K
 | Width | `sidebar.width` | Slider 160..400 pt, step 10; live preview through the drag path (a real pixel change of the sidebar only) | `sidebar.mode` is Never |
 | Detail | `sidebar.detail` | Segmented Standard / Minimal | `sidebar.mode` is Never |
 | Show running time | `sidebar.elapsed` | Toggle | `sidebar.mode` is Never, or Detail is Minimal |
+| Animate session status | `sidebar.status_motion` | Toggle (FR-SP-8) | `sidebar.mode` is Never |
+| Show waiting reason and time | `sidebar.status_detail` | Toggle (FR-SP-8) | `sidebar.mode` is Never, or Detail is Minimal |
 | *Sub-heading "Windows"* | | | |
 | Columns / Rows of a new window | `window.columns`, `window.rows` | Number 2..1000 / 1..500 | |
 | Confirm closing running programs | `general.confirm_close_running` | Toggle | |

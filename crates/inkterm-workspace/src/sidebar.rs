@@ -10,11 +10,13 @@ use crate::error::Error;
 use crate::ids::{PaneRef, TabRef};
 use crate::session::{self, Captured, Restored, SidebarState, SpacesSession};
 use crate::space::{Removal, Space, Workspaces};
-use crate::status::{self, Aggregate, Mark, StatusTracker, format_elapsed};
+use crate::status::{
+    self, Aggregate, Mark, PaneStatus, ProgramState, StatusTracker, WaitReason, format_elapsed,
+};
 use crate::view::{
     BUTTON_DRAW_PT, BUTTON_HIT_PT, Button, DISCLOSURE_PT, Disclosure, HANDLE_HIT_PT, HEADER_TITLE,
-    Header, INDENT_PT, ROW_GAP_PT, Rect, RowView, STRIP_CELL_MIN_PT, SidebarView, StripCell,
-    row_height,
+    Header, INDENT_PT, PILL_GAP_PT, PILL_PAD_PT, PILL_V_PT, ProgramText, ROW_GAP_PT, Rect, RowView,
+    STRIP_CELL_MIN_PT, SidebarView, StripCell, TITLE_X_PT, WaitingPill, row_height,
 };
 
 /// The texts of a row, supplied by the app (tab titles, pane labels and cwds are app data).
@@ -38,6 +40,10 @@ pub struct ViewInput<'a> {
     pub content_h: f64,
     /// Height of one terminal cell in points.
     pub cell_h: f64,
+    /// Width of one terminal cell in points (the header's pill).
+    pub cell_w: f64,
+    /// How many sessions wait for the user, in every window (FR-SP-5).
+    pub waiting: usize,
     /// Space the sidebar's first row starts below (the title strip, `title_inset`).
     pub title_inset: f64,
     /// The narrowest pane area that still fits: minimum pane width plus 20 columns (FR-SB-5).
@@ -280,6 +286,11 @@ impl Sidebar {
         {
             self.focused = None;
         }
+        self.status.mark_left(|pane| {
+            spaces
+                .tab_of_pane(pane)
+                .is_some_and(|tab| spaces.is_shown(tab))
+        });
         if self.window_seen()
             && let Some(tab) = spaces.shown_tab().and_then(|tab| spaces.tab(tab))
         {
@@ -334,10 +345,12 @@ impl Sidebar {
                     HANDLE_HIT_PT,
                     input.content_h,
                 ));
+                let plus = button_at(width, input.title_inset, row_h, 0);
                 view.header = Some(Header {
                     rect: Rect::new(0.0, input.title_inset, width, row_h),
                     title: HEADER_TITLE,
-                    plus: button_at(width, input.title_inset, row_h, 0),
+                    waiting: waiting_pill(input, plus.draw.x, row_h),
+                    plus,
                 });
                 let top = input.title_inset + row_h;
                 let rows = self.rows(input, labels, row_h, top, width);
@@ -382,8 +395,13 @@ impl Sidebar {
     pub fn next_deadline(&self, input: &ViewInput<'_>, labels: &dyn Labels) -> Option<Duration> {
         // Config, window and presentation first: a hidden, collapsed or occluded sidebar returns
         // here without building a view (FR-SB-16 R2, R3).
+        let programs = input.config.status_detail
+            && self
+                .status
+                .iter()
+                .any(|(_, status)| program_start(status).is_some());
         if !self.window_visible
-            || !input.config.elapsed
+            || !(input.config.elapsed || programs)
             || input.config.detail != Detail::Standard
             || self.presentation_for(input) != Presentation::Expanded
         {
@@ -393,7 +411,11 @@ impl Sidebar {
         view.rows
             .iter()
             .filter_map(|row| self.timed_pane(row.target))
-            .filter_map(|pane| self.status.pane(pane).running_since())
+            .filter_map(|pane| {
+                let status = self.status.pane(pane);
+                let program = program_start(status).filter(|_| programs);
+                program.or_else(|| status.running_since().filter(|_| input.config.elapsed))
+            })
             .map(|since| status::next_elapsed_change(since, input.now))
             .min()
     }
@@ -420,6 +442,7 @@ impl Sidebar {
     }
 
     /// Builds the rows top to bottom with absolute y positions (scroll not applied yet).
+    #[allow(clippy::too_many_lines, reason = "the three row kinds, top to bottom")]
     fn rows(
         &self,
         input: &ViewInput<'_>,
@@ -456,6 +479,7 @@ impl Sidebar {
                 unseen: space_agg.unseen,
                 elapsed: None,
                 exit_text: None,
+                program: None,
                 active: si == shown_space,
                 divider: si > 0,
                 count: Some(space.tabs().len()),
@@ -472,6 +496,11 @@ impl Sidebar {
                     .timed_pane(RowTarget::Tab(tab.id()))
                     .filter(|_| standard && config.elapsed)
                     .and_then(|pane| self.elapsed_text(pane, input));
+                // A tab with one pane shows its program as the pane's own row would (FR-SP-2).
+                let own = self
+                    .timed_pane(RowTarget::Tab(tab.id()))
+                    .map(|pane| self.status.pane(pane))
+                    .filter(|status| status.program().is_some());
                 rows.push(RowView {
                     target: RowTarget::Tab(tab.id()),
                     indent: INDENT_PT,
@@ -482,10 +511,11 @@ impl Sidebar {
                         .then(|| disclosure(INDENT_PT, y, row_h, tab.expanded())),
                     close: button_at(width, y, row_h, 0),
                     plus: None,
-                    mark: tab_agg.mark,
+                    mark: own.map_or(tab_agg.mark, |status| status.mark()),
                     unseen: tab_agg.unseen,
                     elapsed: tab_elapsed,
                     exit_text: None,
+                    program: own.and_then(|status| program_text(status, input)),
                     active: self.spaces.is_shown(tab.id()),
                     divider: false,
                     count: None,
@@ -500,7 +530,9 @@ impl Sidebar {
                         .then(|| self.elapsed_text(*pane, input))
                         .flatten();
                     let exit_text = match status.result() {
-                        Some(Mark::Failed(code)) if standard => Some(code.to_string()),
+                        Some(Mark::Failed(code)) if standard && status.program().is_none() => {
+                            Some(code.to_string())
+                        }
                         _ => None,
                     };
                     rows.push(RowView {
@@ -517,9 +549,10 @@ impl Sidebar {
                         close: button_at(width, y, row_h, 0),
                         plus: None,
                         mark: status.mark(),
-                        unseen: status.output_unseen(),
+                        unseen: status.shows_output(),
                         elapsed,
                         exit_text,
+                        program: program_text(status, input),
                         active: self.focused == Some(*pane),
                         divider: false,
                         count: None,
@@ -529,6 +562,38 @@ impl Sidebar {
             }
         }
         rows
+    }
+
+    /// The sessions that need the user, in no order (FR-SP-4): waiting ones, and done and error
+    /// ones. A done or error one already looked at only holds the user's place in the order.
+    #[must_use]
+    pub fn attention(&self) -> Vec<Attention> {
+        self.status
+            .iter()
+            .filter_map(|(pane, status)| {
+                let rank = match status.program()? {
+                    ProgramState::Waiting(_) => 0,
+                    ProgramState::Error => 1,
+                    ProgramState::Done => 2,
+                    _ => return None,
+                };
+                Some(Attention {
+                    rank,
+                    since: status.program_since(),
+                    pane,
+                    seen: rank > 0 && !status.program_unseen(),
+                })
+            })
+            .collect()
+    }
+
+    /// How many sessions wait for the user.
+    #[must_use]
+    pub fn waiting(&self) -> usize {
+        self.status
+            .iter()
+            .filter(|(_, status)| matches!(status.program(), Some(ProgramState::Waiting(_))))
+            .count()
     }
 
     fn aggregate(&self, panes: impl Iterator<Item = PaneRef>) -> Aggregate {
@@ -584,6 +649,88 @@ impl Sidebar {
             })
             .collect()
     }
+}
+
+/// A session that needs the user. The order is the order of Cmd+J: waiting ones first, the
+/// longest first (an unknown start is older than any known one), then errors, then done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Attention {
+    rank: u8,
+    since: Option<Duration>,
+    /// The pane to go to.
+    pub pane: PaneRef,
+    /// Done or failed, and looked at: a place in the order, never a place to go to.
+    seen: bool,
+}
+
+impl Attention {
+    /// Where Cmd+J goes from `current`: the next entry nobody looked at, around the list; the
+    /// first one when `current` is not in it. `None` when there is no other session to go to.
+    #[must_use]
+    pub fn next<W: Copy + PartialEq>(
+        list: &mut [(Attention, W)],
+        current: Option<(PaneRef, W)>,
+    ) -> Option<(PaneRef, W)> {
+        list.sort_by_key(|(a, _)| *a);
+        let here = current
+            .and_then(|(pane, win)| list.iter().position(|(a, w)| a.pane == pane && *w == win));
+        let start = here.map_or(0, |i| i + 1);
+        (start..list.len())
+            .chain(0..start)
+            .filter(|i| Some(*i) != here)
+            .map(|i| list[i])
+            .find(|(a, _)| !a.seen)
+            .map(|(a, w)| (a.pane, w))
+    }
+}
+
+/// When the state whose time the row shows began: working and waiting only.
+fn program_start(status: PaneStatus) -> Option<Duration> {
+    matches!(
+        status.program(),
+        Some(ProgramState::Working | ProgramState::Waiting(_))
+    )
+    .then(|| status.program_since())
+    .flatten()
+}
+
+/// The program's text at the right end of its row (FR-SP-7).
+fn program_text(status: PaneStatus, input: &ViewInput<'_>) -> Option<ProgramText> {
+    if !input.config.status_detail || input.config.detail != Detail::Standard {
+        return None;
+    }
+    let reason = match status.program()? {
+        ProgramState::Working => None,
+        ProgramState::Waiting(None) => Some("waiting"),
+        ProgramState::Waiting(Some(WaitReason::Permission)) => Some("permission"),
+        ProgramState::Waiting(Some(WaitReason::Question)) => Some("question"),
+        ProgramState::Waiting(Some(WaitReason::SignIn)) => Some("sign in"),
+        _ => return None,
+    };
+    let time = program_start(status).map(|since| format_elapsed(input.now.saturating_sub(since)));
+    (reason.is_some() || time.is_some()).then_some(ProgramText { reason, time })
+}
+
+/// The header's pill, left of the `+` at `plus_x` (FR-SP-5). The words show when they fit beside
+/// the title; else a number, and nothing when nobody waits.
+fn waiting_pill(input: &ViewInput<'_>, plus_x: f64, row_h: f64) -> Option<WaitingPill> {
+    let n = input.waiting;
+    let right = plus_x - PILL_GAP_PT;
+    let title_end = TITLE_X_PT + HEADER_TITLE.len() as f64 * input.cell_w;
+    let place = |text: String| {
+        let w = text.len() as f64 * input.cell_w + 2.0 * PILL_PAD_PT;
+        (right - w >= title_end + PILL_GAP_PT).then(|| WaitingPill {
+            rect: Rect::new(
+                right - w,
+                input.title_inset + PILL_V_PT,
+                w,
+                row_h - 2.0 * PILL_V_PT,
+            ),
+            text,
+            any: n > 0,
+        })
+    };
+    place(format!("{n} waiting")).or_else(|| (n > 0).then(|| place(n.to_string())).flatten())
 }
 
 /// A `+` or close button at the right of a row. `slot` 0 is the close button, 1 the `+` left of

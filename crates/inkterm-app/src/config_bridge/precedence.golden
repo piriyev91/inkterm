@@ -120,6 +120,10 @@ new_tab_home=true
 (no change)
 [file sidebar.elapsed = true]
 (no change)
+[file sidebar.status_motion = false]
+(no change)
+[file sidebar.status_detail = false]
+(no change)
 [file appearance.theme = "daylight"]
 theme=Daylight
 [file appearance.scheme = "night"]

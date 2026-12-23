@@ -629,6 +629,8 @@ fn sidebar_rows_dim_with_the_mode_and_the_detail() {
         "sidebar.width",
         "sidebar.detail",
         "sidebar.elapsed",
+        "sidebar.status_motion",
+        "sidebar.status_detail",
     ] {
         assert!(!dimmed(&r, key), "{key} is enabled by default");
     }
@@ -637,6 +639,8 @@ fn sidebar_rows_dim_with_the_mode_and_the_detail() {
         None,
     );
     assert!(dimmed(&r, "sidebar.elapsed"), "minimal detail dims elapsed");
+    assert!(dimmed(&r, "sidebar.status_detail"), "and the reason");
+    assert!(!dimmed(&r, "sidebar.status_motion"), "the marks still move");
     assert!(!dimmed(&r, "sidebar.detail"));
     r.s.apply(
         &Change::set("sidebar.detail", Val::Str("standard".into())),
@@ -649,6 +653,8 @@ fn sidebar_rows_dim_with_the_mode_and_the_detail() {
         "sidebar.width",
         "sidebar.detail",
         "sidebar.elapsed",
+        "sidebar.status_motion",
+        "sidebar.status_detail",
     ] {
         assert!(dimmed(&r, key), "{key} is enabled while the mode is never");
     }

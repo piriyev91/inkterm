@@ -94,6 +94,8 @@ pub(crate) enum Dispatch {
     CheckUpdates,
     /// Change Weather: every window's weather, written to the config file.
     Weather,
+    /// Go to Waiting Session: the session may be in any window (FR-SP-4).
+    NextWaiting,
     /// Open Config File: the file in the default editor (needs no window).
     ConfigFile,
     /// Secure Keyboard Entry: the application-wide toggle.
@@ -119,6 +121,7 @@ pub(crate) fn dispatch(cmd: &Command) -> Dispatch {
         Command::Action(Action::Help) => Dispatch::Guide,
         Command::Action(Action::CheckForUpdates) => Dispatch::CheckUpdates,
         Command::Action(Action::CycleWeather) => Dispatch::Weather,
+        Command::Action(Action::NextWaiting) => Dispatch::NextWaiting,
         Command::Action(Action::OpenConfigFile) => Dispatch::ConfigFile,
         Command::Action(Action::SecureKeyboardEntry) => Dispatch::SecureKeyboardEntry,
         // Every other configured action runs in the target window, whose `run_shortcut` is the
@@ -619,6 +622,7 @@ mod tests {
                     assert_eq!(cmd, Command::Action(Action::CheckForUpdates));
                 }
                 Dispatch::Weather => assert_eq!(cmd, Command::Action(Action::CycleWeather)),
+                Dispatch::NextWaiting => assert_eq!(cmd, Command::Action(Action::NextWaiting)),
                 Dispatch::ConfigFile => assert_eq!(cmd, Command::Action(Action::OpenConfigFile)),
                 Dispatch::SecureKeyboardEntry => {
                     assert_eq!(cmd, Command::Action(Action::SecureKeyboardEntry));

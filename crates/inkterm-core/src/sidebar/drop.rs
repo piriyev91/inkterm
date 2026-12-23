@@ -337,6 +337,7 @@ mod tests {
             unseen: false,
             elapsed: None,
             exit_text: None,
+            program: None,
             active: false,
             divider: false,
             count: None,

@@ -311,6 +311,7 @@ impl Win {
 
     /// A button press or release (FR-SB-5, FR-SB-8). Returns `true` when the sidebar takes it:
     /// the pane under the pointer then sees neither the press nor its release.
+    #[allow(clippy::too_many_lines, reason = "one arm per part of the sidebar")]
     pub(crate) fn sidebar_pointer_button(
         &mut self,
         state: ElementState,
@@ -387,6 +388,7 @@ impl Win {
         match hit {
             Hit::Handle if button == MouseButton::Left => self.sidebar_handle_press(pos),
             Hit::NewSpace if button == MouseButton::Left => self.new_workspace(),
+            Hit::Waiting if button == MouseButton::Left => self.go_to_waiting(),
             Hit::Strip(space) if button == MouseButton::Left => self.show_sidebar_space(space),
             Hit::Row { target, part } => {
                 if button == MouseButton::Middle {
@@ -428,7 +430,12 @@ impl Win {
                     }
                 }
             }
-            Hit::NewSpace | Hit::Strip(_) | Hit::Empty | Hit::Handle | Hit::Outside => {}
+            Hit::NewSpace
+            | Hit::Waiting
+            | Hit::Strip(_)
+            | Hit::Empty
+            | Hit::Handle
+            | Hit::Outside => {}
         }
         true
     }
@@ -597,7 +604,7 @@ impl Win {
     }
 
     /// A click on a row's label: show the workspace, tab or pane and focus it (FR-SB-8).
-    pub(super) fn select_sidebar_row(&mut self, target: RowTarget) {
+    pub(crate) fn select_sidebar_row(&mut self, target: RowTarget) {
         match target {
             RowTarget::Space(space) => self.show_sidebar_space(space),
             RowTarget::Tab(tab) => self.show_sidebar_tab(tab),

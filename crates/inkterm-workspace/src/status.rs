@@ -35,11 +35,65 @@ pub enum Event {
     Output,
     /// The child process exited.
     ChildExit,
+    /// The pane's program reported its state (OSC 7501, FR-SP-1).
+    Program {
+        /// The state; `None` when no program reports one any more.
+        state: Option<ProgramState>,
+        /// Known from a mirror's replay: when it began is unknown.
+        replayed: bool,
+    },
 }
 
-/// A status mark. Priority (FR-SB-7, D279): bell > running > failed > ok.
+/// Why a program waits for the user (OSC 7501 `kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitReason {
+    /// It asks to be allowed something.
+    Permission,
+    /// It asks a question.
+    Question,
+    /// It needs a sign-in.
+    SignIn,
+}
+
+/// What a pane's program says it is doing (FR-SP-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramState {
+    /// At rest.
+    Idle,
+    /// Working.
+    Working,
+    /// It cannot go on until the user does something.
+    Waiting(Option<WaitReason>),
+    /// Finished a piece of work.
+    Done,
+    /// Stopped by an error.
+    Error,
+}
+
+/// A pane's program state with its times and seen flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Program {
+    state: ProgramState,
+    /// When the state began; `None` when it is known from a replay only.
+    since: Option<Duration>,
+    /// A done or error state that arrived while the pane was unseen.
+    unseen: bool,
+    /// A done state the user looked at and left.
+    dismissed: bool,
+}
+
+/// A status mark. Priority (FR-SB-7, D279, FR-SP-2): waiting > bell > program error > program
+/// done > working > running > failed > ok.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
+    /// A program waits for the user.
+    Waiting,
+    /// A program stopped with an error.
+    ProgramError,
+    /// A program finished its work.
+    ProgramDone,
+    /// A program is working.
+    Working,
     /// Attention: a bell while the pane was unseen.
     Bell,
     /// A command is running.
@@ -55,7 +109,11 @@ impl Mark {
     #[must_use]
     pub const fn priority(self) -> u8 {
         match self {
-            Self::Bell => 4,
+            Self::Waiting => 8,
+            Self::Bell => 7,
+            Self::ProgramError => 6,
+            Self::ProgramDone => 5,
+            Self::Working => 4,
             Self::Running => 3,
             Self::Failed(_) => 2,
             Self::Ok => 1,
@@ -72,9 +130,35 @@ pub struct PaneStatus {
     result_unseen: bool,
     bell_unseen: bool,
     output_unseen: bool,
+    /// The state the pane's program reports; it replaces the marks above (FR-SP-2).
+    program: Option<Program>,
 }
 
 impl PaneStatus {
+    /// The state the pane's program reports, if any.
+    #[must_use]
+    pub fn program(&self) -> Option<ProgramState> {
+        self.program.map(|p| p.state)
+    }
+
+    /// When the program's state began; `None` without a program or when it is not known.
+    #[must_use]
+    pub fn program_since(&self) -> Option<Duration> {
+        self.program.and_then(|p| p.since)
+    }
+
+    /// Whether the program finished or failed while the pane was unseen.
+    #[must_use]
+    pub fn program_unseen(&self) -> bool {
+        self.program.is_some_and(|p| p.unseen)
+    }
+
+    /// Whether the row shows the unseen-output dot: never while a program reports its state.
+    #[must_use]
+    pub fn shows_output(&self) -> bool {
+        self.output_unseen && self.program.is_none()
+    }
+
     /// When the running command started, if one runs.
     #[must_use]
     pub fn running_since(&self) -> Option<Duration> {
@@ -105,10 +189,19 @@ impl PaneStatus {
         self.output_unseen
     }
 
-    /// The left mark of the pane row: bell, then running, then the last result.
+    /// The left mark of the pane row: the program's state when it reports one, else bell, then
+    /// running, then the last result.
     #[must_use]
     pub fn mark(&self) -> Option<Mark> {
-        if self.bell_unseen {
+        if let Some(p) = self.program {
+            match p.state {
+                ProgramState::Idle => None,
+                ProgramState::Working => Some(Mark::Working),
+                ProgramState::Waiting(_) => Some(Mark::Waiting),
+                ProgramState::Done => (!p.dismissed).then_some(Mark::ProgramDone),
+                ProgramState::Error => Some(Mark::ProgramError),
+            }
+        } else if self.bell_unseen {
             Some(Mark::Bell)
         } else if self.running_since.is_some() {
             Some(Mark::Running)
@@ -131,10 +224,12 @@ impl PaneStatus {
             }
             Event::CommandRunning { running: false } | Event::ChildExit => {
                 self.running_since = None;
+                self.program = None;
             }
             Event::CommandFinished { ran: false, .. } => {}
             Event::CommandFinished { ran: true, status } => {
                 self.running_since = None;
+                self.program = None;
                 self.result = match status {
                     Some(0) => Some(Mark::Ok),
                     Some(code) if !NO_RESULT_STATUSES.contains(&code) => Some(Mark::Failed(code)),
@@ -152,6 +247,47 @@ impl PaneStatus {
                     self.output_unseen = true;
                 }
             }
+            Event::Program { state, replayed } => self.apply_program(state, replayed, now, seen),
+        }
+    }
+
+    /// The program's report (FR-SP-1). The same state again keeps its time and flags.
+    fn apply_program(
+        &mut self,
+        state: Option<ProgramState>,
+        replayed: bool,
+        now: Duration,
+        seen: bool,
+    ) {
+        if self.program() == state {
+            return;
+        }
+        // A replay while a state is known is a resync of a running mirror: it happened just now.
+        let replayed = replayed && self.program.is_none();
+        let runs = matches!(
+            state,
+            Some(ProgramState::Working | ProgramState::Waiting(_))
+        );
+        if replayed && !runs && self.running_since.is_none() {
+            // The record of a program that ended.
+            return;
+        }
+        let ended = matches!(state, Some(ProgramState::Done | ProgramState::Error));
+        self.program = state.map(|state| Program {
+            state,
+            since: (!replayed).then_some(now),
+            unseen: ended && !seen && !replayed,
+            dismissed: replayed,
+        });
+    }
+
+    /// The pane is not shown any more: a done state the user has seen is over (FR-SP-2).
+    pub fn mark_left(&mut self) {
+        if let Some(p) = &mut self.program
+            && p.state == ProgramState::Done
+            && !p.unseen
+        {
+            p.dismissed = true;
         }
     }
 
@@ -160,6 +296,9 @@ impl PaneStatus {
         self.bell_unseen = false;
         self.output_unseen = false;
         self.result_unseen = false;
+        if let Some(p) = &mut self.program {
+            p.unseen = false;
+        }
     }
 }
 
@@ -220,6 +359,8 @@ impl PaneStatus {
             result_unseen: snap.result_unseen && result.is_some(),
             bell_unseen: snap.bell_unseen,
             output_unseen: snap.output_unseen,
+            // The server never sends one: it comes from the pane's mirror (FR-SP-3).
+            program: None,
         }
     }
 }
@@ -233,17 +374,26 @@ pub struct Aggregate {
     pub unseen: bool,
 }
 
-/// Aggregates pane statuses: the highest mark wins, results count only while unseen.
+/// Aggregates pane statuses: the highest mark wins, results (a program's too) count only while
+/// unseen. A pane whose program reports its state counts with that state alone (FR-SP-2).
 #[must_use]
 pub fn aggregate(statuses: impl IntoIterator<Item = PaneStatus>) -> Aggregate {
     let mut out = Aggregate::default();
     for status in statuses {
-        out.unseen |= status.output_unseen;
-        let candidates = [
-            status.bell_unseen.then_some(Mark::Bell),
-            status.running_since.map(|_| Mark::Running),
-            status.result.filter(|_| status.result_unseen),
-        ];
+        out.unseen |= status.shows_output();
+        let candidates = if status.program.is_some() {
+            let ended = |m: &Mark| matches!(m, Mark::ProgramDone | Mark::ProgramError);
+            let mark = status
+                .mark()
+                .filter(|m| !ended(m) || status.program_unseen());
+            [mark, None, None]
+        } else {
+            [
+                status.bell_unseen.then_some(Mark::Bell),
+                status.running_since.map(|_| Mark::Running),
+                status.result.filter(|_| status.result_unseen),
+            ]
+        };
         for mark in candidates.into_iter().flatten() {
             if out
                 .mark
@@ -320,6 +470,20 @@ impl StatusTracker {
         if let Some(status) = self.panes.get_mut(&pane) {
             status.mark_seen();
         }
+    }
+
+    /// Every pane that is not in `shown` was left ([`PaneStatus::mark_left`]).
+    pub fn mark_left(&mut self, shown: impl Fn(PaneRef) -> bool) {
+        for (pane, status) in &mut self.panes {
+            if !shown(*pane) {
+                status.mark_left();
+            }
+        }
+    }
+
+    /// The panes with a status entry.
+    pub fn iter(&self) -> impl Iterator<Item = (PaneRef, PaneStatus)> + '_ {
+        self.panes.iter().map(|(pane, status)| (*pane, *status))
     }
 
     /// Drops the status of every pane for which `keep` returns `false`.

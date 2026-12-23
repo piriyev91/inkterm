@@ -89,6 +89,8 @@ const OUTSIDE_OPTIONS: &[&str] = &[
     "sidebar.width",
     "sidebar.detail",
     "sidebar.elapsed",
+    "sidebar.status_motion",
+    "sidebar.status_detail",
 ];
 
 #[test]

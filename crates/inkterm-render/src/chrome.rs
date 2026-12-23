@@ -14,7 +14,8 @@ use crate::model::palette::{INK_PALETTE, NIGHT_INK_PALETTE};
 use crate::window::{Chrome, ChromeRect, ChromeText, ContrastFloor};
 
 pub use crate::chrome_sidebar::{
-    SidebarBody, SidebarCell, SidebarHeader, SidebarRow, SidebarSpec, StatusMark, sidebar,
+    SidebarBody, SidebarCell, SidebarHeader, SidebarPill, SidebarProgram, SidebarRow, SidebarSpec,
+    StatusMark, sidebar,
 };
 
 /// Pill, quick bar and banner colour (SPEC 3.9).

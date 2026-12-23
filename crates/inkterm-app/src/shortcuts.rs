@@ -547,6 +547,7 @@ mod tests {
             // Sidebar and workspaces (FR-SB-11, D286).
             (K::KeyB, CMD, act(A::ToggleSidebar)),
             (K::KeyE, CMD | s, act(A::FocusSidebar)),
+            (K::KeyJ, CMD, act(A::NextWaiting)),
             (K::KeyN, CMD | s, act(A::NewWorkspace)),
             (
                 K::BracketRight,

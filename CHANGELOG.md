@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.19](https://github.com/piriyev91/inkterm/compare/v0.1.18...v0.1.19) - 2026-12-23
+
+### Added
+
+- *(sidebar)* show which Claude session waits, Cmd+J goes there ([#60](https://github.com/piriyev91/inkterm/pull/60))
+
 ## [0.1.18](https://github.com/piriyev91/inkterm/compare/v0.1.17...v0.1.18) - 2026-12-22
 
 ### Fixed

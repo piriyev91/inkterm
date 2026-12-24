@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.21](https://github.com/piriyev91/inkterm/compare/v0.1.20...v0.1.21) - 2026-12-24
+
+### Added
+
+- *(visitors)* eight new visitors of the dark corner and a switch for each ([#65](https://github.com/piriyev91/inkterm/pull/65))
+
 ## [0.1.20](https://github.com/piriyev91/inkterm/compare/v0.1.19...v0.1.20) - 2026-12-23
 
 ### Added

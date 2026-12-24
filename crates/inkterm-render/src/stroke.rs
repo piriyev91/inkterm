@@ -322,7 +322,8 @@ pub struct FigBox {
     pub src: [f32; 4],
     /// Linear RGB and the alpha factor.
     pub colour: [f32; 4],
-    /// Pane slot (-1: none), unused x3.
+    /// Pane slot (-1: none), the soft right edge (whole left of the first window px x, gone at the
+    /// second; both 0: none), unused.
     pub params: [f32; 4],
 }
 
@@ -388,7 +389,13 @@ impl AtlasLayout {
     /// The layout for a device `scale`: region 0 is the wanderer's fixed box.
     #[must_use]
     pub fn for_scale(scale: f32) -> Self {
-        let [w0, h0] = raster::box_size_px(f64::from(scale));
+        Self::with_region0(scale, raster::box_size_px(f64::from(scale)))
+    }
+
+    /// The layout for a device `scale` with a region 0 of `[w0, h0]` px (a visitor's own size,
+    /// D390).
+    #[must_use]
+    pub fn with_region0(scale: f32, [w0, h0]: [u32; 2]) -> Self {
         Self {
             w0,
             h0,
@@ -1014,8 +1021,10 @@ impl StrokeLayer {
         };
         let ra = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let rb = ra | wgpu::TextureUsages::TEXTURE_BINDING;
-        let msaa = make("stroke_msaa", FIGURE_FORMAT, MSAA, ra);
-        let depth = make("stroke_depth", DEPTH_FORMAT, MSAA, ra);
+        // Cleared and discarded by every pass: no memory behind them on Apple GPUs (D390).
+        let tile = ra | wgpu::TextureUsages::TRANSIENT_ATTACHMENT;
+        let msaa = make("stroke_msaa", FIGURE_FORMAT, MSAA, tile);
+        let depth = make("stroke_depth", DEPTH_FORMAT, MSAA, tile);
         let cov = make("stroke_cov", FIGURE_FORMAT, 1, rb);
         let ping = [
             make("stroke_ping0", GLOW_FORMAT, 1, rb),
@@ -1074,7 +1083,15 @@ impl StrokeLayer {
         let mut dropped = false;
         let mut kept: Vec<(usize, Job<'_>)> = Vec::new();
         for (i, j) in jobs.iter().enumerate() {
-            let k = (0..DRAWN_REGIONS).find(|&k| atlas.layout.region(k) == j.region);
+            // A visitor's frame uses the top-left part of region 0 that it needs (D390).
+            let [x, y, w, h] = j.region;
+            let part_of_0 =
+                (x, y) == (0, 0) && w <= atlas.layout.w0 && h <= atlas.layout.h0 && w * h > 0;
+            let k = if part_of_0 {
+                Some(0)
+            } else {
+                (1..DRAWN_REGIONS).find(|&k| atlas.layout.region(k) == j.region)
+            };
             if j.glow > 0.0 && !j.draws.is_empty() {
                 // The glow blurs the red channel only: valid for the white `Max` run alone.
                 cap_exceeded("a figure with both glow and source-over draws");
@@ -1096,8 +1113,10 @@ impl StrokeLayer {
         if kept.is_empty() {
             return done;
         }
-        let (mw, mh) = kept.iter().fold((1, 1), |m, (_, j)| {
-            (m.0.max(j.region[2]), m.1.max(j.region[3]))
+        // Whole regions, so the targets of a visitor are made once and not for every frame's size.
+        let (mw, mh) = kept.iter().fold((1, 1), |m, (k, _)| {
+            let [_, _, w, h] = atlas.layout.region(*k);
+            (m.0.max(w), m.1.max(h))
         });
         self.ensure_scratch(mw, mh);
         let Some(sc) = &self.scratch else {
@@ -1488,6 +1507,28 @@ struct Wan {
     pane: PaneId,
     origin: [i32; 2],
     size: [u32; 2],
+    /// Opacity of the whole box.
+    fade: f32,
+    /// The soft right edge ([`VisitorDraw::soft`]; both 0: none).
+    soft: [f32; 2],
+}
+
+/// One frame of a visitor drawn by the stroke layer (FR-VIS-7, [`Figures::set_visitor`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VisitorDraw {
+    /// The pane whose sheet it is drawn in.
+    pub pane: PaneId,
+    /// The size of region 0 for the whole appearance, px.
+    pub region: [u32; 2],
+    /// The rectangle this frame uses: its origin in window px and its size, at most `region`.
+    pub origin: [i32; 2],
+    pub size: [u32; 2],
+    /// The shapes in paint order, px of that rectangle.
+    pub draws: Vec<Draw>,
+    /// Opacity of the whole frame.
+    pub fade: f32,
+    /// Its soft right edge in window px: whole left of the first x, gone at the second.
+    pub soft: [f32; 2],
 }
 
 /// The window's figure state: atlas, stroke layer, the wanderer's box, the mark slots.
@@ -1497,6 +1538,10 @@ pub struct Figures {
     atlas: Option<Atlas>,
     layer: Option<StrokeLayer>,
     wan: Option<Wan>,
+    /// Region 0 of the visitor that is alive (px); `None`: Father Frost's box.
+    region0: Option<[u32; 2]>,
+    /// A visitor's frame that is not in region 0 yet.
+    visitor: Option<Vec<Draw>>,
     draws: Vec<FigureDraw>,
     slots: [Option<Slot>; MARK_SLOTS],
     /// Slots whose region still holds a former figure's pixels; cleared by the next `prepare`.
@@ -1520,6 +1565,8 @@ impl Figures {
             atlas: None,
             layer: None,
             wan: None,
+            region0: None,
+            visitor: None,
             draws: Vec::new(),
             slots: [None; MARK_SLOTS],
             stale: [false; MARK_SLOTS],
@@ -1577,7 +1624,10 @@ impl Figures {
     }
 
     fn ensure_atlas(&mut self, scale: f32) {
-        let layout = AtlasLayout::for_scale(scale);
+        let layout = self.region0.map_or_else(
+            || AtlasLayout::for_scale(scale),
+            |r| AtlasLayout::with_region0(scale, r),
+        );
         if self.atlas.as_ref().is_some_and(|a| a.layout == layout) {
             return;
         }
@@ -1620,6 +1670,8 @@ impl Figures {
         if size[0] == 0 || size[1] == 0 || rgba.len() != (size[0] * size[1] * 4) as usize {
             return;
         }
+        self.region0 = None;
+        self.visitor = None;
         self.ensure_atlas(scale);
         let Some(atlas) = &self.atlas else { return };
         let [_, _, w0, h0] = atlas.layout.region(0);
@@ -1630,7 +1682,13 @@ impl Figures {
         if self.wan.is_none_or(|w| w.size != size) {
             dirty = Some([0, 0, size[0], size[1]]);
         }
-        self.wan = Some(Wan { pane, origin, size });
+        self.wan = Some(Wan {
+            pane,
+            origin,
+            size,
+            fade: 1.0,
+            soft: [0.0; 2],
+        });
         let Some([x0, y0, x1, y1]) = dirty else {
             return;
         };
@@ -1659,9 +1717,30 @@ impl Figures {
         );
     }
 
+    /// A frame of a visitor (FR-VIS-7): the next [`Figures::prepare`] draws it into region 0,
+    /// which has the size `v.region` until the visitor is released. A frame larger than its
+    /// region is not drawn.
+    pub fn set_visitor(&mut self, scale: f32, v: VisitorDraw) {
+        if v.size[0] > v.region[0] || v.size[1] > v.region[1] || v.size.contains(&0) {
+            return;
+        }
+        self.region0 = Some(v.region);
+        self.ensure_atlas(scale);
+        self.wan = Some(Wan {
+            pane: v.pane,
+            origin: v.origin,
+            size: v.size,
+            fade: v.fade.clamp(0.0, 1.0),
+            soft: v.soft,
+        });
+        self.visitor = Some(v.draws);
+    }
+
     /// The appearance ended: region 0 is no longer composited.
     pub fn release_wanderer(&mut self) {
         self.wan = None;
+        self.region0 = None;
+        self.visitor = None;
         self.release_if_idle();
     }
 
@@ -1827,7 +1906,7 @@ impl Figures {
         win: (u32, u32),
         slot_of: &dyn Fn(PaneId) -> Option<usize>,
     ) {
-        if !self.draws.is_empty() {
+        if !self.draws.is_empty() || self.visitor.is_some() {
             self.ensure_atlas(scale);
             if self.layer.is_none() {
                 let mut l = StrokeLayer::new(&self.device, &self.queue);
@@ -1852,8 +1931,8 @@ impl Figures {
                     w.size[1] as f32,
                 ],
                 src: [0.0, 0.0, w.size[0] as f32, w.size[1] as f32],
-                colour: [1.0; 4],
-                params: [slot as f32, 0.0, 0.0, 0.0],
+                colour: [1.0, 1.0, 1.0, w.fade],
+                params: [slot as f32, w.soft[0], w.soft[1], 0.0],
             };
             self.count = 1;
         }
@@ -1911,10 +1990,11 @@ impl Figures {
                 pending.push((k, None, None));
             }
         }
-        if pending.is_empty() {
+        let visitor = self.wan.and_then(|w| Some((w, self.visitor.take()?)));
+        if pending.is_empty() && visitor.is_none() {
             return;
         }
-        let jobs: Vec<Job<'_>> = pending
+        let mut jobs: Vec<Job<'_>> = pending
             .iter()
             .map(|(k, g, _)| Job {
                 region: layout.region(k + 1),
@@ -1924,12 +2004,27 @@ impl Figures {
                 radius_px: g.as_ref().map_or(0.0, |g| g.radius_px),
             })
             .collect();
+        // Last, so the marks keep the indices of `pending`.
+        if let Some((w, draws)) = &visitor {
+            jobs.push(Job {
+                region: [0, 0, w.size[0], w.size[1]],
+                segs: &[],
+                draws,
+                glow: 0.0,
+                radius_px: 0.0,
+            });
+        }
         let done = match (&mut self.layer, &self.atlas) {
             (Some(layer), Some(atlas)) => layer.encode(encoder, atlas, &jobs),
             _ => vec![false; jobs.len()],
         };
         drop(jobs);
         let mut hidden = false;
+        if visitor.is_some() && done.last() != Some(&true) {
+            // Over a cap: region 0 holds another frame's pixels.
+            self.boxes[0] = FigBox::NONE;
+            hidden = true;
+        }
         for ((k, _, key), ok) in pending.iter().zip(done) {
             if ok {
                 self.stale[*k] = false;

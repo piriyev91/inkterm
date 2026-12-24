@@ -14,4 +14,5 @@ mod t_maze;
 mod t_multipane;
 mod t_render_config;
 mod t_stroke;
+mod t_visitor;
 mod t_wanderer;

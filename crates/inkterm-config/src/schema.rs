@@ -295,6 +295,18 @@ config_enum! {
 }
 
 config_enum! {
+    /// `visitors.father_frost` (docs/specs/visitors.md): when Father Frost may come.
+    FatherFrost default Auto {
+        /// In December, January and February.
+        Auto = "auto",
+        /// All year.
+        On = "on",
+        /// Never.
+        Off = "off",
+    }
+}
+
+config_enum! {
     /// `effects.ai_motion_working`: the clip shown when an AI tool works (docs/specs/ai-motion.md).
     AiWorking default Random {
         /// A new one each time.
@@ -1148,6 +1160,52 @@ impl Default for Sound {
     }
 }
 
+/// `[visitors]` (docs/specs/visitors.md): who may come into the dark corner. Global only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "independent config switches")]
+pub struct Visitors {
+    pub father_frost: FatherFrost,
+    pub astronaut: bool,
+    pub robot: bool,
+    pub ninja: bool,
+    pub duck: bool,
+    pub snail: bool,
+    pub raccoon: bool,
+    pub imp: bool,
+    pub hunter: bool,
+}
+
+impl Visitors {
+    /// Nobody comes: what `effects.wanderer = false` of an older file means.
+    pub const NOBODY: Self = Self {
+        father_frost: FatherFrost::Off,
+        astronaut: false,
+        robot: false,
+        ninja: false,
+        duck: false,
+        snail: false,
+        raccoon: false,
+        imp: false,
+        hunter: false,
+    };
+}
+
+impl Default for Visitors {
+    fn default() -> Self {
+        Self {
+            father_frost: FatherFrost::Auto,
+            astronaut: true,
+            robot: true,
+            ninja: true,
+            duck: true,
+            snail: true,
+            raccoon: true,
+            imp: true,
+            hunter: true,
+        }
+    }
+}
+
 /// `[effects]` (FR-FX, clear-screen letter fall). Global only: not a profile table (D153).
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::struct_excessive_bools, reason = "independent config switches")]
@@ -1172,9 +1230,6 @@ pub struct Effects {
     pub max_glyphs: u32,
     /// Landing ticks (only while `sound.enabled`).
     pub sound: bool,
-    /// In winter Father Frost sometimes falls into the dark corner (FR-WAN-7); independent of
-    /// `enabled`.
-    pub wanderer: bool,
     /// A small mark at the top-right of a pane when a command finishes (FR-MARK-7); needs OSC 133.
     pub result_mark: bool,
     /// Rain or snow in the dark part of the sheet (docs/specs/weather.md); the window's weather
@@ -1203,7 +1258,6 @@ impl Default for Effects {
             fade: 0.6,
             max_glyphs: 4000,
             sound: true,
-            wanderer: true,
             result_mark: true,
             weather: Weather::Clear,
             ai_motion: true,
@@ -1430,6 +1484,8 @@ pub struct Config {
     pub sound: Sound,
     /// `[effects]`.
     pub effects: Effects,
+    /// `[visitors]`.
+    pub visitors: Visitors,
     /// `[shell_integration]`.
     pub shell_integration: ShellIntegration,
     /// `[images]`.
@@ -1470,6 +1526,7 @@ impl Default for Config {
             bell: Bell::default(),
             sound: Sound::default(),
             effects: Effects::default(),
+            visitors: Visitors::default(),
             shell_integration: ShellIntegration::default(),
             images: Images::default(),
             hotkey_window: HotkeyWindow::default(),
@@ -1561,9 +1618,14 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("sound", "Typewriter sounds (FR-SND)."),
     (
         "effects",
-        "Letter fall (FR-FX), wanderer (FR-WAN), result mark (FR-MARK), weather and AI status\n\
-         animations. Global only, not in profiles. `enabled`, `sound`, `wanderer`, `result_mark`,\n\
-         `weather` and `ai_motion*` apply at once; the physics keys apply to the next clear.",
+        "Letter fall (FR-FX), result mark (FR-MARK), weather and AI status animations. Global only,\n\
+         not in profiles. `enabled`, `sound`, `result_mark`, `weather` and `ai_motion*` apply at\n\
+         once; the physics keys apply to the next clear.",
+    ),
+    (
+        "visitors",
+        "Who may come into the dark corner while the terminal rests (FR-VIS), one at random about\n\
+         once a minute. Off while macOS Reduce Motion is on, in plain mode and in the daylight theme.",
     ),
     ("shell_integration", "Shell integration (FR-SH)."),
     ("images", "Inline images (FR-IMG, SEC-5)."),
@@ -1824,8 +1886,6 @@ pub static FIELDS: &[Field] = &[
         "Live falling glyphs per window; over the cap whole top rows do not fall."),
     field!("effects"."sound" => effects.sound: Kind::Bool,
         "Landing ticks; only while sound.enabled = true."),
-    field!("effects"."wanderer" => effects.wanderer: Kind::Bool,
-        "In December, January and February Father Frost sometimes falls into the dark corner; off while macOS Reduce Motion is on, in plain mode and in the daylight theme."),
     field!("effects"."result_mark" => effects.result_mark: Kind::Bool,
         "A small mark at the top-right of a pane when a command finishes (OSC 133 shell integration); off in plain mode."),
     field!("effects"."weather" => effects.weather: Kind::Enum(Weather::NAMES),
@@ -1842,6 +1902,24 @@ pub static FIELDS: &[Field] = &[
         "Animation when an AI tool finished; random picks a new one each time."),
     field!("effects"."ai_motion_error" => effects.ai_motion_error: Kind::Enum(AiError::NAMES),
         "Animation when an AI tool failed; random picks a new one each time."),
+    field!("visitors"."father_frost" => visitors.father_frost: Kind::Enum(FatherFrost::NAMES),
+        "Father Frost falls in, dusts himself off and walks away; auto: December to February, on: all year, off: never."),
+    field!("visitors"."astronaut" => visitors.astronaut: Kind::Bool,
+        "An astronaut plants a flag with a prompt on it."),
+    field!("visitors"."robot" => visitors.robot: Kind::Bool,
+        "A sweeper robot swallows an \"error\" and prints an \"ok\"."),
+    field!("visitors"."ninja" => visitors.ninja: Kind::Bool,
+        "A ninja hunts a bug and leaves a log."),
+    field!("visitors"."duck" => visitors.duck: Kind::Bool,
+        "A rubber duck reads your screen and scores you."),
+    field!("visitors"."snail" => visitors.snail: Kind::Bool,
+        "A snail carries a progress bar to 99%."),
+    field!("visitors"."raccoon" => visitors.raccoon: Kind::Bool,
+        "A raccoon \"cracks\" the glass; it is a sticker."),
+    field!("visitors"."imp" => visitors.imp: Kind::Bool,
+        "An imp blows up a crate \"rm -rf\"; it is a joke, nothing is deleted."),
+    field!("visitors"."hunter" => visitors.hunter: Kind::Bool,
+        "A hunter shoots letters off the page; they fly home, the text itself never changes."),
     field!("shell_integration"."inject" => shell_integration.inject: Kind::Bool,
         "Inject the OSC 133 shell integration into new zsh and bare interactive bash shells, so no rc file needs a line (login bash and fish are not injected); new shells only."),
     field!("shell_integration"."notify_after_s" => shell_integration.notify_after_s:

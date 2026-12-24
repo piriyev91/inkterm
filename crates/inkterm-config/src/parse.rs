@@ -12,7 +12,9 @@ use toml::de::{DeTable, DeValue};
 use crate::diag::{Diagnostic, LineIndex, Severity};
 use crate::keys::{Action, Binding, Chord};
 use crate::profile::{Override, Profile};
-use crate::schema::{Color, Config, Field, Kind, PROFILE_SECTIONS, SECTIONS, Val, field};
+use crate::schema::{
+    Color, Config, FIELDS, Field, Kind, PROFILE_SECTIONS, SECTIONS, Val, Visitors, field,
+};
 
 /// A configuration that loaded, with its warnings (clamped values, unknown keys).
 #[derive(Debug, Clone, PartialEq)]
@@ -276,6 +278,7 @@ impl Cx<'_> {
         self.check_profile_ref(root, &config, "general", "default_profile");
         self.check_profile_ref(root, &config, "hotkey_window", "profile");
         self.check_fade(root, &mut config);
+        old_wanderer(root, &mut config);
         config
     }
 
@@ -346,6 +349,17 @@ impl Cx<'_> {
                         field: f,
                         value: Val::Str("snow".to_owned()),
                     });
+                }
+            } else if section == "effects" && key == "wanderer" {
+                // Before `[visitors]` one switch for Father Frost: `old_wanderer` reads it.
+                if !matches!(v.get_ref(), DeValue::Boolean(_)) {
+                    self.error(
+                        &v.span(),
+                        format!(
+                            "`{path}.{key}`: expected true or false, found {}",
+                            type_name(v.get_ref())
+                        ),
+                    );
                 }
             } else {
                 self.warn(&k.span(), format!("unknown key `{path}.{key}` (ignored)"));
@@ -681,6 +695,31 @@ impl Cx<'_> {
     }
 }
 
+/// `effects.wanderer = false` of a file older than `[visitors]` turns off every visitor that has
+/// no key of its own there (D388); `true` means nothing.
+fn old_wanderer(root: &Table<'_>, config: &mut Config) {
+    let section = |name: &str| match root.get(name).map(Spanned::get_ref) {
+        Some(DeValue::Table(t)) => Some(t),
+        _ => None,
+    };
+    let off = section("effects")
+        .and_then(|t| t.get("wanderer"))
+        .is_some_and(|v| matches!(v.get_ref(), DeValue::Boolean(false)));
+    if !off {
+        return;
+    }
+    let nobody = Config {
+        visitors: Visitors::NOBODY,
+        ..Config::default()
+    };
+    let own = section("visitors");
+    for f in FIELDS.iter().filter(|f| f.section == "visitors") {
+        if own.is_none_or(|t| t.get(f.key).is_none()) {
+            (f.set)(config, (f.get)(&nobody));
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::float_cmp, reason = "values parsed from exact literals")]
 mod tests {
@@ -777,6 +816,37 @@ key = "Cmd+Shift+Space"
             w("[effects]\nweather = \"clear\"\nsnow = true\n"),
             Weather::Clear
         );
+    }
+
+    #[test]
+    fn an_old_wanderer_switch_that_is_off_keeps_every_visitor_away() {
+        use crate::schema::FatherFrost;
+        let v = |text: &str| {
+            let loaded = parse(text, None).expect("loads");
+            assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+            loaded.config.visitors
+        };
+        assert_eq!(v(""), Visitors::default());
+        // A file with every key written out holds `true`: it does not mean "all year".
+        assert_eq!(v("[effects]\nwanderer = true\n"), Visitors::default());
+        assert_eq!(v("[effects]\nwanderer = false\n"), Visitors::NOBODY);
+        // A visitor with an own key follows that, wherever it stands in the file.
+        let some = Visitors {
+            father_frost: FatherFrost::On,
+            duck: true,
+            ..Visitors::NOBODY
+        };
+        let own = "[visitors]\nduck = true\nfather_frost = \"on\"\n";
+        assert_eq!(v(&format!("[effects]\nwanderer = false\n{own}")), some);
+        assert_eq!(v(&format!("{own}[effects]\nwanderer = false\n")), some);
+        for bad in [
+            "[effects]\nwanderer = 1\n",
+            "[visitors]\nduck = \"on\"\n",
+            "[visitors]\nfather_frost = true\n",
+            "[visitors]\nfather_frost = \"winter\"\n",
+        ] {
+            assert!(parse(bad, None).is_err(), "{bad}");
+        }
     }
 
     #[test]

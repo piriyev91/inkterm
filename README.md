@@ -80,7 +80,7 @@ does not reach.
 | Click the round button on the right | Rain, then snow, falling in the dark around the light. |
 | Click the plow below it when it snows | A snow plow drives in and clears the page. |
 | Run any command | A thumbs-up pops up when it works, a red X when it fails. |
-| Wait, in winter, in the lamp theme | Father Frost may fall into the dark corner, dust himself off and walk away. |
+| Wait a minute in the lamp theme | Somebody visits the dark corner: an astronaut, a ninja after a bug, a duck that scores your screen, a hunter who shoots letters off the page (they fly back), in winter Father Frost. |
 
 | The lamp game | The emerald maze |
 |---|---|

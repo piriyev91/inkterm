@@ -3,7 +3,9 @@
 Status: **the white line-art man of 2026-11-19 (D183..D195) is replaced by Father Frost (D316..D319,
 2026-12-14).** The scheduler, suppression, lifecycle and layering rules of the first version stay;
 the figure, its timeline, colours, box and season are new. Separate annex, merged into `SPEC.md`
-later (merge map at the end).
+later (merge map at the end). **Since 2026-12-24 he is one of nine visitors (`docs/specs/visitors.md`, D383..D390):**
+his season is a setting, the switch moved to `[visitors]`, and who comes is drawn at random. His figure and motion are
+unchanged.
 
 Owner decisions (relayed by the coordinator on 2026-12-14):
 
@@ -112,18 +114,18 @@ sheet edges: right `R`, bottom `B`, top `Top`.
 
 ### FR-WAN-4 Scheduler and suppression (D187, D195, D319)
 
-- After `effects.wanderer` turns on (launch included) and after every appearance ends or is
+- After somebody in `[visitors]` is turned on (launch included) and after every appearance ends or is
   skipped, the next appearance is due after a random gap `U(45, 60)` s.
 - Application-wide, two appearance **starts** (any window) are at least 60 s apart (D195); a start
   blocked only by this is deferred to the end of that minute.
-- Hard conditions (checked when due; failing any one **skips** the cycle): `effects.wanderer` on;
-  **in season** (D319); not plain mode; theme not `daylight`; Reduce Motion off; the window is the
+- Hard conditions (checked when due; failing any one **skips** the cycle): somebody on;
+  **somebody may come now** (D319, D383); not plain mode; theme not `daylight`; Reduce Motion off; the window is the
   key window, visible, not minimised, not occluded; not the hotkey window; FR-WAN-3 passes.
-- Season (D319): the local month is 12, 1 or 2. `wanderer::in_season(month)` is the pure rule;
-  `season_now()` in `crates/inkterm-app/src/wanderer.rs` is the one place that reads the clock
-  (`localtime_r`), when a start is due; an unreadable clock is out of season. Off season the cycle
-  is skipped as `Skip::OffSeason` (the scheduler still wakes once per gap; no frames). The e2e
-  hook forces the season on, so tests never depend on today's date.
+- Season (D319): the local month is 12, 1 or 2; it counts only while `visitors.father_frost` is `auto` (D383).
+  `wanderer::in_season(month)` is the pure rule; `local_month()` in `crates/inkterm-app/src/wanderer.rs` reads the clock
+  (`localtime_r`) when a start is due; an unreadable clock is out of season. When nobody may come the cycle is skipped
+  as `Skip::Nobody` (the scheduler still wakes once per gap; no frames). The e2e hook names the visitor, so tests never
+  depend on today's date.
 - Soft conditions (checked when due; failing **defers** the start): no user input and no PTY output
   to the focused pane in the last 3 s; deferred to `max(last_input, last_output) + 3 s`, at most
   60 s, then skipped.
@@ -138,7 +140,7 @@ sheet edges: right `R`, bottom `B`, top `Top`.
 | Pane focus change within the visible tab, pane resize, window resize, split change | Fast fade-out over **150 ms**, then end; the next gap starts. |
 | Tab switch, pane close, window close, font zoom, scale change | End at once. |
 | Window loses key status, is occluded, minimised or hidden; hotkey window hides | End at once. |
-| `effects.wanderer` off, plain mode on, daylight theme, Reduce Motion on | Fade-out over 150 ms, then end; no new gap until conditions return. |
+| His switch off, plain mode on, daylight theme, Reduce Motion on | Fade-out over 150 ms, then end; no new gap until conditions return. |
 | Lamp moves over him | No effect; he is not lit. |
 | Selection, search, Export Text, Print, screenshots | Unaffected: he is not terminal content. |
 
@@ -159,18 +161,10 @@ sheet edges: right `R`, bottom `B`, top `Top`.
   uploaded (dirty rectangle, union with the previous frame's).
 - Scissor: the pane sheet rectangle; the box origin is in whole device px.
 
-### FR-WAN-7 Configuration and Settings (D191)
+### FR-WAN-7 Configuration and Settings (D191, D383, D384)
 
-```toml
-[effects]
-wanderer = true                  # in December, January and February Father Frost sometimes
-                                 # falls into the dark corner; off under Reduce Motion, in plain
-                                 # mode and in the daylight theme
-```
-
-- Key name unchanged (`effects.wanderer`), independent of `effects.enabled`, global, live reload.
-- Settings: Appearance > Motion, directly below "Letters fall when the screen clears": label
-  "Father Frost in the dark corner", hint "December to February; off while Reduce Motion is on".
+- `visitors.father_frost = "auto" | "on" | "off"`, General > Visitors: FR-VIS-1 and FR-VIS-2 of
+  `docs/specs/visitors.md`, which also says what an old `effects.wanderer` means.
 - Purely decorative; no accessibility element.
 
 ### FR-WAN-8 Cost (D192, D195, D213)

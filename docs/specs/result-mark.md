@@ -371,7 +371,7 @@ result_mark = true               # a small mark at the top-right of a pane when 
                                  # finishes (OSC 133 shell integration); off in plain mode
 ```
 
-- Global (not in profiles), live reload. Independent of `effects.enabled`, `effects.wanderer`
+- Global (not in profiles), live reload. Independent of `effects.enabled`, `[visitors]`
   and `shell_integration.prompt_marks`.
 - Off in plain mode (one running ends at once). Reduce Motion: the final pose for 1 s. Daylight:
   kept, own colours, no plate (D236, accepted low contrast). **Hotkey window:** shown like in any window; ends at once when it hides.

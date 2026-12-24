@@ -360,6 +360,10 @@ impl Win {
                 &mut self.panes.at_mut(pn).pane.selection_rows,
                 spans.clone(),
             );
+            if !damage.is_empty() || previous != spans {
+                // The letters the hunter shot are of the page as it was (FR-VIS-10).
+                self.letters_changed(pn, now);
+            }
             if invert && previous != spans {
                 // Rows of an older, taller selection are left out: they are no viewport rows
                 // of this snapshot (a converted blank row would blank the sheet).

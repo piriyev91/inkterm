@@ -1841,10 +1841,24 @@ pub fn unlit_ok(
     scale: f64,
     light: impl Fn([f32; 2]) -> f32,
 ) -> bool {
-    if !lamp_on || pane_w.is_nan() || pane_w < MIN_PANE_WIDTH {
+    let area = standing_box(right, bottom);
+    area_unlit(lamp_on, pane_w, MIN_PANE_WIDTH, area, scale, light)
+}
+
+/// [`unlit_ok`] for the `area` (pt) somebody needs unlit and the least width `min_w` (pt) of the
+/// pane they come to (FR-VIS-5).
+#[must_use]
+pub fn area_unlit(
+    lamp_on: bool,
+    pane_w: f64,
+    min_w: f64,
+    [x0, y0, x1, y1]: [f64; 4],
+    scale: f64,
+    light: impl Fn([f32; 2]) -> f32,
+) -> bool {
+    if !lamp_on || pane_w.is_nan() || pane_w < min_w {
         return false;
     }
-    let [x0, y0, x1, y1] = standing_box(right, bottom);
     let step = f64::from(GRID - 1);
     (0..GRID).all(|j| {
         let y = y0 + (y1 - y0) * f64::from(j) / step;

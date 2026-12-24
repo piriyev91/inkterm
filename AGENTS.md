@@ -16,13 +16,12 @@ that follows the cursor. For using the app, read `README.md`.
 
 `docs/handoff/` and `docs/specs/refactor-*.md` are history. Do not follow them as current state.
 
-## Current work (2026-12-23)
+## Current work (2026-12-24)
 
-- Released: v0.1.19.
-- For the next release, in [pull request 63](https://github.com/piriyev91/inkterm/pull/63): the lamp
-  leans to the Claude session that waits (`docs/specs/lamp-points.md`), 39 ready-made themes and the
-  `[background]` settings (`docs/specs/ready-themes.md`).
-- Next free decision number: D383.
+- Released: v0.1.20.
+- In the release after it: eight visitors of the dark corner beside Father Frost, drawn on the GPU, and
+  General > Visitors (`docs/specs/visitors.md`).
+- Next free decision number: D399.
 
 Keep this section current. `git log` and `CHANGELOG.md` have the rest.
 
@@ -82,6 +81,11 @@ of a release, the release is there without its DMG until that job has run; check
 `.sha256` and `appcast.xml`.
 
 ## Recipes
+
+**A new visitor of the dark corner.** One file in `crates/inkterm-render/src/visitor/figures/` (a pure
+function of the time that draws with the `Pen` of `kit.rs`), its `Spec` and name in `visitor.rs`, a key
+in `[visitors]` (`schema.rs`) with its row, `is_on` in `crates/inkterm-app/src/wanderer.rs`, then the
+table in `docs/specs/visitors.md`. The tests say when the atlas region or `reach` does not fit.
 
 **A new setting.** `crates/inkterm-config`: `schema.rs` (struct, default, `field!`), `rows.rs` (the
 Settings row and what dims it), `settings.rs` (`row_enabled`), the default-file snapshot. Then

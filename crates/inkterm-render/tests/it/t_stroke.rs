@@ -36,9 +36,11 @@ use inkterm_render::model::palette::ColorMode;
 use inkterm_render::skin::{PaneFocus, Skin};
 use inkterm_render::stroke::{
     ActorDraw, Atlas, AtlasLayout, Draw, FanBuilder, FigBox, FigureDraw, FigureGeometry, Figures,
-    Job, MARK_RANGE, Paint, Seg, StrokeLayer, set_cap_assert,
+    Job, MARK_RANGE, Paint, Seg, StrokeLayer, VisitorDraw, set_cap_assert,
 };
 use inkterm_render::text::{TextSystem, bundled_family};
+use inkterm_render::visitor::Visitor;
+use inkterm_render::wanderer::Anchor;
 use inkterm_render::window::{Chrome, PaneFrame, PaneId, SceneParams};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -811,6 +813,79 @@ fn stroke_wanderer_region_and_figures_coexist() {
     s.r.wanderer_release();
     assert!(s.r.figure_atlas().is_none() && !s.r.wanderer_live());
     assert_eq!(changed(&s.render(), &bare, 0).len(), 0);
+}
+
+/// A visitor resizes region 0 when it comes and when it goes, so the atlas is made anew under a
+/// living mark and a living actor: both are there on the very frame of either change, and the
+/// visitor on top of them changes no pixel of theirs (FR-VIS-7, D390).
+#[test]
+fn stroke_visitor_comes_and_goes_beside_a_mark_and_an_actor() {
+    let Some(gpu) = gpu() else { return };
+    let mut s = Scene::new(&gpu);
+    let sheet = s.geo.sheet;
+    let k = f64::from(SCALE);
+    let anchor = Anchor {
+        right: f64::from(sheet.x1) / k,
+        bottom: f64::from(sheet.y1) / k,
+        top: f64::from(sheet.y0) / k,
+    };
+    let draw = |v: Visitor, n: u32| {
+        let f = v.frame(n, &anchor).expect("frame");
+        let region = v.region_px(k).expect("region");
+        let (origin, size) = f.box_px(k, region);
+        VisitorDraw {
+            pane: PaneId(0),
+            region,
+            origin,
+            size,
+            draws: f.draws(k, origin),
+            fade: f.fade,
+            soft: f.soft_px(k),
+        }
+    };
+    let side = AtlasLayout::for_scale(SCALE).a;
+    let actor = ActorDraw {
+        pane: PaneId(0),
+        origin: [sheet.x0 as i32 + 40, sheet.y1 as i32 - side as i32 - 40],
+        rgba: Arc::new([0u8, 255, 0, 255].repeat((side * side) as usize)),
+        fade: 1.0,
+        version: 1,
+    };
+    let bare = s.render();
+    let mark = s.figure(1, 1.0, 0.4);
+    s.r.set_figures(std::slice::from_ref(&mark));
+    s.r.set_actors(std::slice::from_ref(&actor));
+    let before = s.render();
+    assert!(changed(&before, &bare, 8).len() > 1000, "mark and actor");
+    // One after the other without a release between them, then the end.
+    for (v, n) in [(Visitor::Duck, 150), (Visitor::Imp, 200)] {
+        s.r.set_visitor(draw(v, n));
+        let d = draw(v, n);
+        let with = s.render();
+        let more = changed(&with, &before, 0);
+        assert!(more.len() > 1000, "{v:?} shows");
+        let inside = |&(x, y): &(u32, u32)| {
+            let (x, y) = (x as i32 - d.origin[0], y as i32 - d.origin[1]);
+            (0..d.size[0] as i32).contains(&x) && (0..d.size[1] as i32).contains(&y)
+        };
+        assert!(more.iter().all(inside), "{v:?}: only its box changes");
+    }
+    s.r.wanderer_release();
+    assert_eq!(changed(&s.render(), &before, 0).len(), 0, "both stay");
+    // Father Frost's bitmap after a visitor: region 0 has his size again.
+    let l = AtlasLayout::for_scale(SCALE);
+    s.r.set_visitor(draw(Visitor::Duck, 150));
+    let _ = s.render();
+    let white = vec![255u8; (l.w0 * l.h0 * 4) as usize];
+    let at = [
+        sheet.x1 as i32 - l.w0 as i32 - 20,
+        sheet.y1 as i32 - l.h0 as i32 - 20,
+    ];
+    s.r.set_wanderer(PaneId(0), at, [l.w0, l.h0], &white, None);
+    let frost = changed(&s.render(), &before, 0);
+    assert!(frost.len() > (l.w0 * l.h0 / 2) as usize);
+    s.r.wanderer_release();
+    assert_eq!(changed(&s.render(), &before, 0).len(), 0);
 }
 
 // ---- slot lifecycle (stale pixels, duplicate draws, caps) ------------------------------------

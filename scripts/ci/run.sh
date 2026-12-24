@@ -28,7 +28,8 @@ FIXTURE_STAGES="fixture-pass fixture-fail fixture-skip fixture-skip-unlisted fix
 # e2e-* / bench* recipes that are deliberately not stages (D251); ci-meta checks the rest.
 EXCLUDED_RECIPES="bench-cat:part of bench (throughput run, builds and measures the release binary)
 bench-proto:prints numbers, no gate
-bench-ss-resize:standalone A/B bench of the server resize path; the gate is bench-session"
+bench-ss-resize:standalone A/B bench of the server resize path; the gate is bench-session
+bench-visitors:by hand after a change to a visitor; visitor_cost also runs in test (FR-VIS-8)"
 
 profile_stages() {
     case "$1" in

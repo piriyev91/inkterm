@@ -556,7 +556,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let q = ip - vec2<i32>(i32(f.dst.x), i32(f.dst.y));
             if (q.x >= 0 && q.y >= 0 && q.x < i32(f.dst.z) && q.y < i32(f.dst.w)) {
                 let t = textureLoad(figure_tex, vec2<i32>(i32(f.src.x), i32(f.src.y)) + q, 0);
-                paper = paper * (1.0 - t.a * f.colour.a) + f.colour.rgb * t.rgb * f.colour.a;
+                var alpha = f.colour.a;
+                if (f.params.z > f.params.y) {
+                    alpha *= clamp((f.params.z - px.x) / (f.params.z - f.params.y), 0.0, 1.0);
+                }
+                paper = paper * (1.0 - t.a * alpha) + f.colour.rgb * t.rgb * alpha;
             }
         }
 

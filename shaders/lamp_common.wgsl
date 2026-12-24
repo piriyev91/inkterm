@@ -8,7 +8,7 @@ struct FigBox {
     dst: vec4<f32>,        // box origin x, y and size w, h in window device px
     src: vec4<f32>,        // atlas region origin x, y and size w, h in px (same size as dst)
     colour: vec4<f32>,     // linear rgb, alpha factor
-    params: vec4<f32>,     // pane slot (-1 none), unused x3
+    params: vec4<f32>,     // pane slot (-1 none), soft right edge: whole left of y, gone at z (window px x; both 0: none), unused
 };
 
 struct Post {

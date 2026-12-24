@@ -339,8 +339,9 @@ mux-guard:
 
 # T-BENCH wan_cpu (FR-WAN-8): CPU of one appearance (5 rounds, median, hidden RELEASE binary with the
 # e2e hook minus a no-hook baseline) against the D192 budgets (12% over the appearance, 1.5% over 60 s hard); needs a GUI session.
-bench-wanderer:
-    cargo test --release --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --nocapture --test-threads=1 wanderer_cpu::
+# `just bench-wanderer duck` measures another visitor (FR-VIS-8).
+bench-wanderer visitor="father_frost":
+    INKTERM_BENCH_VISITOR={{visitor}} cargo test --release --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --nocapture --test-threads=1 wanderer_cpu::
 
 # T-BENCH actor_cpu: the application's CPU while an AI status clip loops, and its step on the main
 # thread (<= 0.50 ms). Run it alone.
@@ -361,6 +362,11 @@ bench-stroke-gpu:
         [ "$n" -gt 0 ] || { echo "bench-stroke-gpu: filter $f matches no test"; exit 1; }
     done
     cargo test --release --locked --offline -p inkterm-render --test it -- --ignored --nocapture --test-threads=1 t_stroke::stroke_gpu t_stroke::mark_gpu t_stroke::mark_cpu
+
+# T-BENCH visitors (FR-VIS-8): a frame of every visitor on the CPU (<= 0.3 ms) and the GPU time of its
+# stroke passes, offscreen at 2x.
+bench-visitors:
+    cargo test --release --locked --offline -p inkterm-render --test it -- --include-ignored --nocapture --test-threads=1 t_visitor::visitor_cost t_visitor::visitor_gpu
 
 # A default RELEASE build carries no trace of the e2e hook (the same test runs in `just test`
 # against the debug build).

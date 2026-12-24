@@ -720,14 +720,19 @@ impl Sky {
         sum / (last - first) as f32
     }
 
-    /// How far the snow raises Father Frost's ground where he stands (pt, negative: up; 0 on
-    /// bare ground or below an upper pane): the ground line over the x span of his standing
-    /// box (`wanderer::standing_box`) of the pane `anchor`, as he stands on it, in `area` at
-    /// `scale` px per pt. The unlit corner his appearance needs rises with it.
+    /// How far the snow raises a visitor's ground where he stands (pt, negative: up; 0 on
+    /// bare ground or below an upper pane): the ground line over the x span `[x0, x1]` (pt) of
+    /// the area he needs unlit (`Visitor::unlit_box`) in the pane `anchor`, as he stands on it,
+    /// in `area` at `scale` px per pt. That area rises with it.
     #[must_use]
-    pub(crate) fn stand_lift(&self, area: &Rect, scale: f32, anchor: &Anchor) -> f64 {
+    pub(crate) fn stand_lift(
+        &self,
+        area: &Rect,
+        scale: f32,
+        anchor: &Anchor,
+        [x0, x1]: [f64; 2],
+    ) -> f64 {
         let k = f64::from(scale);
-        let [x0, _, x1, _] = wanderer::standing_box(anchor.right, anchor.bottom);
         let depth = self.depth(area, scale, (x0 * k) as f32, (x1 * k) as f32);
         wanderer::snow_floor(anchor, f64::from(depth), f64::from(area.y1) / k, 0.0)
     }
@@ -2063,7 +2068,7 @@ mod shots;
 mod tests {
     use super::*;
     use crate::layout::tab::TabId;
-    use crate::wanderer::{Ctx, Out, WandererDriver, reset_app_clock};
+    use crate::wanderer::{Ctx, FROST, Out, WandererDriver, reset_app_clock};
     use inkterm_render::wanderer::sched::{Action, Conditions};
     use inkterm_render::wanderer::{self, Anchor, FALL, GROUND, Phase, Santa};
     use inkterm_render::window::ChromeItem;
@@ -2072,7 +2077,7 @@ mod tests {
     /// Every condition of the wanderer's scheduler met.
     pub(super) const OK: Conditions = Conditions {
         enabled: true,
-        season: true,
+        somebody: true,
         plain: false,
         daylight: false,
         reduce_motion: false,
@@ -2097,7 +2102,7 @@ mod tests {
         /// His pane is `sheet` (window px) over the weather `area`; he is due at `due` s.
         pub(super) fn new(area: Rect, sheet: Rect, scale: f32, due: f64) -> Self {
             reset_app_clock();
-            let mut d = WandererDriver::new(true, 7, 0.0, Instant::now());
+            let mut d = WandererDriver::new(FROST, 7, 0.0, Instant::now());
             d.force_due(due);
             let k = f64::from(scale);
             Self {
@@ -2133,6 +2138,7 @@ mod tests {
                     .map(|wait| t + f64::from(wait)),
                 ..OK
             };
+            let _ = self.d.choose(Some(1), |_| true);
             let action = self.d.tick(t, Some(self.ctx), || cond);
             if action == Action::Start {
                 sky.meet(self.d.body().cloned());
@@ -3604,17 +3610,20 @@ mod tests {
             bottom: f64::from(a.y1) / 2.0,
             top: 0.0,
         };
-        assert!(layer(0.0).stand_lift(&a, 2.0, &bottom).abs() < 1e-9);
+        let [x0, _, x1, _] = wanderer::standing_box(bottom.right, bottom.bottom);
+        assert!(layer(0.0).stand_lift(&a, 2.0, &bottom, [x0, x1]).abs() < 1e-9);
         let full = layer(PACKED_MAX_PT);
-        assert!((full.stand_lift(&a, 2.0, &bottom) + f64::from(PACKED_MAX_PT) - 3.5).abs() < 1e-3);
+        assert!(
+            (full.stand_lift(&a, 2.0, &bottom, [x0, x1]) + f64::from(PACKED_MAX_PT) - 3.5).abs()
+                < 1e-3
+        );
         let mut uneven = layer(0.0);
         // Snow only under the right half of his box: the mean over the box.
-        let [x0, _, x1, _] = wanderer::standing_box(bottom.right, bottom.bottom);
         let mid = (f64::midpoint(x0, x1) / f64::from(COL_PT)) as usize;
         for h in &mut uneven.packed[mid..(x1 / f64::from(COL_PT)) as usize] {
             *h = 20.0;
         }
-        let lift = uneven.stand_lift(&a, 2.0, &bottom);
+        let lift = uneven.stand_lift(&a, 2.0, &bottom, [x0, x1]);
         assert!(
             (-10.0 + 3.5 - 0.5..=-10.0 + 3.5 + 0.5).contains(&lift),
             "{lift}"
@@ -3623,7 +3632,7 @@ mod tests {
             bottom: bottom.bottom - 200.0,
             ..bottom
         };
-        assert!(full.stand_lift(&a, 2.0, &upper).abs() < 1e-9);
+        assert!(full.stand_lift(&a, 2.0, &upper, [x0, x1]).abs() < 1e-9);
     }
 
     /// On a full layer (45.5 pt) he stands 42 pt over the bottom edge: still on the plow's

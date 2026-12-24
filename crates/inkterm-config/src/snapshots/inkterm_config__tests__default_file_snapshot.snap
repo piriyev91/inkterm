@@ -301,9 +301,9 @@ volume = 0.5
 # Silent while Secure Keyboard Entry is on.
 mute_on_secure_input = true
 
-# Letter fall (FR-FX), wanderer (FR-WAN), result mark (FR-MARK), weather and AI status
-# animations. Global only, not in profiles. `enabled`, `sound`, `wanderer`, `result_mark`,
-# `weather` and `ai_motion*` apply at once; the physics keys apply to the next clear.
+# Letter fall (FR-FX), result mark (FR-MARK), weather and AI status animations. Global only,
+# not in profiles. `enabled`, `sound`, `result_mark`, `weather` and `ai_motion*` apply at
+# once; the physics keys apply to the next clear.
 [effects]
 # Letters fall when the screen is cleared; off: clears are instant (also off while macOS
 # Reduce Motion is on).
@@ -327,9 +327,6 @@ fade = 0.6
 max_glyphs = 4000
 # Landing ticks; only while sound.enabled = true.
 sound = true
-# In December, January and February Father Frost sometimes falls into the dark corner; off
-# while macOS Reduce Motion is on, in plain mode and in the daylight theme.
-wanderer = true
 # A small mark at the top-right of a pane when a command finishes (OSC 133 shell integration);
 # off in plain mode.
 result_mark = true
@@ -357,6 +354,29 @@ ai_motion_done = "random"
 # cross-mark | skull | x-eyes | melting | mind-blown | collision | bomb | bug | fire |
 # broken-chain | sweat | rolling-eyes | scream-cat.
 ai_motion_error = "random"
+
+# Who may come into the dark corner while the terminal rests (FR-VIS), one at random about
+# once a minute. Off while macOS Reduce Motion is on, in plain mode and in the daylight theme.
+[visitors]
+# Father Frost falls in, dusts himself off and walks away; auto: December to February, on: all
+# year, off: never. One of: auto | on | off.
+father_frost = "auto"
+# An astronaut plants a flag with a prompt on it.
+astronaut = true
+# A sweeper robot swallows an "error" and prints an "ok".
+robot = true
+# A ninja hunts a bug and leaves a log.
+ninja = true
+# A rubber duck reads your screen and scores you.
+duck = true
+# A snail carries a progress bar to 99%.
+snail = true
+# A raccoon "cracks" the glass; it is a sticker.
+raccoon = true
+# An imp blows up a crate "rm -rf"; it is a joke, nothing is deleted.
+imp = true
+# A hunter shoots letters off the page; they fly home, the text itself never changes.
+hunter = true
 
 # Shell integration (FR-SH).
 [shell_integration]

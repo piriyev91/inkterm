@@ -1615,8 +1615,8 @@ Decisions D183..D195 (D183..D186 superseded), D316..D319.
   pose; lamp off fails; panes narrower than 300 pt never qualify; a failed check skips the cycle.
 - **FR-WAN-4** Scheduler (D187): gap `U(45, 60)` s after enable (launch included) and after each
   appearance ends or is skipped; app-wide, starts are at least 60 s apart, an earlier start is
-  deferred to the minute's end (D195). Hard conditions skip the cycle: `effects.wanderer` on, in season (local month 12, 1 or 2,
-  D319), not plain mode, theme not `daylight`, Reduce Motion off (`MotionPolicy` seam of FR-FX-7), key window
+  deferred to the minute's end (D195). Hard conditions skip the cycle: somebody in `[visitors]` may come (Father Frost on `auto`:
+  local month 12, 1 or 2, D319, D383), not plain mode, theme not `daylight`, Reduce Motion off (`MotionPolicy` seam of FR-FX-7), key window
   visible, not minimised or occluded, not the hotkey window, FR-WAN-3 passes. Soft conditions
   defer the start to `max(last_input, last_output) + 3 s` (input or content-changing output in
   the focused pane within 3 s), at most 60 s, then skip. One one-shot deadline through
@@ -1633,10 +1633,9 @@ Decisions D183..D195 (D183..D186 superseded), D316..D319.
   hat, white fur and beard, black boots, gold buckle; no glow) into a fixed 218 x 168 pt box at
   device scale that follows him in x and y; shapes are clipped to the box; scissored to the pane
   sheet.
-- **FR-WAN-7** Configuration (D191): `effects.wanderer = true` (7), global, live, independent of
-  `effects.enabled`; Settings Appearance > Motion toggle "Father Frost in the dark corner" (hint
-  "December to February; off while Reduce Motion is on") below the letter-fall row; no
-  accessibility element.
+- **FR-WAN-7** Configuration (D383, D384): `visitors.father_frost = "auto"` (or `"on"`, `"off"`),
+  global, live, independent of `effects.enabled`; Settings General > Visitors; no accessibility
+  element. The eight visitors beside him: `docs/specs/visitors.md` (FR-VIS-1..10).
 - **FR-WAN-8** Cost (D192): 0 frames and only the one scheduler deadline while idle; during an
   appearance 24 fps, CPU <= 12% of one core averaged over the 13.1 s and <= 1.5% over any 60 s window (hard gate), rasterise + upload <= 1.0 ms
   per frame at 2x; back to 0 frames within one frame of `T = 13.1`; one bitmap and texture per
@@ -2201,14 +2200,12 @@ duration = 2.6                   # s, 0.5..5, whole effect; every glyph is gone 
 fade = 0.6                       # s, 0..duration, linear fade at the end; larger values clamped to duration
 max_glyphs = 4000                # 100..20000, live falling glyphs per window (FR-FX-8)
 sound = true                     # landing ticks; only while sound.enabled = true (FR-FX-6)
-wanderer = true                  # a figure sometimes walks into the dark corner; off under
-                                 # Reduce Motion, in plain mode and in the daylight theme (FR-WAN-*)
 # enabled and sound apply at once; the physics keys apply to the next trigger (FR-FX-7).
-# wanderer applies at once and is independent of enabled (FR-WAN-7, D191).
 result_mark = true               # a small mark at the top-right of a pane when a command
                                  # finishes (OSC 133 shell integration); off in plain mode
                                  # (FR-MARK-7, D205; live, global; the owner's Lottie clips)
-# Settings window: enabled and wanderer (Appearance) and sound (Sound) have rows; the physics keys are file only.
+# The visitors of the dark corner have their own section, [visitors] (docs/specs/visitors.md, D388).
+# Settings window: enabled (Appearance) and sound (Sound) have rows; the physics keys are file only.
 
 [shell_integration]
 notify_after_s = 30              # 0..86400

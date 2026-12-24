@@ -21,11 +21,11 @@ pub const APP_GAP: f64 = 60.0;
 #[allow(clippy::struct_excessive_bools)] // one flag per spec condition; order is in `hard_failure`
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Conditions {
-    /// `effects.wanderer`.
+    /// Some visitor is switched on (`[visitors]`).
     pub enabled: bool,
-    /// Father Frost's season: the local month is December, January or February
-    /// ([`super::in_season`]).
-    pub season: bool,
+    /// One of them may come now (FR-VIS-3): not when Father Frost alone is on, on `auto`, and
+    /// it is not his season ([`super::in_season`]).
+    pub somebody: bool,
     /// Plain mode.
     pub plain: bool,
     /// Daylight theme.
@@ -51,10 +51,10 @@ pub struct Conditions {
 /// Why a cycle was skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Skip {
-    /// `effects.wanderer` off.
+    /// Every visitor is off.
     Disabled,
-    /// Not December, January or February.
-    OffSeason,
+    /// Nobody who is on may come now.
+    Nobody,
     /// Plain mode.
     Plain,
     /// Daylight theme.
@@ -79,8 +79,8 @@ impl Conditions {
     pub fn hard_failure(&self) -> Option<Skip> {
         if !self.enabled {
             Some(Skip::Disabled)
-        } else if !self.season {
-            Some(Skip::OffSeason)
+        } else if !self.somebody {
+            Some(Skip::Nobody)
         } else if self.plain {
             Some(Skip::Plain)
         } else if self.daylight {
@@ -173,7 +173,7 @@ impl Scheduler {
         self.state
     }
 
-    /// `effects.wanderer` turned on (launch included): draws the first gap unless already armed.
+    /// The feature turned on (launch included): draws the first gap unless already armed.
     pub fn arm(&mut self, now: f64) {
         self.armed = true;
         if self.state == State::Off {
@@ -326,7 +326,7 @@ mod tests {
 
     const OK: Conditions = Conditions {
         enabled: true,
-        season: true,
+        somebody: true,
         plain: false,
         daylight: false,
         reduce_motion: false,
@@ -389,7 +389,7 @@ mod tests {
     fn wan_scheduler_suppression_hard() {
         let cases: [Case; 8] = [
             (|c| c.enabled = false, Skip::Disabled),
-            (|c| c.season = false, Skip::OffSeason),
+            (|c| c.somebody = false, Skip::Nobody),
             (|c| c.plain = true, Skip::Plain),
             (|c| c.daylight = true, Skip::Daylight),
             (|c| c.reduce_motion = true, Skip::ReduceMotion),

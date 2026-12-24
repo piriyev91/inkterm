@@ -8,6 +8,9 @@
 //! 1.5% of one core. The 60 s row is the HARD gate (energy); it binds first (0.9 s = 6.9% over
 //! the 13.1 s appearance).
 //!
+//! `INKTERM_BENCH_VISITOR=<name>` (`just bench-wanderer duck`) measures another visitor
+//! (FR-VIS-8) over its own length.
+//!
 //! Run it ALONE (`just bench-wanderer`, release, `--features e2e-hooks`, needs a GUI session for
 //! the hidden window): no parallel builds or tests, they distort the CPU times. Temporary HOME /
 //! XDG / TMPDIR; no installed Inkterm is touched.
@@ -15,6 +18,7 @@
 #![cfg(feature = "e2e-hooks")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use inkterm_render::visitor::Visitor;
 use std::process::Command;
 
 /// Budget: share of one core averaged over the appearance (D192).
@@ -37,11 +41,8 @@ fn cpu_children() -> f64 {
     secs(ru.ru_utime) + secs(ru.ru_stime)
 }
 
-/// Length of one appearance (s), `wanderer::DURATION`.
-const APPEARANCE: f64 = 13.1;
-
-/// CPU seconds of one hidden run of 21 s, with or without the hook.
-fn run(hook: bool, tag: &str) -> f64 {
+/// CPU seconds of one hidden run of 21 s, with the hook for a visitor or without it.
+fn run(hook: Option<&str>, tag: &str) -> f64 {
     let tmp = tempfile::Builder::new()
         .prefix(&format!("ik-wan-cpu-{tag}-"))
         .tempdir()
@@ -66,15 +67,18 @@ fn run(hook: bool, tag: &str) -> f64 {
             "-e",
             "/bin/sh",
             "-c",
-            "printf 'hello world\\n'; sleep 30",
+            // Enough text for the hunter's letters.
+            "i=0; while [ $i -lt 20 ]; do \
+             echo \"row $i sphinx of black quartz judge my vow and pack my box with five dozen jugs\"; \
+             i=$((i+1)); done; sleep 30",
         ]);
-    if hook {
-        cmd.env("INKTERM_WANDERER_E2E", "1");
+    if let Some(who) = hook {
+        cmd.env("INKTERM_WANDERER_E2E", who);
     }
     let out = cmd.output().expect("start inkterm");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.code() == Some(0), "inkterm failed\n{stderr}");
-    if hook {
+    if hook.is_some() {
         assert!(
             stderr.contains("wanderer e2e: ended"),
             "no appearance ran\n{stderr}"
@@ -90,15 +94,21 @@ fn wan_cpu() {
         eprintln!("skipped: measure the release build (just bench-wanderer)");
         return;
     }
+    let who = std::env::var("INKTERM_BENCH_VISITOR").unwrap_or_else(|_| "father_frost".to_owned());
+    let secs = Visitor::ALL
+        .into_iter()
+        .find(|v| v.name() == who)
+        .unwrap_or_else(|| panic!("no visitor {who:?}"))
+        .duration();
     let mut costs = Vec::new();
     for round in 0..ROUNDS {
-        let base = run(false, &format!("b{round}"));
-        let with = run(true, &format!("h{round}"));
+        let base = run(None, &format!("b{round}"));
+        let with = run(Some(&who), &format!("h{round}"));
         let cost = with - base;
         eprintln!(
-            "wan cpu round {round}: baseline {base:.3} s, with appearance {with:.3} s, \
-             cost {cost:.3} s = {:.2}% of one core over {APPEARANCE} s, {:.2}% over 60 s",
-            cost / APPEARANCE * 100.0,
+            "wan cpu {who} round {round}: baseline {base:.3} s, with appearance {with:.3} s, \
+             cost {cost:.3} s = {:.2}% of one core over {secs} s, {:.2}% over 60 s",
+            cost / secs * 100.0,
             cost / 60.0 * 100.0
         );
         costs.push(cost);
@@ -107,13 +117,13 @@ fn wan_cpu() {
     let mut sorted = costs.clone();
     sorted.sort_by(f64::total_cmp);
     let median = sorted[sorted.len() / 2];
-    let (share, share_60) = (median / APPEARANCE, median / 60.0);
+    let (share, share_60) = (median / secs, median / 60.0);
     eprintln!(
-        "wan cpu over {ROUNDS} rounds: median {median:.3} s = {:.2}% of one core over the \
+        "wan cpu {who} over {ROUNDS} rounds: median {median:.3} s = {:.2}% of one core over the \
          appearance, {:.2}% over a 60 s window; mean {mean:.3} s = {:.2}% / {:.2}%",
         share * 100.0,
         share_60 * 100.0,
-        mean / APPEARANCE * 100.0,
+        mean / secs * 100.0,
         mean / 60.0 * 100.0
     );
     assert!(

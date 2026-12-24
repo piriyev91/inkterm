@@ -137,6 +137,11 @@ impl FallDriver {
         self.cfg.params.max_glyphs
     }
 
+    /// The glyphs of the frame stepped last.
+    pub(crate) fn items(&self) -> &[FallItem] {
+        &self.items
+    }
+
     pub(crate) fn is_idle(&self) -> bool {
         self.fall.is_idle()
     }
@@ -322,7 +327,7 @@ fn convert_snapshot(
 /// that is gone). A reverse-video cell (SGR 7) takes its background colour as ink when it has
 /// one, else keeps its foreground (a paper-coloured glyph on paper would be invisible); the
 /// flag stays, it only feeds the ink seed.
-fn effective_cell(mut c: GridCell) -> GridCell {
+pub(crate) fn effective_cell(mut c: GridCell) -> GridCell {
     if c.flags & flags::REVERSE != 0 && c.bg != TermColor::Default {
         c.fg = c.bg;
     }

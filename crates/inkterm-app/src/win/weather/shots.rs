@@ -281,7 +281,7 @@ impl Play {
                     }
                 }
                 Out::End => scenes.iter_mut().for_each(|s| s.r.wanderer_release()),
-                Out::Idle => {}
+                Out::Idle | Out::Drawn(_) => {}
             });
         }
         self.sky.step(self.weather, &area, SCALE, DT);

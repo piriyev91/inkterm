@@ -1363,6 +1363,13 @@ impl Renderer {
             .set_wanderer(scale, pane, origin, size, rgba, dirty);
     }
 
+    /// A frame of a visitor (FR-VIS-7): drawn by the stroke layer in the next frame, above the
+    /// paper of its pane and below the ink; until [`Renderer::wanderer_release`].
+    pub fn set_visitor(&mut self, v: crate::stroke::VisitorDraw) {
+        let scale = self.glyphs.metrics().scale;
+        self.figs.set_visitor(scale, v);
+    }
+
     /// Drops the wanderer's region (the appearance ended): pass B composites it no more, and
     /// the atlas goes with it when no mark is alive.
     pub fn wanderer_release(&mut self) {

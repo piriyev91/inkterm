@@ -130,11 +130,13 @@ impl Win {
         fall_e2e::arm(self);
         if self.renderer.take_fall_dropped() {
             self.fall.end_all();
+            self.letters_home(now);
         }
         let rebuilds = self.renderer.glyph_rebuilds();
         if rebuilds != self.fall_rebuilds {
             self.fall_rebuilds = rebuilds;
             self.fall.end_all();
+            self.letters_home(now);
         }
         if self.fall.is_idle() && !self.renderer.fall_live() {
             // Also frees glyphs registered for a trigger that fell at once.
@@ -155,9 +157,9 @@ impl Win {
         let sounds = Rc::clone(&self.sounds);
         let mut land = |impact: f32| sounds.land(impact);
         let (step, items) = self.fall.step(t, gates, &mut land);
-        self.renderer.set_fall(items);
         let active = step.more || !items.is_empty();
-        if !step.more && items.is_empty() {
+        self.hand_fall();
+        if !active && !self.renderer.fall_live() {
             // Nothing falls any more: the glyph handles and buffers are released.
             self.renderer.fall_release();
         }

@@ -392,6 +392,22 @@ Implementation notes of the same change (no deviation from the SPEC): instance, 
 | D380 | FR-RT-9 | Behind text the picture is soft and never costs contrast; on by default. | Blur alone does not dim a bright moon. | Owner asked for a way; the way is a builder default |
 | D381 | FR-RT-10 | `background.shadow` darkens what the lamp does not light, for every scheme of the lamp theme. | One setting from no shadow to black. | Owner (2026-12-23); the default 0.5 is a builder default |
 | D382 | FR-RT-10 | Light paper stops at the contrast of its inks. | Dark ink on a black sheet cannot be read. | Builder default |
+| D383 | FR-VIS-1 | Father Frost has three values: auto (December to February, default), on (all year), off (never). | He could not be switched on by hand outside winter. | Owner (2026-12-24) |
+| D384 | FR-VIS-2 | His setting moves from Appearance to General, Visitors. | One place for everybody who comes. | Owner (2026-12-24) |
+| D385 | FR-VIS-5 | Eight new visitors share his place, rules and scheduler. | The corner lives all year. | Owner choice of the eight |
+| D386 | FR-VIS-3 | One at random among those switched on, never the same twice in a row. | Surprise. | Owner; no repeat is a builder default |
+| D387 | FR-VIS-1 | The new visitors are on by default. | Otherwise nobody finds them. | Builder default |
+| D388 | FR-VIS-1 | New table `[visitors]`; an old `effects.wanderer = false` turns all off, `true` means the defaults. | Who switched the corner off gets nothing new. | Builder default |
+| D389 | FR-VIS-7 | The new figures are drawn by the GPU stroke layer; Father Frost keeps his CPU raster. | Load; his pixels must not change. | Owner (2026-12-24) |
+| D390 | FR-VIS-7 | Region 0 of the atlas has the visitor's own size while it is alive; transient multisampled targets. | A rope or a start does not fit 168 pt; no memory when idle. | Builder default |
+| D391 | FR-VIS-5 | The courier drone is taken out before the release: seven visitors stay. | He tried the demo and did not want it. | Owner |
+| D392 | FR-VIS-10 | A letter hunter takes the drone's place: an own figure; 18 letters drop and fly home. | He asked for a hunter who shoots at the text. | Owner; the own figure is a builder default |
+| D393 | FR-VIS-9 | The new figures keep 70 pt nearer to the middle; Father Frost keeps his place. | They must not stand over the AI status actor. | Owner (2026-12-24) |
+| D394 | FR-VIS-9 | They come and go through a soft edge, may come beside an actor and stay when one starts. | An actor that starts changes nothing of the figure. | Builder default, in the approved mock-up |
+| D395 | FR-VIS-10 | Only the picture of the letters moves; a change of the text sends them home at once and he walks out. | The text is always readable and true. | Builder default |
+| D396 | FR-VIS-10 | He stays away with fewer than 15 letters in his zone. | Shooting at an empty page is no joke. | Builder default (owner: 15 to 20) |
+| D397 | FR-VIS-1, 10 | Every new visitor is on by default, he too; on snow the letters rest on the snow. | Off is a choice of the user. | Owner (2026-12-24) |
+| D398 | FR-VIS-10 | The hunter stays away while the pane's search or a notice is open, and with a side lamp whose ink glows in the dark. | A flying letter has no glow, and the search paints on the cells. | Builder, told to the owner (2026-12-24) |
 
 ## M6 closeout (WP13, 2026-11-18)
 

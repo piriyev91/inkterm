@@ -8,6 +8,7 @@ use crate::layout::tree::PaneId;
 use inkterm_config::schema::{AiBlocked, AiDone, AiError, AiWorking};
 use inkterm_render::actor::{Clip, ClipFile, Group};
 use inkterm_render::stroke::{ACTOR_SLOTS, ActorDraw, AtlasLayout};
+use inkterm_render::visitor::Visitor;
 use inkterm_term::{
     CellFlags, Color, NamedColor, ProgramKind, ProgramState, ProgramStatus, Snapshot,
 };
@@ -286,7 +287,8 @@ impl Win {
                 actor_e2e::changed(self.frames, actor.episode());
             }
             used = used + usize::from(has) - usize::from(had);
-            if has && self.wan_pane == Some(id) {
+            // The others stand beside it (FR-VIS-9).
+            if has && self.wan_pane == Some(id) && self.wan.who() == Some(Visitor::FatherFrost) {
                 self.wan_end(now);
             }
             if let Some(d) = self.actor_draw(id, t, &mut draw) {

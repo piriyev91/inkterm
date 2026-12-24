@@ -26,10 +26,10 @@ use image::{Rgba, RgbaImage};
 use inkterm_render::fall::{Fall, Frame, GlyphIn, Params, Rect as FRect, Trigger};
 use inkterm_render::fall_gpu::{FallGlyph, FallItem};
 use inkterm_render::gpu::{Gpu, Offscreen, Renderer, Strikes};
-use inkterm_render::grid::{CursorStyle, GridCell, GridCursor, GridRow};
+use inkterm_render::grid::{CursorStyle, GridCell, GridCursor, GridRow, flags};
 use inkterm_render::model::geometry::{Geometry, LayoutOpts, Rect};
 use inkterm_render::model::look::{EffectiveLook, Look, Scheme};
-use inkterm_render::model::palette::ColorMode;
+use inkterm_render::model::palette::{ColorMode, TermColor};
 use inkterm_render::skin::{PaneFocus, Skin};
 use inkterm_render::text::{TextSystem, bundled_family};
 use inkterm_render::window::{Chrome, PaneFrame, PaneId, SceneParams};
@@ -531,6 +531,67 @@ fn fall_night_mid_frame() {
         {
             assert_eq!(p, bare.get_pixel(x, y), "({x}, {y}) outside the sheet");
         }
+    }
+}
+
+/// FR-VIS-10: a letter drawn by the fall layer in its own cell is the letter of the page, so
+/// nothing jumps when the hunter's letters leave and come back.
+#[test]
+fn fall_letter_at_home_is_the_letter_of_the_page() {
+    let Some(gpu) = gpu() else { return };
+    for scheme in [Scheme::default(), Scheme::Night] {
+        let look = Look {
+            scheme,
+            ..Look::default()
+        };
+        let mut s = Scene::new_with(&gpu, 1, 48, 12, look);
+        s.set_screen(Screen::Full);
+        let geo = s.geos[0];
+        let id = PaneId(0);
+        let cells: Vec<(usize, usize)> = (0..12).map(|k| (1 + k % 10, 5 + 3 * k)).collect();
+        // Every other one is bold, italic and red.
+        for &(row, col) in cells.iter().step_by(2) {
+            let cell = &mut s.r.add_pane(id).row_mut(row).expect("row").cells[col];
+            cell.fg = TermColor::Indexed(1);
+            cell.flags |= flags::BOLD | flags::ITALIC;
+        }
+        let page = s.render();
+        let mut items = Vec::new();
+        for &(row, col) in &cells {
+            let r = s.r.add_pane(id).row_mut(row).expect("row");
+            let cell = std::mem::take(&mut r.cells[col]);
+            if cell.ch == ' ' {
+                continue;
+            }
+            let glyph = FallGlyph {
+                cell,
+                zerowidth: Vec::new(),
+                line_id: r.line_id,
+                col: col as u32,
+            };
+            items.push(FallItem {
+                pane: id,
+                x: geo.grid_x + (col as f32 + 0.5) * geo.cell_w,
+                y: geo.grid_y + (row as f32 + 0.5) * geo.cell_h,
+                rotation: 0.0,
+                opacity: 1.0,
+                glyph: s.r.fall_register(id, glyph),
+            });
+        }
+        assert!(items.len() >= 6, "{} letters", items.len());
+        let bare = s.render();
+        assert!(differing(&bare, &page, 8) > 300, "their cells are blank");
+        s.r.set_fall(&items);
+        let home = s.render();
+        let ink = differing(&bare, &page, 24);
+        let [off, far] = [24, 40].map(|by| differing(&home, &page, by));
+        eprintln!("{scheme:?}: of {ink} px of ink {off} are off by more than 24, {far} by 40");
+        // The layer fits its alpha to the paper without its texture (`fs_fall`), so the soft
+        // edges of a letter are a shade off, never a whole stroke.
+        assert!(
+            far == 0 && off * 10 < ink,
+            "{scheme:?}: {off} and {far} of {ink} px"
+        );
     }
 }
 

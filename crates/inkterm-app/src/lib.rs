@@ -75,6 +75,7 @@ mod tab_editor;
 #[cfg(debug_assertions)]
 mod ui_selftest;
 mod update;
+mod volley;
 mod wanderer;
 mod win;
 

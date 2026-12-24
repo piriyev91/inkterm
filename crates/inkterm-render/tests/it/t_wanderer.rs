@@ -42,7 +42,7 @@ use inkterm_render::window::{Chrome, PaneFrame, PaneId, SceneParams};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const GAP: f32 = 12.0;
-const SCALE: f32 = 2.0;
+pub(super) const SCALE: f32 = 2.0;
 const TOLERANCE: u8 = 2;
 const MIN_MATCH: f64 = 0.999;
 /// Courier Prime at 15 pt, 2x.
@@ -52,7 +52,7 @@ fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn gpu() -> Option<Gpu> {
+pub(super) fn gpu() -> Option<Gpu> {
     match Gpu::new(Gpu::instance(), None) {
         Ok(g) => Some(g),
         Err(e) => {
@@ -78,8 +78,8 @@ fn screen_text(r: usize, rows: usize) -> String {
     }
 }
 
-struct Scene {
-    r: Renderer,
+pub(super) struct Scene {
+    pub(super) r: Renderer,
     size: (u32, u32),
     geos: Vec<Geometry>,
     skins: Vec<Skin>,
@@ -88,7 +88,7 @@ struct Scene {
 }
 
 impl Scene {
-    fn new(gpu: &Gpu, panes: usize, cols: u32, rows: u32, style: InkStyle) -> Self {
+    pub(super) fn new(gpu: &Gpu, panes: usize, cols: u32, rows: u32, style: InkStyle) -> Self {
         let text = TextSystem::with_chain(&bundled_family(), None, 15.0, SCALE).expect("fonts");
         let mut r = Renderer::with_text(gpu, FORMAT, text);
         let m = r.cell_metrics();
@@ -138,7 +138,7 @@ impl Scene {
     }
 
     /// Fills every pane with text; `blocks` are (row, first col, last col) of full-block cells.
-    fn set_text(&mut self, blocks: &[(usize, usize, usize)]) {
+    pub(super) fn set_text(&mut self, blocks: &[(usize, usize, usize)]) {
         for (i, geo) in self.geos.clone().iter().enumerate() {
             let content = self.r.pane_mut(PaneId(i as u32)).expect("pane");
             for row in 0..geo.rows as usize {
@@ -171,7 +171,7 @@ impl Scene {
     }
 
     /// The anchor of pane `i` (its sheet edges in points).
-    fn anchor(&self, i: usize) -> Anchor {
+    pub(super) fn anchor(&self, i: usize) -> Anchor {
         let s = self.geos[i].sheet;
         let k = f64::from(SCALE);
         Anchor {
@@ -200,7 +200,7 @@ impl Scene {
             .light(self.skins[f].light_state(&self.geos[f], &self.eff))
     }
 
-    fn render(&mut self) -> RgbaImage {
+    pub(super) fn render(&mut self) -> RgbaImage {
         self.render_with(&Chrome::new())
     }
 
@@ -284,7 +284,7 @@ fn compare(a: &RgbaImage, b: &RgbaImage) -> (f64, RgbaImage) {
 }
 
 /// Compares (or with `INKTERM_UPDATE_GOLDEN=1` writes) a golden image.
-fn golden(name: &str, img: &RgbaImage) {
+pub(super) fn golden(name: &str, img: &RgbaImage) {
     let dir = repo().join("tests/golden");
     let path = dir.join(format!("{name}.png"));
     if std::env::var("INKTERM_UPDATE_GOLDEN").is_ok_and(|v| v == "1") {
@@ -311,7 +311,7 @@ fn golden(name: &str, img: &RgbaImage) {
     );
 }
 
-fn differing(a: &RgbaImage, b: &RgbaImage, tol: u8) -> usize {
+pub(super) fn differing(a: &RgbaImage, b: &RgbaImage, tol: u8) -> usize {
     a.pixels()
         .zip(b.pixels())
         .filter(|(pa, pb)| (0..3).any(|k| pa[k].abs_diff(pb[k]) > tol))

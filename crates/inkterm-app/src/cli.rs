@@ -107,8 +107,8 @@ pub struct Effects {
     pub enabled: bool,
     /// `effects.sound`: landing ticks (also needs `sound.enabled`).
     pub sound: bool,
-    /// `effects.wanderer`: Father Frost in the dark corner, December to February (FR-WAN-7).
-    pub wanderer: bool,
+    /// `[visitors]`: who may come into the dark corner (docs/specs/visitors.md).
+    pub visitors: inkterm_config::schema::Visitors,
     /// `effects.result_mark`: the command-result mark (FR-MARK-7).
     pub result_mark: bool,
     /// `effects.weather`: rain or snow in the dark part of the sheet (docs/specs/weather.md).
@@ -130,7 +130,7 @@ impl Default for Effects {
         Self {
             enabled: true,
             sound: true,
-            wanderer: true,
+            visitors: inkterm_config::schema::Visitors::default(),
             result_mark: true,
             weather: inkterm_config::schema::Weather::Clear,
             ai_motion: true,

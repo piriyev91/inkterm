@@ -1,16 +1,19 @@
-//! Father Frost in the dark corner of the window (FR-WAN-3..6, 8): the sources of the
-//! scheduler (key status, occlusion, hotkey window, the season, input and output stamps), the
-//! unlit check with the lamp's pose of the moment, the 24 fps frame that rasterises him and
-//! hands the bitmap to the renderer, and the lifecycle table. The logic is in
+//! The visitors of the dark corner of the window (FR-WAN-3..6, 8; FR-VIS-3..7): the sources of the
+//! scheduler (key status, occlusion, hotkey window, the month, input and output stamps), the
+//! unlit check with the lamp's pose of the moment, the 24 fps frame that
+//! hands Father Frost's bitmap or a visitor's shapes to the renderer, and the lifecycle table. The logic is in
 //! [`crate::wanderer::WandererDriver`]; this is the glue to the window's panes, renderer and
 //! clock.
 
 use super::{Win, rid};
-use crate::wanderer::{Ctx, Out, Switches, WandererDriver, season_now};
+use crate::volley::Volley;
+use crate::wanderer::{Ctx, Out, Switches, WandererDriver, anybody, local_month};
+use inkterm_config::schema::Visitors;
 use inkterm_render::model::lamp::LampField;
 use inkterm_render::model::look::ThemeKind;
+use inkterm_render::visitor::Visitor;
 use inkterm_render::wanderer::sched::{Action, Conditions};
-use inkterm_render::wanderer::{self, Anchor, unlit_ok};
+use inkterm_render::wanderer::{self, Anchor, area_unlit};
 use std::time::{Duration, Instant};
 
 /// What a frame step asks of the window (as the fall's `Step`).
@@ -58,14 +61,14 @@ impl Win {
         })
     }
 
-    /// Hands the driver the switches that gate him: `effects.wanderer`, Reduce Motion (the
+    /// Hands the driver the switches that gate him: `[visitors]`, Reduce Motion (the
     /// policy seam), plain mode and the daylight theme. Turning one off fades a running
     /// appearance out; turning it back on starts a new gap.
     pub(crate) fn wan_sync(&mut self) {
         let now = self.wan_time(Instant::now());
         let (plain, daylight) = (self.look.plain, self.look.theme == ThemeKind::Daylight);
         let sw = Switches {
-            cfg: self.opts_layout.effects.wanderer,
+            cast: self.opts_layout.effects.visitors,
             reduced: self.motion.reduce_motion(),
             plain,
             daylight,
@@ -91,6 +94,7 @@ impl Win {
     /// Ends the appearance at once and releases the bitmap and texture.
     pub(crate) fn wan_end(&mut self, now: Instant) {
         let t = self.wan_time(now);
+        self.letters_home(now);
         if self.wan.end_now(t) {
             self.sky.meet(None);
             self.wan_pane = None;
@@ -100,10 +104,11 @@ impl Win {
         }
     }
 
-    /// He keeps away while the lamp game is played, and does not come while an AI status actor
-    /// stands in the focused pane's corner.
+    /// They keep away while the lamp game is played. Father Frost does not come while an AI
+    /// status actor stands in the focused pane's corner; the others stand beside it (FR-VIS-9).
     fn wan_barred(&self) -> bool {
-        self.game.owns_lamp() || (!self.wan.running() && self.actor_in(self.model.focused()))
+        let waits = || self.actor_in(self.model.focused()) && !self.wan.others();
+        self.game.owns_lamp() || (!self.wan.running() && waits())
     }
 
     /// The next instant a wanderer step is due: the scheduler's one-shot, or the next 24 fps
@@ -125,6 +130,7 @@ impl Win {
         // Stamps of the focused pane (input: `write`, output: content-changing snapshot).
         if let Some(at) = self.wan_input.take() {
             self.wan.note_input(self.wan_time(at));
+            self.letters_home(now);
         }
         if let Some(at) = self.wan_output.take() {
             self.wan.note_output(self.wan_time(at));
@@ -138,11 +144,27 @@ impl Win {
         if !self.wan.due(t) {
             return false;
         }
-        let cond = self.wan_conditions(t);
+        let letters = self.pick_letters(focused);
+        let actor = self.actor_in(focused);
+        let who = self.wan.choose(local_month(), |v| match v {
+            Visitor::FatherFrost => !actor,
+            Visitor::Hunter => letters.as_ref().is_some_and(Volley::enough),
+            _ => true,
+        });
+        #[cfg(feature = "e2e-hooks")]
+        let who = wan_e2e::who().map_or(who, |forced| {
+            self.wan.force_next(forced);
+            Some(forced)
+        });
+        let cond = self.wan_conditions(t, who);
         let action = self.wan.tick(t, ctx, || cond);
         match action {
             Action::Start => {
                 self.wan_pane = Some(focused);
+                self.volley = letters.filter(|_| self.wan.who() == Some(Visitor::Hunter));
+                if let Some(v) = &self.volley {
+                    self.wan.aim(v.targets());
+                }
                 // From now on the plow keeps off the place he will land on.
                 self.sky.meet(self.wan.body().cloned());
                 wan_e2e::started(self);
@@ -160,10 +182,13 @@ impl Win {
 
     /// The conditions at the due time `t` (FR-WAN-4); the lamp check is FR-WAN-3 for the
     /// focused pane at the lamp's current pose, `light * vignette` before the bottom-model
-    /// floor. While the weather's snow plow is in the way of the place he would land on, the
+    /// floor, over the area `who` needs. While the weather's snow plow is in the way of the place he would land on, the
     /// start waits for it.
-    fn wan_conditions(&self, t: f64) -> Conditions {
+    fn wan_conditions(&self, t: f64, who: Option<Visitor>) -> Conditions {
         let forced = wan_e2e::forced();
+        let somebody = who.is_some();
+        // Nobody comes: any place will do, the cycle is skipped for that.
+        let who = who.unwrap_or(Visitor::FatherFrost);
         let eff = self.eff();
         let geo = self
             .slot_geo(self.model.focused())
@@ -179,21 +204,22 @@ impl Win {
         };
         // On the weather's snow he stands higher: the corner that must be unlit rises with his
         // ground (up to 42 pt on a full layer).
-        let lift = self
-            .weather_area()
-            .map_or(0.0, |area| self.sky.stand_lift(&area, geo.scale, &anchor));
+        let [x0, _, x1, _] = who.unlit_box(anchor.right, anchor.bottom);
+        let lift = self.weather_area().map_or(0.0, |area| {
+            self.sky.stand_lift(&area, geo.scale, &anchor, [x0, x1])
+        });
         let unlit = forced
-            || unlit_ok(
+            || area_unlit(
                 field.on,
                 f64::from(s.w()) / scale,
-                anchor.right,
-                anchor.bottom + lift,
+                who.min_pane_width(),
+                who.unlit_box(anchor.right, anchor.bottom + lift),
                 scale,
                 |p| field.light(&state, p) * field.vignette(p),
             );
         Conditions {
-            enabled: self.opts_layout.effects.wanderer,
-            season: forced || season_now(),
+            enabled: anybody(self.opts_layout.effects.visitors),
+            somebody,
             plain: self.look.plain,
             daylight: self.look.theme == ThemeKind::Daylight,
             reduce_motion: self.motion.reduce_motion(),
@@ -202,7 +228,7 @@ impl Win {
             unlit,
             app_until: None,
             plow_until: self.weather_area().and_then(|area| {
-                let span = wanderer::landing_span(&anchor).map(|x| (x * scale) as f32);
+                let span = who.stage(&anchor).map(|x| (x * scale) as f32);
                 let wait = self.sky.plow_blocks(&area, geo.scale, span, s.y1)?;
                 Some(t + f64::from(wait))
             }),
@@ -263,6 +289,10 @@ impl Win {
                 );
                 WanStep { draw: true }
             }
+            Out::Drawn(draw) => {
+                renderer.set_visitor(draw);
+                WanStep { draw: true }
+            }
             Out::End => {
                 renderer.wanderer_release();
                 self.wan_pane = None;
@@ -271,6 +301,7 @@ impl Win {
             }
         };
         if step.draw {
+            self.letters_step(now);
             // The weather meets him as he is in this frame (or no longer).
             self.sky.meet(self.wan.body().cloned());
         }
@@ -293,14 +324,15 @@ impl Win {
 
 /// Hook `INKTERM_WANDERER_E2E` for `tests/wanderer_e2e.rs`: forces the next
 /// appearance due one second after start and treats the (hidden) window as visible with an unlit
-/// corner, in season whatever the date; reports start, end and the frames rendered to stderr. Everything else is the
+/// corner; its value names the visitor (`Visitor::name`), anything else is Father Frost, whatever
+/// the date and `[visitors]` say. Reports start, end and the frames rendered to stderr. Everything else is the
 /// production path (scheduler deadline, 24 fps frames, release).
 ///
 /// Its companion for demos is `INKTERM_SNOW_E2E=<pt>` (`win/weather.rs`): the window starts
 /// with Snow weather in effect on a packed layer of that depth, whatever the config file says.
 #[cfg(feature = "e2e-hooks")]
 mod wan_e2e {
-    use super::Win;
+    use super::{Visitor, Win};
     use std::cell::RefCell;
     use std::time::Instant;
 
@@ -326,6 +358,13 @@ mod wan_e2e {
             *s.enabled
                 .get_or_insert_with(|| std::env::var_os(ENV).is_some())
         })
+    }
+
+    /// Who comes.
+    pub(super) fn who() -> Option<Visitor> {
+        let name = std::env::var_os(ENV)?;
+        let named = Visitor::ALL.into_iter().find(|v| name == v.name());
+        Some(named.unwrap_or(Visitor::FatherFrost))
     }
 
     pub(super) fn started(win: &Win) {
@@ -377,6 +416,6 @@ mod wan_e2e {
 pub(super) use wan_e2e::finish as e2e_finish;
 
 /// Builds a driver for a new window.
-pub(crate) fn driver(cfg: bool, now: f64, epoch: Instant) -> WandererDriver {
-    WandererDriver::new(cfg, seed(), now, epoch)
+pub(crate) fn driver(cast: Visitors, now: f64, epoch: Instant) -> WandererDriver {
+    WandererDriver::new(cast, seed(), now, epoch)
 }

@@ -631,6 +631,53 @@ pub static ROWS: &[Row] = &[
         "scroll.alt_screen_arrows",
         Toggle,
     ),
+    // ---- General > Visitors (FR-VIS-2) ----
+    Row::new(
+        General,
+        "Visitors",
+        "Father Frost",
+        "visitors.father_frost",
+        Segmented(&[("Auto", "auto"), ("On", "on"), ("Off", "off")]),
+    )
+    .hint("Auto: December to February; visitors come to the dark corner while you rest"),
+    Row::new(
+        General,
+        "Visitors",
+        "Astronaut",
+        "visitors.astronaut",
+        Toggle,
+    ),
+    Row::new(
+        General,
+        "Visitors",
+        "Sweeper robot",
+        "visitors.robot",
+        Toggle,
+    ),
+    Row::new(
+        General,
+        "Visitors",
+        "Bug hunter ninja",
+        "visitors.ninja",
+        Toggle,
+    ),
+    Row::new(General, "Visitors", "Rubber duck", "visitors.duck", Toggle),
+    Row::new(General, "Visitors", "99% snail", "visitors.snail", Toggle),
+    Row::new(
+        General,
+        "Visitors",
+        "Prankster raccoon",
+        "visitors.raccoon",
+        Toggle,
+    ),
+    Row::new(General, "Visitors", "Prankster imp", "visitors.imp", Toggle),
+    Row::new(
+        General,
+        "Visitors",
+        "Letter hunter",
+        "visitors.hunter",
+        Toggle,
+    ),
     // ---- Appearance ----
     Row::new(
         Appearance,
@@ -851,14 +898,6 @@ pub static ROWS: &[Row] = &[
         Toggle,
     )
     .hint("Off while Reduce Motion is on"),
-    Row::new(
-        Appearance,
-        "Motion",
-        "Father Frost in the dark corner",
-        "effects.wanderer",
-        Toggle,
-    )
-    .hint("December to February; off while Reduce Motion is on"),
     Row::new(
         Appearance,
         "Motion",

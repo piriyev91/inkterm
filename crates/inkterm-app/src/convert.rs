@@ -244,7 +244,11 @@ pub fn cursor(snap: &Snapshot, focused: bool, skin: CursorSkin) -> Option<GridCu
 /// Selected columns of viewport row `row`, first and last inclusive; `None` when the row has no
 /// selected cell. The one place a [`SelectionRange`] becomes per-row bounds, used by the
 /// highlighter spans and by the cell conversion so they cannot drift.
-fn selection_row_span(snap: &Snapshot, sel: SelectionRange, row: i64) -> Option<(usize, usize)> {
+pub(crate) fn selection_row_span(
+    snap: &Snapshot,
+    sel: SelectionRange,
+    row: i64,
+) -> Option<(usize, usize)> {
     let rows = i64::try_from(snap.rows).unwrap_or(0);
     if row < sel.start.row.max(0) || row > sel.end.row.min(rows - 1) {
         return None;

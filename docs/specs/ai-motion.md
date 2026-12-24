@@ -161,8 +161,9 @@ Group membership (62 clips; `scripts/noto-motion.tsv` is the source, D349):
   opens again during a looping episode the clip fades in again.
 - At most 4 actors per window: running ones keep their place, then the focused pane, then the
   latest episode.
-- The result mark (top-right) and the actor coexist, in the same pane too. The wanderer ends at
-  once (`wan_end`) when an actor starts in his pane and does not start in a pane with an actor.
+- The result mark (top-right) and the actor coexist, in the same pane too. Father Frost ends
+  at once (`wan_end`) when an actor starts in his pane and does not start in a pane with an actor;
+  the other visitors stand beside it (`visitors.md` FR-VIS-9).
 
 ### FR-ACT-4 Mood rules (D353)
 

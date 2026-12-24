@@ -42,6 +42,7 @@ pub mod scene;
 pub mod skin;
 pub mod stroke;
 pub mod text;
+pub mod visitor;
 pub mod wanderer;
 pub mod window;
 

@@ -336,7 +336,7 @@ pub(crate) fn derive_options(base: &Options, r: &Resolved, inherit_command: bool
     };
     o.sound_volume = c.sound.volume.clamp(0.0, 1.0);
     o.sound_mute_on_secure = c.sound.mute_on_secure_input;
-    o.effects = effects_of(&c.effects);
+    o.effects = effects_of(&c.effects, c.visitors);
     o.prompt_marks = c.shell_integration.prompt_marks;
     o.notify_after_s = c.shell_integration.notify_after_s;
     o.shell_inject = c.shell_integration.inject;
@@ -829,12 +829,12 @@ fn dec(x: f32) -> f64 {
     x.to_string().parse().unwrap_or_else(|_| f64::from(x))
 }
 
-/// `[effects]` as the app's options (the file's numbers are `f32`, the physics works in `f64`).
-fn effects_of(e: &schema::Effects) -> crate::cli::Effects {
+/// `[effects]` and `[visitors]` as the app's options (the file's numbers are `f32`, the physics works in `f64`).
+fn effects_of(e: &schema::Effects, visitors: schema::Visitors) -> crate::cli::Effects {
     crate::cli::Effects {
         enabled: e.enabled,
         sound: e.sound,
-        wanderer: e.wanderer,
+        visitors,
         result_mark: e.result_mark,
         weather: e.weather,
         ai_motion: e.ai_motion,

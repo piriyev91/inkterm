@@ -44,6 +44,7 @@ mod sidebar_input;
 mod sidebar_menu;
 mod sidebar_rename;
 pub(crate) mod tabbar;
+mod volley;
 #[cfg(feature = "e2e-hooks")]
 pub(crate) mod wake_e2e;
 mod wanderer;
@@ -575,10 +576,12 @@ pub(crate) struct Win {
     pub(crate) motion: Box<dyn crate::fall::MotionPolicy>,
     /// [`Renderer::glyph_rebuilds`] as of the last frame.
     pub(crate) fall_rebuilds: u64,
-    /// Father Frost in the dark corner of this window (`win/wanderer.rs`).
+    /// The visitors of the dark corner of this window (`win/wanderer.rs`).
     pub(crate) wan: crate::wanderer::WandererDriver,
     /// The pane the appearance in progress is in.
     pub(crate) wan_pane: Option<PaneId>,
+    /// The letters the hunter shoots at while he is there (`win/volley.rs`).
+    pub(crate) volley: Option<crate::volley::Volley>,
     /// Last write to a pane and last content-changing snapshot of it while it was the
     /// focused pane (the scheduler's soft conditions, FR-WAN-4); drained by `wan_tick`.
     pub(crate) wan_input: std::cell::Cell<Option<Instant>>,
@@ -1320,8 +1323,9 @@ impl Win {
             fall,
             motion,
             fall_rebuilds,
-            wan: wanderer::driver(opts.effects.wanderer, 0.0, clock0),
+            wan: wanderer::driver(opts.effects.visitors, 0.0, clock0),
             wan_pane: None,
+            volley: None,
             wan_input: std::cell::Cell::new(None),
             wan_output: std::cell::Cell::new(None),
             gfx: mark::MarkGfx::default(),

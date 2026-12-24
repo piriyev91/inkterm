@@ -27,6 +27,94 @@ fn field(stderr: &str, prefix: &str, key: &str) -> Option<u64> {
 #[test]
 #[ignore = "needs a GUI session (a hidden window): just e2e-wanderer"]
 fn one_appearance_runs_at_24_fps_and_then_nothing_renders() {
+    appearance("1", 13.1);
+}
+
+/// The same for the visitors drawn on the GPU (FR-VIS-7): the longest and the largest one.
+#[test]
+#[ignore = "needs a GUI session (a hidden window): just e2e-wanderer"]
+fn visitors_run_at_24_fps_and_then_nothing_renders() {
+    std::thread::scope(|s| {
+        s.spawn(|| appearance("raccoon", 14.6));
+        s.spawn(|| appearance("ninja", 13.4));
+        s.spawn(|| appearance("hunter", 15.4));
+    });
+}
+
+/// The page (window without the visitor's corner) `ms` after the start of a run with `who`, whose
+/// shell runs `then` after it has printed the text.
+fn page(who: &str, ms: u32, then: &str) -> Vec<u8> {
+    let tmp = tempfile::Builder::new()
+        .prefix("ik-wan-e2e-")
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path();
+    for sub in ["home", "config", "state", "tmp"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let shot = dir.join("shot.png");
+    let out = Command::new(env!("CARGO_BIN_EXE_inkterm"))
+        .env("HOME", dir.join("home"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("TMPDIR", dir.join("tmp"))
+        .env("INKTERM_WANDERER_E2E", who)
+        .args(["--bench-hidden", "--no-flicker", "--cursor-blink", "off"])
+        .args(["--shot-after", &ms.to_string()])
+        .arg(&shot)
+        .args(["--exit-after", &(ms + 1000).to_string()])
+        .args(["-e", "/bin/sh", "-c"])
+        .arg(format!(
+            "i=0; while [ $i -lt 20 ]; do \
+             echo \"row $i sphinx of black quartz judge my vow and pack my box with five dozen jugs\"; \
+             i=$((i+1)); done; {then} sleep 30"
+        ))
+        .output()
+        .expect("start inkterm");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("wanderer e2e: started"), "{stderr}");
+    let img = image::open(&shot).expect("the shot").to_rgba8();
+    // He stands in the lowest quarter; the text ends above it.
+    let (w, h) = img.dimensions();
+    image::imageops::crop_imm(&img, 0, 0, w, h * 7 / 10)
+        .to_image()
+        .into_raw()
+}
+
+/// FR-VIS-10 through the production path: letters leave the page, and after the appearance, or as
+/// soon as the page changes, it is the page it was, pixel for pixel.
+#[test]
+#[ignore = "needs a GUI session (a hidden window): just e2e-wanderer"]
+fn the_hunters_letters_come_home() {
+    // An output that leaves the page as it was.
+    let blank = "sleep 7; printf ' \\b';";
+    let [untouched, shot, after, called_off] = std::thread::scope(|s| {
+        [
+            ("duck", 10_800, ""),
+            ("hunter", 10_800, ""),
+            ("hunter", 24_000, ""),
+            ("hunter", 10_800, blank),
+        ]
+        .map(|(who, ms, then)| s.spawn(move || page(who, ms, then)))
+        .map(|run| run.join().expect("a run"))
+    });
+    let differ = |a: &[u8], b: &[u8]| {
+        assert_eq!(a.len(), b.len());
+        a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b).count()
+    };
+    assert!(
+        differ(&untouched, &shot) > 1000,
+        "letters are away: {}",
+        differ(&untouched, &shot)
+    );
+    assert_eq!(differ(&untouched, &after), 0, "after he has left");
+    assert_eq!(differ(&untouched, &called_off), 0, "after an output");
+}
+
+/// One appearance of `who`, `secs` long.
+fn appearance(who: &str, secs: f64) {
+    let (ms_due, n) = ((secs * 1000.0) as u64, (secs * 24.0).ceil() as u64);
     let tmp = tempfile::Builder::new()
         .prefix("ik-wan-e2e-")
         .tempdir()
@@ -40,20 +128,23 @@ fn one_appearance_runs_at_24_fps_and_then_nothing_renders() {
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("TMPDIR", dir.join("tmp"))
-        .env("INKTERM_WANDERER_E2E", "1")
+        .env("INKTERM_WANDERER_E2E", who)
         .env("RUST_BACKTRACE", "1")
         .args([
             "--bench-hidden",
-            // Started after ~1 s, 13.1 s long, then more than 5 s of quiet.
+            // Started after ~1 s, 13 to 15 s long, then more than 5 s of quiet.
             "--exit-after",
-            "21000",
+            "22000",
             "--no-flicker",
             "--cursor-blink",
             "off",
             "-e",
             "/bin/sh",
             "-c",
-            "printf 'hello world\\n'; sleep 30",
+            // Enough text for the hunter's letters.
+            "i=0; while [ $i -lt 20 ]; do \
+             echo \"row $i sphinx of black quartz judge my vow and pack my box with five dozen jugs\"; \
+             i=$((i+1)); done; sleep 30",
         ])
         .output()
         .expect("start inkterm");
@@ -73,18 +164,18 @@ fn one_appearance_runs_at_24_fps_and_then_nothing_renders() {
         .unwrap_or_else(|| panic!("the appearance never ended\n{stderr}"));
     let ms = field(&stderr, "wanderer e2e: ended", "ms").expect("duration");
     let drawn = field(&stderr, "wanderer e2e: ended", "wanderer_frames").expect("wanderer frames");
-    eprintln!("wanderer e2e: {ms} ms, {drawn} wanderer frames, {frames} frames");
+    eprintln!("wanderer e2e {who}: {ms} ms, {drawn} wanderer frames, {frames} frames");
     assert!(
-        (12900..=14100).contains(&ms),
-        "the appearance lasts 13.1 s: {ms} ms\n{stderr}"
+        (ms_due - 200..=ms_due + 1000).contains(&ms),
+        "the appearance of {who} lasts {secs} s: {ms} ms\n{stderr}"
     );
-    // 315 frames at 24 fps; frames may be skipped under load, never invented.
+    // Every frame at 24 fps (315 of Father Frost); frames may be skipped under load, never invented.
     assert!(
-        (265..=315).contains(&drawn),
-        "about 24 fps for 13.1 s: {drawn} wanderer frames\n{stderr}"
+        (n - 50..=n).contains(&drawn),
+        "about 24 fps for {secs} s: {drawn} wanderer frames\n{stderr}"
     );
     assert!(
-        (265..=330).contains(&frames),
+        (n - 50..=n + 15).contains(&frames),
         "rendered frames follow the wanderer's: {frames}\n{stderr}"
     );
     let after = field(

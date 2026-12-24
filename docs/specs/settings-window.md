@@ -145,6 +145,9 @@ rows follow them under sub-headings in the artboard's style ("Paper and ink", "K
 | *Sub-heading "Scrolling"* | | | |
 | Wheel lines per step | `scroll.multiplier` | Slider 1..100 | |
 | Arrow keys for the wheel in full-screen apps | `scroll.alt_screen_arrows` | Toggle | |
+| *Sub-heading "Visitors"* (FR-VIS-2) | | | |
+| Father Frost | `visitors.father_frost` | Segmented Auto / On / Off, hint "Auto: December to February; visitors come to the dark corner while you rest" | |
+| Astronaut, Sweeper robot, Bug hunter ninja, Rubber duck, 99% snail, Prankster raccoon, Prankster imp, Letter hunter | `visitors.astronaut`, `.robot`, `.ninja`, `.duck`, `.snail`, `.raccoon`, `.imp`, `.hunter` | Toggle (eight rows) | |
 
 **Appearance** - lede "The sheet, the ink and the room light."
 
@@ -173,7 +176,6 @@ rows follow them under sub-headings in the artboard's style ("Paper and ink", "K
 | Desk margin | `window.desk_margin` | Slider 0..40 pt | |
 | *Sub-heading "Motion"* | | | |
 | Letters fall when the screen clears | `effects.enabled` | Toggle, hint "Off while Reduce Motion is on" (row exists only while `effects.enabled` is in `schema::FIELDS`, i.e. once the clear-fall spec is merged) | |
-| Father Frost in the dark corner | `effects.wanderer` | Toggle, hint "December to February; off while Reduce Motion is on" (directly below "Letters fall when the screen clears"; row exists only while `effects.wanderer` is in `schema::FIELDS`; wanderer annex FR-WAN-7) | |
 
 **Lamp** - lede "The light at the bottom edge that follows your cursor."
 

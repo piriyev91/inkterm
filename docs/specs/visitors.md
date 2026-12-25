@@ -6,6 +6,10 @@ Father Frost's figure and motion do not change.
 
 Second round, 2026-12-24, after the owner tried a demo: the courier drone leaves, the letter hunter comes (FR-VIS-10,
 mock-up approved), and the new figures keep nearer to the middle, beside the AI status actor (FR-VIS-9).
+Amendment, 2026-12-25: `visitors.interval_s` replaces the random gap (D399); the letter hunter
+comes with fewer targets and searches the whole sheet when his corner has too few (D400), fires
+twelve shots in a 19.0 s appearance (D401), stays through output changes (D402) and keeps his
+whole body in the frame with a compact pellet wherever the letters are (D403).
 
 ## 1. Requirements
 
@@ -13,6 +17,7 @@ mock-up approved), and the new figures keep nearer to the middle, beside the AI 
 
 ```toml
 [visitors]
+interval_s = 45         # seconds between visitors, 5..600 (D399)
 father_frost = "auto"   # auto (December to February) | on (all year) | off (never)
 astronaut = true
 robot = true
@@ -25,6 +30,8 @@ hunter = true
 ```
 
 - Global, not in profiles, live reload. Independent of `effects.enabled`.
+- `interval_s` (5..600, default 45, D399) is the pause after each appearance or skipped cycle
+  and the app-wide minimum between two starts; a change moves a waiting start.
 - `effects.wanderer` leaves the schema and the default file. The parser still reads it without a warning (as it does
   `effects.snow`):
   - `true` means nothing: every visitor has its default. A file made by "Open config file" lists every key, so an explicit
@@ -34,7 +41,8 @@ hunter = true
 
 ### FR-VIS-2 Settings
 
-General, sub-heading **Visitors** at the end of the page: "Father Frost" (Auto / On / Off), then one toggle per visitor.
+General, sub-heading **Visitors** at the end of the page: "Time between visitors" (slider 5..600 s,
+step 1, default 45), "Father Frost" (Auto / On / Off), then one toggle per visitor.
 The row "Father Frost in the dark corner" leaves Appearance > Motion.
 
 ### FR-VIS-3 Who comes
@@ -43,7 +51,8 @@ The row "Father Frost in the dark corner" leaves Appearance > Motion.
 - When a start is due one of the pool is drawn at random, never the one that came last in the application unless it is
   the only one. The one drawn stays while the start is deferred; a skipped cycle draws again.
 - An empty pool skips the cycle (`Skip::Nobody`). With every visitor off the scheduler is disarmed: no wake-ups.
-- Gap, the app-wide minute, the 3 s of quiet and every suppression are those of FR-WAN-4 and apply to all.
+- Gap (`visitors.interval_s`), the app-wide interval, the 3 s of quiet and every suppression are
+  those of FR-WAN-4 and apply to all.
 
 ### FR-VIS-4 Switching off
 
@@ -61,7 +70,7 @@ The row "Father Frost in the dark corner" leaves Appearance > Motion.
 | `snail` | 13.2 s | Carries a progress bar; at 99% it falls asleep, wakes, the bar drops to 1%, it shows its tongue and shoots off |
 | `raccoon` | 14.6 s | Taps the glass with a hammer, it cracks, a shock, then it peels the crack off: a sticker |
 | `imp` | 14.2 s | A crate "rm -rf", a wire, a plunger, a spark; instead of a blast a sign "jk :)" springs out |
-| `hunter` | 15.4 s | Walks in with a blunderbuss, shoots six times at the text, letters drop, he leaves, they fly home (FR-VIS-10) |
+| `hunter` | 19.0 s | Walks in with a blunderbuss, shoots twelve times at the text, letters drop, he leaves, they fly home (FR-VIS-10) |
 
 - The teasing never touches the terminal's text, output, cursor or files, and resolves in the same appearance. All but
   the hunter draw only inside their own space; he moves the picture of some letters (FR-VIS-10).
@@ -108,20 +117,26 @@ The row "Father Frost in the dark corner" leaves Appearance > Motion.
 
 - An own figure: a small round woodsman, ginger beard, wine-red slouch hat with a mint feather, teal checked coat, brass
   blunderbuss.
-- Six shots, three letters each. A target is three letters or digits within five cells of one row. They are drawn at random
-  from the zone left of him: 280 to 520 pt from the right edge of the sheet and 50 to 340 pt above its floor. Different
+- Up to twelve shots, three letters each (D401). A target is three letters or digits within five cells of one row. They are drawn at random
+  from the zone left of him: 280 to 520 pt from the right edge of the sheet and 50 to 340 pt above its floor. When that zone
+  holds fewer than 15 letters, the whole sheet is searched instead, the cursor's own cell alone left out (D400). Different
   rows are preferred.
 - Not chosen: the cursor's row, wide cells, cells with a background, reverse video, an underline or a strike, selected
   cells, cells under an image. None while the pane's search or a notice is open, and none with a look whose ink glows in
   the dark (`ink.glow_in_shadow` with a side lamp): a flying letter has no glow of its own.
-- He is in the pool only when the zone has at least five such targets (15 letters), and fires as many as there are, six at
-  most.
+- He is in the pool when there is at least one such target (three letters), and fires as many shots as there are, twelve at
+  most (D400, D401; was five targets, 15 letters, six shots).
+- The atlas region covers his body at the right edge and every target for the whole appearance, so his body is never cut
+  out while he aims at letters anywhere on the sheet; a shot is a compact brass pellet with a short glow trail, not a line
+  from the muzzle to the target (D403).
 - A letter that is hit leaves its cell in the picture and is drawn by the falling-glyph layer (FR-FX-4) with its own glyph,
   colour and light: it drops, bounces and lies on the floor. After he has left, the letters fly home one by one; the last
   one is home before the appearance ends.
 - The text itself never changes: the terminal's grid, the selection, copy, search and VoiceOver read what they always read.
-- Everything goes home at once when the pane's content, selection, colours or size change, when a key is sent, when the
-  search opens, and with every end of the appearance. If he has not fired all his shots he calls it off: he lowers the gun and walks out.
+- Output that changes while he shoots (D402): a letter whose cell still holds its character stays away and its cell is
+  blanked again after the row is redrawn; only a letter whose cell changed goes home at once, and the hunter is not called
+  off by output. Selection, colours or size change, a key sent, the search opening and every end of the appearance send
+  every letter home at once. If he has not fired all his shots he calls it off: he lowers the gun and walks out.
 - Snow (FR-VIS-6): he stands on it, his shots go where the letters are, and a letter comes to rest on the snow's surface at
   the place where it lands.
 - No sound. The letters move with the figure's 24 fps, not with the display.
@@ -148,11 +163,11 @@ Measured values: section 4.
   theirs (`stroke_visitor_comes_and_goes_beside_a_mark_and_an_actor`).
 - Father Frost's goldens and `golden_images` do not change.
 - Soft edge: nothing of a new figure is drawn right of `R - 68`; a box without a soft edge gives the same pixels as before.
-- Hunter: his frames fit the region for targets in every corner of the zone; the choice of letters (each exclusion, too few,
-  same seed same letters); a letter at home drawn by the falling-glyph layer is the letter of the page; calling it off at any
-  time. In the real window (`the_hunters_letters_come_home`): letters are away, and after the end and after an output the
-  page is the page without him, pixel for pixel. The other reasons to go home (a key, the selection, the search, a rebuilt
-  atlas) take the same function and have no test of their own.
+- Hunter: his frames fit the region for targets in every corner of the zone; the region for targets across the sheet holds
+  every frame (D403); the choice of letters (each exclusion, too few, same seed same letters); a letter at home drawn by the falling-glyph layer is the letter of the page; calling it off at any
+  time. In the real window (`the_hunters_letters_come_home`): letters are away; an output that leaves the page as it was
+  does not call him off (D402); after the end the page is the page without him, pixel for pixel. The other reasons to go
+  home (a key, the selection, the search, a rebuilt atlas) take the same function and have no test of their own.
 
 ## 3. Decisions
 
@@ -170,14 +185,19 @@ Measured values: section 4.
 | D392 | A letter hunter comes in its place: an own figure, 18 letters drop and go home | Owner; own figure: builder, told to the owner |
 | D393 | The new figures keep 70 pt nearer to the middle, Father Frost does not | Owner (never over the AI actor) |
 | D394 | They come and go through a soft edge, may come beside an actor and stay when one starts | Builder, seen in the mock-up |
-| D395 | Only the picture of the letters moves; any change of the text sends them home and the hunter walks out | Builder, told to the owner |
+| D395 | Only the picture of the letters moves; any change of the text sends them home and the hunter walks out (amended by D402: only changed cells go home, output does not call him off) | Builder, told to the owner |
 | D396 | The hunter stays away with fewer than 15 letters in his zone | Builder (the owner asked for 15 to 20) |
 | D397 | All new visitors are on by default, he too; on snow the letters rest on the snow | Owner |
 | D398 | The hunter stays away while the search or a notice is open and with a side lamp whose ink glows in the dark | Builder, told to the owner |
+| D399 | `visitors.interval_s` replaces the random gap; General > Visitors slider | Owner |
+| D400 | The hunter comes with one target (three letters) and searches the whole sheet when his corner has too few | Owner report; fallback builder |
+| D401 | Twelve shots in a 19.0 s appearance; letters start home at 15.7 s | Owner; timings builder |
+| D402 | Output changes keep unchanged letters away and do not call him off | Owner report; mechanism builder |
+| D403 | The atlas region holds his body and every target; a pellet is a compact brass pellet with a short glow trail | Owner report; region and pellet builder |
 
 ## 4. Measurements
 
-2026-12-24, one Apple Silicon Mac, release, 2x. The whole application, hidden window: user and system CPU time of a run
+2026-12-24, one Apple Silicon Mac, release, 2x (before D401: the hunter's 15.4 s). The whole application, hidden window: user and system CPU time of a run
 with the visitor less the median of the runs without one, mean of two runs. "Pose" is the pose, flattening and hand-over of
 one frame alone (mean); GPU is the stroke passes of one frame (mean, timestamp queries). The CPU of the first
 eight rows is from before the soft edge of FR-VIS-9, on a page with one line; the last two rows are `just bench-wanderer NAME`,

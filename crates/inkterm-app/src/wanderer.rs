@@ -18,7 +18,7 @@ use inkterm_render::fall::splitmix64;
 use inkterm_render::stroke::VisitorDraw;
 use inkterm_render::visitor::{Visitor, hunt};
 use inkterm_render::wanderer::raster::{self, Outline, Raster};
-use inkterm_render::wanderer::sched::{APP_GAP, Action, Conditions, Scheduler};
+use inkterm_render::wanderer::sched::{Action, Conditions, Scheduler};
 use inkterm_render::wanderer::{self, Anchor, FPS, Santa};
 use inkterm_render::window::PaneId;
 
@@ -34,8 +34,8 @@ const SHIFT_HOLD: f64 = 0.75;
 
 thread_local! {
     /// When the last appearance of the application started, in any window (the UI thread owns
-    /// every window): starts are at least [`APP_GAP`] apart app-wide (FR-WAN-4, D195). A start
-    /// that is cut short still counts.
+    /// every window): starts are at least the visitor interval apart app-wide (FR-WAN-4, D195,
+    /// D399). A start that is cut short still counts.
     static LAST_START: Cell<Option<Instant>> = const { Cell::new(None) };
     /// Who it was: never the same one twice in a row (FR-VIS-3).
     static LAST_VISITOR: Cell<Option<Visitor>> = const { Cell::new(None) };
@@ -117,16 +117,16 @@ pub(crate) const FROST: Visitors = Visitors {
     ..Visitors::NOBODY
 };
 
-/// The earliest start the app-wide minimum allows, as seconds on the clock whose origin is
+/// The earliest start the app-wide interval allows, as seconds on the clock whose origin is
 /// `epoch` (`None`: no appearance has started yet).
-fn app_until(epoch: Instant) -> Option<f64> {
+fn app_until(epoch: Instant, interval: f64) -> Option<f64> {
     LAST_START.with(Cell::get).map(|s| {
         let rel = if s >= epoch {
             s.duration_since(epoch).as_secs_f64()
         } else {
             -epoch.duration_since(s).as_secs_f64()
         };
-        rel + APP_GAP
+        rel + interval
     })
 }
 
@@ -332,7 +332,7 @@ impl WandererDriver {
                 plain: false,
                 daylight: false,
             },
-            sched: Scheduler::new(seed),
+            sched: Scheduler::new(),
             live: None,
             next: None,
             dice: splitmix64(seed),
@@ -364,6 +364,8 @@ impl WandererDriver {
 
     fn sync(&mut self, now: f64) {
         if self.wanted() {
+            self.sched
+                .set_interval(now, f64::from(self.sw.cast.interval_s));
             self.sched.arm(now);
         } else {
             self.sched.disarm();
@@ -396,10 +398,21 @@ impl WandererDriver {
         anybody(cast)
     }
 
-    /// Gives the hunter who has just started what he shoots at (window pt, one per shot).
+    /// Gives the hunter who has just started what he shoots at (window pt, one per shot), and
+    /// sizes his atlas region to hold the hunter and the shots wherever the targets are (D403).
     pub(crate) fn aim(&mut self, targets: Vec<[f64; 2]>) {
         if let Some(l) = &mut self.live {
             l.targets = targets;
+            if l.who == Visitor::Hunter && !l.targets.is_empty() {
+                let scale = f64::from(l.ctx.scale.max(f32::EPSILON));
+                let [_, y0, x1, y1] = l.ctx.sheet.map(|v| f64::from(v) / scale);
+                let anchor = Anchor {
+                    right: x1,
+                    bottom: y1,
+                    top: y0,
+                };
+                l.art = Art::Shapes(hunt::region_px(&l.targets, &anchor, scale));
+            }
         }
     }
 
@@ -477,7 +490,7 @@ impl WandererDriver {
             return Action::Idle;
         }
         let mut cond = cond();
-        cond.app_until = app_until(self.epoch);
+        cond.app_until = app_until(self.epoch, f64::from(self.sw.cast.interval_s));
         let action = self.sched.poll(now, &cond);
         if matches!(action, Action::Skipped(_)) {
             self.next = None;
@@ -739,7 +752,7 @@ impl WandererDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use inkterm_render::wanderer::sched::{GAP_MAX, GAP_MIN, Skip};
+    use inkterm_render::wanderer::sched::{INTERVAL_DEFAULT, Skip};
     use inkterm_render::wanderer::{DURATION, FRAMES};
 
     /// The sheet of [`ctx`] in points (scale 2).
@@ -781,7 +794,7 @@ mod tests {
         reset_app_clock();
         let mut d = WandererDriver::new(FROST, 7, 0.0, Instant::now());
         let due = d.deadline().unwrap();
-        assert!((GAP_MIN..=GAP_MAX).contains(&due));
+        assert!((due - INTERVAL_DEFAULT).abs() < 1e-9);
         assert_eq!(tick(&mut d, due, ok), Action::Start);
         assert!(d.running());
         d
@@ -911,7 +924,7 @@ mod tests {
         // The switch coming back re-arms with a new gap.
         d.set_switches(t0 + 10.0, on);
         let due = d.deadline().unwrap();
-        assert!((GAP_MIN..=GAP_MAX).contains(&(due - (t0 + 10.0))));
+        assert!((due - (t0 + 10.0) - INTERVAL_DEFAULT).abs() < 1e-9);
     }
 
     #[test]
@@ -922,12 +935,12 @@ mod tests {
         c.visible = false;
         assert_eq!(tick(&mut d, due, || c), Action::Skipped(Skip::NotVisible));
         assert!(!d.running());
-        assert!(d.deadline().unwrap() > due + GAP_MIN - 1e-9);
+        assert!((d.deadline().unwrap() - (due + INTERVAL_DEFAULT)).abs() < 1e-9);
         assert_eq!(d.frames, 0);
     }
 
     #[test]
-    fn wan_two_windows_starts_are_60s_apart() {
+    fn wan_two_windows_starts_are_the_interval_apart() {
         reset_app_clock();
         let epoch = Instant::now();
         let mut a = WandererDriver::new(FROST, 3, 0.0, epoch);
@@ -936,13 +949,16 @@ mod tests {
         assert_eq!(tick(&mut a, due, ok), Action::Start);
         // The key window switches to B: A's appearance ends at once.
         assert!(a.end_now(due + 3.0));
-        // B's start comes due 7 s after A's start: deferred (not skipped) to the minute's end.
+        // B's start comes due 7 s after A's start: deferred (not skipped) to the interval's end.
         b.force_due(due + 7.0);
         assert_eq!(tick(&mut b, due + 7.0, ok), Action::Deferred);
         assert!(!b.running());
-        assert!((b.deadline().unwrap() - (due + APP_GAP)).abs() < 1e-6);
-        // At the minute's end it starts: a start cut short still counted, the end did not.
-        assert_eq!(tick(&mut b, due + APP_GAP + 1e-6, ok), Action::Start);
+        assert!((b.deadline().unwrap() - (due + INTERVAL_DEFAULT)).abs() < 1e-6);
+        // At the interval's end it starts: a start cut short still counted, the end did not.
+        assert_eq!(
+            tick(&mut b, due + INTERVAL_DEFAULT + 1e-6, ok),
+            Action::Start
+        );
         assert!(b.running());
     }
 
@@ -950,8 +966,8 @@ mod tests {
     fn wan_app_gap() {
         reset_app_clock();
         // Fake clock, two windows with forced early dues over 20 minutes: no two starts are
-        // closer than 60 s, and a start due early only for that reason is deferred to the
-        // minute's end, never skipped.
+        // closer than the interval, and a start due early only for that reason is deferred
+        // to the interval's end, never skipped.
         let epoch = Instant::now();
         let mut w = [
             WandererDriver::new(FROST, 21, 0.0, epoch),
@@ -984,7 +1000,10 @@ mod tests {
                         deferred += 1;
                         let at = d.deadline().unwrap();
                         let last = *starts.last().unwrap();
-                        assert!((at - (last + APP_GAP)).abs() < 1e-6, "{at} vs {last}");
+                        assert!(
+                            (at - (last + INTERVAL_DEFAULT)).abs() < 1e-6,
+                            "{at} vs {last}"
+                        );
                     }
                     Action::Skipped(why) => {
                         // Never from the minimum or the deferral limit: only the key-window
@@ -1001,7 +1020,7 @@ mod tests {
         assert!(starts.len() >= 10, "{} starts", starts.len());
         for p in starts.windows(2) {
             assert!(
-                p[1] - p[0] >= APP_GAP - 1e-9,
+                p[1] - p[0] >= INTERVAL_DEFAULT - 1e-9,
                 "starts {} and {}",
                 p[0],
                 p[1]
@@ -1010,6 +1029,43 @@ mod tests {
         assert!(deferred > 0, "the minimum deferred some start");
         // Skips only come from the invisible window (hard condition), never from the minimum.
         assert!(skipped > 0);
+    }
+
+    #[test]
+    fn visitor_interval_setting_controls_the_gap_live() {
+        reset_app_clock();
+        let mut d = WandererDriver::new(FROST, 31, 0.0, Instant::now());
+        assert!((d.deadline().unwrap() - INTERVAL_DEFAULT).abs() < 1e-9);
+        // Switching only the interval while waiting moves the pending start.
+        let mut cast = FROST;
+        cast.interval_s = 5;
+        let on = Switches {
+            cast,
+            reduced: false,
+            plain: false,
+            daylight: false,
+        };
+        d.set_switches(2.0, on);
+        assert!((d.deadline().unwrap() - 7.0).abs() < 1e-9);
+        cast.interval_s = 120;
+        d.set_switches(3.0, Switches { cast, ..on });
+        assert!((d.deadline().unwrap() - 123.0).abs() < 1e-9);
+        // Another window defers to the same configured interval after a start.
+        let epoch = Instant::now();
+        reset_app_clock();
+        let mut a = WandererDriver::new(FROST, 32, 0.0, epoch);
+        cast.interval_s = 10;
+        a.set_switches(0.0, Switches { cast, ..on });
+        let due = a.deadline().unwrap();
+        assert!((due - 10.0).abs() < 1e-9);
+        let mut b = WandererDriver::new(FROST, 33, 0.0, epoch);
+        b.set_switches(0.0, Switches { cast, ..on });
+        assert_eq!(tick(&mut a, due, ok), Action::Start);
+        assert!(a.end_now(due + 2.0));
+        b.force_due(due + 3.0);
+        assert_eq!(tick(&mut b, due + 3.0, ok), Action::Deferred);
+        assert!((b.deadline().unwrap() - (due + 10.0)).abs() < 1e-9);
+        assert_eq!(tick(&mut b, due + 10.0, ok), Action::Start);
     }
 
     #[test]
@@ -1022,7 +1078,7 @@ mod tests {
         // The deadline passed while the window was occluded: a new gap, no start at once.
         d.resume(due + 100.0);
         let next = d.deadline().unwrap();
-        assert!((due + 100.0 + GAP_MIN..=due + 100.0 + GAP_MAX).contains(&next));
+        assert!((next - (due + 100.0 + INTERVAL_DEFAULT)).abs() < 1e-9);
         assert_eq!(tick(&mut d, due + 100.0, ok), Action::Idle);
         assert!(!d.running());
     }
@@ -1034,13 +1090,13 @@ mod tests {
         assert!(d.bytes() > 0);
         let mut drawn = 0;
         let mut t = t0;
+        let mut end = None;
         // Frames at 24 fps for the whole appearance.
         while t < t0 + DURATION + 0.2 {
-            if matches!(
-                d.frame(t, Some(&ctx()), ANCHOR, |_, _| 0.0),
-                Out::Draw { .. }
-            ) {
-                drawn += 1;
+            match d.frame(t, Some(&ctx()), ANCHOR, |_, _| 0.0) {
+                Out::Draw { .. } => drawn += 1,
+                Out::End => end = Some(t),
+                _ => {}
             }
             t += 1.0 / FPS;
         }
@@ -1049,9 +1105,12 @@ mod tests {
         assert_eq!(d.bytes(), 0, "bitmap released");
         // 5 s after the end: no frame, and the only deadline is the scheduler's one-shot.
         let frames = d.frames;
-        let end = t;
+        let end = end.expect("the end frame");
         let due = d.deadline().unwrap();
-        assert!(due >= end - 0.2 + GAP_MIN - 1e-6);
+        assert!(
+            (due - (end + INTERVAL_DEFAULT)).abs() < 1e-9,
+            "{due} vs {end}"
+        );
         let mut k = 0.0;
         while k < 5.0 {
             assert_eq!(
@@ -1077,7 +1136,10 @@ mod tests {
         c.somebody = false;
         assert_eq!(tick(&mut d, due, || c), Action::Skipped(Skip::Nobody));
         assert!(!d.running());
-        assert!(d.deadline().unwrap() > due + GAP_MIN - 1e-9, "a new gap");
+        assert!(
+            (d.deadline().unwrap() - (due + INTERVAL_DEFAULT)).abs() < 1e-9,
+            "a new gap"
+        );
         assert_eq!(d.frames, 0);
     }
 
@@ -1338,8 +1400,13 @@ mod tests {
                 assert_eq!(is_on(c.visitors, o), o == v, "{v:?} {o:?}");
             }
         }
+        assert!(FIELDS.iter().any(|f| f.path() == "visitors.interval_s"));
         let keys = FIELDS.iter().filter(|f| f.section == "visitors").count();
-        assert_eq!(keys, Visitor::ALL.len());
+        assert_eq!(
+            keys,
+            Visitor::ALL.len() + 1,
+            "the visitors and their interval"
+        );
         assert!(!anybody(Visitors::NOBODY));
         // Nobody at all: no deadline, so no wake-ups.
         let d = WandererDriver::new(Visitors::NOBODY, 1, 0.0, Instant::now());
@@ -1368,7 +1435,7 @@ mod tests {
     #[test]
     fn a_hunter_who_calls_it_off_leaves_early() {
         let targets = hunt::SAMPLE.map(|p| [ANCHOR.right - 70.0 + p[0], ANCHOR.bottom + p[1]]);
-        for (off, fired, saved) in [(1.0, 0, 6.4), (6.2, 3, 2.4), (9.5, 6, 0.0)] {
+        for (off, fired, saved) in [(1.0, 0, 10.05), (6.2, 3, 6.05), (9.5, 9, 2.75)] {
             let (mut d, t0) = visit(Visitor::Hunter);
             d.aim(targets.to_vec());
             let mut called = false;
@@ -1386,7 +1453,7 @@ mod tests {
                     o => panic!("{off}: {o:?} at {}", t - t0),
                 }
                 let (_, aimed) = d.hunt().expect("he hunts");
-                assert_eq!(aimed.len(), if called { fired } else { 6 });
+                assert_eq!(aimed.len(), if called { fired } else { hunt::SHOTS.len() });
                 if let Some(q) = aimed.first() {
                     // 10 pt of snow under him: his target is 10 pt lower for him.
                     assert!((q[0] - hunt::SAMPLE[0][0]).abs() < 1e-9);
@@ -1403,6 +1470,24 @@ mod tests {
                 "{off}: {frames}"
             );
         }
+    }
+
+    /// Aimed at letters across the sheet, his atlas region holds the hunter and every shot
+    /// (D403: a far target used to clip his body out of the region).
+    #[test]
+    fn a_hunter_aimed_at_far_letters_gets_a_region_for_him_and_them() {
+        let (mut d, t0) = visit(Visitor::Hunter);
+        let targets: Vec<[f64; 2]> = (0..hunt::SHOTS.len())
+            .map(|k| [[30.0, 40.0], [700.0, 350.0]][k % 2])
+            .collect();
+        d.aim(targets.clone());
+        let want = hunt::region_px(&targets, &ANCHOR, 2.0);
+        let Out::Drawn(v) = d.frame(t0 + 5.0, Some(&ctx()), ANCHOR, |_, _| 0.0) else {
+            panic!("he is on the sheet");
+        };
+        assert_eq!(v.region, want);
+        assert!(v.size[0] > 0 && v.size[0] <= v.region[0]);
+        assert!(v.size[1] > 0 && v.size[1] <= v.region[1]);
     }
 
     /// `who` alone is on and starts at the time returned.

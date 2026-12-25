@@ -3,11 +3,13 @@
 //! which moves the letters. Points, y down.
 
 use super::kit::{P2, bump, ease, hash, lerp, smooth};
-use super::{Anchor, INSET};
+use super::{Anchor, BELOW, INSET, SOFT};
 use std::f64::consts::PI;
 
 /// When he fires (s).
-pub const SHOTS: [f64; 6] = [4.6, 5.3, 6.0, 6.7, 7.4, 8.1];
+pub const SHOTS: [f64; 12] = [
+    4.6, 5.2, 5.8, 6.4, 7.0, 7.6, 8.2, 8.8, 9.4, 10.0, 10.6, 11.2,
+];
 /// Letters that drop with one shot.
 pub const PER_SHOT: usize = 3;
 /// Fewer targets than this and he does not come (15 letters).
@@ -21,8 +23,8 @@ const BARREL: f64 = 50.0;
 /// Speed of a pellet (pt/s).
 const PELLET: f64 = 1500.0;
 /// The first letter flies home (s), each after it a little later, for [`FLY`] seconds.
-const HOME_AT: f64 = 12.3;
-const HOME_STEP: f64 = 0.11;
+const HOME_AT: f64 = 15.7;
+const HOME_STEP: f64 = 0.06;
 const FLY: f64 = 0.75;
 /// The middle of a letter that lies on the floor is this far above it.
 const REST: f64 = 7.5;
@@ -31,13 +33,19 @@ const GRAVITY: f64 = 1500.0;
 const ZONE_X: P2 = [280.0, 520.0];
 const ZONE_Y: P2 = [50.0, 340.0];
 /// The targets of the approved mock-up in his coordinates (the tests and the goldens).
-pub const SAMPLE: [P2; 6] = [
+pub const SAMPLE: [P2; 12] = [
     [-305.5, -290.5],
     [-353.5, -233.5],
     [-317.5, -328.5],
     [-425.5, -176.5],
     [-344.5, -214.5],
     [-434.5, -271.5],
+    [-380.5, -250.5],
+    [-400.5, -190.5],
+    [-330.5, -300.5],
+    [-460.5, -230.5],
+    [-360.5, -150.5],
+    [-420.5, -310.5],
 ];
 
 /// The part of the sheet his targets come from: `[x0, y0, x1, y1]`, window points.
@@ -49,6 +57,22 @@ pub fn zone(a: &Anchor) -> [f64; 4] {
         a.right - ZONE_X[0],
         a.bottom - ZONE_Y[0],
     ]
+}
+
+/// The least atlas region (px) that holds the hunter's body and every shot aimed at `targets`
+/// (window pt) for the whole appearance (D403): the body at the right edge, the sheet's right
+/// soft edge and floor, and a margin around each target for the pellet and the impact star.
+#[must_use]
+pub fn region_px(targets: &[P2], a: &Anchor, scale: f64) -> [u32; 2] {
+    // The hunter stands in the lowest 380 pt and the rightmost 330 pt of the sheet.
+    let (mut x0, mut y0) = (a.right - 330.0, (a.bottom - 380.0).max(a.top));
+    for p in targets {
+        x0 = x0.min(p[0] - 45.0);
+        y0 = y0.min(p[1] - 45.0);
+    }
+    let w = (((a.right - SOFT[1] - x0) * scale).ceil().max(1.0) as u32) + 2;
+    let h = (((a.bottom + BELOW - y0) * scale).ceil().max(1.0) as u32) + 2;
+    [w, h]
 }
 
 /// A window point in his coordinates, on ground shifted by `shift` (pt, negative: up).
@@ -91,9 +115,9 @@ pub fn fired(t: f64) -> usize {
 #[must_use]
 pub fn call_off(t: f64) -> Option<[f64; 2]> {
     if t < 3.85 {
-        Some([3.85, 10.25])
-    } else if t < 8.6 {
-        Some([t.max(4.35), 8.6])
+        Some([3.85, 13.9])
+    } else if t < 12.25 {
+        Some([t.max(4.35), 12.25])
     } else {
         None
     }
@@ -185,7 +209,7 @@ mod tests {
     #[test]
     fn a_letter_waits_drops_rests_and_goes_home() {
         let at = [300.0, 200.0];
-        for i in 0..18 {
+        for i in 0..SHOTS.len() * PER_SHOT {
             let (hit, floor) = (5.0, 500.0);
             let j = i % 3;
             let p = |t| place(i, j, at, t, hit, floor);
@@ -210,7 +234,8 @@ mod tests {
             assert!(n > 150 && (last[0] - at[0]).hypot(last[1] - at[1]) < 3.0);
         }
         // The last one is home before the end.
-        assert_eq!(place(17, 2, at, 15.0, 9.0, 500.0), Place::Home);
+        let last = SHOTS.len() * PER_SHOT - 1;
+        assert_eq!(place(last, 2, at, 19.0, 11.0, 500.0), Place::Home);
     }
 
     /// A letter whose cell is nearer to the floor than it can lie stays on its line.
@@ -225,13 +250,13 @@ mod tests {
 
     #[test]
     fn calling_it_off_joins_equal_poses() {
-        assert_eq!(call_off(1.0), Some([3.85, 10.25]));
-        assert_eq!(call_off(4.0), Some([4.35, 8.6]));
-        assert_eq!(call_off(6.2), Some([6.2, 8.6]));
-        assert_eq!(call_off(9.0), None);
+        assert_eq!(call_off(1.0), Some([3.85, 13.9]));
+        assert_eq!(call_off(4.0), Some([4.35, 12.25]));
+        assert_eq!(call_off(6.2), Some([6.2, 12.25]));
+        assert_eq!(call_off(12.5), None);
         assert_eq!(
-            [fired(4.5), fired(4.6), fired(7.0), fired(9.0)],
-            [0, 1, 4, 6]
+            [fired(4.5), fired(4.6), fired(7.0), fired(11.2)],
+            [0, 1, 5, 12]
         );
     }
 

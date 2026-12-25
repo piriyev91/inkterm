@@ -6,10 +6,10 @@ use super::{Win, rid};
 use crate::convert;
 use crate::fall::{PaneGeo, effective_cell};
 use crate::layout::tree::PaneId;
-use crate::volley::{Letter, State, Volley, pick};
+use crate::volley::{Letter, State, Volley, pick, pick_everywhere};
 use inkterm_render::fall_gpu::{FallGlyph, FallItem};
 use inkterm_render::grid::GridCell;
-use inkterm_render::visitor::hunt::{self, PER_SHOT, Place};
+use inkterm_render::visitor::hunt::{self, MIN_SHOTS, PER_SHOT, Place};
 use inkterm_render::wanderer::{self, Anchor};
 use std::time::Instant;
 
@@ -38,12 +38,17 @@ impl Win {
         let (geo, _) = self.slot_geo(id)?;
         let pane = self.pane_ref(id).filter(|_| self.letters_may(id))?;
         let geo = PaneGeo::of(&geo);
-        let letters = pick(
-            &pane.snap,
-            &geo,
-            hunt::zone(&anchor(&geo)),
-            super::wanderer::seed(),
-        );
+        let a = anchor(&geo);
+        let seed = super::wanderer::seed();
+        let mut letters = pick(&pane.snap, &geo, hunt::zone(&a), seed);
+        // Too few letters in his corner: search the whole sheet, the cursor's cell alone left
+        // out; one target (three letters) is enough for him to come (D400).
+        if letters.len() < MIN_SHOTS * PER_SHOT {
+            let all = pick_everywhere(&pane.snap, &geo, seed ^ 0x9E37_79B9);
+            if all.len() > letters.len() {
+                letters = all;
+            }
+        }
         Some(Volley::new(id, letters))
     }
 
@@ -71,6 +76,9 @@ impl Win {
         let mut rows = Vec::new();
         volley.items.clear();
         for (i, l) in volley.letters.iter_mut().enumerate() {
+            if matches!(l.state, State::Home) {
+                continue;
+            }
             let Some(hit) = hunt::hit_at(&targets, l.shot) else {
                 continue;
             };
@@ -184,11 +192,38 @@ impl Win {
         self.force_frame = true;
     }
 
-    /// The page of pane `id` changed.
+    /// The page of pane `id` changed (D402): a letter whose cell still holds its character
+    /// stays away and its cell is blanked again after the row was converted; only a letter
+    /// whose cell changed goes home. The hunter is not called off by output.
     pub(crate) fn letters_changed(&mut self, id: PaneId, now: Instant) {
-        if self.volley.as_ref().is_some_and(|v| v.pane == id) {
-            self.letters_home(now);
+        let Some(v) = self.volley.as_mut().filter(|v| v.pane == id) else {
+            return;
+        };
+        let Some(slot) = self.panes.get(id) else {
+            return;
+        };
+        let mut rows = Vec::new();
+        for l in &mut v.letters {
+            if !matches!(l.state, State::Away(_)) {
+                continue;
+            }
+            if slot
+                .pane
+                .snap
+                .cell(l.row, l.col)
+                .is_some_and(|c| c.ch == l.ch)
+            {
+                rows.push(l.row);
+            } else {
+                l.state = State::Home;
+            }
         }
+        rows.sort_unstable();
+        rows.dedup();
+        for row in rows {
+            self.draw_row(id, row);
+        }
+        self.letters_step(now);
     }
 
     /// Gives the renderer everything that flies: the glyphs of the clears and the hunter's.

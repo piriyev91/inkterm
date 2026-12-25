@@ -1,4 +1,4 @@
-//! The letter hunter: a small round woodsman with a blunderbuss. He looks at the text, fires six
+//! The letter hunter: a small round woodsman with a blunderbuss. He looks at the text, fires twelve
 //! times at it, blows the smoke off and walks out. When he fires and where the pellets go is
 //! [`super::super::hunt`]; the letters are the application's.
 
@@ -22,8 +22,8 @@ const LIP: u32 = 0x7c2f22;
 const SMOKE: u32 = 0xe6dacd;
 /// He walks in until, out from and to (s).
 const INN: f64 = 2.9;
-const OUT: f64 = 10.6;
-const END: f64 = 13.4;
+const OUT: f64 = 14.0;
+const END: f64 = 17.0;
 /// Where he comes from and goes to.
 const AWAY: f64 = 98.0;
 const STRIDE: f64 = 34.0;
@@ -60,8 +60,8 @@ impl Pose {
             walk,
             u,
             kick: 0.0,
-            up: ease(t, 3.85, 4.35) * (1.0 - ease(t, 8.6, 9.0)),
-            blow: ease(t, 8.6, 9.0) * (1.0 - ease(t, 9.9, 10.25)),
+            up: ease(t, 3.85, 4.35) * (1.0 - ease(t, 12.25, 12.65)),
+            blow: ease(t, 12.25, 12.65) * (1.0 - ease(t, 13.55, 13.9)),
             look: ease(t, 2.9, 3.15) * (1.0 - ease(t, 3.6, 3.9)),
             bob: if walk {
                 1.8 * (u * PI * 1.2).sin().abs()
@@ -136,7 +136,7 @@ fn coat(p: &mut Pen) {
 
 fn head(p: &mut Pen, o: &Pose) {
     let t = o.t;
-    let nod = 5.0 * bump(t, 9.95, 10.2) - 7.0 * o.up + 3.0 * o.look;
+    let nod = 5.0 * bump(t, 13.6, 13.9) - 7.0 * o.up + 3.0 * o.look;
     p.save()
         .at(-1.0, -59.0)
         .rot(nod)
@@ -154,7 +154,7 @@ fn head(p: &mut Pen, o: &Pose) {
         INK,
     );
     // Beard in three locks, the nose above it.
-    let (puff, wag) = (o.blow * bump(t, 9.0, 9.8), o.swing(1.6));
+    let (puff, wag) = (o.blow * bump(t, 12.65, 13.45), o.swing(1.6));
     let beard = mv(-14.0, -10.0)
         .q(-17.0, 2.0, -11.0, 9.0)
         .q(-9.0 + wag, 16.0, -5.0, 11.0)
@@ -231,9 +231,15 @@ fn shot(p: &mut Pen, a: f64, k: usize, q: P2, deg: f64, h: f64) {
     }
     if a < h {
         let g = a / h;
-        let (tail, tip) = (mix(m, q, (g - 0.16).max(0.0)), mix(m, q, g));
-        p.line_a(pl(&[tail, tip]), 1.6, 0xf6e3b4, 0.7)
-            .fill(el(tip[0], tip[1], 2.8, 2.8), INK);
+        let (dx, dy) = (q[0] - m[0], q[1] - m[1]);
+        let len = dx.hypot(dy).max(1.0);
+        let tip = mix(m, q, g);
+        // A compact brass pellet with a short glow trail, not a bar across the page (D403).
+        let back = (11.0 / len).min(g);
+        let tail = mix(m, q, g - back);
+        p.line_a(pl(&[tail, tip]), 2.0, 0xf6e3b4, 0.5)
+            .fill(el(tip[0], tip[1], 3.5, 3.0), 0x4a3520)
+            .fill(el(tip[0], tip[1], 2.4, 1.9), 0xf2ca6b);
     }
     for i in 0..7 {
         let i = f64::from(i);
@@ -276,7 +282,7 @@ pub(in super::super) fn hunter(t: f64, p: &mut Pen) {
         lerp(d, aim(&targets, k), turn)
     });
     let o = o;
-    let face = if t > 10.2 { -turn(t, 10.4, 0.3) } else { 1.0 };
+    let face = if t > 13.9 { -turn(t, 14.1, 0.3) } else { 1.0 };
     p.shadow(o.x, 21.0, 0.0);
     p.save().at(o.x + o.kick * 3.4, 0.0).scale(face, 1.0);
     leg(p, &o, 6.0, 0.5, 0x49324f);
@@ -318,7 +324,7 @@ pub(in super::super) fn hunter(t: f64, p: &mut Pen) {
     if o.blow > 0.5 {
         for i in 0..6 {
             let i = f64::from(i);
-            let a = t - 9.05 - i * 0.12;
+            let a = t - 12.7 - i * 0.12;
             if a > 0.0 && a < 0.7 {
                 let r = 2.4 + 5.0 * a;
                 let y = -74.0 - 14.0 * a + 5.0 * (hash(i) - 0.5);

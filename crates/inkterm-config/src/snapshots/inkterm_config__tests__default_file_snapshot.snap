@@ -1,5 +1,6 @@
 ---
 source: crates/inkterm-config/src/lib.rs
+assertion_line: 59
 expression: default_config_toml()
 ---
 # Inkterm configuration (SPEC 7).
@@ -355,9 +356,12 @@ ai_motion_done = "random"
 # broken-chain | sweat | rolling-eyes | scream-cat.
 ai_motion_error = "random"
 
-# Who may come into the dark corner while the terminal rests (FR-VIS), one at random about
-# once a minute. Off while macOS Reduce Motion is on, in plain mode and in the daylight theme.
+# Who may come into the dark corner while the terminal rests (FR-VIS), one at random,
+# with a pause between them set by interval_s. Off while macOS Reduce Motion is on, in
+# plain mode and in the daylight theme.
 [visitors]
+# Seconds between one visitor and the next. Range 5..600.
+interval_s = 45
 # Father Frost falls in, dusts himself off and walks away; auto: December to February, on: all
 # year, off: never. One of: auto | on | off.
 father_frost = "auto"

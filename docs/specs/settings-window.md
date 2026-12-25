@@ -146,6 +146,7 @@ rows follow them under sub-headings in the artboard's style ("Paper and ink", "K
 | Wheel lines per step | `scroll.multiplier` | Slider 1..100 | |
 | Arrow keys for the wheel in full-screen apps | `scroll.alt_screen_arrows` | Toggle | |
 | *Sub-heading "Visitors"* (FR-VIS-2) | | | |
+| Time between visitors | `visitors.interval_s` | Slider 5..600 s, step 1 (D399), hint "Seconds between one visitor and the next" | |
 | Father Frost | `visitors.father_frost` | Segmented Auto / On / Off, hint "Auto: December to February; visitors come to the dark corner while you rest" | |
 | Astronaut, Sweeper robot, Bug hunter ninja, Rubber duck, 99% snail, Prankster raccoon, Prankster imp, Letter hunter | `visitors.astronaut`, `.robot`, `.ninja`, `.duck`, `.snail`, `.raccoon`, `.imp`, `.hunter` | Toggle (eight rows) | |
 

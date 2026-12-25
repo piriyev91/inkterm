@@ -82,6 +82,8 @@ pub enum Unit {
     Degrees,
     /// Milliseconds.
     Millis,
+    /// Seconds.
+    Seconds,
 }
 
 impl Unit {
@@ -103,6 +105,7 @@ impl Unit {
             Self::Points => " pt",
             Self::Degrees => "\u{b0}",
             Self::Millis => " ms",
+            Self::Seconds => " s",
         }
     }
 }
@@ -391,7 +394,7 @@ use Control::{Button, Colour, Number, Segmented, Select, Shortcut, Swatches, Tex
 use Section::{
     Advanced, Appearance, General, Hotkey, Lamp as LampSection, Sound, Text as TextSection,
 };
-use Unit::{Degrees, Millis, Percent, Plain, Points};
+use Unit::{Degrees, Millis, Percent, Plain, Points, Seconds};
 
 const LAMP: &[Dep] = &[Dep::Lamp];
 const LAMP_THEME: &[Dep] = &[Dep::LampTheme];
@@ -632,6 +635,14 @@ pub static ROWS: &[Row] = &[
         Toggle,
     ),
     // ---- General > Visitors (FR-VIS-2) ----
+    Row::new(
+        General,
+        "Visitors",
+        "Time between visitors",
+        "visitors.interval_s",
+        slider(5.0, 600.0, 1.0, Seconds),
+    )
+    .hint("Seconds between one visitor and the next"),
     Row::new(
         General,
         "Visitors",

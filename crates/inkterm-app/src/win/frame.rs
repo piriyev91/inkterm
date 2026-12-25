@@ -360,9 +360,8 @@ impl Win {
                 &mut self.panes.at_mut(pn).pane.selection_rows,
                 spans.clone(),
             );
-            if !damage.is_empty() || previous != spans {
-                // The letters the hunter shot are of the page as it was (FR-VIS-10).
-                self.letters_changed(pn, now);
+            if previous != spans {
+                self.letters_home(now);
             }
             if invert && previous != spans {
                 // Rows of an older, taller selection are left out: they are no viewport rows
@@ -382,6 +381,7 @@ impl Win {
             let watch_row = cur
                 .row
                 .filter(|_| eff.strike && self.panes.at(pn).pane.snap.display_offset == 0);
+            let had_damage = !damage.is_empty();
             for row in damage {
                 let before = (watch_row == Some(row))
                     .then(|| content!(self, pn).row(row))
@@ -416,6 +416,10 @@ impl Win {
                         }
                     }
                 }
+            }
+            if had_damage {
+                // The letters the hunter shot stay of the page as it was (FR-VIS-10, D402).
+                self.letters_changed(pn, now);
             }
             let ids: Vec<u64> = (0..self.panes.at(pn).geo.rows as usize)
                 .map(|r| {

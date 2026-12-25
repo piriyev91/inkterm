@@ -37,7 +37,7 @@ fn visitors_run_at_24_fps_and_then_nothing_renders() {
     std::thread::scope(|s| {
         s.spawn(|| appearance("raccoon", 14.6));
         s.spawn(|| appearance("ninja", 13.4));
-        s.spawn(|| appearance("hunter", 15.4));
+        s.spawn(|| appearance("hunter", 19.0));
     });
 }
 
@@ -82,8 +82,9 @@ fn page(who: &str, ms: u32, then: &str) -> Vec<u8> {
         .into_raw()
 }
 
-/// FR-VIS-10 through the production path: letters leave the page, and after the appearance, or as
-/// soon as the page changes, it is the page it was, pixel for pixel.
+/// FR-VIS-10 through the production path: letters leave the page; output that leaves the page
+/// as it was does not call the hunter off (D402); after the appearance it is the page it was,
+/// pixel for pixel.
 #[test]
 #[ignore = "needs a GUI session (a hidden window): just e2e-wanderer"]
 fn the_hunters_letters_come_home() {
@@ -109,7 +110,11 @@ fn the_hunters_letters_come_home() {
         differ(&untouched, &shot)
     );
     assert_eq!(differ(&untouched, &after), 0, "after he has left");
-    assert_eq!(differ(&untouched, &called_off), 0, "after an output");
+    assert!(
+        differ(&untouched, &called_off) > 1000,
+        "output that left the page as it was called him off: {}",
+        differ(&untouched, &called_off)
+    );
 }
 
 /// One appearance of `who`, `secs` long.
@@ -134,7 +139,7 @@ fn appearance(who: &str, secs: f64) {
             "--bench-hidden",
             // Started after ~1 s, 13 to 15 s long, then more than 5 s of quiet.
             "--exit-after",
-            "22000",
+            "32000",
             "--no-flicker",
             "--cursor-blink",
             "off",

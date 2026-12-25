@@ -155,6 +155,34 @@ fn visitor_hunter_fits_with_targets_in_every_corner() {
     assert!((0..2).all(|k| (2.0..14.0).contains(&(region[k] - most[k]))));
 }
 
+/// The region the application gives the hunter for letters anywhere on the sheet holds every
+/// frame's bounds (D403: a far target used to clip his body out of the region).
+#[test]
+fn hunter_region_for_far_targets_holds_every_frame() {
+    let v = Visitor::Hunter;
+    let corners = [
+        [20.0, 60.0],
+        [780.0, 60.0],
+        [20.0, 630.0],
+        [780.0, 630.0],
+        [20.0, 60.0],
+        [780.0, 630.0],
+    ];
+    let region = hunt::region_px(&corners, &A, 2.0);
+    for shift in [0.0, -42.0] {
+        let targets = corners.map(|p| hunt::to_figure(p, &A, shift));
+        for n in 0..frames(v) {
+            let f = v.frame_at_targets(n, &A, &targets).expect("frame");
+            let b = f.bounds;
+            assert!(
+                (b[2] - b[0]) * 2.0 <= f64::from(region[0])
+                    && (b[3] - b[1]) * 2.0 <= f64::from(region[1]),
+                "frame {n} shift {shift}: {b:?} in {region:?}"
+            );
+        }
+    }
+}
+
 /// An opaque stroke that keeps its width is a run of capsules; a translucent one, or one under a
 /// squeeze, is one fill, so where it crosses itself it blends once (FR-VIS-7).
 #[test]

@@ -6,7 +6,7 @@ use std::ops::RangeInclusive;
 
 use inkterm_render::fall::splitmix64;
 use inkterm_render::fall_gpu::FallItem;
-use inkterm_render::visitor::hunt::{MIN_SHOTS, PER_SHOT, SHOTS};
+use inkterm_render::visitor::hunt::{PER_SHOT, SHOTS};
 use inkterm_term::{CellFlags, Color, NamedColor, Snapshot};
 
 use crate::convert;
@@ -32,6 +32,8 @@ pub(crate) enum State {
 pub(crate) struct Letter {
     pub row: usize,
     pub col: usize,
+    /// The character in that cell (the letter goes home if it changes, D402).
+    pub ch: char,
     /// The shot that hits it.
     pub shot: usize,
     /// The middle of its cell (window pt).
@@ -57,9 +59,9 @@ impl Volley {
         }
     }
 
-    /// Enough of them for him to come.
+    /// Enough of them for him to come: one target (three letters) is enough (D400).
     pub(crate) fn enough(&self) -> bool {
-        self.letters.len() >= MIN_SHOTS * PER_SHOT
+        self.letters.len() >= PER_SHOT
     }
 
     /// What each shot is aimed at: the middle of its letters (window pt).
@@ -95,6 +97,29 @@ impl Volley {
 /// Up to [`SHOTS`] targets of [`PER_SHOT`] letters in `zone` (`[x0, y0, x1, y1]`, window pt), drawn
 /// at random from `seed`; different rows as long as there are any.
 pub(crate) fn pick(snap: &Snapshot, geo: &PaneGeo, zone: [f64; 4], seed: u64) -> Vec<Letter> {
+    pick_in(snap, geo, zone, seed, false)
+}
+
+/// Up to the same targets drawn from the whole sheet, the cursor's own cell alone left out
+/// (D400: the fallback when the corner zone has too few letters).
+pub(crate) fn pick_everywhere(snap: &Snapshot, geo: &PaneGeo, seed: u64) -> Vec<Letter> {
+    let px = |v: f32| f64::from(v / geo.scale);
+    let zone = [
+        px(geo.sheet_x),
+        px(geo.sheet_y),
+        px(geo.sheet_x + geo.sheet_w),
+        px(geo.sheet_y + geo.sheet_h),
+    ];
+    pick_in(snap, geo, zone, seed, true)
+}
+
+fn pick_in(
+    snap: &Snapshot,
+    geo: &PaneGeo,
+    zone: [f64; 4],
+    seed: u64,
+    allow_cursor_row: bool,
+) -> Vec<Letter> {
     let px = |v: f32| f64::from(v / geo.scale);
     let (w, h) = (px(geo.cell_w), px(geo.cell_h));
     if !(w > 0.0 && h > 0.0) || snap.modes.reverse_video {
@@ -107,7 +132,9 @@ pub(crate) fn pick(snap: &Snapshot, geo: &PaneGeo, zone: [f64; 4], seed: u64) ->
         ]
     };
     let mut free: Vec<(usize, Vec<usize>)> = (0..snap.rows.min(geo.rows as usize))
-        .filter(|&row| (zone[1]..=zone[3]).contains(&at(row, 0)[1]) && shootable(snap, row))
+        .filter(|&row| {
+            (zone[1]..=zone[3]).contains(&at(row, 0)[1]) && shootable(snap, row, allow_cursor_row)
+        })
         .map(|row| {
             let selected = selected(snap, row);
             let cols = (0..snap.cols.min(geo.cols as usize))
@@ -115,6 +142,7 @@ pub(crate) fn pick(snap: &Snapshot, geo: &PaneGeo, zone: [f64; 4], seed: u64) ->
                     (zone[0]..=zone[2]).contains(&at(row, col)[0])
                         && letter(snap, row, col)
                         && selected.as_ref().is_none_or(|s| !s.contains(&col))
+                        && !(snap.cursor.row == Some(row) && snap.cursor.col == col)
                 })
                 .collect();
             (row, cols)
@@ -143,6 +171,7 @@ pub(crate) fn pick(snap: &Snapshot, geo: &PaneGeo, zone: [f64; 4], seed: u64) ->
             out.extend(cols.drain(first..first + PER_SHOT).map(|col| Letter {
                 row: *row,
                 col,
+                ch: snap.cell(*row, col).map_or(' ', |c| c.ch),
                 shot,
                 at: at(*row, col),
                 state: State::Waiting,
@@ -157,10 +186,10 @@ pub(crate) fn pick(snap: &Snapshot, geo: &PaneGeo, zone: [f64; 4], seed: u64) ->
     }
 }
 
-/// Neither the cursor's row nor one under an image.
-fn shootable(snap: &Snapshot, row: usize) -> bool {
+/// Neither the cursor's row (unless the fallback allows it) nor one under an image.
+fn shootable(snap: &Snapshot, row: usize, allow_cursor_row: bool) -> bool {
     let n = i64::try_from(row).unwrap_or(i64::MAX);
-    snap.cursor.row != Some(row)
+    (allow_cursor_row || snap.cursor.row != Some(row))
         && !snap.images.iter().any(|i| {
             convert::image_row(snap, i.line)
                 .is_some_and(|top| (top..top + i64::from(i.rows.max(1))).contains(&n))
@@ -236,10 +265,10 @@ mod tests {
     }
 
     #[test]
-    fn volley_is_six_times_three_letters_of_one_row_each() {
+    fn volley_is_twelve_times_three_letters_of_one_row_each() {
         for seed in 0..200 {
             let v = Volley::new(PANE, letters(&page(), seed));
-            assert_eq!(v.letters.len(), 18);
+            assert_eq!(v.letters.len(), SHOTS.len() * PER_SHOT);
             assert!(v.enough());
             let snap = term(&page()).snapshot();
             let mut cells = std::collections::HashSet::new();
@@ -257,8 +286,8 @@ mod tests {
                     assert!(cells.insert((l.row, l.col)), "each letter once");
                 }
             }
-            assert_eq!(rows.len(), 6, "different rows while there are any");
-            assert_eq!(v.targets().len(), 6);
+            assert!(rows.len() >= 6, "different rows while there are any");
+            assert_eq!(v.targets().len(), SHOTS.len());
             assert!((v.targets()[0][0] - v.letters[1].at[0]).abs() < 20.0);
         }
         assert_eq!(letters(&page(), 7), letters(&page(), 7));
@@ -277,7 +306,7 @@ mod tests {
         }
         assert_eq!(
             letters(&"\x1b[1;3;31mabcdefghij\x1b[0m\r\n".repeat(8), 1).len(),
-            18
+            SHOTS.len() * PER_SHOT
         );
         assert_eq!(
             letters(&"\u{4f60}\u{597d}\u{4f60}\u{597d}\u{4f60}\r\n".repeat(8), 1),
@@ -305,11 +334,36 @@ mod tests {
     }
 
     #[test]
-    fn a_nearly_empty_page_is_not_enough() {
+    fn one_target_is_enough_for_the_hunter() {
         assert!(!Volley::new(PANE, letters("", 1)).enough());
         let few = letters("\r\nabcdef\r\nab cd ef\r\nx\r\n", 1);
         assert!(!few.is_empty() && few.len().is_multiple_of(3), "{few:?}");
-        assert!(!Volley::new(PANE, few).enough());
+        assert!(
+            Volley::new(PANE, few).enough(),
+            "one target is enough (D400)"
+        );
+    }
+
+    #[test]
+    fn the_whole_sheet_is_the_fallback_and_the_cursor_cell_stays() {
+        // A login line above the hunter's corner and a prompt on the cursor row: the corner
+        // zone has nothing, the whole sheet gives letters (D400).
+        let t = term("Last login: Fri Dec 25 16:21:08 on ttys011\r\n");
+        let snap = t.snapshot();
+        let corner = pick(&snap, &geo(), [20.0, 220.0, 220.0, 340.0], 1);
+        assert!(corner.is_empty(), "{corner:?}");
+        let all = pick_everywhere(&snap, &geo(), 1);
+        assert!(Volley::new(PANE, all.clone()).enough(), "{all:?}");
+        assert!(all.iter().any(|l| l.row == 0), "the login line is a target");
+        // On the cursor's row the other letters are targets, the cursor's own cell is not.
+        let t = term("$ abcdefghij\x1b[1;4H");
+        let snap = t.snapshot();
+        let all = pick_everywhere(&snap, &geo(), 1);
+        assert!(Volley::new(PANE, all.clone()).enough(), "{all:?}");
+        assert!(
+            all.iter().all(|l| !(l.row == 0 && l.col == 3)),
+            "the cursor cell is never chosen: {all:?}"
+        );
     }
 
     #[test]

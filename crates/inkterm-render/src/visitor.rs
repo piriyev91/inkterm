@@ -150,7 +150,7 @@ impl Visitor {
         };
         const HUNTER: Spec = Spec {
             draw: figures::hunter,
-            duration: 15.4,
+            duration: 19.0,
             reach: 290.0,
             region: [384.0, 372.0],
             fades: [TALL; 2],

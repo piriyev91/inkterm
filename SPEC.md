@@ -1613,9 +1613,9 @@ Decisions D183..D195 (D183..D186 superseded), D316..D319.
   if the region `[R - 250, R - 125] x [B - 150, B - 24]` has `LampField::light * vignette`
   (unflickered, before the bottom-model floor) `<= 0.25` on a 6 x 6 grid at that moment's lamp
   pose; lamp off fails; panes narrower than 300 pt never qualify; a failed check skips the cycle.
-- **FR-WAN-4** Scheduler (D187): gap `U(45, 60)` s after enable (launch included) and after each
-  appearance ends or is skipped; app-wide, starts are at least 60 s apart, an earlier start is
-  deferred to the minute's end (D195). Hard conditions skip the cycle: somebody in `[visitors]` may come (Father Frost on `auto`:
+- **FR-WAN-4** Scheduler (D187, D399): gap `visitors.interval_s` s (5..600, default 45) after enable (launch included) and after each
+  appearance ends or is skipped; app-wide, starts are at least the same interval apart, an earlier start is
+  deferred to its end (D195). Hard conditions skip the cycle: somebody in `[visitors]` may come (Father Frost on `auto`:
   local month 12, 1 or 2, D319, D383), not plain mode, theme not `daylight`, Reduce Motion off (`MotionPolicy` seam of FR-FX-7), key window
   visible, not minimised or occluded, not the hotkey window, FR-WAN-3 passes. Soft conditions
   defer the start to `max(last_input, last_output) + 3 s` (input or content-changing output in

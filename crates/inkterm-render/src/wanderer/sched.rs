@@ -4,18 +4,16 @@
 //! call [`Scheduler::poll`] (it arms exactly one one-shot, through `App::next_deadline`).
 //! Input and output only record timestamps. All times are seconds on one monotonic clock.
 
-use crate::fall::splitmix64;
-
-/// Shortest gap between appearances (s).
-pub const GAP_MIN: f64 = 45.0;
-/// Longest gap between appearances (s).
-pub const GAP_MAX: f64 = 60.0;
+/// Shortest interval between visitors (s), D399.
+pub const INTERVAL_MIN: f64 = 5.0;
+/// Longest interval between visitors (s), D399.
+pub const INTERVAL_MAX: f64 = 600.0;
+/// Default interval between visitors (s), D399 (was the lower end of `U(45, 60)`).
+pub const INTERVAL_DEFAULT: f64 = 45.0;
 /// Quiet time after the last input or output before he may start (s).
 pub const QUIET: f64 = 3.0;
 /// Longest total deferral of one cycle, from its first due time (s).
 pub const MAX_DEFER: f64 = 60.0;
-/// Least time between two appearance starts of the application, any window (s), D195.
-pub const APP_GAP: f64 = 60.0;
 
 /// The hard conditions of FR-WAN-4, evaluated by the owner when [`Scheduler::poll`] is due.
 #[allow(clippy::struct_excessive_bools)] // one flag per spec condition; order is in `hard_failure`
@@ -38,9 +36,9 @@ pub struct Conditions {
     pub hotkey_window: bool,
     /// `unlit_ok` for the focused pane at this moment.
     pub unlit: bool,
-    /// Earliest start the app-wide minimum allows: the last appearance start of any window plus
-    /// [`APP_GAP`], on the scheduler's clock (`None`: no appearance yet). Not a hard condition: a
-    /// start blocked only by it is deferred to this instant (D195).
+    /// Earliest start the app-wide interval allows: the last appearance start of any window
+    /// plus the configured interval, on the scheduler's clock (`None`: no appearance yet). Not a
+    /// hard condition: a start blocked only by it is deferred to this instant (D195, D399).
     pub app_until: Option<f64>,
     /// The weather's snow plow is in the way of his landing place (or too close to stop before
     /// it) until about this instant on the scheduler's clock (`None`: the way is free). Not a
@@ -132,38 +130,49 @@ pub enum State {
     },
 }
 
-/// Small seeded generator for the gaps (splitmix64 stream).
-#[derive(Debug, Clone, Copy)]
-struct Rng(u64);
-
-impl Rng {
-    /// Uniform in `[0, 1)`.
-    fn unit(&mut self) -> f64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        (splitmix64(self.0) >> 11) as f64 / (1u64 << 53) as f64
-    }
-}
-
 /// The scheduler state machine.
 #[derive(Debug, Clone, Copy)]
 pub struct Scheduler {
-    rng: Rng,
+    interval: f64,
     state: State,
     armed: bool,
     last_input: Option<f64>,
     last_output: Option<f64>,
 }
 
+impl Default for Scheduler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Scheduler {
-    /// A disarmed scheduler with a seeded gap generator.
+    /// A disarmed scheduler with the default interval.
     #[must_use]
-    pub fn new(seed: u64) -> Self {
+    pub fn new() -> Self {
         Self {
-            rng: Rng(seed),
+            interval: INTERVAL_DEFAULT,
             state: State::Off,
             armed: false,
             last_input: None,
             last_output: None,
+        }
+    }
+
+    /// Sets the interval between visitors (seconds, clamped to
+    /// [`INTERVAL_MIN`]..=[`INTERVAL_MAX`], D399). A waiting start is rescheduled from `now`;
+    /// a running appearance uses the new value after it ends.
+    pub fn set_interval(&mut self, now: f64, seconds: f64) {
+        let v = if seconds.is_finite() {
+            seconds.clamp(INTERVAL_MIN, INTERVAL_MAX)
+        } else {
+            INTERVAL_DEFAULT
+        };
+        if (v - self.interval).abs() > 1e-9 {
+            self.interval = v;
+            if self.armed && matches!(self.state, State::Waiting { .. }) {
+                self.schedule(now);
+            }
         }
     }
 
@@ -235,8 +244,8 @@ impl Scheduler {
 
     /// Decides at `now`; does nothing before the deadline. Hard conditions skip the cycle (new
     /// gap); input or output within [`QUIET`], or another start of the application less than
-    /// [`APP_GAP`] ago (`cond.app_until`), defers the start to the later of the two instants for
-    /// at most [`MAX_DEFER`] from the first due time, then skips.
+    /// the interval ago (`cond.app_until`), defers the start to the later of the two instants
+    /// for at most [`MAX_DEFER`] from the first due time, then skips.
     pub fn poll(&mut self, now: f64, cond: &Conditions) -> Action {
         let State::Waiting { first_due, .. } = self.state else {
             return Action::Idle;
@@ -310,9 +319,9 @@ impl Scheduler {
         }
     }
 
-    /// Draws a gap `U(GAP_MIN, GAP_MAX)` and arms the deadline.
+    /// Arms the deadline one interval from `now`.
     fn schedule(&mut self, now: f64) {
-        let due = now + GAP_MIN + (GAP_MAX - GAP_MIN) * self.rng.unit();
+        let due = now + self.interval;
         self.state = State::Waiting {
             due,
             first_due: due,
@@ -337,8 +346,8 @@ mod tests {
         plow_until: None,
     };
 
-    fn armed(seed: u64) -> Scheduler {
-        let mut s = Scheduler::new(seed);
+    fn armed() -> Scheduler {
+        let mut s = Scheduler::new();
         s.arm(0.0);
         s
     }
@@ -354,35 +363,40 @@ mod tests {
     }
 
     #[test]
-    fn wan_scheduler_gap() {
-        // 100 cycles on a fake clock: every gap is within 45..60 s and the range is covered.
-        let mut s = armed(0x00C0_FFEE);
-        let (mut now, mut gaps) = (0.0, Vec::new());
-        for _ in 0..100 {
+    fn wan_scheduler_gap_is_the_interval() {
+        // The gap after an appearance is the interval, default 45 s.
+        let mut s = armed();
+        assert!(same(due(&s), INTERVAL_DEFAULT));
+        let mut now = 0.0;
+        for _ in 0..3 {
             let d = due(&s);
-            gaps.push(d - now);
+            assert!(same(d - now, INTERVAL_DEFAULT));
             now = d;
             assert_eq!(s.poll(now, &OK), Action::Start);
             s.finished(now + crate::wanderer::DURATION);
             now += crate::wanderer::DURATION;
         }
-        assert!(
-            gaps.iter().all(|g| (GAP_MIN..GAP_MAX).contains(g)),
-            "{gaps:?}"
-        );
-        let (lo, hi) = gaps
-            .iter()
-            .fold((f64::MAX, f64::MIN), |(l, h), g| (l.min(*g), h.max(*g)));
-        assert!(lo < 47.0 && hi > 58.0, "range {lo}..{hi}");
-        let mut bins = [0u32; 5];
-        for g in &gaps {
-            bins[(((g - GAP_MIN) / (GAP_MAX - GAP_MIN)) * 5.0) as usize] += 1;
-        }
-        assert!(bins.iter().all(|&b| b >= 8), "uneven gaps {bins:?}");
-        // Same seed, same gaps; another seed differs.
-        let (a, b, c) = (armed(5), armed(5), armed(6));
-        assert!(same(due(&a), due(&b)));
-        assert!(!same(due(&a), due(&c)));
+        // A new interval moves a waiting start from the moment of the change.
+        let mut s = armed();
+        let d = due(&s);
+        s.set_interval(10.0, 30.0);
+        assert!(same(due(&s), 40.0));
+        assert!(!same(d, 40.0));
+        // Clamped to 5..=600 s.
+        s.set_interval(11.0, 1000.0);
+        assert!(same(due(&s), 611.0));
+        s.set_interval(12.0, 0.0);
+        assert!(same(due(&s), 17.0));
+        // The same value keeps the pending deadline.
+        let d = due(&s);
+        s.set_interval(13.0, 5.0);
+        assert!(same(due(&s), d));
+        // A running appearance takes the new interval at its end.
+        s.set_interval(d, 5.0);
+        assert_eq!(s.poll(d, &OK), Action::Start);
+        s.set_interval(d + 1.0, 20.0);
+        s.finished(d + crate::wanderer::DURATION);
+        assert!(same(due(&s), d + crate::wanderer::DURATION + 20.0));
     }
 
     #[test]
@@ -397,8 +411,8 @@ mod tests {
             (|c| c.hotkey_window = true, Skip::HotkeyWindow),
             (|c| c.unlit = false, Skip::NotUnlit),
         ];
-        for (k, (set, why)) in cases.into_iter().enumerate() {
-            let mut s = armed(k as u64);
+        for (set, why) in cases {
+            let mut s = armed();
             let d = due(&s);
             // Not due yet: nothing happens, whatever the conditions say.
             assert_eq!(s.poll(d - 0.001, &OK), Action::Idle);
@@ -407,10 +421,7 @@ mod tests {
             assert_eq!(s.poll(d, &c), Action::Skipped(why));
             // A new gap was drawn from the skip time, exactly one timer.
             let next = due(&s);
-            assert!(
-                (d + GAP_MIN..d + GAP_MAX).contains(&next),
-                "{why:?}: {next}"
-            );
+            assert!(same(next, d + INTERVAL_DEFAULT), "{why:?}: {next}");
             assert!(!s.wants_frames());
         }
     }
@@ -418,7 +429,7 @@ mod tests {
     #[test]
     fn wan_scheduler_suppression_soft() {
         // Typing within 3 s of the due time defers the start to last + 3 s.
-        let mut s = armed(1);
+        let mut s = armed();
         let d = due(&s);
         s.note_input(d - 1.0);
         assert_eq!(s.poll(d, &OK), Action::Deferred);
@@ -432,12 +443,12 @@ mod tests {
         assert!(s.wants_frames() && s.deadline().is_none());
         assert_eq!(s.running_since(), Some(d + 5.0));
         // Input exactly 3 s ago is quiet enough.
-        let mut s = armed(2);
+        let mut s = armed();
         let d = due(&s);
         s.note_output(d - 3.0);
         assert_eq!(s.poll(d, &OK), Action::Start);
         // A hard failure at the re-check skips the cycle.
-        let mut s = armed(3);
+        let mut s = armed();
         let d = due(&s);
         s.note_input(d);
         assert_eq!(s.poll(d, &OK), Action::Deferred);
@@ -451,7 +462,7 @@ mod tests {
     #[test]
     fn wan_scheduler_app_gap_defers_to_the_minutes_end() {
         // Another start 20 s ago: deferred (not skipped) to its end, then started.
-        let mut s = armed(11);
+        let mut s = armed();
         let d = due(&s);
         let c = Conditions {
             app_until: Some(d + 40.0),
@@ -461,7 +472,7 @@ mod tests {
         assert!((due(&s) - (d + 40.0)).abs() < 1e-9);
         assert_eq!(s.poll(d + 40.0, &c), Action::Start);
         // Blocked for longer than the deferral limit allows: skipped like busy.
-        let mut s = armed(12);
+        let mut s = armed();
         let d = due(&s);
         let c = Conditions {
             app_until: Some(d + MAX_DEFER + 1.0),
@@ -469,7 +480,7 @@ mod tests {
         };
         assert_eq!(s.poll(d, &c), Action::Skipped(Skip::Busy));
         // Hard conditions still skip first.
-        let mut s = armed(13);
+        let mut s = armed();
         let d = due(&s);
         let c = Conditions {
             visible: false,
@@ -478,7 +489,7 @@ mod tests {
         };
         assert_eq!(s.poll(d, &c), Action::Skipped(Skip::NotVisible));
         // Typing just before the minute's end: the later instant wins.
-        let mut s = armed(14);
+        let mut s = armed();
         let d = due(&s);
         s.note_input(d + 39.0);
         let c = Conditions {
@@ -494,7 +505,7 @@ mod tests {
     fn wan_scheduler_plow_in_the_way_defers_the_start() {
         // The snow plow is in his landing place: deferred (not skipped), asked again at the
         // instant given, started once the way is free.
-        let mut s = armed(21);
+        let mut s = armed();
         let d = due(&s);
         let blocked = |until: f64| Conditions {
             plow_until: Some(until),
@@ -506,12 +517,12 @@ mod tests {
         assert!(same(due(&s), d + 1.0));
         assert_eq!(s.poll(d + 1.0, &OK), Action::Start);
         // An instant already past does not block.
-        let mut s = armed(22);
+        let mut s = armed();
         let d = due(&s);
         assert_eq!(s.poll(d, &blocked(d - 1.0)), Action::Start);
         // A plow that keeps the place for the whole deferral limit: the cycle is skipped, with
         // its own reason.
-        let mut s = armed(23);
+        let mut s = armed();
         let d = due(&s);
         let mut t = d;
         let last = loop {
@@ -527,7 +538,7 @@ mod tests {
             t - d
         );
         // Hard conditions still skip first.
-        let mut s = armed(24);
+        let mut s = armed();
         let d = due(&s);
         let c = Conditions {
             visible: false,
@@ -540,7 +551,7 @@ mod tests {
     fn wan_scheduler_deferral_limit() {
         // Constant typing: each re-check defers by 3 s; beyond 60 s from the first due time
         // the cycle is skipped and a new gap is drawn.
-        let mut s = armed(4);
+        let mut s = armed();
         let first = due(&s);
         let mut now = first;
         let mut defers = 0;
@@ -558,18 +569,18 @@ mod tests {
         }
         assert_eq!(defers, 20, "3 s steps up to the 60 s limit");
         assert!((now - (first + MAX_DEFER)).abs() < 1e-9);
-        assert!((due(&s) - now) >= GAP_MIN);
+        assert!(same(due(&s), now + INTERVAL_DEFAULT));
     }
 
     #[test]
     fn wan_scheduler_one_timer_no_frames_idle() {
-        let mut s = Scheduler::new(9);
+        let mut s = Scheduler::new();
         // Disarmed: no timer, no frames, polls do nothing.
         assert_eq!((s.deadline(), s.wants_frames()), (None, false));
         assert_eq!(s.poll(1e6, &OK), Action::Idle);
         s.arm(100.0);
         let d = due(&s);
-        assert!((100.0 + GAP_MIN..100.0 + GAP_MAX).contains(&d));
+        assert!(same(d, 100.0 + INTERVAL_DEFAULT));
         // Arming again keeps the same single deadline.
         s.arm(101.0);
         assert!(same(due(&s), d));
@@ -584,7 +595,10 @@ mod tests {
         assert_eq!(s.poll(d + 1.0, &OK), Action::Idle);
         s.finished(d + crate::wanderer::DURATION);
         assert!(!s.wants_frames());
-        assert!(due(&s) >= d + crate::wanderer::DURATION + GAP_MIN);
+        assert!(same(
+            due(&s),
+            d + crate::wanderer::DURATION + INTERVAL_DEFAULT
+        ));
         // Turning the feature off clears the timer; finished() of a running one does not re-arm.
         s.disarm();
         assert_eq!(s.deadline(), None);
@@ -597,6 +611,6 @@ mod tests {
         assert_eq!((s.deadline(), s.wants_frames()), (None, false));
         // Re-arming on the change back draws a new gap.
         s.arm(500.0);
-        assert!(due(&s) >= 500.0 + GAP_MIN);
+        assert!(same(due(&s), 500.0 + INTERVAL_DEFAULT));
     }
 }

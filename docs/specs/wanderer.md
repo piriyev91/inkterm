@@ -112,12 +112,13 @@ sheet edges: right `R`, bottom `B`, top `Top`.
   `docs/specs/weather.md`).
 - If the check fails at the due time, the appearance is **skipped** and a new gap is drawn.
 
-### FR-WAN-4 Scheduler and suppression (D187, D195, D319)
+### FR-WAN-4 Scheduler and suppression (D187, D195, D319, D399)
 
 - After somebody in `[visitors]` is turned on (launch included) and after every appearance ends or is
-  skipped, the next appearance is due after a random gap `U(45, 60)` s.
-- Application-wide, two appearance **starts** (any window) are at least 60 s apart (D195); a start
-  blocked only by this is deferred to the end of that minute.
+  skipped, the next appearance is due after `visitors.interval_s` seconds (5..600, default 45,
+  D399). A live change moves a waiting start from the moment of the change.
+- Application-wide, two appearance **starts** (any window) are at least the same interval apart
+  (D195, D399); a start blocked only by this is deferred to that instant.
 - Hard conditions (checked when due; failing any one **skips** the cycle): somebody on;
   **somebody may come now** (D319, D383); not plain mode; theme not `daylight`; Reduce Motion off; the window is the
   key window, visible, not minimised, not occluded; not the hotkey window; FR-WAN-3 passes.

@@ -16,12 +16,14 @@ that follows the cursor. For using the app, read `README.md`.
 
 `docs/handoff/` and `docs/specs/refactor-*.md` are history. Do not follow them as current state.
 
-## Current work (2026-12-24)
+## Current work (2026-12-25)
 
-- Released: v0.1.20.
-- In the release after it: eight visitors of the dark corner beside Father Frost, drawn on the GPU, and
-  General > Visitors (`docs/specs/visitors.md`).
-- Next free decision number: D399.
+- Released: v0.1.21 (eight visitors of the dark corner beside Father Frost, drawn on the GPU, and
+  General > Visitors, `docs/specs/visitors.md`).
+- In the release after it: `visitors.interval_s` (D399), the letter hunter's whole-sheet fallback
+  (D400), twelve shots / 19 s appearance (D401), staying through output changes (D402), and a
+  full-sheet atlas region with a compact pellet (D403).
+- Next free decision number: D404.
 
 Keep this section current. `git log` and `CHANGELOG.md` have the rest.
 

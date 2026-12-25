@@ -1164,6 +1164,8 @@ impl Default for Sound {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools, reason = "independent config switches")]
 pub struct Visitors {
+    /// Seconds between one visitor and the next, 5..600 (D399).
+    pub interval_s: u32,
     pub father_frost: FatherFrost,
     pub astronaut: bool,
     pub robot: bool,
@@ -1178,6 +1180,7 @@ pub struct Visitors {
 impl Visitors {
     /// Nobody comes: what `effects.wanderer = false` of an older file means.
     pub const NOBODY: Self = Self {
+        interval_s: 45,
         father_frost: FatherFrost::Off,
         astronaut: false,
         robot: false,
@@ -1193,6 +1196,7 @@ impl Visitors {
 impl Default for Visitors {
     fn default() -> Self {
         Self {
+            interval_s: 45,
             father_frost: FatherFrost::Auto,
             astronaut: true,
             robot: true,
@@ -1624,8 +1628,9 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ),
     (
         "visitors",
-        "Who may come into the dark corner while the terminal rests (FR-VIS), one at random about\n\
-         once a minute. Off while macOS Reduce Motion is on, in plain mode and in the daylight theme.",
+        "Who may come into the dark corner while the terminal rests (FR-VIS), one at random,\n\
+         with a pause between them set by interval_s. Off while macOS Reduce Motion is on, in\n\
+         plain mode and in the daylight theme.",
     ),
     ("shell_integration", "Shell integration (FR-SH)."),
     ("images", "Inline images (FR-IMG, SEC-5)."),
@@ -1902,6 +1907,8 @@ pub static FIELDS: &[Field] = &[
         "Animation when an AI tool finished; random picks a new one each time."),
     field!("effects"."ai_motion_error" => effects.ai_motion_error: Kind::Enum(AiError::NAMES),
         "Animation when an AI tool failed; random picks a new one each time."),
+    field!("visitors"."interval_s" => visitors.interval_s: int(5, 600),
+        "Seconds between one visitor and the next."),
     field!("visitors"."father_frost" => visitors.father_frost: Kind::Enum(FatherFrost::NAMES),
         "Father Frost falls in, dusts himself off and walks away; auto: December to February, on: all year, off: never."),
     field!("visitors"."astronaut" => visitors.astronaut: Kind::Bool,

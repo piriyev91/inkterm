@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.22](https://github.com/piriyev91/inkterm/compare/v0.1.21...v0.1.22) - 2026-12-25
+
+### Added
+
+- *(visitors)* visitor interval setting and hunter fixes ([#67](https://github.com/piriyev91/inkterm/pull/67))
+
 ## [0.1.21](https://github.com/piriyev91/inkterm/compare/v0.1.20...v0.1.21) - 2026-12-24
 
 ### Added

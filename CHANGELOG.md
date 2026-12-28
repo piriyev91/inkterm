@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.24](https://github.com/piriyev91/inkterm/compare/v0.1.23...v0.1.24) - 2026-12-28
+
+### Added
+
+- *(game)* break, the window breaks like glass ([#74](https://github.com/piriyev91/inkterm/pull/74))
+
 ## [0.1.23](https://github.com/piriyev91/inkterm/compare/v0.1.22...v0.1.23) - 2026-12-28
 
 ### Added

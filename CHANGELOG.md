@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.23](https://github.com/piriyev91/inkterm/compare/v0.1.22...v0.1.23) - 2026-12-28
+
+### Added
+
+- *(game)* letter blast, a second game of the carried lamp ([#70](https://github.com/piriyev91/inkterm/pull/70))
+
 ## [0.1.22](https://github.com/piriyev91/inkterm/compare/v0.1.21...v0.1.22) - 2026-12-25
 
 ### Added

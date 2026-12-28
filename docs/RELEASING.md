@@ -47,9 +47,11 @@ still restricted to the owner because he holds the only write access; nobody els
 Required checks, by name: `gate`, `test`, `security`, `pr-title`, `lint`, `codeql`,
 `dependency-review`. The names are the job ids in `.github/workflows/ci.yml` and `pr.yml`;
 renaming a job means updating `.github/rulesets/main.json` and this list in the same change.
-`gate` runs fmt and clippy, `test` the deterministic unit suites (the `*_pty_real` tests drive
-real shells and are wall-clock bound, so they stay in the local heavy block), and `security`
-runs `cargo deny` and `cargo audit` on a Linux runner. The three run at the same time.
+`gate` runs fmt and clippy (for the macOS target, on a Linux runner), `test` the deterministic
+unit suites on macOS (the `*_pty_real` tests drive real shells and are wall-clock bound, so they
+stay in the local heavy block), and `security` runs `cargo deny` and `cargo audit` on a Linux
+runner. The three run at the same time. `test` is skipped on the release PR, and a skipped job
+counts as passed; on `main` the workflow runs only when the dependencies change (D409).
 
 ## The token
 

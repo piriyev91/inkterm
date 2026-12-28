@@ -18,11 +18,10 @@ that follows the cursor. For using the app, read `docs/GUIDE.md`.
 
 ## Current work (2026-12-28)
 
-- Released: v0.1.22 (`visitors.interval_s` and the hunter's fixes, D399..D403,
-  `docs/specs/visitors.md`).
-- In the release after it: the letter blast, a second game beside "Start game" (D404..D408,
-  `docs/specs/letter-blast.md`).
-- Next free decision number: D409.
+- Released: v0.1.23 (the letter blast, a second game beside "Start game", D404..D408,
+  `docs/specs/letter-blast.md`; the user guide `docs/GUIDE.md`).
+- In the release after it: fewer macOS jobs in the hosted CI (D409).
+- Next free decision number: D410.
 
 Keep this section current. `git log` and `CHANGELOG.md` have the rest.
 

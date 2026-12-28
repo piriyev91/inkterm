@@ -152,6 +152,7 @@ impl Win {
         };
         take(self.weather_deadline());
         take(self.game_deadline());
+        take(self.blast_deadline());
         take(self.point_deadline());
         take(super::lamp_e2e::deadline(self));
         take(super::shell_e2e::deadline(self));
@@ -420,6 +421,7 @@ impl Win {
             if had_damage {
                 // The letters the hunter shot stay of the page as it was (FR-VIS-10, D402).
                 self.letters_changed(pn, now);
+                self.blast_changed(pn);
             }
             let ids: Vec<u64> = (0..self.panes.at(pn).geo.rows as usize)
                 .map(|r| {
@@ -914,6 +916,7 @@ impl Win {
         let map_us = t_map.elapsed().as_secs_f64() * 1e6;
         let fall = self.fall_frame(now);
         let wan = self.wan_frame(now);
+        let blast = self.blast_frame(now);
         let mark_draw = self.mark_frame(now);
         let actor_draw = self.actor_frame(now);
         let pointing = self.step_point(now);
@@ -950,6 +953,7 @@ impl Win {
             && !flicker_due
             && !fall.draw
             && !wan.draw
+            && !blast
             && !mark_draw
             && !actor_draw
             && !pointing

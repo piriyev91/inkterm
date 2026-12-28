@@ -7,6 +7,7 @@ use std::ops::RangeInclusive;
 use inkterm_render::fall::splitmix64;
 use inkterm_render::fall_gpu::FallItem;
 use inkterm_render::visitor::hunt::{PER_SHOT, SHOTS};
+use inkterm_render::wanderer::Anchor;
 use inkterm_term::{CellFlags, Color, NamedColor, Snapshot};
 
 use crate::convert;
@@ -91,6 +92,16 @@ impl Volley {
         rows.sort_unstable();
         rows.dedup();
         rows
+    }
+}
+
+/// The edges of the sheet in points.
+pub(crate) fn anchor(g: &PaneGeo) -> Anchor {
+    let pt = |v: f32| f64::from(v / g.scale);
+    Anchor {
+        right: pt(g.sheet_x + g.sheet_w),
+        bottom: pt(g.sheet_y + g.sheet_h),
+        top: pt(g.sheet_y),
     }
 }
 
@@ -187,7 +198,7 @@ fn pick_in(
 }
 
 /// Neither the cursor's row (unless the fallback allows it) nor one under an image.
-fn shootable(snap: &Snapshot, row: usize, allow_cursor_row: bool) -> bool {
+pub(crate) fn shootable(snap: &Snapshot, row: usize, allow_cursor_row: bool) -> bool {
     let n = i64::try_from(row).unwrap_or(i64::MAX);
     (allow_cursor_row || snap.cursor.row != Some(row))
         && !snap.images.iter().any(|i| {
@@ -196,7 +207,7 @@ fn shootable(snap: &Snapshot, row: usize, allow_cursor_row: bool) -> bool {
         })
 }
 
-fn selected(snap: &Snapshot, row: usize) -> Option<RangeInclusive<usize>> {
+pub(crate) fn selected(snap: &Snapshot, row: usize) -> Option<RangeInclusive<usize>> {
     let (first, last) =
         convert::selection_row_span(snap, snap.selection?, i64::try_from(row).ok()?)?;
     Some(first..=last)

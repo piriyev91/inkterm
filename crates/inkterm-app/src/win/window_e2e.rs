@@ -53,6 +53,10 @@ pub(crate) enum Spot {
     /// The focused pane's grid: this many points right of its left edge and this many points
     /// down from its top (a negative value is above the grid, in the pane's top margin).
     Pane(f64, f64),
+    /// The middle of a cell of the focused pane: row, column.
+    Cell(u16, u16),
+    /// The "Letter blast" button while the lamp is carried.
+    LetterBlast,
 }
 
 /// A key a key step types.
@@ -74,6 +78,8 @@ pub(crate) enum Step {
     Type(&'static [u8]),
     /// The left button goes down at the spot, with this click count.
     Press(Spot, u8),
+    /// The same with Option held.
+    OptPress(Spot),
     /// The pointer moves to the spot with the left button down.
     Move(Spot),
     /// The left button goes up at the spot, with this click count.
@@ -101,8 +107,30 @@ pub(crate) enum Step {
     reason = "a table of scripts, one arm per scenario"
 )]
 fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
-    use Step::{Act, Exit, Move, NewTab, Press, Release, Report, Type};
+    use Step::{Act, Exit, Move, NewTab, OptPress, Press, Release, Report, Type};
     let steps = match scenario {
+        // The letter blast (docs/specs/letter-blast.md): the lamp is picked up, the second
+        // button starts the game; one click, a letter key, a button held for 2.9 s, Escape.
+        "letter-blast" => vec![
+            (2500, OptPress(Spot::Cell(8, 40))),
+            (60, Release(Spot::Cell(8, 40), 1)),
+            (400, Report("offer")),
+            (100, Press(Spot::LetterBlast, 1)),
+            (60, Release(Spot::LetterBlast, 1)),
+            (600, Report("playing")),
+            (100, Press(Spot::Cell(5, 20), 1)),
+            (60, Release(Spot::Cell(5, 20), 1)),
+            (3000, Report("one")),
+            (100, Step::Key(Key::Char('a'))),
+            (300, Press(Spot::Cell(8, 30), 1)),
+            (300, Report("two")),
+            (2500, Release(Spot::Cell(8, 30), 1)),
+            (3000, Report("held")),
+            (100, Step::Key(Key::Escape)),
+            (300, Report("escaped")),
+            (3500, Report("home")),
+            (100, Exit),
+        ],
         // SK-1: a key in a pane that shows its exit message closes that pane only. Two tabs;
         // the shell of the second one exits with status 3 and is held; `a` is typed.
         "hold-key" => vec![
@@ -517,11 +545,12 @@ fn mouse_event(
     kind: NSEventType,
     at: (f64, f64),
     clicks: isize,
+    flags: NSEventModifierFlags,
 ) -> Option<Retained<NSEvent>> {
     NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
         kind,
         NSPoint::new(at.0, at.1),
-        NSEventModifierFlags::empty(),
+        flags,
         super::latency_e2e::now_ns() as f64 / 1e9,
         window.windowNumber(),
         None,
@@ -681,6 +710,20 @@ impl Win {
                     f64::from(geo.grid_y) / scale + dy,
                 )
             }
+            Spot::Cell(row, col) => {
+                let geo = self.panes.active().geo;
+                (
+                    f64::from(geo.grid_x + (f32::from(col) + 0.5) * geo.cell_w) / scale,
+                    f64::from(geo.grid_y + (f32::from(row) + 0.5) * geo.cell_h) / scale,
+                )
+            }
+            Spot::LetterBlast => {
+                let r = self.letter_blast_button()?;
+                (
+                    f64::from(f32::midpoint(r.x0, r.x1)),
+                    f64::from(f32::midpoint(r.y0, r.y1)),
+                )
+            }
         };
         Some((x, height - y_top))
     }
@@ -692,7 +735,8 @@ impl Win {
         };
         let mouse = |kind: NSEventType, spot: Spot, clicks: u8| {
             let at = self.window_e2e_spot(&window, spot)?;
-            Some(mouse_event(&window, kind, at, isize::from(clicks)))
+            let none = NSEventModifierFlags::empty();
+            Some(mouse_event(&window, kind, at, isize::from(clicks), none))
         };
         match step {
             Step::NewTab => self.new_tab(),
@@ -704,6 +748,14 @@ impl Win {
                 let Some(e) = mouse(NSEventType::LeftMouseDown, spot, clicks) else {
                     return false;
                 };
+                deliver(window, vec![e]);
+            }
+            Step::OptPress(spot) => {
+                let Some(at) = self.window_e2e_spot(&window, spot) else {
+                    return false;
+                };
+                let option = NSEventModifierFlags::Option;
+                let e = mouse_event(&window, NSEventType::LeftMouseDown, at, 1, option);
                 deliver(window, vec![e]);
             }
             Step::Move(spot) => {
@@ -845,7 +897,7 @@ impl Win {
              rename={} editor={} panes={} shown={} focused={} tab_zoomed={} hold={} \
              sidebar={:.0} ghost={} sizes={} band={} band_actions={} dbl={} autoscroll={} \
              scroll={scroll} sel={sel} toast={} mirrors={} bells={} marks={} visible={} \
-             hidden={} spaces={} names={}",
+             hidden={} spaces={} names={} game={:?} blast={} down={} booms={} moving={}",
             tabs.len(),
             self.model.active_index(),
             order.join(","),
@@ -876,6 +928,11 @@ impl Win {
             self.hidden,
             spaces.join(","),
             names.join(","),
+            self.game.phase(),
+            self.blast.game.playing(),
+            self.blast.game.letters().len(),
+            self.blast.game.booms_seen(),
+            self.blast.game.moving(),
         )
     }
 

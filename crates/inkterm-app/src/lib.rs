@@ -14,6 +14,7 @@ mod app;
 mod arch_rules;
 #[cfg(test)]
 mod audit_b_tests;
+mod blast;
 mod carry;
 mod claude_hooks;
 mod cli;

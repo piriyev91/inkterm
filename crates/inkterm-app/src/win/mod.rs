@@ -12,6 +12,7 @@ macro_rules! content {
 mod acquire;
 mod actor;
 mod banner;
+pub(crate) mod blast;
 mod config;
 mod events;
 mod fall;
@@ -467,6 +468,8 @@ pub(crate) struct Win {
     pub(crate) games_hover: bool,
     /// The pointer is on the clear button below it (shown while it snows).
     pub(crate) clear_hover: bool,
+    /// The letter blast of this window (`docs/specs/letter-blast.md`).
+    pub(crate) blast: blast::BlastWin,
     /// The lamp game of this window (`docs/specs/lamp-game.md`).
     pub(crate) game: crate::game::Game,
     /// When the game was last stepped.
@@ -1267,6 +1270,7 @@ impl Win {
             weather_hover: false,
             games_hover: false,
             clear_hover: false,
+            blast: blast::BlastWin::default(),
             game: crate::game::Game::default(),
             game_at: None,
             game_pane: None,

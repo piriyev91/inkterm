@@ -187,10 +187,8 @@ impl Win {
             self.search_type(self.panes.active_id(), &line);
             return;
         }
-        // A paste or a drop into the PTY ends the lamp game (docs/specs/lamp-game.md).
-        if self.game.owns_lamp() {
-            self.game_exit();
-        }
+        // A paste or a drop into the PTY ends a game (docs/specs/lamp-game.md).
+        self.games_leave();
         // Paste into the PTY returns a carried lamp (SPEC 3.3 Carry "Release" b).
         if self.panes.active_mut().pane.carry.paste() {
             self.return_lamp(self.panes.active_id());

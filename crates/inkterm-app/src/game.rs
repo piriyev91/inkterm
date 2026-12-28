@@ -72,6 +72,8 @@ pub const COLOURS: [u32; 8] = [
 ];
 /// Size of the Start button (pt).
 pub const START_SIZE: [f32; 2] = [150.0, 36.0];
+/// Gap between the Start and the Letter blast button (pt).
+pub const START_GAP: f32 = 12.0;
 /// Gap above the Start button (pt).
 pub const START_TOP: f32 = 12.0;
 /// Size of the Play again button (pt).
@@ -95,6 +97,8 @@ pub enum Phase {
 pub enum Button {
     /// "Start game" (offer).
     Start,
+    /// "Letter blast" (offer), the other game (`docs/specs/letter-blast.md`).
+    Blast,
     /// "Play again" (game over).
     Again,
 }
@@ -170,17 +174,25 @@ pub fn aim_dir(aim: f32) -> [f32; 2] {
     [aim.sin(), -aim.cos()]
 }
 
-/// The Start button in an area (pt): centred, near the top.
+/// The two buttons of the offer in an area (pt), "Start game" and "Letter blast": centred
+/// together near the top, one under the other where the area is too narrow for both.
 #[must_use]
-pub fn start_rect(area: &Rect) -> Rect {
-    let x0 = f32::midpoint(area.x0, area.x1) - START_SIZE[0] / 2.0;
+pub fn offer_rects(area: &Rect) -> [Rect; 2] {
+    let [w, h] = START_SIZE;
+    let cx = f32::midpoint(area.x0, area.x1);
     let y0 = area.y0 + START_TOP;
-    Rect {
+    let at = |x0: f32, y0: f32| Rect {
         x0,
         y0,
-        x1: x0 + START_SIZE[0],
-        y1: y0 + START_SIZE[1],
+        x1: x0 + w,
+        y1: y0 + h,
+    };
+    if area.w() < 2.0 * w + 3.0 * START_GAP {
+        let x0 = cx - w / 2.0;
+        return [at(x0, y0), at(x0, y0 + h + START_GAP)];
     }
+    let half = START_GAP / 2.0;
+    [at(cx - half - w, y0), at(cx + half, y0)]
 }
 
 /// The Play again button in an area (pt): centred, just below the middle.
@@ -437,7 +449,14 @@ impl Game {
     #[must_use]
     pub fn button_at(&self, area: &Rect, p: [f32; 2]) -> Option<Button> {
         match self.phase {
-            Phase::Offer if inside(&start_rect(area), p) => Some(Button::Start),
+            Phase::Offer => {
+                let [start, blast] = offer_rects(area);
+                if inside(&start, p) {
+                    Some(Button::Start)
+                } else {
+                    inside(&blast, p).then_some(Button::Blast)
+                }
+            }
             Phase::Over if inside(&again_rect(area), p) => Some(Button::Again),
             _ => None,
         }
@@ -840,13 +859,29 @@ mod tests {
     }
 
     #[test]
+    fn the_offer_is_centred_and_folds_in_a_narrow_area() {
+        let [a, b] = offer_rects(&AREA);
+        assert!((a.x0 - AREA.x0 - (AREA.x1 - b.x1)).abs() < 1e-3);
+        assert!((b.x0 - a.x1 - START_GAP).abs() < 1e-3 && (a.y0 - b.y0).abs() < 1e-6);
+        let narrow = Rect {
+            x1: AREA.x0 + 300.0,
+            ..AREA
+        };
+        let [a, b] = offer_rects(&narrow);
+        assert!((a.x0 - b.x0).abs() < 1e-6 && b.y0 >= a.y1 + START_GAP - 1e-3);
+        assert!(a.x0 >= narrow.x0 && b.x1 <= narrow.x1);
+    }
+
+    #[test]
     fn buttons_answer_only_in_their_phase() {
         let mut g = Game::default();
-        let s = start_rect(&AREA);
-        let p = [f32::midpoint(s.x0, s.x1), f32::midpoint(s.y0, s.y1)];
+        let mid = |r: &Rect| [f32::midpoint(r.x0, r.x1), f32::midpoint(r.y0, r.y1)];
+        let [start, blast] = offer_rects(&AREA);
+        let p = mid(&start);
         assert_eq!(g.button_at(&AREA, p), None);
         g.offer();
         assert_eq!(g.button_at(&AREA, p), Some(Button::Start));
+        assert_eq!(g.button_at(&AREA, mid(&blast)), Some(Button::Blast));
         g.start(3);
         assert_eq!(g.button_at(&AREA, p), None);
         g.phase = Phase::Over;

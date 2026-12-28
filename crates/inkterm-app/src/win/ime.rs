@@ -256,8 +256,8 @@ impl Win {
     /// `Ime::Commit`. Text committed in a pane that shows its exit message closes that pane,
     /// like a key press (FR-PTY-4, D-BF1-1).
     pub(crate) fn ime_commit(&mut self, text: &str) {
-        // The lamp game has the keys: committed text is dropped (docs/specs/lamp-game.md).
-        if self.game.owns_lamp() {
+        // A game has the keys: committed text is dropped (docs/specs/lamp-game.md).
+        if self.game_has_keys() {
             return;
         }
         // The sidebar has the keyboard (FR-SB-11): committed text never reaches the PTY; one

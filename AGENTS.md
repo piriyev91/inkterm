@@ -2,7 +2,7 @@
 
 A short guide for anyone who changes this repository, by hand or with a coding assistant. Inkterm is a
 macOS terminal in Rust (winit, wgpu on Metal, `alacritty_terminal`): a typewriter page under a lamp
-that follows the cursor. For using the app, read `README.md`.
+that follows the cursor. For using the app, read `docs/GUIDE.md`.
 
 ## Read first
 
@@ -16,14 +16,13 @@ that follows the cursor. For using the app, read `README.md`.
 
 `docs/handoff/` and `docs/specs/refactor-*.md` are history. Do not follow them as current state.
 
-## Current work (2026-12-25)
+## Current work (2026-12-28)
 
-- Released: v0.1.21 (eight visitors of the dark corner beside Father Frost, drawn on the GPU, and
-  General > Visitors, `docs/specs/visitors.md`).
-- In the release after it: `visitors.interval_s` (D399), the letter hunter's whole-sheet fallback
-  (D400), twelve shots / 19 s appearance (D401), staying through output changes (D402), and a
-  full-sheet atlas region with a compact pellet (D403).
-- Next free decision number: D404.
+- Released: v0.1.22 (`visitors.interval_s` and the hunter's fixes, D399..D403,
+  `docs/specs/visitors.md`).
+- In the release after it: the letter blast, a second game beside "Start game" (D404..D408,
+  `docs/specs/letter-blast.md`).
+- Next free decision number: D409.
 
 Keep this section current. `git log` and `CHANGELOG.md` have the rest.
 

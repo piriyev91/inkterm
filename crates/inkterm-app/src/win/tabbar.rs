@@ -452,6 +452,7 @@ impl Win {
             }
         }
         self.game_chrome(&mut ch, &m);
+        self.blast_chrome(&mut ch, &m);
         ch
     }
 

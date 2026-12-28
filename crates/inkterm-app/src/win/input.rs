@@ -469,15 +469,15 @@ impl Win {
                     return false;
                 }
             }
-            // While the lamp game has the lamp the keys are its own: Esc goes back to the
+            // While a game is played the keys are its own: Esc goes back to the
             // terminal, the rest is consumed; Cmd shortcuts work as ever.
-            if self.game.owns_lamp()
+            if self.game_has_keys()
                 && !mods.super_key()
                 && !self.sidebar_focus_active()
                 && !modifier_only
             {
                 if event.logical_key == WKey::Named(WNamed::Escape) {
-                    self.game_exit();
+                    self.games_leave();
                 }
                 self.consumed.press(event.physical_key);
                 return false;
@@ -520,9 +520,9 @@ impl Win {
                         {
                             self.return_lamp(self.panes.active_id());
                         }
-                        // The shortcuts that end a carry end the lamp game too.
-                        if route.ends_carry() && self.game.owns_lamp() {
-                            self.game_exit();
+                        // The shortcuts that end a carry end a game too.
+                        if route.ends_carry() {
+                            self.games_leave();
                         }
                         match route {
                             Route::Action(Action::Quit) => return true,

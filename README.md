@@ -12,9 +12,12 @@ when Claude Code needs you, the window tells you which session is waiting, why, 
 Behind the look it is a full xterm-compatible terminal for macOS: truecolor, tabs and splits,
 workspaces, search, image protocols and a global hotkey window, drawn on the GPU in Rust.
 
+**[User guide](docs/GUIDE.md)**: every gesture, shortcut and game, configuration and shell
+integration.
+
 **[Download](https://github.com/piriyev91/inkterm/releases)** ·
-[Claude Code](#made-for-claude-code) · [Things to play with](#things-to-play-with) ·
-[Shortcuts](#using-inkterm) · [Install](#install)
+[Claude Code](#made-for-claude-code) · [Looks](#forty-one-looks) ·
+[Things to play with](#things-to-play-with) · [Install](#install)
 
 ## Made for Claude Code
 
@@ -71,20 +74,15 @@ does not reach.
 
 ## Things to play with
 
-| Try this | What happens |
-|---|---|
-| Press **Ctrl+L** | The letters lose their grip and fall off the page. |
-| **Option + click** on the light | You pick the lamp up and carry it with the mouse. |
-| Then click **Start game** | The lamp becomes a gun: its beam shoots down falling balloons. |
-| Click **Games** at the top right | A ray-traced emerald maze opens, 15 levels deep. |
-| Click the round button on the right | Rain, then snow, falling in the dark around the light. |
-| Click the plow below it when it snows | A snow plow drives in and clears the page. |
-| Run any command | A thumbs-up pops up when it works, a red X when it fails. |
-| Wait a minute in the lamp theme | Somebody visits the dark corner: an astronaut, a ninja after a bug, a duck that scores your screen, a hunter who shoots letters off the page (they fly back), in winter Father Frost. |
+Clear the screen and the letters fall off the page. Pick the lamp up with the mouse and it becomes a
+toy: shoot balloons with its beam, or blast the letters themselves and watch them fly home. There
+is a ray-traced emerald maze, rain and snow with a plow to clear it, and visitors in the dark
+corner: an astronaut, a ninja, a duck that scores your screen, a hunter who shoots at your letters,
+in winter Father Frost.
 
-| The lamp game | The emerald maze |
-|---|---|
-| ![Balloons falling around the lamp's narrow beam while it shoots](docs/readme/lamp-game.webp) | ![A corridor of polished emerald marble with gold veins and a mini map](docs/readme/maze.webp) |
+| Lamp game | Letter blast | Emerald maze |
+|---|---|---|
+| ![Balloons falling around the lamp's narrow beam while it shoots](docs/readme/lamp-game.webp) | ![A blast in the text: some letters are missing and lie at the bottom of the page](docs/readme/letter-blast.webp) | ![A corridor of polished emerald marble with gold veins and a mini map](docs/readme/maze.webp) |
 
 Need to concentrate? **Cmd+Shift+P** turns off every effect that touches legibility, the
 animations have their own switches in Settings, and macOS Reduce Motion is respected.
@@ -106,80 +104,6 @@ animations have their own switches in Settings, and macOS Reduce Motion is respe
 - **Images**: kitty graphics, iTerm2 inline images and sixel, with per-pane memory limits.
 - **Extras**: a global hotkey drop-down window, typewriter key sounds (off by default), IME,
   Secure Keyboard Entry.
-
-## Using Inkterm
-
-On the first launch a short guide window shows the main gestures with clips; it opens again from
-**Help > Inkterm Guide** (Cmd+Shift+/). Every keyboard shortcut can be rebound in `[keybindings]`;
-`inkterm --list-actions` prints the full list.
-
-### The lamp and the page
-
-| Gesture | What it does |
-|---|---|
-| **Ctrl+L** (or `clear`) | Clears the screen: the letters fall off the page. |
-| **Option + click** on the lit area | Picks the lamp up: it follows the mouse until you type or press Esc, then goes back to the cursor. |
-| **Option + Shift + click** | The same in programs that use the mouse (tmux, herdr, vim, htop), where a plain Option-click goes to the program. |
-| **Option + drag** | Rectangular (block) selection. |
-| **Cmd+L** | Lamp on / off. |
-| **Cmd+Shift+L** | Lamp theme / daylight theme. |
-| **Cmd+Option+[ / ]** | Narrows / widens the light. |
-| **Cmd+Option+, / .** | Tilts the light left / right. |
-| **Cmd+Shift+P** | Plain mode: every effect that affects legibility off, one switch. |
-| **Round button** on the right edge (or View > Change Weather) | Weather: clear, rain, snow. Rain and snow fall only where the lamp does not light the page (everywhere in daylight); drops splash, snow piles up and melts. Off while Reduce Motion is on. |
-
-### Weather
-
-![The weather button: rain splashing, then snow, outside the lamp's light and on daylight paper](docs/readme/weather.gif)
-
-The small round button in the middle of the window's right edge (or **View > Change Weather**)
-cycles the weather: clear, rain, snow.
-
-- Rain and snow fall only where the lamp does not light the page; in daylight, and with the
-  lamp off, they fall over the whole sheet.
-- Drops splash when they hit the bottom. Snow piles up along the bottom and now and then melts
-  away; switching back to clear melts what is left. While it snows, a second button below the
-  first sends a snow plow across the page.
-- Their colours are picked per sheet (light rain and white snow on dark sheets, deep blue rain and
-  outlined snow on paper), so both stay visible with any theme.
-- The choice is saved as `effects.weather` (`clear`, `rain` or `snow`) and is also in
-  Settings > Appearance. It is off while macOS Reduce Motion or plain mode is on.
-
-### Mouse
-
-| Gesture | What it does |
-|---|---|
-| Drag / double click / triple click | Selects characters / a word / a line (copied on select). |
-| **Shift + drag** | Selects text in programs that use the mouse. |
-| **Cmd + click** | Opens a link (OSC 8 or a detected URL). |
-
-### Commands and output
-
-These need the [shell integration](#shell-integration).
-
-| Shortcut | What it does |
-|---|---|
-| **Cmd+Up / Cmd+Down** | Jumps to the previous / next prompt. |
-| **Cmd+Shift+A** | Selects the last command's output. |
-| **Cmd+F**, **Cmd+G / Cmd+Shift+G** | Search, next / previous match (Cmd+Option+R regex, Cmd+Option+C case). |
-| **Cmd+K** / **Cmd+Option+K** | Clears the buffer / the scrollback. |
-| **Cmd+S** / **Cmd+P** | Saves / prints the text. |
-
-### Tabs, splits and workspaces
-
-| Shortcut | What it does |
-|---|---|
-| **Cmd+T** / **Cmd+N** | New tab / new window. |
-| **Cmd+D** / **Cmd+Shift+D** | Splits right / down. |
-| **Cmd+Option+Arrows**, **Cmd+[ / ]** | Moves between panes. |
-| **Cmd+Ctrl+Arrows** | Resizes the pane. |
-| **Cmd+Shift+Enter** | Zooms the pane. |
-| **Cmd+1..9**, **Cmd+Shift+[ / ]** | Goes to a tab (hold Cmd to see the numbers in the sidebar). |
-| **Cmd+B** / **Cmd+Shift+E** | Shows / focuses the session sidebar. |
-| **Cmd+J** | Goes to the session that waits for you the longest, in any window. |
-| **Cmd+Shift+N**, **Cmd+Ctrl+1..9** | New workspace, goes to a workspace. |
-| **Cmd+,** | Settings. |
-| **Cmd+Shift+/** | Opens the guide window (Help > Inkterm Guide). |
 
 ## Requirements
 
@@ -207,26 +131,6 @@ Inkterm updates itself with [Sparkle](https://sparkle-project.org). Once a day i
 newest GitHub release; when there is a new version it shows what changed and installs it only
 when you click **Install Update**. **Inkterm > Check for Updates…** checks at once. Every
 update is verified against the project's EdDSA signing key before it is installed.
-
-## Configuration
-
-The configuration file lives at `~/.config/inkterm/inkterm.toml` (or `$XDG_CONFIG_HOME`). It is
-created on first start, reloaded live while the app runs, and every key is documented in
-[SPEC.md](SPEC.md) section 7. `inkterm --print-default-config` prints the commented default file
-and `inkterm --list-actions` lists every bindable action with its default chord.
-
-## Shell integration
-
-Prompt marks, prompt jumps, result marks and command-finished notifications work out of the box in
-zsh and in interactive non-login bash. For login bash, fish, or with
-`shell_integration.inject = false`, add the line of your shell to its rc file:
-
-```sh
-eval "$(inkterm shell-integration bash)"    # or zsh
-inkterm shell-integration fish | source     # fish
-```
-
-The scripts are inert unless `TERM_PROGRAM=Inkterm`.
 
 ## Documentation
 

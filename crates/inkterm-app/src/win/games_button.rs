@@ -44,7 +44,7 @@ fn pill_rect_pt(width_pt: f32, band_pt: f32, right_pt: f32) -> Option<Rect> {
 
 impl Win {
     /// The pill in px, while this window shows it.
-    fn games_pill(&self) -> Option<Rect> {
+    pub(super) fn games_pill(&self) -> Option<Rect> {
         if self.is_hotkey() || self.window.fullscreen().is_some() {
             return None;
         }

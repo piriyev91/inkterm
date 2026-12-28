@@ -12,6 +12,8 @@ top. Agreed with the owner on 2026-12-21 from four interactive mockups.
   of the content area, centred: 150 x 36 pt, 12 pt below the title strip, a dark panel with an
   amber ring (thicker on hover). It goes when the carry ends. Option+drag stays the rectangular
   selection.
+- Since D404 a second pill, "Letter blast" (`letter-blast.md`), stands beside it; the two are centred
+  together.
 - A click on it ends the carry where it is (the lamp does not go back to the cursor), the lamp
   settles on its resting line under the pointer, and the game begins.
 

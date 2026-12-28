@@ -6,28 +6,18 @@ use super::{Win, rid};
 use crate::convert;
 use crate::fall::{PaneGeo, effective_cell};
 use crate::layout::tree::PaneId;
-use crate::volley::{Letter, State, Volley, pick, pick_everywhere};
+use crate::volley::{State, Volley, anchor, pick, pick_everywhere};
 use inkterm_render::fall_gpu::{FallGlyph, FallItem};
-use inkterm_render::grid::GridCell;
+use inkterm_render::grid::{GridCell, flags};
 use inkterm_render::visitor::hunt::{self, MIN_SHOTS, PER_SHOT, Place};
 use inkterm_render::wanderer::{self, Anchor};
 use std::time::Instant;
-
-/// The edges of the sheet in points.
-fn anchor(g: &PaneGeo) -> Anchor {
-    let pt = |v: f32| f64::from(v / g.scale);
-    Anchor {
-        right: pt(g.sheet_x + g.sheet_w),
-        bottom: pt(g.sheet_y + g.sheet_h),
-        top: pt(g.sheet_y),
-    }
-}
 
 impl Win {
     /// Whether letters may leave the page of pane `id`: not while it shows more than its text
     /// (search, a notice in the grid), and not where the ink shines by itself in the dark, which a
     /// flying glyph cannot do.
-    fn letters_may(&self, id: PaneId) -> bool {
+    pub(super) fn letters_may(&self, id: PaneId) -> bool {
         self.pane_ref(id)
             .is_some_and(|p| p.search.is_none() && p.hold.is_none())
             && !self.eff().glow
@@ -91,7 +81,7 @@ impl Win {
                     let glyph = if let State::Away(glyph) = state {
                         glyph
                     } else {
-                        let Some(glyph) = self.letter_glyph(volley.pane, l) else {
+                        let Some(glyph) = self.letter_glyph(volley.pane, l.row, l.col) else {
                             continue;
                         };
                         l.state = State::Away(glyph);
@@ -125,7 +115,7 @@ impl Win {
     }
 
     /// The shift (pt, negative: up) of the ground onto the weather's snow under a letter at `x`.
-    fn snow_under(&self, a: &Anchor, scale: f64, x: f64) -> f64 {
+    pub(super) fn snow_under(&self, a: &Anchor, scale: f64, x: f64) -> f64 {
         const HALF: f64 = 5.0;
         self.weather_area().map_or(0.0, |area| {
             let [x0, x1] = [x - HALF, x + HALF].map(|v| (v * scale) as f32);
@@ -134,21 +124,21 @@ impl Win {
         })
     }
 
-    /// Hands the glyph of `l` to the renderer, in its colour on the page.
-    fn letter_glyph(&mut self, id: PaneId, l: &Letter) -> Option<u64> {
+    /// Hands the glyph of a cell to the renderer, in its colour on the page.
+    pub(super) fn letter_glyph(&mut self, id: PaneId, row: usize, col: usize) -> Option<u64> {
         let snap = &self.pane_ref(id)?.snap;
-        let cell = snap.cell(l.row, l.col)?;
+        let cell = snap.cell(row, col)?;
         let glyph = FallGlyph {
             cell: effective_cell(convert::convert_cell(cell, 0, &self.color_policy)),
             zerowidth: snap.zerowidth_of(cell).to_vec(),
-            line_id: convert::line_id(snap.lines.get(l.row)?.id),
-            col: u32::try_from(l.col).ok()?,
+            line_id: convert::line_id(snap.lines.get(row)?.id),
+            col: u32::try_from(col).ok()?,
         };
         Some(self.renderer.fall_register(rid(id), glyph))
     }
 
     /// Converts `row` of pane `id` again, with blank cells where a letter is away.
-    fn draw_row(&mut self, id: PaneId, row: usize) {
+    pub(super) fn draw_row(&mut self, id: PaneId, row: usize) {
         let Some((geo, _)) = self.slot_geo(id) else {
             return;
         };
@@ -158,7 +148,8 @@ impl Win {
             .as_ref()
             .filter(|v| v.pane == id)
             .map_or_else(Vec::new, |v| v.away(row).collect());
-        let Some(slot) = self.panes.get(id) else {
+        let blasted: Vec<usize> = self.blast.game.away(id, row).collect();
+        let Some(slot) = self.panes.get(id).filter(|s| row < s.pane.snap.rows) else {
             return;
         };
         let Some(out) = self.renderer.add_pane(rid(id)).row_mut(row) else {
@@ -175,6 +166,17 @@ impl Win {
         for col in away {
             if let Some(c) = out.cells.get_mut(col) {
                 *c = GridCell::default();
+            }
+        }
+        // A blasted cell keeps its background (FR-LB-5).
+        for col in blasted {
+            if let Some(c) = out.cells.get_mut(col) {
+                *c = GridCell {
+                    fg: c.fg,
+                    bg: c.bg,
+                    flags: c.flags & flags::REVERSE,
+                    ..GridCell::default()
+                };
             }
         }
     }
@@ -226,13 +228,16 @@ impl Win {
         self.letters_step(now);
     }
 
-    /// Gives the renderer everything that flies: the glyphs of the clears and the hunter's.
+    /// Gives the renderer everything that flies: the glyphs of the clears, the hunter's and those
+    /// of the letter blast.
     pub(crate) fn hand_fall(&mut self) {
         let shot = self.volley.as_ref().map_or(&[][..], |v| &v.items);
-        if shot.is_empty() {
+        let blasted = &self.blast.items[..];
+        if shot.is_empty() && blasted.is_empty() {
             self.renderer.set_fall(self.fall.items());
         } else {
-            self.renderer.set_fall(&[self.fall.items(), shot].concat());
+            self.renderer
+                .set_fall(&[self.fall.items(), shot, blasted].concat());
         }
     }
 }

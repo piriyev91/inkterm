@@ -94,6 +94,51 @@ impl Win {
         })
     }
 
+    /// `pos` in points when it is over the game's area and nothing else has it.
+    pub(super) fn game_point(&self, pos: PhysicalPosition<f64>) -> Option<[f32; 2]> {
+        let area = self.game_area()?;
+        let s = self.panes.active().geo.scale.max(0.5);
+        let p = [pos.x as f32 / s, pos.y as f32 / s];
+        let inside = p[0] >= area.x0 && p[0] < area.x1 && p[1] >= area.y0 && p[1] < area.y1;
+        (inside && !self.game_off_field(pos)).then_some(p)
+    }
+
+    /// The "Letter blast" button (pt) while the lamp is carried, and where it was just after
+    /// (`win/window_e2e.rs`).
+    #[cfg(feature = "e2e-hooks")]
+    pub(super) fn letter_blast_button(&self) -> Option<Rect> {
+        let area = self.game_area()?;
+        let there = self.game.phase() == Phase::Offer || self.blast.game.playing();
+        there.then(|| game::offer_rects(&area)[1])
+    }
+
+    /// The letter blast's line, where the lamp game has its score.
+    pub(super) fn blast_line(&self, ch: &mut Chrome, m: &Metrics) {
+        let Some(area) = self.game_area() else {
+            return;
+        };
+        let s = m.scale;
+        let strip = self.game_strip();
+        let mut r = hud_rect(m, &area, strip.as_ref());
+        if let Some(pill) = self.games_pill().filter(|_| strip.is_some()) {
+            r.x1 = r.x1.min(pill.x0 - 8.0 * s);
+        }
+        let width = |t: &str| t.chars().count() as f32 * m.cell_w;
+        let away = format!("Letter blast   {} down", self.blast.game.letters().len());
+        let help = "Click: blast   Hold: rapid   Esc: back";
+        let pad = 14.0 * s;
+        if r.w() < width(&away) + 2.0 * pad {
+            return;
+        }
+        chrome::bar(ch, r, r.h() / 2.0, chrome::colour(PANEL, 1.0, 0.85));
+        let y = r.y0 + (r.h() - m.cell_h) / 2.0;
+        let cream = chrome::colour(CREAM, 1.0, 1.0);
+        text_at(ch, r.x0 + pad, y, &away, cream);
+        if r.w() >= width(&away) + width(help) + 4.0 * pad {
+            text_at(ch, r.x1 - pad - width(help), y, help, cream);
+        }
+    }
+
     /// The fixture as it is drawn now, in points.
     fn game_base(&self) -> [f32; 2] {
         let s = self.panes.active().geo.scale.max(0.5);
@@ -137,7 +182,7 @@ impl Win {
         }
         let held = self.panes.active().pane.carry.held();
         match self.game.phase() {
-            Phase::Off if held && eligible => {
+            Phase::Off if held && eligible && !self.blast.game.playing() => {
                 self.game.offer();
                 self.game_hover = None;
             }
@@ -236,6 +281,9 @@ impl Win {
         button: MouseButton,
         pos: PhysicalPosition<f64>,
     ) -> bool {
+        if self.blast.game.playing() {
+            return self.blast_mouse(state, button, pos);
+        }
         let Some(area) = self.game_area() else {
             return false;
         };
@@ -248,15 +296,16 @@ impl Win {
             && !self.game_off_field(pos);
         match self.game.phase() {
             Phase::Offer => {
-                if state == ElementState::Pressed
-                    && button == MouseButton::Left
-                    && self.game.button_at(&area, p) == Some(Button::Start)
-                {
-                    self.game_start();
-                    self.swallow_release = true;
-                    return true;
+                if state != ElementState::Pressed || button != MouseButton::Left {
+                    return false;
                 }
-                false
+                match self.game.button_at(&area, p) {
+                    Some(Button::Start) => self.game_start(),
+                    Some(Button::Blast) => self.blast_start(p),
+                    _ => return false,
+                }
+                self.swallow_release = true;
+                true
             }
             Phase::Play | Phase::Over if in_area || self.game_drag => {
                 if state == ElementState::Released {
@@ -292,6 +341,9 @@ impl Win {
     /// game takes the motion: `true`); with the Start or Play again button shown, its hover
     /// follows (`false`: the motion goes on, the carried lamp follows it).
     pub(crate) fn game_moved(&mut self, pos: PhysicalPosition<f64>) -> bool {
+        if self.blast.game.playing() {
+            return self.blast_moved(pos);
+        }
         let Some(area) = self.game_area() else {
             return false;
         };
@@ -341,8 +393,10 @@ impl Win {
         match g.phase() {
             Phase::Off => {}
             Phase::Offer => {
-                let hover = self.game_hover == Some(Button::Start);
-                button(ch, m, &px(&game::start_rect(&area), s), "Start game", hover);
+                let [start, blast] = game::offer_rects(&area);
+                let hover = |b| self.game_hover == Some(b);
+                button(ch, m, &px(&start, s), "Start game", hover(Button::Start));
+                button(ch, m, &px(&blast, s), "Letter blast", hover(Button::Blast));
             }
             Phase::Play | Phase::Over => {
                 let strip = self.game_strip();
@@ -539,12 +593,12 @@ fn gun(ch: &mut Chrome, m: &Metrics, g: &Game, base: [f32; 2]) {
 /// Room left of the score line in the title strip for the window buttons (pt).
 const TRAFFIC_LIGHTS_PT: f32 = 78.0;
 
-/// The score line: score and best, level, lives. In the title strip when the window has one
-/// (clear of the window buttons), else at the top of the area. Returns its bottom (pt).
-fn hud(ch: &mut Chrome, m: &Metrics, g: &Game, area: &Rect, strip: Option<&Rect>) -> f32 {
+/// Where a game's line goes (px): the title strip when the window has one (clear of the window
+/// buttons), else the top of the area.
+fn hud_rect(m: &Metrics, area: &Rect, strip: Option<&Rect>) -> Rect {
     let s = m.scale;
     let line = m.cell_h / s;
-    let r = match strip {
+    match strip {
         Some(st) => {
             let h = (line + 8.0).min(st.h() - 4.0);
             let left = if st.x0 < 10.0 {
@@ -566,7 +620,14 @@ fn hud(ch: &mut Chrome, m: &Metrics, g: &Game, area: &Rect, strip: Option<&Rect>
             x1: (area.x1 - 8.0) * s,
             y1: (area.y0 + 6.0 + line + 10.0) * s,
         },
-    };
+    }
+}
+
+/// The score line: score and best, level, lives. In the title strip when the window has one
+/// (clear of the window buttons), else at the top of the area. Returns its bottom (pt).
+fn hud(ch: &mut Chrome, m: &Metrics, g: &Game, area: &Rect, strip: Option<&Rect>) -> f32 {
+    let s = m.scale;
+    let r = hud_rect(m, area, strip);
     chrome::bar(ch, r, r.h() / 2.0, chrome::colour(PANEL, 1.0, 0.85));
     let y = r.y0 + (r.h() - m.cell_h) / 2.0;
     let cream = chrome::colour(CREAM, 1.0, 1.0);

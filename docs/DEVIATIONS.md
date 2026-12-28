@@ -418,6 +418,7 @@ Implementation notes of the same change (no deviation from the SPEC): instance, 
 | D406 | FR-LB-3 | With the button held for 2 s a blast follows every 0.4 s at the pointer until the release; the ring around the pointer shows the wait. | He asked for automatic fire. | Owner (2026-12-28); the ring is a builder default in the approved mock-up |
 | D407 | FR-LB-6 | A letter follows its line when the page scrolls and is gone from the floor when its text changed. | The page always shows the true text (as D402). | Builder default |
 | D408 | FR-LB-2, 9 | The letters lie on the weather's snow; the weather goes on during the game. | As D397. | Builder default |
+| D409 | 11 M6 CI, D111 | The hosted CI uses macOS only for `test`: `gate` (fmt, clippy for `aarch64-apple-darwin`) runs on Linux, `test` is skipped on the release PR and after its merge, and on `main` the workflow runs only when a `Cargo.toml`, `Cargo.lock` or `ci.yml` changes. | GitHub often gives no macOS machine for 15 minutes and then cancels the job; the DMG of a release waited behind tests of code that was tested already. The ruleset lets only an up-to-date branch merge, so `main` holds what its pull request tested. | Owner (2026-12-28) |
 
 ## M6 closeout (WP13, 2026-11-18)
 

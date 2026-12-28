@@ -7,13 +7,23 @@
 # Three jobs instead of one: a cold runner compiles the workspace once for clippy and once for
 # the test harness, and in one job that added up past the timeout. Split, they run at the same
 # time and each has its own budget.
+#
+# GitHub often has no free macOS machine for a long time, and the DMG of a release waits in the same
+# queue (D409). So only `test` runs on macOS, and only where it can find something new:
+# - on a pull request, except the release PR, which changes nothing but the version and the changelog
+#   of a tested `main`;
+# - on `main` when the dependencies change, to fill the build cache the pull requests start from. The
+#   code itself was tested in its pull request, which has to be up to date with `main` to merge.
 name: ci
 
 on:
-  # A branch runs the gate once, through its pull request; pushes to main run it again so the
-  # merge commit is covered.
   push:
     branches: [main]
+    paths:
+      - Cargo.lock
+      - Cargo.toml
+      - "**/Cargo.toml"
+      - .github/workflows/ci.yml
   pull_request:
 
 permissions:
@@ -33,8 +43,18 @@ env:
 
 jobs:
   gate:
-    runs-on: macos-15-intel
+    # Clippy checks the code for macOS and links nothing, so a Linux machine does it.
+    runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      CARGO_BUILD_TARGET: aarch64-apple-darwin
+      # The one C file in the graph (`alloca`, through criterion in the benches) needs only
+      # clang's own headers, so clang builds it for macOS without an SDK. The `cc` crate has to
+      # be told where an SDK would be, or it asks `xcrun`.
+      CC_aarch64_apple_darwin: clang
+      CFLAGS_aarch64_apple_darwin: -ffreestanding
+      SDKROOT: /usr
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,16 +67,20 @@ jobs:
         with:
           toolchain: "1.98.1"
           components: rustfmt, clippy
-      # arch_rules reads `cargo metadata --offline` for both macOS targets; the x86_64
-      # dependency graph is not in the Linux-side cache, so fetch it before the tests.
-      - name: cargo fetch (every target)
-        run: cargo fetch --locked
+          targets: aarch64-apple-darwin
       - name: cargo fmt
         run: cargo fmt --all -- --check
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
+    # A skipped job counts as passed for the required checks.
+    if: >-
+      github.event_name == 'push'
+      && !startsWith(github.event.head_commit.message, 'chore(release)')
+      || github.event_name == 'pull_request'
+      && !(startsWith(github.head_ref, 'release-plz-')
+      && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
@@ -69,6 +93,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.98.1"
+      # arch_rules reads `cargo metadata --offline` for both macOS targets, so the graph of the
+      # other one is fetched too.
       - name: cargo fetch (every target)
         run: cargo fetch --locked
       - name: cargo test (unit tests)

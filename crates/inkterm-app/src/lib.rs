@@ -25,6 +25,7 @@ mod export;
 mod fall;
 mod game;
 mod games_win;
+mod glass;
 mod guide;
 mod hotkey;
 mod hotkey_panel;

@@ -20,6 +20,7 @@ mod fall_e2e;
 mod frame;
 mod game;
 mod games_button;
+pub(crate) mod glass;
 mod ime;
 mod input;
 #[cfg(feature = "e2e-hooks")]
@@ -470,6 +471,8 @@ pub(crate) struct Win {
     pub(crate) clear_hover: bool,
     /// The letter blast of this window (`docs/specs/letter-blast.md`).
     pub(crate) blast: blast::BlastWin,
+    /// The broken window (`docs/specs/break-glass.md`).
+    pub(crate) glass: glass::GlassWin,
     /// The lamp game of this window (`docs/specs/lamp-game.md`).
     pub(crate) game: crate::game::Game,
     /// When the game was last stepped.
@@ -1271,6 +1274,7 @@ impl Win {
             games_hover: false,
             clear_hover: false,
             blast: blast::BlastWin::default(),
+            glass: glass::GlassWin::default(),
             game: crate::game::Game::default(),
             game_at: None,
             game_pane: None,

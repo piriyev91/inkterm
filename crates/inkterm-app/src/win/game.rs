@@ -71,7 +71,7 @@ impl Win {
     }
 
     /// The game's area in points (the weather's: the content below the title strip).
-    fn game_area(&self) -> Option<Rect> {
+    pub(super) fn game_area(&self) -> Option<Rect> {
         let s = self.panes.active().geo.scale.max(0.5);
         self.weather_area().map(|a| Rect {
             x0: a.x0 / s,
@@ -103,13 +103,14 @@ impl Win {
         (inside && !self.game_off_field(pos)).then_some(p)
     }
 
-    /// The "Letter blast" button (pt) while the lamp is carried, and where it was just after
+    /// The offer's button number `i` (pt) while the lamp is carried, and where it was just after
     /// (`win/window_e2e.rs`).
     #[cfg(feature = "e2e-hooks")]
-    pub(super) fn letter_blast_button(&self) -> Option<Rect> {
+    pub(super) fn offer_button(&self, i: usize) -> Option<Rect> {
         let area = self.game_area()?;
-        let there = self.game.phase() == Phase::Offer || self.blast.game.playing();
-        there.then(|| game::offer_rects(&area)[1])
+        let there =
+            self.game.phase() == Phase::Offer || self.blast.game.playing() || self.glass.playing();
+        there.then(|| game::offer_rects(&area)[i])
     }
 
     /// The letter blast's line, where the lamp game has its score.
@@ -182,7 +183,9 @@ impl Win {
         }
         let held = self.panes.active().pane.carry.held();
         match self.game.phase() {
-            Phase::Off if held && eligible && !self.blast.game.playing() => {
+            Phase::Off
+                if held && eligible && !self.blast.game.playing() && !self.glass.playing() =>
+            {
                 self.game.offer();
                 self.game_hover = None;
             }
@@ -281,6 +284,11 @@ impl Win {
         button: MouseButton,
         pos: PhysicalPosition<f64>,
     ) -> bool {
+        if self.glass.playing() {
+            // A broken window has nothing to click on.
+            self.swallow_release = false;
+            return true;
+        }
         if self.blast.game.playing() {
             return self.blast_mouse(state, button, pos);
         }
@@ -302,6 +310,7 @@ impl Win {
                 match self.game.button_at(&area, p) {
                     Some(Button::Start) => self.game_start(),
                     Some(Button::Blast) => self.blast_start(p),
+                    Some(Button::Break) => self.glass_start(p),
                     _ => return false,
                 }
                 self.swallow_release = true;
@@ -341,6 +350,9 @@ impl Win {
     /// game takes the motion: `true`); with the Start or Play again button shown, its hover
     /// follows (`false`: the motion goes on, the carried lamp follows it).
     pub(crate) fn game_moved(&mut self, pos: PhysicalPosition<f64>) -> bool {
+        if self.glass.playing() {
+            return true;
+        }
         if self.blast.game.playing() {
             return self.blast_moved(pos);
         }
@@ -393,10 +405,14 @@ impl Win {
         match g.phase() {
             Phase::Off => {}
             Phase::Offer => {
-                let [start, blast] = game::offer_rects(&area);
-                let hover = |b| self.game_hover == Some(b);
-                button(ch, m, &px(&start, s), "Start game", hover(Button::Start));
-                button(ch, m, &px(&blast, s), "Letter blast", hover(Button::Blast));
+                let labels = [
+                    ("Start game", Button::Start),
+                    ("Letter blast", Button::Blast),
+                    ("Break", Button::Break),
+                ];
+                for (r, (text, b)) in game::offer_rects(&area).iter().zip(labels) {
+                    button(ch, m, &px(r, s), text, self.game_hover == Some(b));
+                }
             }
             Phase::Play | Phase::Over => {
                 let strip = self.game_strip();
@@ -426,7 +442,7 @@ fn button(ch: &mut Chrome, m: &Metrics, r: &Rect, label: &str, hover: bool) {
 }
 
 /// A pill of text centred on `cx` with its top at `y` (px).
-fn label(ch: &mut Chrome, m: &Metrics, cx: f32, y: f32, s_: &str, alpha: f32) {
+pub(super) fn label(ch: &mut Chrome, m: &Metrics, cx: f32, y: f32, s_: &str, alpha: f32) {
     let s = m.scale;
     let w = s_.chars().count() as f32 * m.cell_w + 24.0 * s;
     let h = m.cell_h + 12.0 * s;

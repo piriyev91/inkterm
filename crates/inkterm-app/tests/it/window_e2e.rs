@@ -235,6 +235,38 @@ fn hidden_a_letter_blast_drops_letters_and_escape_sends_them_home() {
     assert!(key.is_empty(), "the program got {key:?}");
 }
 
+/// Break (`docs/specs/break-glass.md`): Option+click offers it, the click breaks the window, all
+/// pieces lie still after a while, keys and clicks do not reach the program, and Escape brings the
+/// whole window back.
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_a_broken_window_comes_to_rest_and_escape_repairs_it() {
+    let run = Run {
+        args: &[
+            "--focus",
+            "on",
+            "-e",
+            "/bin/sh",
+            "-c",
+            "echo sphinx_of_black_quartz; stty raw -echo; head -c 1 > key",
+        ],
+        ..Run::hidden("break-glass")
+    };
+    let ran = start(&run, |_| {});
+    let glass = |label: &str| ran.field(label, "glass");
+    assert_eq!(
+        (ran.field("offer", "game").as_str(), glass("offer").as_str()),
+        ("Offer", "whole")
+    );
+    assert_eq!(ran.field("broken", "game"), "Off");
+    assert_eq!(glass("broken"), "falling");
+    assert_eq!(glass("lying"), "still");
+    assert_eq!(glass("escaped"), "repairing");
+    assert_eq!(glass("home"), "whole");
+    let key = std::fs::read(ran.dir.path().join("work/key")).unwrap();
+    assert!(key.is_empty(), "the program got {key:?}");
+}
+
 /// SK-2 (D-BF1-3): Escape during a drag of the sidebar's width handle ends the drag and
 /// nothing else. Before the fix it ended the whole application.
 #[test]

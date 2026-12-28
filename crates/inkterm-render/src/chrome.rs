@@ -1311,7 +1311,7 @@ mod tab_bar_tests {
         assert!(ch.items.iter().all(|i| match i {
             ChromeItem::Rect(r) => r.lit,
             ChromeItem::Text(t) => t.lit,
-            ChromeItem::Clip(_) => true,
+            ChromeItem::Clip(_) | ChromeItem::Over => true,
         }));
 
         let mut ch = Chrome::new();

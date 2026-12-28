@@ -11,6 +11,7 @@ use crate::atlas::{ATLAS_SIZE, Atlas};
 use crate::boxdraw;
 use crate::content::{Content, FLAG_PLAIN, FLAG_SOLID, GlyphCache, INSTANCE_WORDS, PrepareStats};
 use crate::fall_gpu::{FALL_WORDS, FallGlyph, FallItem, FallState};
+use crate::glass::{self, Glass};
 #[cfg(feature = "single-pane")]
 use crate::grid::{CursorStyle, GridCell, GridCursor, GridRow, flags};
 use crate::images::{ImageCache, PaneQuads, live_keys};
@@ -649,6 +650,10 @@ pub struct Renderer {
     /// Chrome instance runs with their scissor (window px `[x0, y0, x1, y1]`, `None` = whole
     /// window), in draw order; one run per clip scope (`ChromeItem::Clip`).
     chrome_runs: Vec<(std::ops::Range<u32>, Option<[f32; 4]>)>,
+    /// The first of them after `ChromeItem::Over`.
+    chrome_over: usize,
+    /// The broken window (docs/specs/break-glass.md).
+    glass: Glass,
     look: Option<(EffectiveLook, ColorMode)>,
     selection_colour: Option<u32>,
     /// The selected cells are drawn in reverse video by the rows (D338): the selection marks
@@ -1229,6 +1234,8 @@ impl Renderer {
             chrome_cap,
             chrome_words: Vec::new(),
             chrome_runs: Vec::new(),
+            chrome_over: usize::MAX,
+            glass: Glass::default(),
             look: None,
             selection_colour: None,
             selection_inverted: false,
@@ -1557,6 +1564,12 @@ impl Renderer {
     pub fn set_picture(&mut self, picture: Option<(&Picture, f32)>) {
         self.picture = picture.map(|(p, blur)| PictureTex::new(&self.device, &self.queue, p, blur));
         self.bind_post = None;
+    }
+
+    /// The window is broken as in `frame` (docs/specs/break-glass.md); `None`: it is whole, and the
+    /// textures of the break are given back.
+    pub fn set_glass(&mut self, frame: Option<glass::Frame>) {
+        self.glass.set(frame);
     }
 
     /// `colors.selection`: sRGB `0xRRGGBB` of the selection highlighter in every pane
@@ -1958,6 +1971,7 @@ impl Renderer {
     fn layout_chrome(&mut self, chrome: &Chrome) -> usize {
         self.chrome_words.clear();
         self.chrome_runs.clear();
+        self.chrome_over = usize::MAX;
         let mut run_start = 0_u32;
         let mut clip: Option<[f32; 4]> = None;
         let m = self.glyphs.text.metrics();
@@ -1971,6 +1985,14 @@ impl Renderer {
                     }
                     run_start = count;
                     clip = rect.map(|r| [r.x0, r.y0, r.x1, r.y1]);
+                }
+                ChromeItem::Over => {
+                    let count = (self.chrome_words.len() / CHROME_WORDS) as u32;
+                    if count > run_start {
+                        self.chrome_runs.push((run_start..count, clip));
+                    }
+                    run_start = count;
+                    self.chrome_over = self.chrome_runs.len();
                 }
                 ChromeItem::Rect(r) => {
                     self.chrome_words.extend_from_slice(&[
@@ -2923,11 +2945,21 @@ impl Renderer {
             self.panes[pi].patch = None;
         }
         let t1 = Instant::now();
+        // A broken window is drawn into a texture, its pieces carry it to `view`.
+        let page = self
+            .glass
+            .target(&self.device, self.output_format, (win_w, win_h));
+        let over = self.chrome_over.min(self.chrome_runs.len());
+        let (under, over) = self.chrome_runs.split_at(if page.is_some() {
+            over
+        } else {
+            self.chrome_runs.len()
+        });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("pass_b"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
+                    view: page.as_ref().unwrap_or(view),
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -2974,27 +3006,34 @@ impl Renderer {
                 pass.set_bind_group(0, b, &[]);
                 pass.draw(0..3, 0..1);
             }
-            if n_chrome > 0
-                && let (Some(b), Some(c)) = (&self.bind_post, &self.bind_chrome)
-            {
-                pass.set_pipeline(&self.pipe_chrome);
-                pass.set_bind_group(0, b, &[]);
-                pass.set_bind_group(1, c, &[]);
-                pass.set_vertex_buffer(0, self.chrome_buf.slice(..));
-                for (range, clip) in &self.chrome_runs {
-                    // Scissor of the clip scope, inside the window; a run whose clip is empty
-                    // after clamping (starts at or past the edge) draws nothing.
-                    let Some((x, y, w, h)) = crate::chrome::clip_scissor(
-                        clip.unwrap_or([0.0, 0.0, win_w as f32, win_h as f32]),
-                        win_w,
-                        win_h,
-                    ) else {
-                        continue;
-                    };
-                    pass.set_scissor_rect(x, y, w, h);
-                    pass.draw(0..4, range.clone());
-                }
-                pass.set_scissor_rect(0, 0, win_w, win_h);
+            if n_chrome > 0 {
+                self.draw_chrome(&mut pass, under, (win_w, win_h));
+            }
+        }
+        if page.is_some() {
+            self.glass.draw(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                view,
+                &scene.eff,
+                self.encode_srgb,
+            );
+            if !over.is_empty() {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("chrome_over"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                self.draw_chrome(&mut pass, over, (win_w, win_h));
             }
         }
         if let Some(t) = ts {
@@ -3005,6 +3044,36 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         timing.cpu_pass_b_us = t1.elapsed().as_secs_f64() * 1e6;
         timing
+    }
+
+    /// Runs of the chrome layer, each under the scissor of its clip scope.
+    fn draw_chrome(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        runs: &[(std::ops::Range<u32>, Option<[f32; 4]>)],
+        (win_w, win_h): (u32, u32),
+    ) {
+        let (Some(b), Some(c)) = (&self.bind_post, &self.bind_chrome) else {
+            return;
+        };
+        pass.set_pipeline(&self.pipe_chrome);
+        pass.set_bind_group(0, b, &[]);
+        pass.set_bind_group(1, c, &[]);
+        pass.set_vertex_buffer(0, self.chrome_buf.slice(..));
+        for (range, clip) in runs {
+            // Scissor of the clip scope, inside the window; a run whose clip is empty after
+            // clamping (starts at or past the edge) draws nothing.
+            let Some((x, y, w, h)) = crate::chrome::clip_scissor(
+                clip.unwrap_or([0.0, 0.0, win_w as f32, win_h as f32]),
+                win_w,
+                win_h,
+            ) else {
+                continue;
+            };
+            pass.set_scissor_rect(x, y, w, h);
+            pass.draw(0..4, range.clone());
+        }
+        pass.set_scissor_rect(0, 0, win_w, win_h);
     }
 
     /// Blocks until the GPU is idle and returns `(pass A ns, pass B ns)` of the last frame

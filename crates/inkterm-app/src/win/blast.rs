@@ -117,9 +117,9 @@ fn is_wide(snap: &Snapshot, row: usize, col: usize) -> bool {
 }
 
 impl Win {
-    /// A game has the keys: the lamp game or the letter blast.
+    /// A game has the keys: the lamp game, the letter blast or the broken window.
     pub(crate) fn game_has_keys(&self) -> bool {
-        self.game.owns_lamp() || self.blast.game.playing()
+        self.game.owns_lamp() || self.blast.game.playing() || self.glass.playing()
     }
 
     /// Back to the terminal from whichever game is played.
@@ -128,6 +128,7 @@ impl Win {
             self.game_exit();
         }
         self.blast_exit();
+        self.glass_exit();
     }
 
     /// "Letter blast" was picked: the carry ends, the lamp goes back to the cursor, the visitor

@@ -104,12 +104,16 @@ impl Win {
         }
     }
 
-    /// They keep away while the lamp game is played and until every blasted letter is home.
+    /// They keep away while the lamp game is played and until every blasted letter is home
+    /// and a broken window whole.
     /// Father Frost does not come while an AI status actor stands in the focused pane's corner;
     /// the others stand beside it (FR-VIS-9).
     fn wan_barred(&self) -> bool {
         let waits = || self.actor_in(self.model.focused()) && !self.wan.others();
-        self.game.owns_lamp() || !self.blast.game.is_idle() || (!self.wan.running() && waits())
+        self.game.owns_lamp()
+            || !self.blast.game.is_idle()
+            || self.glass.broken()
+            || (!self.wan.running() && waits())
     }
 
     /// The next instant a wanderer step is due: the scheduler's one-shot, or the next 24 fps

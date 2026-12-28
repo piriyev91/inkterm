@@ -5,6 +5,7 @@ mod common;
 mod model_vs_render;
 mod t_contrast;
 mod t_fall;
+mod t_glass;
 mod t_gold;
 mod t_images;
 mod t_lamp_shape;

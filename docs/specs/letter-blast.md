@@ -7,9 +7,10 @@ interactive mock-up. Only the picture of the letters moves, never the text of th
 ## Requirements
 
 - **FR-LB-1 Start.** While the bottom lamp is carried (Option+click) a second pill, "Letter blast",
-  stands beside "Start game" (`lamp-game.md`): both 150 x 36 pt, 12 pt apart, centred together; one
-  under the other in an area too narrow for both. It shows and goes with the first one. A click on
-  it ends the carry, the lamp goes back to the cursor, eased, and the game begins.
+  stands beside "Start game" (`lamp-game.md`): both 150 x 36 pt, 12 pt apart, centred together
+  (with "Break" beside them since D410, `break-glass.md`); one under the other in an area too narrow
+  for them. It shows and goes with the first one. A click on it ends the carry, the lamp goes back to
+  the cursor, eased, and the game begins.
 - **FR-LB-2 Blast.** A left press blasts every letter whose cell has its middle within 7/3 cell
   widths (21 pt at the default size) of the pointer, in the pane under it: about six letters. They
   jump up and outwards, the near ones first and fastest, turn, fall, hop up to three times and come

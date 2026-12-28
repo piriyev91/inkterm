@@ -20,8 +20,9 @@ that follows the cursor. For using the app, read `docs/GUIDE.md`.
 
 - Released: v0.1.23 (the letter blast, a second game beside "Start game", D404..D408,
   `docs/specs/letter-blast.md`; the user guide `docs/GUIDE.md`).
-- In the release after it: fewer macOS jobs in the hosted CI (D409).
-- Next free decision number: D410.
+- In the release after it: fewer macOS jobs in the hosted CI (D409); Break, the third choice of the
+  carried lamp (D410..D414, `docs/specs/break-glass.md`).
+- Next free decision number: D415.
 
 Keep this section current. `git log` and `CHANGELOG.md` have the rest.
 

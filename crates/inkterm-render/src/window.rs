@@ -136,6 +136,9 @@ pub enum ChromeItem {
     /// Clips the following elements to a window px rectangle (`None` ends the clip). Used for
     /// scrolled lists so that a partly visible row never draws over the fixed header.
     Clip(Option<Rect>),
+    /// The elements after this one lie on top of a broken window instead of on its pieces
+    /// (`docs/specs/break-glass.md`); it changes nothing while the window is whole.
+    Over,
 }
 
 /// The chrome layer of a frame: elements are drawn in order after the sheets, in window
@@ -168,6 +171,12 @@ impl Chrome {
     /// Clips the elements added after this to `rect` (window px); `None` ends the clip.
     pub fn clip(&mut self, rect: Option<Rect>) -> &mut Self {
         self.items.push(ChromeItem::Clip(rect));
+        self
+    }
+
+    /// The elements added after this lie on top of a broken window ([`ChromeItem::Over`]).
+    pub fn over(&mut self) -> &mut Self {
+        self.items.push(ChromeItem::Over);
         self
     }
 

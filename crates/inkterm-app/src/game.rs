@@ -99,6 +99,8 @@ pub enum Button {
     Start,
     /// "Letter blast" (offer), the other game (`docs/specs/letter-blast.md`).
     Blast,
+    /// "Break" (offer): the window breaks like glass (`docs/specs/break-glass.md`).
+    Break,
     /// "Play again" (game over).
     Again,
 }
@@ -174,25 +176,27 @@ pub fn aim_dir(aim: f32) -> [f32; 2] {
     [aim.sin(), -aim.cos()]
 }
 
-/// The two buttons of the offer in an area (pt), "Start game" and "Letter blast": centred
-/// together near the top, one under the other where the area is too narrow for both.
+/// The buttons of the offer in an area (pt), "Start game", "Letter blast" and "Break": centred
+/// together near the top, one under the other where the area is too narrow for them.
 #[must_use]
-pub fn offer_rects(area: &Rect) -> [Rect; 2] {
+pub fn offer_rects(area: &Rect) -> [Rect; 3] {
     let [w, h] = START_SIZE;
-    let cx = f32::midpoint(area.x0, area.x1);
+    let row = area.w() >= 3.0 * w + 4.0 * START_GAP;
+    let x0 = f32::midpoint(area.x0, area.x1) - w / 2.0;
     let y0 = area.y0 + START_TOP;
-    let at = |x0: f32, y0: f32| Rect {
-        x0,
-        y0,
-        x1: x0 + w,
-        y1: y0 + h,
-    };
-    if area.w() < 2.0 * w + 3.0 * START_GAP {
-        let x0 = cx - w / 2.0;
-        return [at(x0, y0), at(x0, y0 + h + START_GAP)];
-    }
-    let half = START_GAP / 2.0;
-    [at(cx - half - w, y0), at(cx + half, y0)]
+    std::array::from_fn(|i| {
+        let (dx, dy) = if row {
+            ((i as f32 - 1.0) * (w + START_GAP), 0.0)
+        } else {
+            (0.0, i as f32 * (h + START_GAP))
+        };
+        Rect {
+            x0: x0 + dx,
+            y0: y0 + dy,
+            x1: x0 + dx + w,
+            y1: y0 + dy + h,
+        }
+    })
 }
 
 /// The Play again button in an area (pt): centred, just below the middle.
@@ -450,12 +454,8 @@ impl Game {
     pub fn button_at(&self, area: &Rect, p: [f32; 2]) -> Option<Button> {
         match self.phase {
             Phase::Offer => {
-                let [start, blast] = offer_rects(area);
-                if inside(&start, p) {
-                    Some(Button::Start)
-                } else {
-                    inside(&blast, p).then_some(Button::Blast)
-                }
+                let at = offer_rects(area).iter().position(|r| inside(r, p))?;
+                Some([Button::Start, Button::Blast, Button::Break][at])
             }
             Phase::Over if inside(&again_rect(area), p) => Some(Button::Again),
             _ => None,
@@ -860,28 +860,33 @@ mod tests {
 
     #[test]
     fn the_offer_is_centred_and_folds_in_a_narrow_area() {
-        let [a, b] = offer_rects(&AREA);
-        assert!((a.x0 - AREA.x0 - (AREA.x1 - b.x1)).abs() < 1e-3);
-        assert!((b.x0 - a.x1 - START_GAP).abs() < 1e-3 && (a.y0 - b.y0).abs() < 1e-6);
+        let [a, b, c] = offer_rects(&AREA);
+        assert!((a.x0 - AREA.x0 - (AREA.x1 - c.x1)).abs() < 1e-3);
+        for (l, r) in [(a, b), (b, c)] {
+            assert!((r.x0 - l.x1 - START_GAP).abs() < 1e-3 && (l.y0 - r.y0).abs() < 1e-6);
+        }
         let narrow = Rect {
             x1: AREA.x0 + 300.0,
             ..AREA
         };
-        let [a, b] = offer_rects(&narrow);
-        assert!((a.x0 - b.x0).abs() < 1e-6 && b.y0 >= a.y1 + START_GAP - 1e-3);
-        assert!(a.x0 >= narrow.x0 && b.x1 <= narrow.x1);
+        let [a, b, c] = offer_rects(&narrow);
+        for (u, l) in [(a, b), (b, c)] {
+            assert!((u.x0 - l.x0).abs() < 1e-6 && l.y0 >= u.y1 + START_GAP - 1e-3);
+        }
+        assert!(a.x0 >= narrow.x0 && c.x1 <= narrow.x1);
     }
 
     #[test]
     fn buttons_answer_only_in_their_phase() {
         let mut g = Game::default();
         let mid = |r: &Rect| [f32::midpoint(r.x0, r.x1), f32::midpoint(r.y0, r.y1)];
-        let [start, blast] = offer_rects(&AREA);
+        let [start, blast, smash] = offer_rects(&AREA);
         let p = mid(&start);
         assert_eq!(g.button_at(&AREA, p), None);
         g.offer();
         assert_eq!(g.button_at(&AREA, p), Some(Button::Start));
         assert_eq!(g.button_at(&AREA, mid(&blast)), Some(Button::Blast));
+        assert_eq!(g.button_at(&AREA, mid(&smash)), Some(Button::Break));
         g.start(3);
         assert_eq!(g.button_at(&AREA, p), None);
         g.phase = Phase::Over;

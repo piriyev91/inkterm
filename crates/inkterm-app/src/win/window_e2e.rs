@@ -57,6 +57,8 @@ pub(crate) enum Spot {
     Cell(u16, u16),
     /// The "Letter blast" button while the lamp is carried.
     LetterBlast,
+    /// The "Break" button.
+    Break,
 }
 
 /// A key a key step types.
@@ -126,6 +128,24 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
             (300, Report("two")),
             (2500, Release(Spot::Cell(8, 30), 1)),
             (3000, Report("held")),
+            (100, Step::Key(Key::Escape)),
+            (300, Report("escaped")),
+            (3500, Report("home")),
+            (100, Exit),
+        ],
+        // Break (docs/specs/break-glass.md): the third button breaks the window; a click and a
+        // letter key do nothing; Escape repairs it.
+        "break-glass" => vec![
+            (2500, OptPress(Spot::Cell(8, 40))),
+            (60, Release(Spot::Cell(8, 40), 1)),
+            (400, Report("offer")),
+            (100, Press(Spot::Break, 1)),
+            (60, Release(Spot::Break, 1)),
+            (300, Report("broken")),
+            (100, Press(Spot::Cell(5, 20), 1)),
+            (60, Release(Spot::Cell(5, 20), 1)),
+            (100, Step::Key(Key::Char('a'))),
+            (5000, Report("lying")),
             (100, Step::Key(Key::Escape)),
             (300, Report("escaped")),
             (3500, Report("home")),
@@ -717,8 +737,8 @@ impl Win {
                     f64::from(geo.grid_y + (f32::from(row) + 0.5) * geo.cell_h) / scale,
                 )
             }
-            Spot::LetterBlast => {
-                let r = self.letter_blast_button()?;
+            Spot::LetterBlast | Spot::Break => {
+                let r = self.offer_button(if matches!(spot, Spot::Break) { 2 } else { 1 })?;
                 (
                     f64::from(f32::midpoint(r.x0, r.x1)),
                     f64::from(f32::midpoint(r.y0, r.y1)),
@@ -897,7 +917,8 @@ impl Win {
              rename={} editor={} panes={} shown={} focused={} tab_zoomed={} hold={} \
              sidebar={:.0} ghost={} sizes={} band={} band_actions={} dbl={} autoscroll={} \
              scroll={scroll} sel={sel} toast={} mirrors={} bells={} marks={} visible={} \
-             hidden={} spaces={} names={} game={:?} blast={} down={} booms={} moving={}",
+             hidden={} spaces={} names={} game={:?} blast={} down={} booms={} moving={} \
+             glass={}",
             tabs.len(),
             self.model.active_index(),
             order.join(","),
@@ -933,6 +954,7 @@ impl Win {
             self.blast.game.letters().len(),
             self.blast.game.booms_seen(),
             self.blast.game.moving(),
+            self.glass.report(),
         )
     }
 

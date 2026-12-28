@@ -153,6 +153,7 @@ impl Win {
         take(self.weather_deadline());
         take(self.game_deadline());
         take(self.blast_deadline());
+        take(self.glass_deadline());
         take(self.point_deadline());
         take(super::lamp_e2e::deadline(self));
         take(super::shell_e2e::deadline(self));
@@ -917,6 +918,7 @@ impl Win {
         let fall = self.fall_frame(now);
         let wan = self.wan_frame(now);
         let blast = self.blast_frame(now);
+        let glass = self.glass_frame(now);
         let mark_draw = self.mark_frame(now);
         let actor_draw = self.actor_frame(now);
         let pointing = self.step_point(now);
@@ -954,6 +956,7 @@ impl Win {
             && !fall.draw
             && !wan.draw
             && !blast
+            && !glass
             && !mark_draw
             && !actor_draw
             && !pointing

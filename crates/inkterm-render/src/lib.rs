@@ -29,6 +29,7 @@ pub mod content;
 pub mod fall;
 pub mod fall_gpu;
 pub mod fxhash;
+pub mod glass;
 pub mod gpu;
 pub mod grid;
 pub mod images;

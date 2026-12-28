@@ -20,6 +20,7 @@ On the first launch a short guide window shows the main gestures with clips; it 
 | **Option + click** on the light | You pick the lamp up and carry it with the mouse. |
 | Then click **Start game** | The lamp becomes a gun: its beam shoots down falling balloons. |
 | Or click **Letter blast** | Every click blasts the letters around it off the page, a held button fires by itself. Esc brings them all back. |
+| Or click **Break** | The window breaks like a pane of glass and falls into a dark room. Esc repairs it. |
 | Click **Games** at the top right | A ray-traced emerald maze opens, 15 levels deep. |
 | Click the round button on the right | Rain, then snow, falling in the dark around the light. |
 | Click the plow below it when it snows | A snow plow drives in and clears the page. |
@@ -78,6 +79,14 @@ lives. **Esc** goes back to the terminal.
 
 Only the picture of the letters moves: the text of the terminal, and what a program prints meanwhile,
 stay as they are.
+
+### Break
+
+**Option + click** on the lit area, then **Break**. The window cracks where you clicked, and its
+pieces fall to the floor of the room behind it. **Esc** puts them together again.
+
+The room takes its colours from the theme. The terminal goes on behind the glass: nothing in it is
+lost, and new output shows on the pieces.
 
 ### Emerald maze
 

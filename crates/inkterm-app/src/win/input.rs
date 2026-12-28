@@ -1287,6 +1287,9 @@ impl Win {
     }
 
     pub(crate) fn wheel(&mut self, delta: MouseScrollDelta) {
+        if self.glass.playing() {
+            return;
+        }
         let pos = self.ptr;
         if self.capture.is_none() && self.sidebar_wheel(delta) {
             return;

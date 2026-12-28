@@ -205,7 +205,7 @@ impl Scene {
     }
 
     /// The frame with a chrome layer `ch` over it (the weather's snow).
-    fn render_with(&mut self, ch: &Chrome) -> RgbaImage {
+    pub(super) fn render_with(&mut self, ch: &Chrome) -> RgbaImage {
         let light = self.light();
         let frames: Vec<PaneFrame> = self
             .geos

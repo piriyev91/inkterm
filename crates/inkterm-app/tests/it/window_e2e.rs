@@ -181,6 +181,60 @@ fn hidden_a_key_in_an_exited_pane_closes_only_that_pane() {
     assert_eq!(ran.field("alive", "tabs"), "2", "the window takes actions");
 }
 
+/// The letter blast (`docs/specs/letter-blast.md`): Option+click offers it, a click drops a few
+/// letters, a held button fires after 2 s every 0.4 s, the keys do not reach the program, and
+/// after Escape everybody flies home.
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_a_letter_blast_drops_letters_and_escape_sends_them_home() {
+    let run = Run {
+        args: &[
+            "--focus",
+            "on",
+            "-e",
+            "/bin/sh",
+            "-c",
+            "i=0; while [ $i -lt 14 ]; do i=$((i+1)); \
+             echo sphinx_of_black_quartz_judge_my_vow_and_pack_my_box_with_jugs; done; \
+             stty raw -echo; head -c 1 > key",
+        ],
+        ..Run::hidden("letter-blast")
+    };
+    let ran = start(&run, |_| {});
+    let n = |label: &str, key: &str| -> u32 { ran.field(label, key).parse().unwrap() };
+    assert_eq!(ran.field("offer", "game"), "Offer");
+    assert_eq!(ran.field("playing", "game"), "Off");
+    assert_eq!(ran.field("playing", "blast"), "true");
+    assert_eq!((n("playing", "down"), n("playing", "booms")), (0, 0));
+    // One click: a handful of letters, which lie still after a while.
+    assert_eq!(n("one", "booms"), 1);
+    assert!((5..=9).contains(&n("one", "down")));
+    assert_eq!(ran.field("one", "moving"), "false");
+    // The key was not the program's and did nothing here; the press fired at once.
+    assert_eq!(
+        (n("two", "booms"), ran.field("two", "blast").as_str()),
+        (2, "true")
+    );
+    let two = n("two", "down");
+    assert!(two > n("one", "down"));
+    // Held for 2.8 s: shots at 2.0, 2.4 and 2.8 s, the last one at the edge.
+    assert!(
+        (4..=5).contains(&n("held", "booms")),
+        "{}",
+        n("held", "booms")
+    );
+    assert_eq!(ran.field("held", "moving"), "false");
+    assert_eq!(ran.field("escaped", "blast"), "false");
+    assert_eq!(ran.field("escaped", "moving"), "true");
+    assert_eq!(n("escaped", "down"), n("held", "down"));
+    assert_eq!(
+        (n("home", "down"), ran.field("home", "moving").as_str()),
+        (0, "false")
+    );
+    let key = std::fs::read(ran.dir.path().join("work/key")).unwrap();
+    assert!(key.is_empty(), "the program got {key:?}");
+}
+
 /// SK-2 (D-BF1-3): Escape during a drag of the sidebar's width handle ends the drag and
 /// nothing else. Before the fix it ended the whole application.
 #[test]

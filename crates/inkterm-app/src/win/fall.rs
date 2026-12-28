@@ -131,12 +131,14 @@ impl Win {
         if self.renderer.take_fall_dropped() {
             self.fall.end_all();
             self.letters_home(now);
+            self.blast_drop_all();
         }
         let rebuilds = self.renderer.glyph_rebuilds();
         if rebuilds != self.fall_rebuilds {
             self.fall_rebuilds = rebuilds;
             self.fall.end_all();
             self.letters_home(now);
+            self.blast_drop_all();
         }
         if self.fall.is_idle() && !self.renderer.fall_live() {
             // Also frees glyphs registered for a trigger that fell at once.

@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.22"
+version = "0.1.23"
 edition = "2024"
 rust-version = "1.91"
 publish = false
@@ -33,9 +33,9 @@ alacritty_terminal = "=0.26.0"
 winit = "=0.30.13"
 wgpu = { version = "=30.0.2", default-features = false, features = ["metal", "wgsl", "std", "parking_lot"] }
 cosmic-text = { version = "=0.19.0", default-features = false, features = ["std", "swash"] }
-swash = "=0.2.10"
+swash = "=0.2.11"
 tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", "simd"] }
-muda = { version = "=0.22.2", default-features = false }
+muda = { version = "=0.22.3", default-features = false }
 objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std"] }
@@ -49,12 +49,12 @@ global-hotkey = "=0.11.0"
 serde = "=1.0.230"
 toml = "=1.2.3"
 # Settings window (D156): format-preserving edits of the config file; already in the lock file.
-toml_edit = { version = "=0.25.21", default-features = false, features = ["parse", "display"] }
-notify = "=9.0.0"
+toml_edit = { version = "=0.25.22", default-features = false, features = ["parse", "display"] }
+notify = "=9.0.1"
 image = { version = "=0.25.10", default-features = false }
 thiserror = "=2.0.21"
 anyhow = "=1.0.104"
-tracing = "=0.1.44"
+tracing = "=0.1.45"
 insta = "=1.49.0"
 # Test-only temp directories (D257); already in the lock file through insta.
 tempfile = "=3.27.0"
@@ -63,12 +63,12 @@ criterion = "=0.8.2"
 # Terminal core (inkterm-term, M1); all already in the graph through alacritty_terminal.
 parking_lot = "=0.13.0"
 polling = "=3.12.0"
-libc = "=0.2.191"
+libc = "=0.2.192"
 rustix = { version = "=1.1.6", default-features = false, features = ["std", "termios", "process"] }
 serde_json = "=1.0.157"
 # Lottie layer (M9 WP1d, D216, D228): velato parses and evaluates, the sink in inkterm-render draws.
 velato = { version = "=0.13.0", default-features = false }
-kurbo = "=0.13.1"
+kurbo = "=0.13.2"
 peniko = { version = "=0.6.1", default-features = false }
 
 inkterm-term = { path = "crates/inkterm-term" }

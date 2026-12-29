@@ -199,6 +199,7 @@ const KNOWN: &[&str] = &[
     "inkterm-types",
     "inkterm-core",
     "inkterm-macos",
+    "inkterm-askpass",
 ];
 
 const GUI: &[Set] = &[Set::Window, Set::Gpu, Set::Appkit];
@@ -390,6 +391,13 @@ static RULES: &[Rule] = &[
         id: "R-F3",
         crates: &["inkterm-macos"],
         cond: Cond::NeverReaches(&["inkterm-term", "inkterm-render"]),
+    },
+    Rule {
+        // FR-HOST-6: the helper ships with unchanged bytes, so nothing of the app is in it and
+        // every other dependency is a reason to rebuild it.
+        id: "R-13",
+        crates: &["inkterm-askpass"],
+        cond: Cond::DirectExactly(&["block2", "libc", "objc2", "objc2-foundation"]),
     },
 ];
 

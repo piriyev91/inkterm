@@ -12,6 +12,7 @@ members = [
     "crates/inkterm-workspace",
     "crates/inkterm-mux-proto",
     "crates/inkterm-mux",
+    "crates/inkterm-askpass",
 ]
 
 [workspace.package]

@@ -92,15 +92,26 @@ clippy:
     cargo clippy --workspace --all-targets --locked --offline -- -D warnings
     cargo clippy -p inkterm-app --all-targets --features soak --locked --offline -- -D warnings
     cargo clippy -p inkterm-app --all-targets --features e2e-hooks --locked --offline -- -D warnings
+    cargo clippy -p inkterm-askpass --all-targets --features test-keychain --locked --offline -- -D warnings
 
-# Both lines run even when the first fails (D251); the recipe still fails.
+# Every line runs even when an earlier one fails (D251); the recipe still fails.
 test:
     #!/usr/bin/env bash
     set -uo pipefail
     rc=0
     cargo test --workspace --locked --offline --no-fail-fast -- --nocapture || rc=1
     cargo test -p inkterm-app --features soak --locked --offline --no-fail-fast --lib soak:: -- --nocapture || rc=1
+    just askpass-test || rc=1
     exit "$rc"
+
+# T-HOST: the password helper with the real ssh over a pipe and a keychain file of its own. No port,
+# no network, and never the login keychain.
+askpass-test:
+    cargo test -p inkterm-askpass --features test-keychain --locked --offline
+
+# By hand: shows one Touch ID question on the screen, with a test password and no network.
+askpass-touch:
+    cargo test -p inkterm-askpass --features test-keychain --locked --offline --test it -- --ignored --nocapture touch_id_on_the_screen
 
 # `just ci fast` stage (D251): the workspace line of `clippy` only.
 clippy-fast:
@@ -496,6 +507,36 @@ sparkle:
     rm "$archive"
     echo "{{sparkle_version}}" > "$dir/.version"
     echo "sparkle: {{sparkle_version}} in $dir"
+
+# FR-HOST-6: a saved password opens only to the bytes that saved it, so the helper is not built with
+# each release. This recipe makes a candidate; its published file, not a rebuild, is what ships.
+# Build the password helper (universal, ad-hoc signed) into target/askpass-pkg/ and print its hashes.
+askpass-build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+    export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo/registry/src=/cargo --remap-path-prefix=$(pwd -P)=/inkterm"
+    target="${CARGO_TARGET_DIR:-target}"
+    for t in aarch64-apple-darwin x86_64-apple-darwin; do
+        cargo +{{dist_toolchain}} build --profile dist --locked --offline -p inkterm-askpass --target "$t"
+    done
+    out="$target/askpass-pkg"
+    rm -rf "$out" && mkdir -p "$out"
+    bin="$out/inkterm-askpass"
+    lipo -create -output "$bin" "$target"/{aarch64,x86_64}-apple-darwin/dist/inkterm-askpass
+    codesign --force --sign - --identifier dev.inkterm.Inkterm.askpass --options runtime --timestamp=none "$bin"
+    codesign --verify --strict "$bin"
+    if grep -qa INKTERM_ASKPASS_TEST "$bin"; then echo "askpass: a test build"; exit 1; fi
+    if grep -qaF "$HOME" "$bin"; then echo "askpass: a home path is in the binary"; exit 1; fi
+    for a in arm64 x86_64; do
+        libs="$(otool -arch "$a" -L "$bin" | sed 1d)"
+        grep -q LocalAuthentication <<<"$libs" || { echo "askpass: no LocalAuthentication ($a)"; exit 1; }
+        if grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)' <<<"$libs"; then echo "askpass: a foreign library ($a)"; exit 1; fi
+        info="$(codesign -d --verbose=4 --arch "$a" "$bin" 2>&1)"
+        grep -q 'flags=.*runtime' <<<"$info" || { echo "askpass: no hardened runtime ($a)"; exit 1; }
+        echo "$a $(grep '^CDHash=' <<<"$info")"
+    done
+    shasum -a 256 "$bin"
 
 # Build target/dist-pkg/Inkterm.app (universal, ad-hoc signed) and target/dist-pkg/Inkterm-<version>.dmg.
 dist:

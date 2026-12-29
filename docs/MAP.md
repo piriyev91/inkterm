@@ -105,6 +105,7 @@ Workspace: `crates/inkterm-{app,audio,config,input,render,term}`, `shaders/`, `t
 - docs/specs/visitors.md (D383..D398) - the visitors of the dark corner: `crates/inkterm-render/src/visitor.rs` (`Visitor`, `Frame`, `draws`, `outline`), `visitor/kit.rs` (pen, paths, letters), `visitor/figures/*.rs` (one per figure), `visitor/hunt.rs` (the hunter's shots and where each letter is, pure), tests `visitor/tests.rs` (vectors of the mock-up in `tests/data/visitors.json`) and `tests/it/t_visitor.rs` (goldens, `just bench-visitors`), `[visitors]` in `schema.rs`; who comes is decided in `crates/inkterm-app/src/wanderer.rs` (`WandererDriver::choose`), which letters the hunter shoots in `crates/inkterm-app/src/volley.rs`.
 - docs/specs/letter-blast.md (D404..D408) - the letter blast, the second game of the carried lamp: `crates/inkterm-app/src/blast.rs`, `win/blast.rs`, both pills in `game.rs` (`offer_rects`); test `window_e2e::hidden_a_letter_blast_drops_letters_and_escape_sends_them_home`.
 - docs/specs/break-glass.md (D410..D414) - Break, the third choice of the carried lamp: `crates/inkterm-app/src/glass.rs`, `win/glass.rs`, `crates/inkterm-render/src/glass.rs`, `shaders/glass.wgsl`; tests `glass::tests`, `t_glass`, `window_e2e::hidden_a_broken_window_comes_to_rest_and_escape_repairs_it`.
+- docs/specs/hosts.md (D415..D432, draft; only the helper is written) - hosts and gateways: one-click `ssh` through a PAM or a jump server, passwords in the Keychain behind the helper `inkterm-askpass`
 - crates/inkterm-app/src/win/sidebar_e2e.rs - `e2e-hooks` only: the gallery hook `INKTERM_SIDEBAR_E2E=rows|hover` (scripted two-workspace model for the render check) and the scripted scenarios `script:status|status2|idle|move|cpu|bench64` (steps after the first output through the real action dispatch / PTY, `sidebar e2e: ...` lines on stderr: rows, counters of a span, the tab move); called from `win/frame.rs`
 - crates/inkterm-app/src/sidebar_pty.rs - test only, T-SB-PTY `sidebar_pty_real`: real PTY + real engine feeding `inkterm_workspace::Sidebar` (zsh, /bin/bash, Homebrew bash >= 4.4 and fish when installed; marks on and off)
 - crates/inkterm-app/src/sidebar_record_tests.rs - test only, T-R7-REC (refactor step 7): recordings of the sidebar's focus-mode key routes (from `winit` keys, through `win::sidebar_focus::focus_route`), of the name a committed rename stores and of the row double-click rule, compared with `tests/data/r7/*.txt`
@@ -266,6 +267,15 @@ File list below is a snapshot; another agent is doing multi-pane work here (wind
 - crates/inkterm-render/src/model/blink.rs (390) - cursor blink state machine (3.8); `CursorBlink`, `BlinkConfig`
 - crates/inkterm-render/src/model/seed.rs (47) - stable per-glyph ink seed; `cell_seed`
 - crates/inkterm-render/examples/proto/{main,window,state,headless,sample,fonts}.rs (208/441/292/240/293/76) - M0 look prototype (`just proto`)
+
+### inkterm-askpass (the password helper of hosts and gateways; ships with unchanged bytes, FR-HOST-6)
+
+- crates/inkterm-askpass/src/run.rs - the program: a question of `ssh`, or a command of the app (`set`, `has`, `delete`, `allow`, `touch`)
+- crates/inkterm-askpass/src/prompt.rs - who answers a question; `decide`, `Answer`, `NOT_THE_PASSWORD`
+- crates/inkterm-askpass/src/ticket.rs - one answer for each hop, marks and holds; `Connection`, `Ticket`
+- crates/inkterm-askpass/src/item.rs - the content of a Keychain item and whom it is for; `Item`, `is_for`, name forms
+- crates/inkterm-askpass/src/{keychain,touch,tty,parent,secret}.rs - Keychain, Touch ID, the pane's terminal, the asking `ssh`, wiped bytes
+- crates/inkterm-askpass/tests/it/helper.rs - T-HOST with the real `ssh` and `sshd -i` over a pipe (`just askpass-test`, `askpass-touch`)
 
 ### inkterm-mux (session server `inkterm-mux` and its client library; no GUI crate, AC-1.5)
 

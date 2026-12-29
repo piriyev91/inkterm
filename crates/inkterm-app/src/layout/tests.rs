@@ -505,6 +505,8 @@ fn pane_info(p: PaneId) -> PaneState {
         cwd: Some(format!("/Users/me/src/project-{}", p.0)),
         name: None,
         key: None,
+        host: p.0.is_multiple_of(3).then(|| "db-01".to_owned()),
+        connect: p.0.is_multiple_of(3).then(|| "0123456789abcdef".repeat(2)),
     }
 }
 

@@ -290,7 +290,7 @@ impl Win {
         ViewInput {
             config,
             window_w: f64::from(self.panes.at(pn).geo.window_w) / scale,
-            content_h: f64::from(self.panes.at(pn).geo.window_h) / scale,
+            content_h: f64::from(self.panes.at(pn).geo.window_h) / scale - self.hosts_ui.reserve(),
             cell_h,
             cell_w,
             waiting: self.sidebar.waiting,

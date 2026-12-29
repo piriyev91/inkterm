@@ -17,6 +17,10 @@ use crate::model::palette::Inks;
 use crate::model::ready::ReadyTheme;
 use crate::window::{Chrome, ChromeText, ContrastFloor};
 
+mod hosts;
+
+pub use hosts::{HostsBody, HostsMark, HostsRow, HostsSpec};
+
 /// Secondary ink density over the pill (FR-SB-6); full ink with Increase Contrast.
 pub const SECONDARY_DENSITY: f32 = 0.92;
 /// Separator on the sheet side: 2 pt of unlit ink at 42% (60% with Increase Contrast), so it
@@ -266,6 +270,8 @@ pub struct SidebarSpec {
     pub step: Option<u32>,
     /// The expanded list or the strip.
     pub body: SidebarBody,
+    /// The hosts and gateways under the list (`docs/specs/hosts.md`); `None` without any.
+    pub hosts: Option<HostsSpec>,
 }
 
 impl SidebarSpec {
@@ -415,7 +421,7 @@ pub fn sidebar(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec) {
                     x0: spec.rect.x0,
                     y0: header.rect.y1,
                     x1: spec.rect.x1,
-                    y1: spec.rect.y1,
+                    y1: spec.hosts.as_ref().map_or(spec.rect.y1, |h| h.rect.y0),
                 },
             );
             ch.clip(Some(list));
@@ -423,6 +429,9 @@ pub fn sidebar(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec) {
                 list_row(ch, m, spec, row, *hover == Some(i));
             }
             ch.clip(None);
+            if let Some(h) = &spec.hosts {
+                hosts::draw(ch, m, spec, h);
+            }
         }
         SidebarBody::Strip { cells } => {
             for cell in cells {
@@ -1116,6 +1125,7 @@ mod tests {
             step: None,
             ready: None,
             body,
+            hosts: None,
         }
     }
 
@@ -1944,6 +1954,21 @@ mod tests {
                     lit_ratio(colour(ink, 1.0, 1.0), s, bg, rect_s, light),
                     3.0,
                 );
+            }
+            if state == "row" {
+                // Hosts and gateways: the search field has a surface of its own.
+                let field = colour(paper, hosts::field_k(inks), 1.0);
+                let on_field = |fg: [f32; 4]| lit_ratio(fg, l, field, rect_s, light);
+                push("search text", on_field(colour(ink, 1.0, 1.0)), 4.5);
+                let hint = colour(ink, 1.0, secondary_density(scheme, false));
+                push("search hint", on_field(hint), 4.5);
+            }
+            if matches!(state, "row" | "hover") {
+                // The text of an outlined chip is the secondary ink above: its inside is `bg`.
+                let c = colour(ink, 1.0, 1.0);
+                let s = mark_scale(scheme, paper, k, [c[0], c[1], c[2]], rect_s, lc);
+                let diamond = lit_ratio(c, s, bg, rect_s, light);
+                push("gateway diamond (ink)", diamond, 3.0);
             }
             let ring_s = mark_scale(scheme, paper, k, [blue[0], blue[1], blue[2]], rect_s, lc);
             push(

@@ -137,7 +137,16 @@ impl Win {
     /// (FR-SB-11). A no-op outside focus mode.
     pub(crate) fn sidebar_focus_follow(&mut self, row: RowTarget) {
         if self.sidebar_paint.focus().is_some() {
+            self.hosts_ui.drop_keys();
             self.sidebar_paint.set_focus(Some(row));
+        }
+    }
+
+    /// Up from the hosts: `row` is selected and scrolled into view.
+    pub(super) fn sidebar_select_key_row(&mut self, row: RowTarget) {
+        self.sidebar_paint.set_focus(Some(row));
+        if let Some(nav) = self.sidebar_nav() {
+            self.sidebar_reveal(&nav, row);
         }
     }
 
@@ -157,6 +166,7 @@ impl Win {
             return;
         }
         self.sidebar_paint.set_focus(None);
+        self.hosts_ui.drop_keys();
         self.focus_mode_redraw(pn);
     }
 
@@ -352,6 +362,15 @@ impl Win {
             .bindings
             .route(&base, &event.logical_key, event.physical_key, mods)
             .is_some();
+        if self.hosts_ui.has_keys() {
+            let cmd = mods.super_key();
+            let plain = !cmd && !mods.ctrl();
+            if !self.host_key(&event.logical_key, plain, cmd) && bound {
+                return false;
+            }
+            self.consumed.press(event.physical_key);
+            return true;
+        }
         match focus_route(&event.logical_key, chord_mods(mods), bound) {
             FocusRoute::Focus(key) => {
                 self.consumed.press(event.physical_key);
@@ -379,6 +398,14 @@ impl Win {
             .focus()
             .filter(|t| nav.index_of(*t).is_some())
             .or_else(|| self.sidebar_start_row(&nav));
+        // Down on the last workspace row goes on into the hosts (FR-HOST-1).
+        if key == FocusKey::Down
+            && selected.is_some()
+            && selected == nav.rows.last().map(|r| r.target)
+            && self.focus_hosts_from_above()
+        {
+            return;
+        }
         match step(&nav.rows, selected, key) {
             Step::Stay => {
                 // A stale selection is replaced even when the key changes nothing.

@@ -12,6 +12,9 @@
 //! phase (on by default, hard on/off, steady while typing, unfocused or occluded) redraws the
 //! cursor overlay only: no row is rebuilt.
 
+mod host_form;
+mod hosts;
+
 use crate::a11y;
 use crate::cli::Options;
 use crate::close::{self, Scope};
@@ -101,6 +104,8 @@ pub enum UserEvent {
     /// A Settings drag moved `key` to `value`: the windows show it, the file is not written
     /// during the drag (FR-SET-4 live preview).
     SettingsPreview { key: String, value: Val },
+    /// Hosts and gateways: a click in a window, the menu, the file or the helper.
+    Host(Option<WindowId>, crate::hosts::HostEvent),
     /// The Settings drag ended: `Some(reason)` when its write was refused or failed (the file
     /// value is shown again and the reason is banner text), `None` otherwise.
     SettingsPreviewEnd(Option<String>),
@@ -314,6 +319,14 @@ pub struct App {
     ptys: std::sync::Arc<close::Ptys>,
     /// One audio engine for every window, created only when a sound can be wanted (FR-SND).
     sounds: std::rc::Rc<crate::sound::Sounds>,
+    /// Hosts and gateways, shared with the windows (`docs/specs/hosts.md`).
+    pub(crate) hosts: std::rc::Rc<crate::hosts::Hub>,
+    /// Watches `hosts.toml`.
+    pub(crate) hosts_watch: Option<inkterm_config::ConfigWatcher>,
+    /// What to say about `hosts.toml` once a window is there, and whether it is an error.
+    hosts_banner: Option<(String, bool)>,
+    /// The open form of a host or a gateway.
+    host_form: Option<host_form::OpenForm>,
     /// The global hotkey of the hotkey window (FR-HK-2).
     hotkeys: hotkey::Registry,
     /// The Secure Input note of the hotkey was shown.
@@ -405,6 +418,10 @@ impl App {
             setup_actions,
             saver,
             ptys: std::sync::Arc::default(),
+            hosts: std::rc::Rc::default(),
+            hosts_watch: None,
+            hosts_banner: None,
+            host_form: None,
             hotkeys: hotkey::Registry::new(),
             hotkey_error: None,
             secure_noted: false,
@@ -704,6 +721,7 @@ impl App {
             r.sidebar_init(state.sidebar_settings());
         }
         r.sounds = std::rc::Rc::clone(&self.sounds);
+        r.hosts = std::rc::Rc::clone(&self.hosts);
         r.sync_palette();
         r.window.request_redraw();
         if !self.opts.bench_hidden {
@@ -776,6 +794,7 @@ impl App {
             r.sidebar_init(state.sidebar_settings());
         }
         r.sounds = std::rc::Rc::clone(&self.sounds);
+        r.hosts = std::rc::Rc::clone(&self.hosts);
         if let Some((window, panes, sidebar)) = restored {
             session_glue::apply_frame(el, &r.window, window.frame, window.fullscreen);
             r.restore_layout(window, &panes)?;
@@ -1226,7 +1245,7 @@ impl App {
     /// Closes window `id`; the last one ends the application unless [`Self::keeps_running`].
     fn close_win(&mut self, el: &ActiveEventLoop, id: WindowId) {
         // A closed window ends its remote panes; a quit does not (it detaches).
-        if let Some(w) = self.wins.get(&id) {
+        if let Some(w) = self.wins.get_mut(&id) {
             w.kill_remote_panes();
         }
         if self.hotkey_win == Some(id) {
@@ -1569,6 +1588,7 @@ impl App {
                     self.sidebar_menu_pick(el, id, cmd);
                 }
             }
+            Dispatch::Host(cmd) => self.host_command(el, target, &cmd),
             Dispatch::Context(item) => {
                 if let (Some(w), Some(data)) = (
                     target.and_then(|id| self.wins.get_mut(&id)),
@@ -1583,6 +1603,12 @@ impl App {
 
     /// A menu action for the Settings window; `false` when it is not one of its own.
     fn settings_menu(&mut self, action: inkterm_config::keys::Action) -> bool {
+        if let Some(form) = self.host_form.as_ref().filter(|f| f.is_key()) {
+            if settings_menu_action(action) == Some(SettingsMenu::Close) {
+                form.close();
+            }
+            return true;
+        }
         let (Some(sw), Some(what)) = (&self.settings, settings_menu_action(action)) else {
             return false;
         };
@@ -2026,6 +2052,7 @@ impl App {
         )?;
         r.set_profile(Some(settings.profile.clone()));
         r.sounds = std::rc::Rc::clone(&self.sounds);
+        r.hosts = std::rc::Rc::clone(&self.hosts);
         r.install_panel(settings.height, settings.hide_on_blur)?;
         r.sync_palette();
         let id = r.window.id();
@@ -2541,6 +2568,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         self.adopt_orphans();
+        self.hosts_sweep();
         for r in &queued {
             self.open(el, r);
         }
@@ -2600,6 +2628,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.pane_wakeup(el, pane);
                 self.session_tick();
             }
+            UserEvent::Host(window, event) => self.host_event(el, window, event),
             UserEvent::QuitRequested(kind) => self.quit_all(el, kind),
             UserEvent::Hotkey { id, at } => self.hotkey_event(el, id, at),
             UserEvent::Open(r) => {
@@ -2777,6 +2806,7 @@ impl ApplicationHandler<UserEvent> for App {
         let t_event = Instant::now();
         self.hotkey_housekeeping();
         self.refresh_ptys();
+        self.hosts_settle();
         let now = Instant::now();
         self.apply_preview(now);
         #[cfg(feature = "e2e-hooks")]

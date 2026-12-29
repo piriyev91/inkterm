@@ -22,9 +22,9 @@ that follows the cursor. For using the app, read `docs/GUIDE.md`.
   `docs/specs/letter-blast.md`; the user guide `docs/GUIDE.md`).
 - In the release after it: fewer macOS jobs in the hosted CI (D409); Break, the third choice of the
   carried lamp (D410..D414, `docs/specs/break-glass.md`).
-- Draft: hosts and gateways (D415..D432, `docs/specs/hosts.md`). Only the password helper is written
-  (`crates/inkterm-askpass`, WP1); the app does not use it yet.
-- Next free decision number: D433.
+- Draft: hosts and gateways (D415..D440, `docs/specs/hosts.md`), written but not released: the login
+  through a real PAM has not been tried, and the helper is not pinned (`docs/RELEASING.md`).
+- Next free decision number: D441.
 
 Keep this section current. `git log` and `CHANGELOG.md` have the rest.
 
@@ -64,6 +64,7 @@ cargo fmt --all --check
 just clippy                # three feature sets
 cargo test --workspace --locked --offline
 just askpass-test          # after a change to the password helper; no network, no login keychain
+just e2e-hosts             # after a change to hosts and gateways; stubs, no network, no keychain
 just e2e-settings          # after a change to a setting
 just bundle                # target/release/Inkterm.app
 ```

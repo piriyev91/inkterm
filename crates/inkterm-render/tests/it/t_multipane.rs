@@ -1567,6 +1567,7 @@ fn gallery_sidebar(
             rows,
             hover,
         },
+        hosts: None,
     }
 }
 
@@ -1612,6 +1613,7 @@ fn gallery_strip(w: &Window, scheme: Scheme) -> inkterm_render::chrome::SidebarS
         step: None,
         ready: None,
         body: SidebarBody::Strip { cells },
+        hosts: None,
     }
 }
 

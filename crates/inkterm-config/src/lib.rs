@@ -16,6 +16,7 @@
 pub mod cli;
 pub mod diag;
 pub mod edit;
+pub mod hosts;
 pub mod keys;
 mod parse;
 mod path;
@@ -38,6 +39,24 @@ pub use profile::{Profile, Resolved, UnknownProfile};
 pub use schema::Config;
 pub use template::default_config_toml;
 pub use watch::{ConfigWatcher, DEBOUNCE, LiveConfig, WatchNote};
+
+/// The text of a file beside the config (`hosts.toml`), read with the same limits; `None` when there
+/// is no such file.
+///
+/// # Errors
+/// It cannot be read, is too large, or is not UTF-8.
+pub fn read_text(path: &std::path::Path) -> std::io::Result<Option<String>> {
+    match parse::read_capped(path) {
+        Ok((_, size)) if size > MAX_CONFIG_BYTES => {
+            Err(std::io::Error::other("the file is too large"))
+        }
+        Ok((bytes, _)) => String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| std::io::Error::other("the file is not UTF-8")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
 
 /// Crate version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

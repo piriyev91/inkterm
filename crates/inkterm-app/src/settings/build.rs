@@ -158,7 +158,7 @@ pub(super) fn ui_font(size: f64, bold: bool) -> Retained<NSFont> {
 }
 
 /// A view as `&NSView` (deref coercion up the class chain).
-fn v(x: &NSView) -> &NSView {
+pub(super) fn v(x: &NSView) -> &NSView {
     x
 }
 
@@ -170,11 +170,11 @@ macro_rules! up {
     }};
 }
 
-fn array(views: &[&NSView]) -> Retained<NSArray<NSView>> {
+pub(super) fn array(views: &[&NSView]) -> Retained<NSArray<NSView>> {
     NSArray::from_slice(views)
 }
 
-fn label(
+pub(super) fn label(
     mtm: MainThreadMarker,
     text: &str,
     font: &NSFont,
@@ -186,7 +186,7 @@ fn label(
     f
 }
 
-fn wrapping(
+pub(super) fn wrapping(
     mtm: MainThreadMarker,
     text: &str,
     font: &NSFont,
@@ -200,7 +200,7 @@ fn wrapping(
     f
 }
 
-fn size_constraint(view: &NSView, w: Option<f64>, h: Option<f64>) {
+pub(super) fn size_constraint(view: &NSView, w: Option<f64>, h: Option<f64>) {
     view.setTranslatesAutoresizingMaskIntoConstraints(false);
     if let Some(w) = w {
         view.widthAnchor()
@@ -248,7 +248,7 @@ fn fit_to_rows(doc: &FlippedView, column: &NSStackView) {
     doc.layoutSubtreeIfNeeded();
 }
 
-fn pin(child: &NSView, parent: &NSView, insets: (f64, f64, f64, f64)) {
+pub(super) fn pin(child: &NSView, parent: &NSView, insets: (f64, f64, f64, f64)) {
     child.setTranslatesAutoresizingMaskIntoConstraints(false);
     child
         .topAnchor()
@@ -268,7 +268,7 @@ fn pin(child: &NSView, parent: &NSView, insets: (f64, f64, f64, f64)) {
         .setActive(true);
 }
 
-fn stack(
+pub(super) fn stack(
     mtm: MainThreadMarker,
     views: &[&NSView],
     vertical: bool,
@@ -285,7 +285,7 @@ fn stack(
     s
 }
 
-fn filled_box(mtm: MainThreadMarker, rgb: (u8, u8, u8), alpha: f64) -> Retained<NSBox> {
+pub(super) fn filled_box(mtm: MainThreadMarker, rgb: (u8, u8, u8), alpha: f64) -> Retained<NSBox> {
     let b = NSBox::new(mtm);
     b.setBoxType(NSBoxType::Custom);
     b.setTitlePosition(NSTitlePosition::NoTitle);
@@ -324,7 +324,7 @@ fn button(
     b
 }
 
-fn accessible(view: &NSView, label: &str, help: &str) {
+pub(super) fn accessible(view: &NSView, label: &str, help: &str) {
     if view
         .accessibilityLabel()
         .is_none_or(|l| l.to_string() != label)

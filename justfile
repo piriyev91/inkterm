@@ -236,6 +236,12 @@ e2e-sidebar:
     cargo build --locked --offline -p inkterm-mux
     cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 sidebar_e2e::
 
+# T-HOST in the app: the real binary, hidden, with a stub for `ssh` and one for the password helper: connect, refusal
+# and hold, the forms, quit and reboot. No connection, no Keychain (needs a GUI session).
+e2e-hosts:
+    cargo build --locked --offline -p inkterm-mux
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 hosts_e2e::
+
 # Dock reopen (D-APP-REOPEN-1): the real binary, hidden, closes its last window the way the red X does and
 # the reopen request must open one again (needs a GUI session).
 # Session server transport (WP-SS5a, T-SS-E2E): the real binary, hidden, with the real inkterm-mux beside it.
@@ -431,6 +437,7 @@ bundle:
     set -euo pipefail
     cargo build --release --locked -p inkterm-app -p inkterm-mux
     just sparkle
+    just askpass
     version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
     app=target/release/Inkterm.app
     rm -rf "$app"
@@ -441,6 +448,8 @@ bundle:
     cp target/release/inkterm "$app/Contents/MacOS/inkterm"
     # The session server beside the GUI (D-SS-71: the GUI starts `sibling_exe`).
     cp target/release/inkterm-mux "$app/Contents/MacOS/inkterm-mux"
+    # The password helper, byte for byte with its own signature (FR-HOST-6): it is not signed again below.
+    cp target/askpass-pkg/inkterm-askpass "$app/Contents/MacOS/inkterm-askpass"
     cp assets/macos/Inkterm.icns "$app/Contents/Resources/Inkterm.icns"
     # Licences ship with the app (the OFL requires the font licence to travel with the font).
     install -m 0644 NOTICE LICENSE-MIT LICENSE-APACHE "$app/Contents/Resources/"
@@ -477,6 +486,7 @@ bundle:
     codesign --force --sign - --identifier dev.inkterm.Inkterm.mux --timestamp=none "$app/Contents/MacOS/inkterm-mux"
     codesign --force --sign - --timestamp=none "$app"
     codesign --verify --deep --strict "$app"
+    cmp target/askpass-pkg/inkterm-askpass "$app/Contents/MacOS/inkterm-askpass"
     echo "bundle: $app $version ($(lipo -archs "$app/Contents/MacOS/inkterm"))"
 
 # D104, D110, SPEC 5.8: universal (arm64 + x86_64) Inkterm.app and a compressed DMG in target/dist-pkg/.
@@ -537,6 +547,24 @@ askpass-build:
         echo "$a $(grep '^CDHash=' <<<"$info")"
     done
     shasum -a 256 "$bin"
+    just _askpass-source > "$out/source.sha256"
+
+# What the helper is built from, as one hash.
+_askpass-source:
+    @cat crates/inkterm-askpass/Cargo.toml $(find crates/inkterm-askpass/src -name '*.rs' | LC_ALL=C sort) | shasum -a 256 | cut -d' ' -f1
+
+# `just bundle` and `just dist` run it. A helper that is there is kept, whatever the sources say: other
+# bytes would lose access to the saved passwords (FR-HOST-6).
+# The password helper in target/askpass-pkg/, built when there is none.
+askpass:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir="${CARGO_TARGET_DIR:-target}/askpass-pkg"
+    test -x "$dir/inkterm-askpass" || just askpass-build
+    if [ "$(cat "$dir/source.sha256" 2>/dev/null)" != "$(just _askpass-source)" ]; then
+        echo "askpass: WARNING: the helper is not built from the present sources; 'just askpass-build' makes a new one, and saved passwords must then be entered again"
+    fi
+    echo "askpass: $(shasum -a 256 "$dir/inkterm-askpass")"
 
 # Build target/dist-pkg/Inkterm.app (universal, ad-hoc signed) and target/dist-pkg/Inkterm-<version>.dmg.
 dist:
@@ -560,6 +588,9 @@ dist:
     # The session server beside the GUI (D-SS-71: the GUI starts `sibling_exe`).
     lipo -create -output "$app/Contents/MacOS/inkterm-mux" \
         target/aarch64-apple-darwin/dist/inkterm-mux target/x86_64-apple-darwin/dist/inkterm-mux
+    # The password helper, byte for byte with its own signature (FR-HOST-6): it is not signed again below.
+    just askpass
+    cp target/askpass-pkg/inkterm-askpass "$app/Contents/MacOS/inkterm-askpass"
     sed "s/@VERSION@/$version/g" assets/macos/Info.plist > "$app/Contents/Info.plist"
     plutil -lint -s "$app/Contents/Info.plist"
     printf 'APPL????' > "$app/Contents/PkgInfo"
@@ -600,6 +631,7 @@ dist:
     codesign --force --sign - --options runtime --identifier dev.inkterm.Inkterm.mux --timestamp=none "$app/Contents/MacOS/inkterm-mux"
     codesign --force --sign - --options runtime --entitlements assets/macos/Inkterm.entitlements --timestamp=none "$app"
     codesign --verify --deep --strict "$app"
+    cmp target/askpass-pkg/inkterm-askpass "$app/Contents/MacOS/inkterm-askpass"
     # D162 / SEC-7: the Settings window is native controls, no web view: WebKit is not linked.
     if otool -L "$app/Contents/MacOS/inkterm" | grep -q "WebKit"; then echo "dist: the binary links WebKit (SEC-7, D162)"; exit 1; fi
     # AC-1.5 / mux-guard: the server links no GUI framework and carries no test hook.

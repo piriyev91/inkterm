@@ -1,0 +1,37 @@
+# What a host, a user and a name form may be. The helper (`inkterm-askpass`) and the app
+# (`inkterm_config::hosts`) keep the rules apart, because the helper has no other crate of this
+# workspace; both test themselves against this one table. KIND yes|no VALUE
+host yes pam.example.net
+host yes db_1
+host yes 10.0.0.11
+host yes 2001:db8::1
+host no -oProxyCommand=x
+host no a b
+host no a%h
+host no a"b
+host no a/b
+host no a@b
+host no [2001:db8::1]
+user yes ink
+user yes ink@root@10.0.0.11
+user yes root#corp.example
+user yes CORP\ink
+user yes svc$
+user no -oX
+user no a b
+user no a%r
+user no a'b
+user no a;b
+user no a{b
+form yes {user}@{server}
+form yes {user}@{account}@{server}
+form yes {user}+{server}#{port}
+form yes {user}@{account}@{server}#{port}
+form no {user}
+form no {server}
+form no {user}{server}
+form no {user}@{x}@{server}
+form no {user}@{server
+form no {user} {server}
+form no {user}@{user}@{server}
+form no {user}@{server}/x

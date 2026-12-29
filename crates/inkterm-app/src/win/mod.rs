@@ -21,6 +21,8 @@ mod frame;
 mod game;
 mod games_button;
 pub(crate) mod glass;
+mod hosts;
+mod hosts_panel;
 mod ime;
 mod input;
 #[cfg(feature = "e2e-hooks")]
@@ -547,6 +549,10 @@ pub(crate) struct Win {
     pub(crate) bell_pulse_start: Option<Instant>,
     /// The application's sound front end (replaced by the shared one after creation).
     pub(crate) sounds: std::rc::Rc<crate::sound::Sounds>,
+    /// The hosts and gateways, shared with the application.
+    pub(crate) hosts: std::rc::Rc<crate::hosts::Hub>,
+    /// HOSTS and GATEWAYS in the sidebar.
+    pub(crate) hosts_ui: hosts_panel::HostsUi,
     /// Font size of the options (Cmd+0 returns to it).
     pub(crate) base_font_size: f32,
     /// The options in force (command line over the configuration file, see
@@ -1316,6 +1322,8 @@ impl Win {
             last_beep: None,
             bell_pulse_start: None,
             sounds: std::rc::Rc::new(crate::sound::Sounds::with_factory(Box::new(|| None))),
+            hosts: std::rc::Rc::default(),
+            hosts_ui: hosts_panel::HostsUi::default(),
             base_font_size: font_size,
             opts_layout: opts.clone(),
             // The first layout above used `eff.bottom` (layout_opts): the flag must say so, or the

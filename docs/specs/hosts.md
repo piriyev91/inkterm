@@ -2,8 +2,8 @@
 
 Status: **draft for the owner's review (2026-12-29).** The look and the flow are agreed from an
 interactive mock-up (2026-12-29). `SPEC.md` and `docs/DEVIATIONS.md` are not edited until the owner
-approves this draft (section 9). The helper of WP1 is written (`crates/inkterm-askpass`); nothing in the
-app uses it yet. Decisions **D415..D432**, requirement prefix **FR-HOST**, suite name
+approves this draft (section 9). WP1 to WP3 are written; the login through a real PAM has not been tried
+(section 8) and nothing is released. Decisions **D415..D440**, requirement prefix **FR-HOST**, suite name
 **T-HOST**.
 
 "(tested)" marks what was tried on 2026-12-29 on macOS 27.0.1 with OpenSSH 10.3p1; section 2 says how.
@@ -57,14 +57,21 @@ for each connection.
 ### FR-HOST-1 The list
 
 - The sidebar has two more sections under the workspaces: **HOSTS**, with a search field and groups,
-  and **GATEWAYS**. They scroll with the sidebar and use its colours, factors and contrast floors
-  (FR-SB-6).
+  and **GATEWAYS**. They use its colours, factors and contrast floors (FR-SB-6). A long list scrolls by
+  itself, so the workspaces stay in sight (D434).
 - Without a host and a gateway neither section is drawn: the default look stays the same pixel for
   pixel. The first host comes from **Shell > New Host...**.
 - A row shows the name, `PAM`, `jump` or `direct`, and a filled dot while a pane of this host is open.
 - A click connects in a new tab. On a host that is open it goes to that pane; Cmd+click always opens
-  one more. The pencil opens the form. In the search field Enter connects to the first match.
-- Everything is reachable by keyboard and VoiceOver as the other rows are (FR-SB-11, FR-SB-12).
+  one more. The pencil, shown under the pointer, opens the form. In the search field Enter connects to the
+  first match. The menu of the right button has the same commands.
+- A filled red mark: the saved password of this row is on hold (FR-HOST-7).
+- The tab, the window title and the sidebar row of a connection carry the host's name, not the title that
+  the server sets (D437).
+- Keyboard: Cmd+Shift+E, then Down past the last workspace; typing searches, Enter connects, Esc leaves
+  (FR-SB-11). The search field is drawn and typed into as the sidebar's own rows are; it is not a native
+  field (D435). **Shell > Connect** lists the hosts for VoiceOver; the rows themselves are silent, as the
+  other sidebar rows are (D288).
 
 ### FR-HOST-2 The gateway form
 
@@ -72,10 +79,14 @@ Name; type (PAM, Jump server, Own command); address; port (22); user; login (Pas
 agent); password; **Server goes in** (FR-HOST-5, for a PAM); account (the user on the end servers);
 **Touch ID before use**.
 
-- The form is native AppKit in the paper look of the Settings window; the password field is an
-  `NSSecureTextField`. A saved password is never shown again, only "Saved" and **Change...**.
+- The form is a small native AppKit window in the paper look of the Settings window; the password field is
+  an `NSSecureTextField`. A saved password is never shown again: the empty field says "Saved - type to
+  change" (D436).
 - A new address or user needs the password again: a password belongs to one user at one address.
-- A gateway that hosts use cannot be deleted; the message names them.
+- **Save** gives the password to the helper first and writes the file only when the helper has it, so the
+  list never names a gateway without its item because of a failed save (D438). A failure stays in the form.
+- A gateway that hosts use cannot be deleted; the message names them. Deleting asks first.
+- There is no field for a one-time code: it is always typed on the pane (D421).
 
 ### FR-HOST-3 The host form
 
@@ -97,9 +108,12 @@ gateway" by default, or its own user with a password or key); **Profile**.
 - Every connect makes a folder of its own, `$TMPDIR/inkterm-<uid>/connect/<nonce>/` (0700), with the
   generated config and the marks of FR-HOST-7 (0600). It holds no secret. It goes when the pane ends;
   leftovers are removed at launch when no live pane uses them.
+- `ALIAS` is the address of the last hop as `ssh` should name it in its questions, so `USER@HOST` in a
+  prompt can be compared with the item (D433).
 - The generated file has one block for each hop, then `Host *`, `Include ~/.ssh/config` and
   `Include /etc/ssh/ssh_config`. Each block sets `HostName`, `Port`, `User`, `NumberOfPasswordPrompts
-  1`, `ForwardAgent no`, `ControlMaster no`, `ControlPath none` and `ProxyJump` (`none` when direct).
+  1`, `ForwardAgent no`, `ControlMaster no`, `ControlPath none` and `ProxyJump`; a hop reached directly has
+  `ProxyJump none` and `ProxyCommand none`, so the person's own `Host *` cannot send it elsewhere.
   With a password login it also sets `PubkeyAuthentication no`, so that keys of the agent do not use up
   the server's attempts. It never sets `StrictHostKeyChecking`. The end server's
   block also has `PermitLocalCommand yes` and a `LocalCommand` that removes the marks of FR-HOST-7:
@@ -108,6 +122,7 @@ gateway" by default, or its own user with a password or key); **Profile**.
 - Addresses, users and ports are checked before they are written: a host name or an IP address, a user
   of letters, digits and `. _ - + @ \ $ # :` (the colon for an IPv6 server in the name form), no leading `-`, no space, quote, control character or `%`.
   Anything else is refused in the form and on load.
+- A jump hop has `PermitLocalCommand no`.
 - `known_hosts` is the person's own. An unknown host key is asked on the pane; a changed one stops the
   connection, as `ssh` does it.
 
@@ -141,7 +156,10 @@ question of its own and goes to the person. The product and its questions are no
   tag, pinned by SHA-256 and fetched by `just dist` as Sparkle is, and signed ad hoc with the hardened
   runtime. The bundle is never signed with `--deep`. When its pin has to change, the release notes say
   that passwords must be entered again.
-- Deleting a gateway deletes its item.
+- Deleting a gateway deletes its item. Items are named `gw-<id>` and `host-<id>`, the latter for a host
+  with a login of its own.
+- The list of end servers in an item only grows: deleting a host, or giving it another address, does not
+  take the old address out. Setting the password again starts a new list (section 8).
 - The app's commands: `set ID` (the item on the standard input), `has ID`, `delete ID`,
   `allow ID HOST` (one more end server) and `touch ID on|off`. None of them prints anything about an
   item. `ssh` always passes exactly one argument, so a question can never be read as a command.
@@ -170,9 +188,10 @@ on the pane, with echo off for anything but the host key:
   otherwise send an empty password (T13, D432).
 - **No lock-outs.** On answering, the helper leaves the mark `sent`; a login removes it (T9), and so
   does the next hop's prompt. A pane that ends with the mark still there puts the item on hold: nothing
-  is sent by itself until the person picks **Try the saved password again** or **Change password...**.
+  is sent by itself until the person picks **Try the Saved Password Again** in the row's menu or saves a
+  new password in the form.
   The app writes `hold.<item>` first and only then removes the folder; it keeps the hold in its own state
-  and writes the file again before every connect, because macOS may clear `$TMPDIR` and a missing file
+  (`hosts-on-hold` in the state folder, names of items only) and writes the file again before every connect, because macOS may clear `$TMPDIR` and a missing file
   means no hold. While one answer is open, other connections with the same item wait.
 - **Touch ID before use** (on by default, D422): the helper asks for Touch ID, or the Mac's password,
   before it gives the password out: once for each connection, twice behind a jump server whose password is
@@ -189,6 +208,8 @@ on the pane, with echo off for anything but the host key:
   (D-SS-46), so an older server that still runs needs no change.
 - After a reboot, or when the server was lost, a host pane comes back with "Enter to connect". It never
   connects by itself. The session file gets an optional `host` id; an older build ignores it.
+- When the app is killed in the moment between the click and the write of the session file, the connection
+  comes back as a plain tab (D-SS-10): it goes on, but its row in the list shows no dot.
 
 ### FR-HOST-9 The file
 
@@ -204,6 +225,8 @@ user = "ink"
 login = "password"                # password | key
 form = "{user}@{account}@{server}" # or "jump"
 account = "root"                  # on the end servers; a host may name another
+touch_id = true                   # the default
+# command = ["tool", "{server}"]  # for kind = "command" only
 
 [[hosts]]
 id = "payments-app-01"
@@ -211,6 +234,7 @@ name = "payments-app-01"
 group = "Payments"
 address = "10.0.0.11"
 through = "pam"                   # absent = direct
+# profile = "production"          # opens a window with this profile
 ```
 
 A faulty file keeps the last good list and shows the banner of FR-CFG-1.
@@ -237,9 +261,14 @@ other `ssh` client.
 - `crates/inkterm-askpass`: the helper with the prompt rules, tickets and hold; a crate built and tagged
   apart from the app, with a version of its own. `just askpass-build` makes the signed universal file and
   checks it; `arch_rules` R-13 fixes its dependencies.
-- `crates/inkterm-app/src/hosts/`: connect folder, forms, the calls to the helper;
-  `src/win/sidebar*.rs`: the two sections; `mux_link.rs`: a cold host row starts nothing.
-- `just dist` and `just bundle`: fetch, verify and place the helper; the signing order.
+- `crates/inkterm-render/src/chrome_sidebar/hosts.rs`: the two sections.
+- `crates/inkterm-app/src/hosts/`: connect folder, the form's rules, the calls to the helper;
+  `src/app/{hosts,host_form}.rs`, `src/settings/host_form.rs`: the app's side and the form's window;
+  `src/win/{hosts,hosts_panel}.rs`: the pane of a host, the sections' input; `mux_link.rs`: a cold host row
+  starts nothing.
+- `just bundle` and `just dist` put `target/askpass-pkg/inkterm-askpass` into the bundle without signing it
+  again and compare the bytes after the bundle is signed. `just askpass` builds it only when there is none
+  and warns when its sources have changed. It is **not pinned yet** (`docs/RELEASING.md`).
 
 ## 6. Tests (T-HOST)
 
@@ -254,6 +283,9 @@ other `ssh` client.
 - `sec_no_secret`: after a full run the password is in no file, log, argument list or environment.
 - `golden_images` without hosts unchanged; the new sections through the contrast tests.
 - Session: quit and attach keep the pane; a cold start makes no `ssh` process.
+- `just e2e-hosts`: the real app, hidden, with stubs for `ssh` and the helper (`INKTERM_SSH_EXE`,
+  `INKTERM_ASKPASS_EXE`, steps in `INKTERM_HOSTS_E2E`; a default build has none of the three, `hook_guard`):
+  connect, refusal and hold, Enter, both forms, no password in any file, quit, attach and reboot.
 - By the owner, once, on a host of their choice: the login through the real PAM.
 
 ## 7. Work packages
@@ -265,7 +297,9 @@ other `ssh` client.
 | WP3 | Sidebar sections, search, forms | Compared with the mock-up; contrast, keyboard, VoiceOver |
 | WP4 | Guide, SPEC and DEVIATIONS rows, release | `just ci` |
 
-WP1 comes first because it can still stop the feature: nothing else is built until it has passed.
+WP1 was to pass first because it can still stop the feature. On 2026-12-29 the owner asked for WP2 and WP3
+before the login through the real PAM; until that login works, nothing is released and the helper is not
+pinned, because its rules for the PAM's questions may still have to change.
 
 ## 8. Not verified
 
@@ -278,6 +312,7 @@ WP1 comes first because it can still stop the feature: nothing else is built unt
   show a question to another program instead of refusing at once, and the person could allow it.
 - What macOS shows after a new pin of the helper.
 - A login on both hops of a jump server with one item.
+- VoiceOver on the form; the colour of its main button in a window that has the keyboard.
 - The Intel half of the helper: built and signed, never run.
 - The pinned download of the helper in `just dist`: it needs a published file first.
 - That `LocalCommand` stays silent for a jump hop; the rule in FR-HOST-7 does not rely on it.
@@ -293,7 +328,7 @@ there as well.
 |---|---|---|
 | D415 | Hosts and gateways: the PAM or jump server is saved once, a host has only the end server's address, one click connects | Owner |
 | D416 | The system's `ssh` makes the connection; no SSH library, no socket of the app's own (SEC-7) | Builder, proposed to the owner on 2026-12-29 |
-| D417 | Inkterm saves passwords, in the login Keychain only | Owner (login without typing); the place is the builder's |
+| D417 | Inkterm saves passwords, in the login Keychain only | Owner, 2026-12-29 (OQ-3) |
 | D418 | A separate helper with pinned bytes owns the items | Owner, 2026-12-29 (OQ-4) |
 | D419 | An item binds the password to one user and to the addresses the person agreed to | Builder default |
 | D420 | One automatic answer per connection, then a hold: a stale password must not lock the account | Builder default |
@@ -309,10 +344,15 @@ there as well.
 | D430 | A click on an open host goes to its pane | Builder default |
 | D431 | The name form is `{user}@{account}@{server}` at the PAM's address; the account is set on the gateway and can differ for a host | Owner (OQ-2); the fields are the builder's |
 | D432 | Without an answer the helper ends `ssh` instead of letting it send an empty password | Builder, from T13 |
+| D433 | The alias in the generated file is the address, not the host's name: a prompt then names what the item names | Builder |
+| D434 | The two sections have a scroll of their own | Builder default; the mock-up scrolls the whole sidebar |
+| D435 | The search field belongs to the sidebar's keyboard mode, not to AppKit | Builder default |
+| D436 | The form is a window of its own with Delete, Cancel and Save, not a sheet in the page | Builder default; differs from the mock-up |
+| D437 | A connection is named by its host everywhere, over the title the server sets | Builder default |
+| D438 | Save: the helper first, the file second | Builder default |
+| D439 | The search field has the tone of a selected row: on the tint of the `+` the text fell under 4.5:1 in seven schemes | Builder, from the contrast table |
+| D440 | WP2 and WP3 before the login through the real PAM | Owner, 2026-12-29 |
 
-OQ-1 (D422), OQ-2 (D431) and OQ-4 (D418) are answered. A Developer ID (a paid account) can replace the
+OQ-1 (D422), OQ-2 (D431), OQ-3 (D417) and OQ-4 (D418) are answered. OQ-3 is the owner's decision; whether
+the rules of a PAM's operator allow it is for each user to know. A Developer ID (a paid account) can replace the
 pinned helper later.
-
-| # | Open question | Recommendation |
-|---|---|---|
-| OQ-3 | Do the rules of the PAM's operator allow its password in the macOS Keychain? | Ask them before WP2 |

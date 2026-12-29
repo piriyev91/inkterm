@@ -429,7 +429,14 @@ impl Win {
                     event.repeat,
                 )
             {
-                self.close_held_pane();
+                if self.host_waits() {
+                    // A host pane stays: Enter connects again, Cmd+W closes it (FR-HOST-8).
+                    if event.logical_key == WKey::Named(WNamed::Enter) {
+                        self.reconnect_host(self.panes.active_id());
+                    }
+                } else {
+                    self.close_held_pane();
+                }
                 // The key is Inkterm's: its release is swallowed by the window, and never
                 // reaches the program of the pane that has the focus now (D-BF1-4, D-BF2-3).
                 if !self.close_requested {

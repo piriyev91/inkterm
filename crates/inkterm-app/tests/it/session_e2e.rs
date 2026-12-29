@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_inkterm");
 
-fn mux_exe() -> PathBuf {
+pub(super) fn mux_exe() -> PathBuf {
     let exe = Path::new(BIN).with_file_name("inkterm-mux");
     assert!(
         exe.exists(),
@@ -32,12 +32,12 @@ fn mux_exe() -> PathBuf {
 }
 
 /// One isolated GUI home.
-struct Home {
-    dir: PathBuf,
+pub(super) struct Home {
+    pub(super) dir: PathBuf,
 }
 
 impl Home {
-    fn new(root: &Path, name: &str) -> Self {
+    pub(super) fn new(root: &Path, name: &str) -> Self {
         let dir = root.join(name);
         for sub in ["home", "cfg", "state", "cache", "tmp", "work"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
@@ -50,7 +50,7 @@ impl Home {
         Self { dir }
     }
 
-    fn command(&self, mux_dir: &Path, exit_after_ms: u64) -> Command {
+    pub(super) fn command(&self, mux_dir: &Path, exit_after_ms: u64) -> Command {
         let mut c = Command::new(BIN);
         c.current_dir(self.dir.join("work"))
             .env_clear()
@@ -83,18 +83,18 @@ impl Home {
         c
     }
 
-    fn log(&self) -> String {
+    pub(super) fn log(&self) -> String {
         std::fs::read_to_string(self.dir.join("home/Library/Logs/Inkterm/inkterm.log"))
             .unwrap_or_default()
     }
 }
 
 /// A short private directory for the server socket (103-byte limit).
-fn mux_root() -> tempfile::TempDir {
+pub(super) fn mux_root() -> tempfile::TempDir {
     tempfile::Builder::new().prefix("mxe").tempdir().unwrap()
 }
 
-fn server_pid(log: &str) -> Option<u32> {
+pub(super) fn server_pid(log: &str) -> Option<u32> {
     let at = log.find("session server: attached")?;
     let line = &log[log[..at].rfind('\n').map_or(0, |i| i + 1)..];
     let line = line.lines().next()?;
@@ -103,7 +103,7 @@ fn server_pid(log: &str) -> Option<u32> {
 }
 
 /// Stops a server and waits until it is gone, so that its directory is not removed under it.
-fn kill(pid: u32) {
+pub(super) fn kill(pid: u32) {
     let alive = || {
         Command::new("/bin/kill")
             .args(["-0", &pid.to_string()])
@@ -584,7 +584,7 @@ fn cwd_of(pid: u32) -> String {
         .to_owned()
 }
 
-fn alive(pid: u32) -> bool {
+pub(super) fn alive(pid: u32) -> bool {
     Command::new("/bin/kill")
         .args(["-0", &pid.to_string()])
         .stderr(Stdio::null())

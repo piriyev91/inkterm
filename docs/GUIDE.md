@@ -135,6 +135,31 @@ These need the [shell integration](#shell-integration).
 | **Cmd+,** | Settings. |
 | **Cmd+Shift+/** | Opens the guide window (Help > Inkterm Guide). |
 
+## Hosts and gateways
+
+One click opens a shell on a server behind a PAM or a jump server; the password is saved once.
+
+1. **Shell > New Gateway...**: the address of the PAM or jump server, your user and its password. For a PAM
+   the login name is built as `you@account@server`; change **Server goes in** if yours wants another form.
+2. **Shell > New Host...**: a name, the address of the end server and the gateway it goes through.
+3. Click the host in the sidebar, or use **Shell > Connect**. Touch ID asks before the password is used.
+
+| Action | What it does |
+|---|---|
+| Click on a host | Connects in a new tab, or goes to the pane that is open. |
+| **Cmd+click** | Opens one more connection. |
+| Pencil, right button | Edits the host or the gateway. |
+| **Cmd+Shift+E**, then Down | Goes to the hosts; type to search, **Enter** connects. |
+| **Enter** on a connection that has ended | Connects again. |
+
+- The password is in the macOS Keychain and in no file. `hosts.toml`, beside `inkterm.toml`, holds only the
+  list, so you can give it to a colleague.
+- One-time codes and the question about a new host key are always yours to answer, on the pane.
+- After a refused login the row whose password was refused gets a red mark and that password is not sent again by itself, so that
+  an old password cannot lock your account. Right button: **Try the Saved Password Again**, or **Edit...**
+  to type the new one.
+- Inkterm never checks whether a server is up; a filled dot means that you have a pane open there.
+
 ## Configuration
 
 The configuration file lives at `~/.config/inkterm/inkterm.toml` (or `$XDG_CONFIG_HOME`). It is

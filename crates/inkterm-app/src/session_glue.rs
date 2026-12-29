@@ -522,6 +522,7 @@ mod tests {
             cwd: Some(format!("/Users/me/project-{}", p.0)),
             name: None,
             key: None,
+            ..PaneState::default()
         }
     }
 

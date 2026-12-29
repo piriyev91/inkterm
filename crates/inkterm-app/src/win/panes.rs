@@ -8,6 +8,7 @@
 
 use super::{Win, terminal_config};
 use crate::close::{self, ProcTable, Scope};
+use crate::hosts::Start;
 use crate::layout::geom::Direction;
 use crate::layout::model::{Relayout, SplitRefused, inherit_cwd};
 use crate::layout::session::{PaneState, WindowState};
@@ -113,6 +114,8 @@ fn pane_state(p: &Pane, hosts: &[String]) -> PaneState {
         cwd: crate::session_glue::pane_cwd(&p.term, hosts),
         name: p.name.clone(),
         key: p.remote.as_ref().map(inkterm_mux::remote::RemotePane::key),
+        host: p.host.as_ref().map(|h| h.id.clone()),
+        connect: p.host.as_ref().and_then(|h| h.nonce.clone()),
     }
 }
 
@@ -293,8 +296,14 @@ impl Win {
         )
     }
 
-    /// A pane of this window around a new terminal in `cwd`.
-    fn spawn_slot(&self, id: PaneId, cwd: Option<PathBuf>, size: TermSize) -> Result<Slot, String> {
+    /// A pane of this window around a new terminal in `cwd`: the shell, or the connection `start`.
+    fn spawn_slot(
+        &self,
+        id: PaneId,
+        cwd: Option<PathBuf>,
+        size: TermSize,
+        start: Option<&Start>,
+    ) -> Result<Slot, String> {
         let o = &self.opts_layout;
         let proxy = self.proxy.clone();
         let wakeup = crate::app::pane_waker(
@@ -303,13 +312,19 @@ impl Win {
             },
             id,
         );
+        let mut env = super::pty_env(o);
+        env.extend(start.iter().flat_map(|s| s.env.iter().cloned()));
         let pty = PtyOptions {
-            command: super::test_shell(None),
+            command: start.map_or_else(|| super::test_shell(None), |s| Some(s.command.clone())),
             cwd,
-            env: super::pty_env(o),
+            env,
             pane_id: id.0,
             locale: None,
-            inject: super::shell_injection(o),
+            inject: if start.is_some() {
+                None
+            } else {
+                super::shell_injection(o)
+            },
             night_scheme: o.tuning.night_in_effect(),
             editor_defaults: o.editor_defaults,
         };
@@ -335,6 +350,10 @@ impl Win {
         pane.remote = remote;
         // The pane's own profile (SS-5): it keeps this one if its tab moves to another window.
         pane.profile.clone_from(&self.profile);
+        if let Some(s) = start {
+            pane.host = Some(s.pane.clone());
+            pane.name = Some(s.name.clone());
+        }
         let mut skin = Skin::new();
         skin.set_focused(self.focused);
         Ok(Slot {
@@ -643,6 +662,7 @@ impl Win {
         &mut self,
         id: PaneId,
         cwd: Option<PathBuf>,
+        start: Option<&Start>,
     ) -> Result<(Slot, Relayout), String> {
         let mut r = self.layout_now();
         let size = r
@@ -656,9 +676,28 @@ impl Win {
                 cell_height: *ch,
             })
             .ok_or_else(|| "the new pane has no room".to_owned())?;
-        let slot = self.spawn_slot(id, cwd, size)?;
+        let slot = self.spawn_slot(id, cwd, size, start)?;
         r.resize.retain(|(p, _)| *p != id);
         Ok((slot, r))
+    }
+
+    /// Starts the connection `start` in the place of the ended pane `id`: same size, profile and
+    /// name.
+    pub(super) fn respawn_host(&mut self, id: PaneId, start: &Start) -> Result<(), String> {
+        let old = &self.panes.at(id).pane;
+        let (size, profile, name) = (old.term.size(), old.profile.clone(), old.name.clone());
+        let mut slot = self.spawn_slot(id, None, size, Some(start))?;
+        slot.pane.profile = profile;
+        slot.pane.name = name;
+        if let Some(remote) = &self.panes.at(id).pane.remote {
+            remote.kill();
+        }
+        self.panes.insert(id, slot);
+        self.relayout_panes();
+        self.subscribe_shown();
+        self.force_frame = true;
+        self.window.request_redraw();
+        Ok(())
     }
 
     pub(crate) fn insert_slot(&mut self, id: PaneId, slot: Slot) {
@@ -668,20 +707,27 @@ impl Win {
 
     fn drop_pane(&mut self, id: PaneId) {
         // A closed remote pane ends in the server too (explicit close path, D-SS-74.18).
-        if let Some(slot) = self.panes.remove(id)
-            && let Some(remote) = &slot.pane.remote
-        {
-            remote.kill();
+        if let Some(mut slot) = self.panes.remove(id) {
+            if let Some(remote) = &slot.pane.remote {
+                remote.kill();
+            }
+            if let Some(host) = &mut slot.pane.host {
+                self.hosts.end(host);
+            }
         }
         self.release_pane(id);
     }
 
     /// Ends every remote pane of this window in the server (the window is closed, not the app
     /// quit: a quit detaches).
-    pub(crate) fn kill_remote_panes(&self) {
-        for (_, slot) in self.panes.each() {
-            if let Some(remote) = &slot.pane.remote {
+    pub(crate) fn kill_remote_panes(&mut self) {
+        let hosts = std::rc::Rc::clone(&self.hosts);
+        for pane in self.all_panes_mut() {
+            if let Some(remote) = &pane.remote {
                 remote.kill();
+            }
+            if let Some(host) = &mut pane.host {
+                hosts.end(host);
             }
         }
     }
@@ -921,6 +967,11 @@ impl Win {
             .collect();
         let mut started = 0;
         for (id, key, size, state) in lost {
+            if state.host.is_some() {
+                // A host never connects by itself (FR-HOST-8).
+                self.offer_connect(id);
+                continue;
+            }
             crate::mux_link::plan_cold(key);
             // The GUI's folder (OSC 7), else the one the server saved for the row.
             let folder = state
@@ -928,7 +979,7 @@ impl Win {
                 .as_deref()
                 .or_else(|| saved.and_then(|d| d.row_cwd(key)));
             let cwd = crate::session_glue::restore_cwd(folder);
-            match self.spawn_slot(id, cwd, size) {
+            match self.spawn_slot(id, cwd, size, None) {
                 Ok(mut slot) => {
                     slot.pane.name = state.name;
                     slot.pane.profile = state.profile;
@@ -1003,16 +1054,21 @@ impl Win {
 
     /// A new tab starting in `cwd` (Cmd+T inherits, "New Tab at Folder" names one).
     pub(crate) fn new_tab_at(&mut self, cwd: Option<PathBuf>) {
+        self.new_tab_with(cwd, None);
+    }
+
+    /// A new tab with the shell, or with the connection `start`. Returns whether it opened.
+    pub(super) fn new_tab_with(&mut self, cwd: Option<PathBuf>, start: Option<&Start>) -> bool {
         let shown = self.window_light();
         let prev = self.model.focused();
         let id = match self.model.new_tab() {
             Ok(id) => id,
             Err(e) => {
                 self.show_notice(self.panes.active_id(), &Self::too_many_notice(e));
-                return;
+                return false;
             }
         };
-        match self.spawn_laid_out(id, cwd) {
+        match self.spawn_laid_out(id, cwd, start) {
             Ok((slot, r)) => {
                 self.insert_slot(id, slot);
                 self.sync_palette();
@@ -1020,6 +1076,7 @@ impl Win {
                 self.apply_relayout(&r);
                 self.force_frame = true;
                 self.window.request_redraw();
+                true
             }
             Err(e) => {
                 tracing::error!("new tab: {e}");
@@ -1029,6 +1086,7 @@ impl Win {
                 self.settle_focus(prev, shown);
                 self.relayout_panes();
                 self.show_notice(self.panes.active_id(), &format!(" {e} "));
+                false
             }
         }
     }
@@ -1051,7 +1109,7 @@ impl Win {
             }
         };
         self.space_may_have_changed(before);
-        match self.spawn_laid_out(id, cwd) {
+        match self.spawn_laid_out(id, cwd, None) {
             Ok((slot, r)) => {
                 self.insert_slot(id, slot);
                 self.sync_palette();
@@ -1230,7 +1288,7 @@ impl Win {
                 return;
             }
         };
-        match self.spawn_laid_out(id, cwd) {
+        match self.spawn_laid_out(id, cwd, None) {
             Ok((slot, r)) => {
                 self.insert_slot(id, slot);
                 self.sync_palette();
@@ -1555,17 +1613,35 @@ impl Win {
                 cell_height: *ch,
             };
             // Session mode: a row with a key attaches to the server's pane (D-SS-10).
-            crate::mux_link::plan_for(state.key);
+            let live = if state.host.is_some() {
+                crate::mux_link::plan_host(state.key)
+            } else {
+                crate::mux_link::plan_for(state.key)
+            };
             match self.spawn_slot(
                 *id,
                 crate::session_glue::restore_cwd(state.cwd.as_deref()),
                 size,
+                None,
             ) {
                 Ok(mut slot) => {
                     // The saved pane name (FR-SB-2) and profile (SS-5) go back onto the pane
                     // they belong to.
                     slot.pane.name.clone_from(&state.name);
                     slot.pane.profile.clone_from(&state.profile);
+                    if let Some(host) = &state.host {
+                        let mut host = crate::hosts::HostPane {
+                            id: host.clone(),
+                            nonce: state.connect.clone(),
+                            retry: !live,
+                        };
+                        if !live {
+                            // It ended while nobody looked, or the Mac was restarted.
+                            let refused = self.hosts.end(&mut host);
+                            slot.pane.hold = Some(crate::hosts::hold_text(None, refused));
+                        }
+                        slot.pane.host = Some(host);
+                    }
                     slots.push((*id, slot));
                 }
                 Err(e) => {

@@ -20,6 +20,17 @@ but GitHub refuses to enforce the settings and CodeQL/dependency-review stop at 
    released nothing skips the job: release-plz lists every workspace crate, and the app's entry
    is the only one that means a real release.
 
+## The password helper
+
+`inkterm-askpass` owns the saved passwords of hosts and gateways, and macOS ties them to its exact bytes
+(`docs/specs/hosts.md`, FR-HOST-6). `just dist` takes it from `target/askpass-pkg/` and builds it when it is
+not there, so **every hosted release would ship other bytes** and people would have to enter their
+passwords again. Before the first release with hosts:
+
+1. Try the login through the real PAM; the helper's rules may still change.
+2. Build it once (`just askpass-build`) and publish that file under a tag of its own, `askpass-v<version>`.
+3. Pin its SHA-256 in `just dist`, fetched and checked as Sparkle is.
+
 ## The ruleset
 
 ```

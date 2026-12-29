@@ -269,6 +269,21 @@ mod tests {
         assert_eq!(Item::parse(i.payload().bytes()), Ok(i));
     }
 
+    /// The text that the app writes (`inkterm-core`, the test of `item_head`), byte for byte: the
+    /// two crates share no code.
+    #[test]
+    fn reads_what_the_app_writes() {
+        let head = "v1\nuser=ink\nhost=pam.x\nform={user}@{server}\nalso=a\ntouch=1\npassword=";
+        let item = Item::parse(format!("{head}p=w").as_bytes()).unwrap();
+        assert_eq!(
+            (item.user.as_str(), item.host.as_str(), item.touch),
+            ("ink", "pam.x", true)
+        );
+        assert_eq!(item.form.as_deref(), Some("{user}@{server}"));
+        assert_eq!(item.also, ["a"]);
+        assert_eq!(item.password.bytes(), b"p=w");
+    }
+
     #[test]
     fn refuses_bad_payloads() {
         for (text, why) in [
@@ -350,5 +365,21 @@ mod tests {
         }
         assert!(fits("{user}+{server}#{port}", "ink", "ink+db-1#2222"));
         assert!(!fits("{user}+{server}#{port}", "ink", "ink+db-1#0"));
+    }
+
+    /// The app keeps the same rules (`inkterm_config::hosts`) and reads the same table.
+    #[test]
+    fn the_shared_table() {
+        for line in include_str!("../tests/data/names.txt").lines() {
+            let mut it = line.splitn(3, ' ');
+            let (kind, yes, value) = (it.next(), it.next(), it.next().unwrap_or_default());
+            let got = match kind {
+                Some("host") => valid_host(value),
+                Some("user") => valid_user(value),
+                Some("form") => valid_form(value),
+                _ => continue,
+            };
+            assert_eq!(got, yes == Some("yes"), "{line}");
+        }
     }
 }

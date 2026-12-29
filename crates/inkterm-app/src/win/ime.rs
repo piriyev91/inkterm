@@ -263,7 +263,9 @@ impl Win {
         // The sidebar has the keyboard (FR-SB-11): committed text never reaches the PTY; one
         // letter or digit is type-to-jump, anything else is dropped.
         if self.sidebar_focus_active() {
-            if let Some(key) = inkterm_core::sidebar::keys::commit_focus_key(text) {
+            if self.hosts_ui.has_keys() {
+                self.host_type(text);
+            } else if let Some(key) = inkterm_core::sidebar::keys::commit_focus_key(text) {
                 self.sidebar_focus_key(key);
             }
             return;
@@ -272,7 +274,9 @@ impl Win {
             self.return_lamp(self.panes.active_id());
         }
         if self.panes.active().pane.hold.is_some() && self.panes.active().pane.search.is_none() {
-            self.close_held_pane();
+            if !self.host_waits() {
+                self.close_held_pane();
+            }
             return;
         }
         // IME commit text is sent as UTF-8 (FR-IN-3), into the search field while it is open.

@@ -290,6 +290,14 @@ impl Win {
             }
         }
         let hit = self.sidebar_hit(pos);
+        if hit == Hit::Empty
+            && let Some(host) = self.host_hit(pos)
+        {
+            self.set_sidebar_hover(None);
+            self.set_host_hover(Some(host));
+            return Some(CursorIcon::Default);
+        }
+        self.set_host_hover(None);
         self.set_sidebar_hover(hover_of(hit));
         match hit {
             Hit::Outside => None,
@@ -361,6 +369,13 @@ impl Win {
         }
         // A press elsewhere in the sidebar ends an open rename (focus loss cancels, FR-SB-9).
         self.cancel_sidebar_rename();
+        if hit == Hit::Empty
+            && let Some(host) = self.host_hit(pos)
+        {
+            self.sidebar_paint.set_pressed(true);
+            self.host_press(host, button, pos);
+            return true;
+        }
         // Right-click or Ctrl-click on a row or on the empty space opens its context menu
         // (FR-SB-8, FR-MENU-3); the press never reaches a pane or the PTY's mouse reporting.
         let mods = crate::keys::modifiers(self.modifiers);
@@ -534,6 +549,10 @@ impl Win {
         if self.sidebar_hit(pos) == Hit::Outside {
             return false;
         }
+        if self.host_hit(pos).is_some() {
+            self.host_wheel(delta);
+            return true;
+        }
         let scale = f64::from(self.panes.active().geo.scale.max(0.5));
         let delta_pt = wheel_pt(delta, scale, self.sidebar_row_step());
         let max = self
@@ -584,6 +603,7 @@ impl Win {
     /// The pointer left the window: the row under it is no longer hovered, so its close button
     /// does not stay drawn (FR-SB-8).
     pub(crate) fn sidebar_pointer_left(&mut self) {
+        self.set_host_hover(None);
         self.set_sidebar_hover(None);
     }
 

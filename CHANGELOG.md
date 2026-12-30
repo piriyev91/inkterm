@@ -7,6 +7,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.25](https://github.com/piriyev91/inkterm/compare/v0.1.24...v0.1.25) - 2026-12-30
+
+### Added
+
+- *(hosts)* hosts, gateways and saved logins, one-click ssh ([#75](https://github.com/piriyev91/inkterm/pull/75))
+
 ## [0.1.24](https://github.com/piriyev91/inkterm/compare/v0.1.23...v0.1.24) - 2026-12-28
 
 ### Added

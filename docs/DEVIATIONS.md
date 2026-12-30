@@ -468,6 +468,7 @@ Implementation notes of the same change (no deviation from the SPEC): instance, 
 | D456 | FR-HOST (`docs/specs/hosts.md`) | No migration: the first version's file was never released. | See the spec, section 9. | Builder |
 | D457 | FR-HOST-8, D418 | The helper is published once as `askpass-<version>`, pinned by SHA-256; `just dist` never builds it. | See the spec, section 9. | Builder, from D418; the file is the one of the trial |
 | D458 | 11 M6 build, D104 | `just dist` builds for macOS 14.0 on both architectures. | The Intel half stopped at launch; the owner keeps both platforms. | Builder |
+| D459 | 11 M6 CI, D409 | On the release PR only `gate` and `pr-title` run; `security`, `lint`, `codeql` and `dependency-review` are skipped like `test`. | It changes only the version and the changelog of a tested `main`; `gate` stays for `Cargo.lock`. | Owner (2026-12-30) |
 
 ## M6 closeout (WP13, 2026-11-18)
 

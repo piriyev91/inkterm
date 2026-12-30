@@ -37,7 +37,9 @@ passwords again, so say it in the release notes.
    `gh release create askpass-<version> target/askpass-pkg/inkterm-askpass --target <commit> --latest=false`
 
 `--latest=false` matters: Sparkle reads `releases/latest`, and the helper's release has no `appcast.xml`. The
-tag has no `v`, so release-plz does not take it for a version of the app.
+tag has no `v`, so release-plz does not take it for a version of the app. `.release-plz.toml` names it for the
+crate: release-plz looks for every crate in its last tag and stops when a new one is not there, so another new crate needs
+an entry as well.
 
 ## The ruleset
 
@@ -70,7 +72,8 @@ renaming a job means updating `.github/rulesets/main.json` and this list in the 
 unit suites on macOS (the `*_pty_real` tests drive real shells and are wall-clock bound, so they
 stay in the local heavy block), and `security` runs `cargo deny` and `cargo audit` on a Linux
 runner. The three run at the same time. `test` is skipped on the release PR, and a skipped job
-counts as passed; on `main` the workflow runs only when the dependencies change (D409).
+counts as passed; so are `security`, `lint`, `codeql` and `dependency-review` (D459): it changes only the version and the
+changelog. `gate` stays, it finds a wrong `Cargo.lock` before there is a tag; on `main` the workflow runs only when the dependencies change (D409).
 
 ## The token
 

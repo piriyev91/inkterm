@@ -38,6 +38,12 @@ changelog_include = [
     "inkterm-mux",
 ]
 
+# A new crate is not in the last `v*` tag, where release-plz looks for every crate, released or not, and
+# stops when it is missing. The helper has tags of its own (docs/RELEASING.md).
+[[package]]
+name = "inkterm-askpass"
+git_tag_name = "askpass-{{ version }}"
+
 [changelog]
 # Conventional commits only: a commit that matches none of the parsers is left out.
 commit_parsers = [

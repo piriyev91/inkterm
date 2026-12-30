@@ -22,7 +22,7 @@ that follows the cursor. For using the app, read `docs/GUIDE.md`.
   fewer macOS jobs in the hosted CI, D409).
 - In the release after it: hosts, gateways and logins (D415..D458, `docs/specs/hosts.md`) with the pinned
   password helper (`docs/RELEASING.md`).
-- Next free decision number: D459.
+- Next free decision number: D460.
 
 Keep this section current. `git log` and `CHANGELOG.md` have the rest.
 

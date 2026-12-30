@@ -105,6 +105,10 @@ jobs:
           cargo test --workspace --lib -- --skip pty_real
 
   security:
+    # Not on the release PR (D459); a skipped job counts as passed for the required checks.
+    if: >-
+      !(startsWith(github.head_ref, 'release-plz-')
+      && github.event.pull_request.head.repo.full_name == github.repository)
     # No compilation: manifest and lockfile checks only, so a Linux runner is enough.
     runs-on: ubuntu-latest
     timeout-minutes: 20

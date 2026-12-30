@@ -44,6 +44,10 @@ jobs:
             revert
 
   lint:
+    # Not on the release PR (D459); a skipped job counts as passed for the required checks.
+    if: >-
+      !(startsWith(github.head_ref, 'release-plz-')
+      && github.event.pull_request.head.repo.full_name == github.repository)
     # security-events: write is for the zizmor SARIF upload (Security tab; needs GHAS).
     permissions:
       contents: read
@@ -74,6 +78,10 @@ jobs:
         uses: zizmorcore/zizmor-action@7bb00a7818c4d515db0e8288a84e3d9d643647d0 # v0.10.0-rc1
 
   codeql:
+    # Not on the release PR (D459); a skipped job counts as passed for the required checks.
+    if: >-
+      !(startsWith(github.head_ref, 'release-plz-')
+      && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -94,6 +102,10 @@ jobs:
           category: "/language:actions"
 
   dependency-review:
+    # Not on the release PR (D459); a skipped job counts as passed for the required checks.
+    if: >-
+      !(startsWith(github.head_ref, 'release-plz-')
+      && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

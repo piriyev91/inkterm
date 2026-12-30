@@ -1,4 +1,4 @@
-//! The folder of each connection and the items on hold (FR-HOST-4, FR-HOST-7).
+//! The folder of each connection and the items on hold (FR-HOST-6, FR-HOST-8).
 //!
 //! ```text
 //! $TMPDIR/inkterm-<uid>/connect/        0700
@@ -6,6 +6,8 @@
 //!     <nonce>/                          0700, one connection
 //!         config  owner                 the generated file, the process that made it
 //!         ticket.<n>  sent.<n>          the marks of the helper
+//!         login                         until the local `ssh` is logged in
+//!         ask                           the question the helper shows on the terminal
 //! ```
 //!
 //! A connection that ends with a `sent` mark was not let in after the password went out: its item
@@ -17,12 +19,33 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use inkterm_config::hosts::valid_id;
-use inkterm_core::hosts::connect::{Hop, config_text, tickets, usable_path};
+use inkterm_core::hosts::connect::{Hop, Typed, WAITING, config_text, tickets, usable_path};
 
-/// Most hops the helper knows.
+/// Most questions the helper knows.
 const HOPS: usize = 9;
+/// Longest question read.
+const QUESTION: u64 = 16 * 1024;
+
+/// The question that the helper shows on a connection's terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Question {
+    pub(crate) text: String,
+    /// Tells it from the same question asked again.
+    made: Option<SystemTime>,
+}
+
+#[cfg(test)]
+impl Question {
+    pub(crate) fn at(text: &str, secs: u64) -> Self {
+        Self {
+            text: text.to_owned(),
+            made: Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs)),
+        }
+    }
+}
 
 /// The connect folders of this user and the holds.
 #[derive(Debug)]
@@ -79,11 +102,12 @@ impl Folders {
         self.held.contains(item)
     }
 
-    /// Makes the folder of a connection over `hops`; returns its name.
+    /// Makes the folder of a connection over `hops` with the commands `typed` behind them; returns
+    /// its name.
     ///
     /// # Errors
     /// The folder cannot be made, or its path cannot stand in the generated file.
-    pub(crate) fn make(&self, hops: &[Hop]) -> io::Result<String> {
+    pub(crate) fn make(&self, hops: &[Hop], typed: &[Typed]) -> io::Result<String> {
         self.ready()?;
         let name = nonce()?;
         let dir = self.root.join(&name);
@@ -95,7 +119,8 @@ impl Folders {
         let fill = || {
             write(&dir.join("owner"), &std::process::id().to_string())?;
             write(&dir.join("config"), &config_text(hops, text))?;
-            for (n, ticket) in tickets(hops) {
+            write(&dir.join(WAITING), "")?;
+            for (n, ticket) in tickets(hops, typed) {
                 write(&dir.join(format!("ticket.{n}")), &ticket)?;
             }
             Ok::<(), io::Error>(())
@@ -109,6 +134,75 @@ impl Folders {
     /// The folder `name`.
     pub(crate) fn dir(&self, name: &str) -> PathBuf {
         self.root.join(name)
+    }
+
+    /// Whether the local `ssh` of `name` is logged in; `None` without the folder.
+    pub(crate) fn logged_in(&self, name: &str) -> Option<bool> {
+        let dir = self.dir(name);
+        // The folder last: it goes as a whole.
+        let waiting = dir.join(WAITING).exists();
+        dir.is_dir().then_some(!waiting)
+    }
+
+    /// The question the person is asked on the terminal of `name` now.
+    pub(crate) fn asks(&self, name: &str) -> Option<Question> {
+        let f = fs::File::open(self.dir(name).join("ask")).ok()?;
+        let made = f.metadata().and_then(|m| m.modified()).ok();
+        let mut text = String::new();
+        io::Read::read_to_string(&mut io::Read::take(f, QUESTION), &mut text).ok()?;
+        Some(Question { text, made })
+    }
+
+    /// Takes over the holds of the helper: it writes one when a server asks for the password again.
+    /// Returns the new ones.
+    pub(crate) fn adopt(&mut self) -> Vec<String> {
+        let list = fs::read_dir(&self.root).into_iter().flatten().flatten();
+        let new: Vec<String> = list
+            .filter_map(|d| {
+                let name = d.file_name().into_string().ok()?;
+                Some(name.strip_prefix("hold.")?.to_owned())
+            })
+            .filter(|i| valid_item(i) && !self.held.contains(i))
+            .collect();
+        if !new.is_empty() {
+            self.held.extend(new.iter().cloned());
+            self.save();
+        }
+        new
+    }
+
+    /// The typed answer `n` of `name` was accepted, or it was not sent after all.
+    pub(crate) fn passed(&self, name: &str, n: usize) {
+        let _ = fs::remove_file(self.dir(name).join(format!("sent.{n}")));
+    }
+
+    /// The typed answer `n` of `name` was refused. Returns whether it was the saved password,
+    /// which is on hold now.
+    pub(crate) fn refused(&mut self, name: &str, n: usize) -> bool {
+        let mark = self.dir(name).join(format!("sent.{n}"));
+        let Some(item) = fs::read_to_string(&mark)
+            .ok()
+            .and_then(|t| t.lines().next().map(str::to_owned))
+            .filter(|i| valid_item(i))
+        else {
+            return false;
+        };
+        // The mark goes only when the hold is there.
+        if self.hold([item]) {
+            let _ = fs::remove_file(mark);
+        }
+        true
+    }
+
+    /// Puts `items` on hold; `false` when it could not be written for the helper.
+    fn hold(&mut self, items: impl IntoIterator<Item = String>) -> bool {
+        self.held.extend(items);
+        if let Err(e) = self.ready() {
+            tracing::warn!("hosts: a hold could not be written: {e}");
+            return false;
+        }
+        self.save();
+        true
     }
 
     /// The root, closed to others, with the holds in it.
@@ -128,21 +222,18 @@ impl Folders {
             return Vec::new();
         }
         let dir = self.dir(name);
-        let mut refused: Vec<String> = (1..=HOPS)
+        let mut refused = self.adopt();
+        let open: Vec<String> = (1..=HOPS)
             .filter_map(|n| fs::read_to_string(dir.join(format!("sent.{n}"))).ok())
             .filter_map(|t| t.lines().next().map(str::to_owned))
             .filter(|i| valid_item(i))
             .collect();
+        refused.extend(open);
         refused.dedup();
-        if !refused.is_empty() {
-            self.held.extend(refused.iter().cloned());
-            // The hold is there before the mark goes: another connection's helper looks in the
-            // other order (`ticket.rs`).
-            if let Err(e) = self.ready() {
-                tracing::warn!("hosts: a hold could not be written: {e}");
-                return refused;
-            }
-            self.save();
+        // The hold is there before the mark goes: another connection's helper looks in the other
+        // order (`ticket.rs`).
+        if !refused.is_empty() && !self.hold(refused.iter().cloned()) {
+            return refused;
         }
         if let Err(e) = fs::remove_dir_all(&dir)
             && e.kind() != io::ErrorKind::NotFound
@@ -203,9 +294,7 @@ impl Folders {
 
 /// An item id of `inkterm_core::hosts::connect`.
 fn valid_item(s: &str) -> bool {
-    s.strip_prefix("gw-")
-        .or_else(|| s.strip_prefix("host-"))
-        .is_some_and(valid_id)
+    s.strip_prefix("login-").is_some_and(valid_id)
 }
 
 #[cfg(test)]
@@ -216,10 +305,11 @@ mod tests {
     fn hops() -> Vec<Hop> {
         ["jump.example", "db.example"]
             .map(|a| Hop {
+                name: a.into(),
                 address: a.into(),
                 port: 22,
                 user: Some("ink".into()),
-                item: Some("gw-jump".into()),
+                item: Some("login-main".into()),
             })
             .into()
     }
@@ -255,16 +345,16 @@ mod tests {
     fn a_folder_is_private_and_goes() {
         let rig = Rig::new();
         let mut f = rig.folders();
-        let name = f.make(&hops()).unwrap();
+        let name = f.make(&hops(), &[]).unwrap();
         assert!(valid_nonce(&name));
         let d = f.dir(&name);
         assert_eq!((mode(&d), mode(d.parent().unwrap())), (0o700, 0o700));
-        for file in ["config", "owner", "ticket.1", "ticket.2"] {
+        for file in ["config", "owner", "login", "ticket.1", "ticket.2"] {
             assert_eq!(mode(&d.join(file)), 0o600, "{file}");
         }
-        assert_ne!(name, f.make(&hops()).unwrap());
+        assert_ne!(name, f.make(&hops(), &[]).unwrap());
         assert!(f.end(&name).is_empty());
-        assert!(!d.exists() && !f.is_held("gw-jump"));
+        assert!(!d.exists() && !f.is_held("login-main"));
         assert!(f.end("../../x").is_empty());
     }
 
@@ -272,21 +362,62 @@ mod tests {
     fn a_refused_password_goes_on_hold_until_released() {
         let rig = Rig::new();
         let mut f = rig.folders();
-        let name = f.make(&hops()).unwrap();
+        let name = f.make(&hops(), &[]).unwrap();
         answer(&f, &name, 1);
-        assert_eq!(f.end(&name), ["gw-jump"]);
-        let mark = f.dir("hold.gw-jump");
+        assert_eq!(f.end(&name), ["login-main"]);
+        let mark = f.dir("hold.login-main");
         assert!(mark.exists());
         // macOS emptied the temporary folder and the app started again: the hold comes back
         // before the next connection can ask.
         fs::remove_dir_all(f.dir("")).unwrap();
         let mut f = rig.folders();
-        assert!(f.is_held("gw-jump"));
-        f.make(&hops()).unwrap();
+        assert!(f.is_held("login-main"));
+        f.make(&hops(), &[]).unwrap();
         assert!(mark.exists());
-        f.release("gw-jump");
+        f.release("login-main");
         assert!(!mark.exists());
-        assert!(!rig.folders().is_held("gw-jump"));
+        assert!(!rig.folders().is_held("login-main"));
+    }
+
+    #[test]
+    fn a_hold_of_the_helper_is_kept() {
+        let rig = Rig::new();
+        let mut f = rig.folders();
+        let name = f.make(&hops(), &[]).unwrap();
+        for file in ["hold.login-main", "hold.x", "lock"] {
+            write(&f.dir(file), "").unwrap();
+        }
+        assert_eq!(f.end(&name), ["login-main"]);
+        assert!(f.adopt().is_empty() && rig.folders().is_held("login-main"));
+    }
+
+    #[test]
+    fn a_typed_answer() {
+        let rig = Rig::new();
+        let mut f = rig.folders();
+        let typed = Typed {
+            on: "PAM server".into(),
+            to: "app".into(),
+            route: "ink@jump.example".into(),
+            command: "ssh ink@10.0.0.11".into(),
+            server: "10.0.0.11".into(),
+            item: Some("login-main".into()),
+            prompt: None,
+            password: None,
+        };
+        let name = f.make(&hops()[..1], &[typed]).unwrap();
+        assert_eq!(f.logged_in(&name), Some(false));
+        fs::remove_file(f.dir(&name).join("login")).unwrap();
+        assert_eq!(f.logged_in(&name), Some(true));
+        assert_eq!(f.asks(&name), None);
+        write(&f.dir(&name).join("ask"), "Code: ").unwrap();
+        assert_eq!(f.asks(&name).unwrap().text, "Code: ");
+        assert!(!f.refused(&name, 2), "nothing was sent");
+        answer(&f, &name, 2);
+        assert!(f.refused(&name, 2));
+        assert!(f.is_held("login-main") && f.dir("hold.login-main").exists());
+        assert!(f.end(&name).is_empty(), "only once");
+        assert_eq!(f.logged_in(&name), None);
     }
 
     #[test]
@@ -294,9 +425,9 @@ mod tests {
         let rig = Rig::new();
         let mut f = rig.folders();
         let (live, dead, other) = (
-            f.make(&hops()).unwrap(),
-            f.make(&hops()).unwrap(),
-            f.make(&hops()).unwrap(),
+            f.make(&hops(), &[]).unwrap(),
+            f.make(&hops(), &[]).unwrap(),
+            f.make(&hops(), &[]).unwrap(),
         );
         answer(&f, &dead, 1);
         // SAFETY: no arguments, cannot fail.
@@ -304,13 +435,13 @@ mod tests {
         write(&f.dir(&other).join("owner"), &parent.to_string()).unwrap();
         f.sweep(&[live.clone()].into());
         assert!(f.dir(&live).exists() && f.dir(&other).exists());
-        assert!(!f.dir(&dead).exists() && f.is_held("gw-jump"));
+        assert!(!f.dir(&dead).exists() && f.is_held("login-main"));
     }
 
     #[test]
     fn a_path_that_ssh_would_expand_is_refused() {
         let rig = Rig::new();
         let f = Folders::new(rig.dir.path().join("a%h").join("connect"), None);
-        assert!(f.make(&hops()).is_err());
+        assert!(f.make(&hops(), &[]).is_err());
     }
 }

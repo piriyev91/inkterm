@@ -16,15 +16,13 @@ that follows the cursor. For using the app, read `docs/GUIDE.md`.
 
 `docs/handoff/` and `docs/specs/refactor-*.md` are history. Do not follow them as current state.
 
-## Current work (2026-12-29)
+## Current work (2026-12-30)
 
-- Released: v0.1.23 (the letter blast, a second game beside "Start game", D404..D408,
-  `docs/specs/letter-blast.md`; the user guide `docs/GUIDE.md`).
-- In the release after it: fewer macOS jobs in the hosted CI (D409); Break, the third choice of the
-  carried lamp (D410..D414, `docs/specs/break-glass.md`).
-- Draft: hosts and gateways (D415..D440, `docs/specs/hosts.md`), written but not released: the login
-  through a real PAM has not been tried, and the helper is not pinned (`docs/RELEASING.md`).
-- Next free decision number: D441.
+- Released: v0.1.24 (Break, the third choice of the carried lamp, D410..D414, `docs/specs/break-glass.md`;
+  fewer macOS jobs in the hosted CI, D409).
+- In the release after it: hosts, gateways and logins (D415..D458, `docs/specs/hosts.md`) with the pinned
+  password helper (`docs/RELEASING.md`).
+- Next free decision number: D459.
 
 Keep this section current. `git log` and `CHANGELOG.md` have the rest.
 

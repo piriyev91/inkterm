@@ -357,6 +357,7 @@ impl Win {
         if self.panes.at(pn).pane.search.is_some() {
             return Ok(());
         }
+        self.host_typed(pn, bytes);
         if pn == self.model.focused() {
             self.wan_input.set(Some(std::time::Instant::now()));
             self.point_typed();
@@ -430,7 +431,7 @@ impl Win {
                 )
             {
                 if self.host_waits() {
-                    // A host pane stays: Enter connects again, Cmd+W closes it (FR-HOST-8).
+                    // A host pane stays: Enter connects again, Cmd+W closes it (FR-HOST-10).
                     if event.logical_key == WKey::Named(WNamed::Enter) {
                         self.reconnect_host(self.panes.active_id());
                     }

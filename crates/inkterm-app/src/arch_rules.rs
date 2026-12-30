@@ -393,7 +393,7 @@ static RULES: &[Rule] = &[
         cond: Cond::NeverReaches(&["inkterm-term", "inkterm-render"]),
     },
     Rule {
-        // FR-HOST-6: the helper ships with unchanged bytes, so nothing of the app is in it and
+        // FR-HOST-8: the helper ships with unchanged bytes, so nothing of the app is in it and
         // every other dependency is a reason to rebuild it.
         id: "R-13",
         crates: &["inkterm-askpass"],

@@ -94,9 +94,8 @@ impl Rig {
     }
 
     fn save_with(&self, helper: &Path, touch: u8) {
-        let item = format!(
-            "v1\nuser=inktest-none\nhost={PAM}\nform={{user}}@{{account}}@{{server}}\ntouch={touch}\npassword={PASSWORD}"
-        );
+        let item =
+            format!("v1\nuser=inktest-none\nfor=ssh {PAM}\ntouch={touch}\npassword={PASSWORD}");
         assert_eq!(self.admin(helper, &["set", "pam"], &item), Some(0));
     }
 
@@ -151,6 +150,11 @@ impl Rig {
     /// What the helper prints when `ssh` itself is its parent: `ssh` starts it as a proxy command.
     /// Descriptor 3 keeps the pipe open, so that `ssh` waits for it.
     fn printed(&self, helper: &Path, connection: &Path, question: &str) -> String {
+        self.printed_with(helper, connection, question, "no")
+    }
+
+    /// The same with the person's answer to Touch ID.
+    fn printed_with(&self, helper: &Path, dir: &Path, question: &str, touch: &str) -> String {
         let (q, out) = (self.path("question"), self.path("out"));
         fs::write(&q, question).unwrap();
         let _ = fs::remove_file(&out);
@@ -164,7 +168,8 @@ impl Rig {
                 out.display()
             ))
             .arg("nowhere.example")
-            .env("INKTERM_CONNECT_DIR", connection);
+            .env("INKTERM_CONNECT_DIR", dir)
+            .env("INKTERM_ASKPASS_TEST_TOUCH", touch);
         no_terminal(&mut c);
         let _ = output(&mut c);
         fs::read_to_string(out).unwrap_or_default()
@@ -193,7 +198,17 @@ fn no_terminal(c: &mut Command) {
 
 /// Runs `c` on a terminal of its own; when `wait` shows up, `typed` is typed. The exit code and
 /// everything on the screen.
-fn on_terminal(mut c: Command, wait: &str, typed: &str) -> (Option<i32>, String) {
+fn on_terminal(c: Command, wait: &str, typed: &str) -> (Option<i32>, String) {
+    on_terminal_after(c, wait, typed, Duration::ZERO)
+}
+
+/// The same, typing only after `pause`.
+fn on_terminal_after(
+    mut c: Command,
+    wait: &str,
+    typed: &str,
+    pause: Duration,
+) -> (Option<i32>, String) {
     let (mut a, mut b) = (0, 0);
     // SAFETY: two valid places; the other arguments may be null.
     let r = unsafe {
@@ -231,6 +246,7 @@ fn on_terminal(mut c: Command, wait: &str, typed: &str) -> (Option<i32>, String)
         screen.extend_from_slice(&buf[..n]);
         if left && String::from_utf8_lossy(&screen).contains(wait) {
             left = false;
+            std::thread::sleep(pause);
             master.write_all(typed.as_bytes()).unwrap();
         }
         if n == 0 {
@@ -301,10 +317,10 @@ fn touch_id_decides() {
     assert_eq!(r.sent(), 1);
     assert!(d.join("sent.1").exists());
 
-    // Turning it off, or a new server for the password, needs it too.
+    // Turning it off needs it too.
     let h = Path::new(HELPER);
     assert_eq!(r.admin(h, &["touch", "pam", "off"], ""), Some(4));
-    assert_eq!(r.admin(h, &["allow", "pam", "10.0.0.11"], ""), Some(4));
+    assert_eq!(r.admin(h, &["touch", "pam", "on"], ""), Some(0));
 }
 
 /// Why the helper ends `ssh` when there is no answer: `ssh` would send an empty password.
@@ -354,7 +370,8 @@ fn touch_id_on_the_screen() {
     );
 }
 
-/// On hold the person types the password, at once and with the ticket kept.
+/// On hold the person types the password, at once. A second question of the same server is theirs as
+/// well: the ticket goes with their answer.
 #[test]
 fn a_hold_asks_the_person() {
     let r = Rig::new();
@@ -364,7 +381,33 @@ fn a_hold_asks_the_person() {
     let (_, screen) = on_terminal(r.ssh(&d, true), "password: ", "typed\r");
     assert!(screen.contains(&question()), "{screen}");
     assert_eq!(r.sent(), 1);
-    assert!(d.join("ticket.1").exists() && !d.join("sent.1").exists());
+    assert!(!d.join("ticket.1").exists() && !d.join("sent.1").exists());
+}
+
+/// A question of the next server shows that the one before has taken the password, also when nobody
+/// answers it.
+#[test]
+fn the_next_server_clears_the_mark() {
+    let r = Rig::new();
+    let d = r.connection("a");
+    let sent = || fs::write(d.join("sent.1"), format!("pam\n{LOGIN}\n{PAM}\n")).unwrap();
+    fs::remove_file(d.join("ticket.1")).unwrap();
+    let h = Path::new(HELPER);
+    for (q, stays) in [
+        (format!("({LOGIN}@{PAM}) Verification code: "), true),
+        ("ink@10.0.0.11's password: ".to_owned(), false),
+        ("(ink@10.0.0.11) Verification code: ".to_owned(), false),
+    ] {
+        sent();
+        assert_eq!(r.printed(h, &d, &q), "");
+        assert_eq!(d.join("sent.1").exists(), stays, "{q}");
+    }
+    let hold = r.path("connect/hold.pam");
+    assert!(!hold.exists());
+    // The same server asks for it again: refused.
+    sent();
+    assert_eq!(r.printed(h, &d, &question()), "");
+    assert!(hold.exists() && !d.join("sent.1").exists());
 }
 
 /// The question about an unknown server goes to the person even with a ticket.
@@ -429,7 +472,7 @@ fn access_follows_the_bytes() {
             .arg(f));
     }
     fs::copy(&first, &moved).unwrap();
-    let item = format!("v1\nuser=a\nhost=b\ntouch=0\npassword={PASSWORD}");
+    let item = format!("v1\nuser=a\ntouch=0\npassword={PASSWORD}");
     assert_eq!(r.admin(&first, &["has", "x"], ""), Some(1));
     assert_eq!(r.admin(&first, &["set", "x"], &item), Some(0));
     assert_eq!(r.admin(&moved, &["has", "x"], ""), Some(0));
@@ -438,25 +481,112 @@ fn access_follows_the_bytes() {
     assert_eq!(r.admin(&moved, &["has", "x"], ""), Some(1));
 }
 
-/// "Same as the gateway" behind a jump server: allowed for one more address, without the password.
+/// D445: with "never ask" as well, a new destination needs one yes and is known from then on. A new
+/// password for the same login keeps what was allowed.
 #[test]
-fn allow_another_server() {
+fn a_new_destination_needs_a_yes() {
     let r = Rig::new();
     let h = Path::new(HELPER);
-    let item = format!("v1\nuser=ink\nhost=jump.example\ntouch=0\npassword={PASSWORD}");
-    assert_eq!(r.admin(h, &["set", "jump"], &item), Some(0));
+    let item = format!("v1\nuser=ink\ntouch=0\npassword={PASSWORD}");
+    assert_eq!(r.admin(h, &["set", "login-a"], &item), Some(0));
     let d = r.connection("a");
+    let ticket = || fs::write(d.join("ticket.1"), "login-a\nink\n10.0.0.11\n").unwrap();
+    let clear = || fs::remove_file(d.join("sent.1")).unwrap();
     let q = "ink@10.0.0.11's password: ";
-    fs::write(d.join("ticket.2"), "jump\nink\n10.0.0.11\n").unwrap();
-    assert_eq!(r.printed(h, &d, q), "");
-    assert_eq!(r.admin(h, &["allow", "jump", "10.0.0.11"], ""), Some(0));
+    ticket();
+    assert_eq!(r.printed(h, &d, q), "", "the person said no");
+    assert!(d.join("ticket.1").exists());
+    assert_eq!(r.printed_with(h, &d, q, "yes"), format!("{PASSWORD}\n"));
+    clear();
+    ticket();
+    assert_eq!(r.printed(h, &d, q), format!("{PASSWORD}\n"), "known now");
+    clear();
+    assert_eq!(r.admin(h, &["set", "login-a"], &item), Some(0));
+    ticket();
     assert_eq!(r.printed(h, &d, q), format!("{PASSWORD}\n"));
     for bad in [
-        &["allow", "jump", "-x"][..],
-        &["set", "../x"],
-        &["show", "jump"],
+        &["set", "../x"][..],
+        &["show", "login-a"],
+        &["allow", "login-a", "10.0.0.12"],
         &[],
     ] {
         assert_eq!(r.admin(h, bad, ""), Some(2), "{bad:?}");
     }
+}
+
+/// D447: the password for a typed command goes to the app, once, only for its own ticket, and
+/// only for the command and the way the person agreed to.
+#[test]
+fn the_password_of_a_typed_command() {
+    let r = Rig::new();
+    let h = Path::new(HELPER);
+    let command = "ssh ink@corp.example@10.0.0.11";
+    let item = format!("v1\nuser=ink\ndomain=corp.example\ntouch=0\npassword={PASSWORD}");
+    assert_eq!(r.admin(h, &["set", "login-a"], &item), Some(0));
+    let d = r.connection("a");
+    let give = |n: &str, touch: &str| {
+        let mut c = Command::new(h);
+        r.env(&mut c);
+        c.args(["give", n])
+            .env("INKTERM_CONNECT_DIR", &d)
+            .env("INKTERM_ASKPASS_TEST_TOUCH", touch);
+        let o = output(&mut c);
+        (o.status.code(), String::from_utf8(o.stdout).unwrap())
+    };
+    let none = |code| (Some(code), String::new());
+    let got = (Some(0), format!("{PASSWORD}\n"));
+    let ticket = |route: &str, command: &str| {
+        let t = format!("login-a\ntyped {route}\n{command}\n");
+        fs::write(d.join("ticket.2"), t).unwrap();
+    };
+    ticket("ink@jump.example", command);
+    assert_eq!(give("1", "yes"), none(1), "a ticket of ssh");
+    assert_eq!(give("3", "yes"), none(1), "no ticket");
+    assert_eq!(give("2", "no"), none(4));
+    assert_eq!(give("2", "yes"), got);
+    assert_eq!(give("2", "yes"), none(1), "a second time");
+    // The mark is open: another one of the same login gets nothing.
+    ticket("ink@jump.example", command);
+    assert_eq!(give("2", "yes"), none(1));
+    fs::remove_file(d.join("sent.2")).unwrap();
+    assert_eq!(give("2", "no"), got, "known now");
+    fs::remove_file(d.join("sent.2")).unwrap();
+    for (route, command) in [
+        ("ink@other.example", command),
+        ("ink@jump.example", "cat # ssh ink@corp.example@10.0.0.11"),
+    ] {
+        ticket(route, command);
+        assert_eq!(give("2", "no"), none(4), "{route} {command}");
+    }
+    // On hold.
+    ticket("ink@jump.example", command);
+    fs::write(r.path("connect/hold.login-a"), "").unwrap();
+    assert_eq!(give("2", "yes"), none(1));
+}
+
+/// FR-HOST-9: while the person is asked, the app finds the question in the folder.
+#[test]
+fn the_app_sees_the_question() {
+    let r = Rig::new();
+    let d = r.connection("a");
+    let seen = d.join("ask");
+    let text = std::thread::scope(|s| {
+        let look = s.spawn(|| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < end {
+                if let Ok(t) = fs::read_to_string(&seen) {
+                    return t;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            String::new()
+        });
+        let mut c = r.ssh(&d, true);
+        // The answer waits until the question was seen.
+        c.env("INKTERM_ASKPASS_TEST_TOUCH", "no");
+        let (_, _) = on_terminal_after(c, "password: ", "typed\r", Duration::from_millis(400));
+        look.join().unwrap()
+    });
+    assert_eq!(text, question());
+    assert!(!seen.exists(), "gone with the answer");
 }

@@ -21,6 +21,7 @@ mod frame;
 mod game;
 mod games_button;
 pub(crate) mod glass;
+mod host_auto;
 mod hosts;
 mod hosts_panel;
 mod ime;

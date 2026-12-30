@@ -687,6 +687,7 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
                 Entry::Hosts,
                 Entry::Host(HostCommand::NewHost, "New Host..."),
                 Entry::Host(HostCommand::NewGateway, "New Gateway..."),
+                Entry::Host(HostCommand::NewLogin, "New Login..."),
                 Separator,
                 item(A::SplitRight),
                 item(A::SplitDown),
@@ -914,7 +915,7 @@ pub enum Command {
     Host(HostCommand),
 }
 
-/// What a menu item does with a host or a gateway, by its id in `hosts.toml`.
+/// What a menu item does with a host, a gateway or a login, by its id in `hosts.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostCommand {
     /// Connects, or goes to the open pane of the host.
@@ -929,6 +930,10 @@ pub enum HostCommand {
     EditGateway(String),
     /// Opens the form of a new gateway.
     NewGateway,
+    /// Opens the form of a login.
+    EditLogin(String),
+    /// Opens the form of a new login.
+    NewLogin,
     /// Sends a saved password (the name of its item) again after a refusal.
     Release(String),
 }
@@ -942,6 +947,8 @@ impl HostCommand {
             Self::NewHost => ("new_host", ""),
             Self::EditGateway(i) => ("edit_gateway", i.as_str()),
             Self::NewGateway => ("new_gateway", ""),
+            Self::EditLogin(i) => ("edit_login", i.as_str()),
+            Self::NewLogin => ("new_login", ""),
             Self::Release(i) => ("release", i.as_str()),
         };
         format!("{HOST}{verb}:{id}")
@@ -955,9 +962,11 @@ impl HostCommand {
             "another" => some(Self::Another),
             "edit_host" => some(Self::EditHost),
             "edit_gateway" => some(Self::EditGateway),
+            "edit_login" => some(Self::EditLogin),
             "release" => some(Self::Release),
             "new_host" => id.is_empty().then_some(Self::NewHost),
             "new_gateway" => id.is_empty().then_some(Self::NewGateway),
+            "new_login" => id.is_empty().then_some(Self::NewLogin),
             _ => None,
         }
     }

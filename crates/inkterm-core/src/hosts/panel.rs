@@ -1,4 +1,4 @@
-//! Where the rows of HOSTS and GATEWAYS are in the sidebar, what a point hits and how the keys
+//! Where the rows of HOSTS, GATEWAYS and LOGINS are in the sidebar, what a point hits and how the keys
 //! walk them (FR-HOST-1). In points, from the top left of the window's content.
 //!
 //! The panel sits right under the workspace rows while both fit; else each of the two lists
@@ -28,6 +28,10 @@ pub enum Target {
     NewGateway,
     /// A gateway, by its place in the list.
     Gateway(usize),
+    /// The `+` of the logins.
+    NewLogin,
+    /// A login, by its place in the list.
+    Login(usize),
 }
 
 /// What a point hits.
@@ -50,7 +54,7 @@ pub struct Placed {
     pub row: Row,
     /// The whole row.
     pub rect: Rect,
-    /// The drawn box of its button: the `+` of a title, the pencil of a host or gateway.
+    /// The drawn box of its button: the `+` of a title, the pencil of an entry.
     pub button: Option<Rect>,
 }
 
@@ -69,6 +73,8 @@ fn target(row: &Row) -> Option<Target> {
         Row::Host(i) => Some(Target::Host(*i)),
         Row::GatewaysTitle => Some(Target::NewGateway),
         Row::Gateway(i) => Some(Target::Gateway(*i)),
+        Row::LoginsTitle => Some(Target::NewLogin),
+        Row::Login(i) => Some(Target::Login(*i)),
         Row::Group(_) | Row::NoMatch => None,
     }
 }
@@ -88,7 +94,7 @@ pub struct Panel {
 
 fn row_size(row: &Row, row_h: f64) -> f64 {
     match row {
-        Row::HostsTitle | Row::GatewaysTitle => row_h + TITLE_GAP,
+        Row::HostsTitle | Row::GatewaysTitle | Row::LoginsTitle => row_h + TITLE_GAP,
         Row::Search => row_h + SEARCH_GAP,
         _ => row_h,
     }
@@ -170,9 +176,13 @@ impl Panel {
             Rect::new(b.x - grow, b.y - grow, b.w + 2.0 * grow, b.h + 2.0 * grow).contains(x, y)
         });
         match (p.target(), on_button) {
-            (Some(t @ (Target::Host(_) | Target::Gateway(_))), true) => Hit::Edit(t),
+            (Some(t @ (Target::Host(_) | Target::Gateway(_) | Target::Login(_))), true) => {
+                Hit::Edit(t)
+            }
             // A title does nothing but its `+`.
-            (Some(Target::NewHost | Target::NewGateway), false) | (None, _) => Hit::Empty,
+            (Some(Target::NewHost | Target::NewGateway | Target::NewLogin), false) | (None, _) => {
+                Hit::Empty
+            }
             (Some(t), _) => Hit::On(t),
         }
     }
@@ -226,6 +236,8 @@ mod tests {
             Row::Host(1),
             Row::GatewaysTitle,
             Row::Gateway(0),
+            Row::LoginsTitle,
+            Row::Login(0),
         ]
     }
 
@@ -252,7 +264,7 @@ mod tests {
     fn points_hit_rows_and_buttons() {
         let area = Rect::new(0.0, 100.0, 200.0, 400.0);
         let p = place(&rows(), area, ROW, 0.0);
-        assert_eq!(p.rows.len(), 7);
+        assert_eq!(p.rows.len(), 9);
         let mid = |i: usize| p.rows[i].rect.y + p.rows[i].rect.h - ROW / 2.0;
         assert_eq!(p.hit(20.0, 99.0), Hit::Outside);
         assert_eq!(p.hit(20.0, mid(0)), Hit::Empty, "a title");
@@ -263,6 +275,8 @@ mod tests {
         assert_eq!(p.hit(190.0, mid(4)), Hit::Edit(Target::Host(1)));
         assert_eq!(p.hit(190.0, mid(5)), Hit::On(Target::NewGateway));
         assert_eq!(p.hit(190.0, mid(6)), Hit::Edit(Target::Gateway(0)));
+        assert_eq!(p.hit(190.0, mid(7)), Hit::On(Target::NewLogin));
+        assert_eq!(p.hit(20.0, mid(8)), Hit::On(Target::Login(0)));
         assert_eq!(p.hit(20.0, 499.0), Hit::Empty);
     }
 
@@ -271,12 +285,12 @@ mod tests {
         let area = Rect::new(0.0, 0.0, 200.0, 60.0);
         let p = place(&rows(), area, ROW, 1.0e6);
         assert!((p.scroll - p.max_scroll).abs() < 1e-9 && p.scroll > 0.0);
-        assert_eq!(p.rows.last().unwrap().row, Row::Gateway(0));
+        assert_eq!(p.rows.last().unwrap().row, Row::Login(0));
         assert!(
             p.rows.iter().all(|r| r.row != Row::HostsTitle),
             "out of view"
         );
-        let to = reveal(&rows(), 60.0, ROW, 0.0, Target::Gateway(0));
+        let to = reveal(&rows(), 60.0, ROW, 0.0, Target::Login(0));
         let shown = place(&rows(), area, ROW, to);
         let last = shown.rows.last().unwrap();
         assert!(last.rect.y + last.rect.h <= 60.0);
@@ -292,7 +306,7 @@ mod tests {
             walk(&r, Some(Target::Host(1)), true),
             Some(Target::NewGateway)
         );
-        assert_eq!(walk(&r, Some(Target::Gateway(0)), true), None);
+        assert_eq!(walk(&r, Some(Target::Login(0)), true), None);
         assert_eq!(walk(&r, Some(Target::NewHost), false), None);
         assert_eq!(walk(&[], None, true), None);
     }

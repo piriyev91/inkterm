@@ -1,4 +1,4 @@
-//! Hosts and gateways in the application (`docs/specs/hosts.md`): the list and its file, and which
+//! Hosts, gateways and logins in the application (`docs/specs/hosts.md`): the list and its file, and which
 //! window a connection goes to. The panes are in `win/hosts.rs`.
 
 use std::collections::BTreeSet;
@@ -9,6 +9,7 @@ use winit::window::WindowId;
 
 use super::{App, UserEvent};
 use crate::config_bridge::banner_text;
+use crate::hosts::form::Kind;
 use crate::hosts::{HostEvent, Hub, Programs, Start};
 use crate::menu::HostCommand;
 
@@ -117,6 +118,8 @@ impl App {
             HostCommand::NewHost => HostEvent::EditHost(None),
             HostCommand::EditGateway(id) => HostEvent::EditGateway(Some(id.clone())),
             HostCommand::NewGateway => HostEvent::EditGateway(None),
+            HostCommand::EditLogin(id) => HostEvent::EditLogin(Some(id.clone())),
+            HostCommand::NewLogin => HostEvent::EditLogin(None),
             HostCommand::Release(item) => HostEvent::Release(item.clone()),
         };
         self.host_event(el, window, event);
@@ -131,15 +134,20 @@ impl App {
     ) {
         match event {
             HostEvent::Connect { id, another } => self.host_connect(el, window, &id, another),
-            HostEvent::EditHost(id) => self.open_host_form(id.as_deref(), false),
-            HostEvent::EditGateway(id) => self.open_host_form(id.as_deref(), true),
-            HostEvent::Release(item) => {
+            HostEvent::EditHost(id) => self.open_host_form(Kind::Host, id.as_deref()),
+            HostEvent::EditGateway(id) => self.open_host_form(Kind::Gateway, id.as_deref()),
+            HostEvent::EditLogin(id) => self.open_host_form(Kind::Login, id.as_deref()),
+            HostEvent::Release(item) | HostEvent::Kept(item) => {
                 self.hosts.release(&item);
                 self.hosts_shown();
             }
             HostEvent::Changed => self.hosts_reload(),
             HostEvent::Saved(answer) => self.host_form_answer(el, answer),
-            HostEvent::Form(form, act) => self.host_form_act(el, form, act),
+            HostEvent::Form(form, act) => {
+                if !self.host_ask_act(form, act) {
+                    self.host_form_act(el, form, act);
+                }
+            }
             #[cfg(feature = "e2e-hooks")]
             HostEvent::Step(step) => self.host_step(el, &step),
         }
@@ -251,12 +259,15 @@ impl App {
     fn host_step(&mut self, el: &ActiveEventLoop, step: &str) {
         let (word, arg) = step.split_once(' ').unwrap_or((step, ""));
         let id = arg.to_owned();
+        let some = |a| Some(a).filter(|a: &&str| !a.is_empty());
         match word {
             "connect" => self.host_connect(el, None, &id, false),
             "another" => self.host_connect(el, None, &id, true),
-            "host" => self.open_host_form(Some(arg).filter(|a| !a.is_empty()), false),
-            "gateway" => self.open_host_form(Some(arg).filter(|a| !a.is_empty()), true),
-            "fill" | "act" | "formshot" => self.host_form_step(el, word, arg),
+            "host" => self.open_host_form(Kind::Host, some(arg)),
+            "gateway" => self.open_host_form(Kind::Gateway, some(arg)),
+            "login" => self.open_host_form(Kind::Login, some(arg)),
+            "answer" | "dismiss" | "askshot" => self.host_ask_step(word, arg),
+            "fill" | "press" | "act" | "formshot" => self.host_form_step(el, word, arg),
             _ => {
                 if let Some(w) = self.target_win().and_then(|i| self.wins.get_mut(&i)) {
                     w.host_step(word, arg);

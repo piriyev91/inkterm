@@ -25,6 +25,7 @@ user no a;b
 user no a{b
 form yes {user}@{server}
 form yes {user}@{account}@{server}
+form yes {login}@{server}
 form yes {user}+{server}#{port}
 form yes {user}@{account}@{server}#{port}
 form no {user}
@@ -34,4 +35,5 @@ form no {user}@{x}@{server}
 form no {user}@{server
 form no {user} {server}
 form no {user}@{user}@{server}
+form no {user}@{login}@{server}
 form no {user}@{server}/x

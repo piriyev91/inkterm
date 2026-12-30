@@ -1,4 +1,4 @@
-//! What to do with a question of `ssh` (FR-HOST-7).
+//! What to do with a question of `ssh` (FR-HOST-8).
 //!
 //! `ssh` writes `USER@HOST` itself; the rest of a keyboard-interactive question comes from the
 //! server and is not trusted.
@@ -53,8 +53,26 @@ pub fn decide(question: &str, tickets: &[(&str, &str)]) -> Answer {
     }
 }
 
+/// Whether `question` shows that `ssh` is past the login of `user` at `host`: it is about another
+/// login or about the key of a further server. `ssh` logs in on the way one server after the other.
+#[must_use]
+pub fn is_past(question: &str, user: &str, host: &str) -> bool {
+    // With a saved password `ssh` uses no key, so a key's question is not of that login.
+    if matches!(decide(question, &[]), Answer::Person { echo: true, .. })
+        || question.starts_with("Enter passphrase for key '")
+    {
+        return true;
+    }
+    let named = question.strip_prefix('(').unwrap_or(question);
+    let by_ssh = named.len() < question.len() || question.ends_with("'s password: ");
+    by_ssh
+        && !after_login(named, user, host)
+            .is_some_and(|r| r.starts_with(") ") || r.starts_with("'s password: "))
+}
+
 /// Whether `question` is `ssh`'s request for the password of `user` at `host`, and nothing else.
-fn asks_password(question: &str, user: &str, host: &str) -> bool {
+#[must_use]
+pub fn asks_password(question: &str, user: &str, host: &str) -> bool {
     // `USER@HOST's password: ` (password authentication): all of it is written by `ssh`.
     if after_login(question, user, host).is_some_and(|r| r == "'s password: ") {
         return true;
@@ -160,6 +178,27 @@ mod tests {
         ));
         assert!(!empty("(ink@pam.example) Vault Password: "));
         assert!(!empty("ink@pam.example's password: "));
+    }
+
+    #[test]
+    fn a_question_of_the_next_server() {
+        let past = |q| is_past(q, "ink", "jump.example");
+        for q in [
+            "ink@10.0.0.5's password: ",
+            "(ink@10.0.0.5) Verification code: ",
+            "The authenticity of host '10.0.0.5 (10.0.0.5)' can't be established.\n(yes/no)? ",
+            "Enter passphrase for key '/k': ",
+        ] {
+            assert!(past(q), "{q}");
+        }
+        for q in [
+            "ink@jump.example's password: ",
+            "(ink@JUMP.example) Verification code: ",
+            "(ink@jump.example) eve@other's password: ",
+            "(ink@jump.example) Enter passphrase for key '/k': ",
+        ] {
+            assert!(!past(q), "{q}");
+        }
     }
 
     #[test]

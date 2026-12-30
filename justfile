@@ -437,7 +437,7 @@ bundle:
     set -euo pipefail
     cargo build --release --locked -p inkterm-app -p inkterm-mux
     just sparkle
-    just askpass
+    just askpass-fetch
     version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
     app=target/release/Inkterm.app
     rm -rf "$app"
@@ -448,8 +448,8 @@ bundle:
     cp target/release/inkterm "$app/Contents/MacOS/inkterm"
     # The session server beside the GUI (D-SS-71: the GUI starts `sibling_exe`).
     cp target/release/inkterm-mux "$app/Contents/MacOS/inkterm-mux"
-    # The password helper, byte for byte with its own signature (FR-HOST-6): it is not signed again below.
-    cp target/askpass-pkg/inkterm-askpass "$app/Contents/MacOS/inkterm-askpass"
+    # The password helper, byte for byte with its own signature (FR-HOST-8): it is not signed again below.
+    cp target/askpass-pin/inkterm-askpass "$app/Contents/MacOS/inkterm-askpass"
     cp assets/macos/Inkterm.icns "$app/Contents/Resources/Inkterm.icns"
     # Licences ship with the app (the OFL requires the font licence to travel with the font).
     install -m 0644 NOTICE LICENSE-MIT LICENSE-APACHE "$app/Contents/Resources/"
@@ -486,7 +486,7 @@ bundle:
     codesign --force --sign - --identifier dev.inkterm.Inkterm.mux --timestamp=none "$app/Contents/MacOS/inkterm-mux"
     codesign --force --sign - --timestamp=none "$app"
     codesign --verify --deep --strict "$app"
-    cmp target/askpass-pkg/inkterm-askpass "$app/Contents/MacOS/inkterm-askpass"
+    cmp target/askpass-pin/inkterm-askpass "$app/Contents/MacOS/inkterm-askpass"
     echo "bundle: $app $version ($(lipo -archs "$app/Contents/MacOS/inkterm"))"
 
 # D104, D110, SPEC 5.8: universal (arm64 + x86_64) Inkterm.app and a compressed DMG in target/dist-pkg/.
@@ -498,6 +498,9 @@ bundle:
 # `diskutil image` and is kept on purpose). The x86_64 slice is only inspected locally (no
 # Rosetta, D104); its smoke run is a CI job.
 dist_toolchain := "1.98.1"
+# As LSMinimumSystemVersion. Without it the x86_64 slice is built for a macOS so old that it looks for
+# the Swift libraries beside itself and stops at launch (D458).
+min_macos := "14.0"
 
 sparkle_version := "2.10.1"
 sparkle_sha256 := "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"
@@ -518,13 +521,14 @@ sparkle:
     echo "{{sparkle_version}}" > "$dir/.version"
     echo "sparkle: {{sparkle_version}} in $dir"
 
-# FR-HOST-6: a saved password opens only to the bytes that saved it, so the helper is not built with
+# FR-HOST-8: a saved password opens only to the bytes that saved it, so the helper is not built with
 # each release. This recipe makes a candidate; its published file, not a rebuild, is what ships.
 # Build the password helper (universal, ad-hoc signed) into target/askpass-pkg/ and print its hashes.
 askpass-build:
     #!/usr/bin/env bash
     set -euo pipefail
     export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+    export MACOSX_DEPLOYMENT_TARGET={{min_macos}}
     export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo/registry/src=/cargo --remap-path-prefix=$(pwd -P)=/inkterm"
     target="${CARGO_TARGET_DIR:-target}"
     for t in aarch64-apple-darwin x86_64-apple-darwin; do
@@ -553,24 +557,43 @@ askpass-build:
 _askpass-source:
     @cat crates/inkterm-askpass/Cargo.toml $(find crates/inkterm-askpass/src -name '*.rs' | LC_ALL=C sort) | shasum -a 256 | cut -d' ' -f1
 
-# `just bundle` and `just dist` run it. A helper that is there is kept, whatever the sources say: other
-# bytes would lose access to the saved passwords (FR-HOST-6).
-# The password helper in target/askpass-pkg/, built when there is none.
-askpass:
+askpass_version := "1.0.0"
+askpass_sha256 := "8541746e8d1e4ef56e24dfc05eb29c5aa84fc781eb17e459dec68880572c4c2d"
+# `just _askpass-source` of the sources it was built from.
+askpass_source := "51c673e0cfbf822ce0e9baf92d0ed5be10c043b160c1fda26a9b62c59d561dae"
+
+# `just bundle` runs it; CI runs it before the offline `just dist`. Other bytes would lose access to
+# the saved passwords (FR-HOST-8, D457), so a file with another hash is an error, never a rebuild.
+# Fetch the published password helper into target/askpass-pin/, pinned by SHA-256.
+askpass-fetch:
     #!/usr/bin/env bash
     set -euo pipefail
-    dir="${CARGO_TARGET_DIR:-target}/askpass-pkg"
-    test -x "$dir/inkterm-askpass" || just askpass-build
-    if [ "$(cat "$dir/source.sha256" 2>/dev/null)" != "$(just _askpass-source)" ]; then
-        echo "askpass: WARNING: the helper is not built from the present sources; 'just askpass-build' makes a new one, and saved passwords must then be entered again"
+    dir=target/askpass-pin
+    if ! just _askpass-check 2>/dev/null; then
+        rm -rf "$dir" && mkdir -p "$dir"
+        curl -fsSL -o "$dir/inkterm-askpass" "https://github.com/piriyev91/inkterm/releases/download/askpass-{{askpass_version}}/inkterm-askpass"
+        chmod 755 "$dir/inkterm-askpass"
+        just _askpass-check
     fi
-    echo "askpass: $(shasum -a 256 "$dir/inkterm-askpass")"
+    if [ "$(just _askpass-source)" != "{{askpass_source}}" ]; then
+        echo "askpass: WARNING: the sources have changed since the pinned helper {{askpass_version}} (docs/RELEASING.md)"
+    fi
+
+# The helper in target/askpass-pin/ is the published one.
+_askpass-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin=target/askpass-pin/inkterm-askpass
+    test -x "$bin" || { echo "run just askpass-fetch first" >&2; exit 1; }
+    echo "{{askpass_sha256}}  $bin" | shasum -a 256 -c - >/dev/null || { echo "askpass: $bin is not the pinned helper" >&2; exit 1; }
+    echo "askpass: {{askpass_version}} in $bin"
 
 # Build target/dist-pkg/Inkterm.app (universal, ad-hoc signed) and target/dist-pkg/Inkterm-<version>.dmg.
 dist:
     #!/usr/bin/env bash
     set -euo pipefail
     export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+    export MACOSX_DEPLOYMENT_TARGET={{min_macos}}
     # D124: no home or workspace path ships in the binary (panic locations, file!()).
     export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo/registry/src=/cargo --remap-path-prefix=$(pwd -P)=/inkterm"
     for t in aarch64-apple-darwin x86_64-apple-darwin; do
@@ -588,9 +611,9 @@ dist:
     # The session server beside the GUI (D-SS-71: the GUI starts `sibling_exe`).
     lipo -create -output "$app/Contents/MacOS/inkterm-mux" \
         target/aarch64-apple-darwin/dist/inkterm-mux target/x86_64-apple-darwin/dist/inkterm-mux
-    # The password helper, byte for byte with its own signature (FR-HOST-6): it is not signed again below.
-    just askpass
-    cp target/askpass-pkg/inkterm-askpass "$app/Contents/MacOS/inkterm-askpass"
+    # The password helper, byte for byte with its own signature (FR-HOST-8): it is not signed again below.
+    just _askpass-check
+    cp target/askpass-pin/inkterm-askpass "$app/Contents/MacOS/inkterm-askpass"
     sed "s/@VERSION@/$version/g" assets/macos/Info.plist > "$app/Contents/Info.plist"
     plutil -lint -s "$app/Contents/Info.plist"
     printf 'APPL????' > "$app/Contents/PkgInfo"
@@ -631,7 +654,13 @@ dist:
     codesign --force --sign - --options runtime --identifier dev.inkterm.Inkterm.mux --timestamp=none "$app/Contents/MacOS/inkterm-mux"
     codesign --force --sign - --options runtime --entitlements assets/macos/Inkterm.entitlements --timestamp=none "$app"
     codesign --verify --deep --strict "$app"
-    cmp target/askpass-pkg/inkterm-askpass "$app/Contents/MacOS/inkterm-askpass"
+    cmp target/askpass-pin/inkterm-askpass "$app/Contents/MacOS/inkterm-askpass"
+    # D458: a library that is looked for beside the app and is not there stops it at launch.
+    for a in arm64 x86_64; do
+        for b in inkterm inkterm-mux; do
+            if otool -arch "$a" -L "$app/Contents/MacOS/$b" | grep -q "@rpath/libswift"; then echo "dist: $b ($a) wants its own Swift libraries"; exit 1; fi
+        done
+    done
     # D162 / SEC-7: the Settings window is native controls, no web view: WebKit is not linked.
     if otool -L "$app/Contents/MacOS/inkterm" | grep -q "WebKit"; then echo "dist: the binary links WebKit (SEC-7, D162)"; exit 1; fi
     # AC-1.5 / mux-guard: the server links no GUI framework and carries no test hook.

@@ -1,4 +1,4 @@
-//! HOSTS and GATEWAYS in the sidebar of one window (FR-HOST-1): the panel under the workspace
+//! HOSTS, GATEWAYS and LOGINS in the sidebar of one window (FR-HOST-1): the panel under the workspace
 //! rows, its pointer, wheel and keys, the search and the context menus. Where the rows are is
 //! decided in `inkterm_core::hosts::panel`; what a click does goes to the application as a
 //! [`HostEvent`].
@@ -6,7 +6,8 @@
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
-use inkterm_core::hosts::connect::{gateway_item, host_item};
+use inkterm_config::hosts::Method;
+use inkterm_core::hosts::connect::login_item;
 use inkterm_core::hosts::list::{self, Row};
 use inkterm_core::hosts::panel::{self, Hit, Panel, Target};
 use inkterm_render::chrome::{HostsBody, HostsMark, HostsRow, HostsSpec};
@@ -68,7 +69,7 @@ fn typed(query: &str, text: &str) -> String {
         .collect()
 }
 
-/// The menu item that ends a hold (FR-HOST-7).
+/// The menu item that ends a hold (FR-HOST-8).
 const TRY_AGAIN: &str = "Try the Saved Password Again";
 
 impl Win {
@@ -132,9 +133,6 @@ impl Win {
                         chip: list::chip(&list, h),
                         mark: if self.hosts.is_open(&h.id) {
                             HostsMark::Open
-                        } else if self.hosts.is_held(&host_item(&h.id)) {
-                            // A password of the host's own; the gateway's shows on the gateway.
-                            HostsMark::Held
                         } else {
                             HostsMark::Idle
                         },
@@ -144,11 +142,20 @@ impl Win {
                     let g = list.gateways.get(*i)?;
                     HostsBody::Item {
                         label: g.name.clone(),
-                        chip: list::kind_word(g.kind),
-                        mark: if self.hosts.is_held(&gateway_item(&g.id)) {
+                        chip: g.word(),
+                        mark: HostsMark::Gateway,
+                    }
+                }
+                Row::LoginsTitle => HostsBody::Title("LOGINS"),
+                Row::Login(i) => {
+                    let l = list.logins.get(*i)?;
+                    HostsBody::Item {
+                        label: l.name(),
+                        chip: if l.method == Method::Key { "key" } else { "" },
+                        mark: if self.host_held(&l.id) {
                             HostsMark::Held
                         } else {
-                            HostsMark::Gateway
+                            HostsMark::Login
                         },
                     }
                 }
@@ -237,7 +244,8 @@ impl Win {
                 .map(|id| HostEvent::Connect { id, another }),
             Target::NewHost => Some(HostEvent::EditHost(None)),
             Target::NewGateway => Some(HostEvent::EditGateway(None)),
-            Target::Gateway(_) => {
+            Target::NewLogin => Some(HostEvent::EditLogin(None)),
+            Target::Gateway(_) | Target::Login(_) => {
                 self.host_edit(t);
                 None
             }
@@ -259,6 +267,10 @@ impl Win {
                 .gateways
                 .get(i)
                 .map(|g| HostEvent::EditGateway(Some(g.id.clone()))),
+            Target::Login(i) => list
+                .logins
+                .get(i)
+                .map(|l| HostEvent::EditLogin(Some(l.id.clone()))),
             _ => None,
         };
         if let Some(event) = event {
@@ -276,6 +288,7 @@ impl Win {
         }
         items.push(Some((HostCommand::NewHost, "New Host...", true)));
         items.push(Some((HostCommand::NewGateway, "New Gateway...", true)));
+        items.push(Some((HostCommand::NewLogin, "New Login...", true)));
         self.set_host_hover(Some(hit));
         let data = ContextData {
             window: self.window.id(),
@@ -295,23 +308,25 @@ impl Win {
         match t {
             Target::Host(i) => list.hosts.get(i).map_or_else(Vec::new, |h| {
                 let id = || h.id.clone();
-                let item = host_item(&h.id);
-                let mut out = vec![
+                vec![
                     Some((HostCommand::Connect(id()), "Connect", true)),
                     Some((HostCommand::Another(id()), "Connect in Another Tab", true)),
                     None,
                     Some((HostCommand::EditHost(id()), "Edit...", true)),
-                ];
-                if self.hosts.is_held(&item) {
-                    out.push(Some((HostCommand::Release(item), TRY_AGAIN, true)));
-                }
-                out
+                ]
             }),
             Target::Gateway(i) => list.gateways.get(i).map_or_else(Vec::new, |g| {
-                let item = gateway_item(&g.id);
+                vec![Some((
+                    HostCommand::EditGateway(g.id.clone()),
+                    "Edit...",
+                    true,
+                ))]
+            }),
+            Target::Login(i) => list.logins.get(i).map_or_else(Vec::new, |l| {
+                let item = login_item(&l.id);
                 let held = self.hosts.is_held(&item);
                 vec![
-                    Some((HostCommand::EditGateway(g.id.clone()), "Edit...", true)),
+                    Some((HostCommand::EditLogin(l.id.clone()), "Edit...", true)),
                     Some((HostCommand::Release(item), TRY_AGAIN, held)),
                 ]
             }),

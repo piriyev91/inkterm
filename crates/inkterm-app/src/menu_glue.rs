@@ -610,6 +610,7 @@ mod tests {
                             H::Another(id()),
                             H::EditHost(id()),
                             H::EditGateway(id()),
+                            H::EditLogin(id()),
                             H::Release(id()),
                         ] {
                             out.push(menu::menu_id(&Command::Host(c)));

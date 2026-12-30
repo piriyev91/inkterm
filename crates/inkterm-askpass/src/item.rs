@@ -1,13 +1,15 @@
-//! The content of one Keychain item: a password and everything that decides who may have it. It is
-//! kept together so that a changed `hosts.toml` alone cannot send a password to another machine.
+//! The content of one Keychain item: the password of one login and the destinations it may be sent
+//! to (D442, D445). They are kept together so that a changed `hosts.toml` alone cannot send a
+//! password anywhere else.
 //!
 //! Stored as text, one `key=value` a line after the version line, the password last:
 //!
 //! ```text
 //! v1
 //! user=ink
-//! host=pam.example.net
-//! form={user}@{account}@{server}
+//! domain=corp.example
+//! for=ssh pam.example.net
+//! for=typed ink@jump.example.net > ssh ink@corp.example@10.0.0.11
 //! touch=1
 //! password=...
 //! ```
@@ -15,24 +17,52 @@
 use crate::secret::Secret;
 
 /// Longest payload read or written, bytes.
-pub const MAX: usize = 16 * 1024;
+pub const MAX: usize = 64 * 1024;
+/// Longest password.
+const PASSWORD: usize = 1024;
+/// Longest destination.
+const DESTINATION: usize = 4096;
 const VERSION: &str = "v1";
 
 /// One saved login.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
-    /// The user at the gateway.
+    /// The user.
     pub user: String,
-    /// The gateway's address, as `ssh` names it.
-    pub host: String,
-    /// The pattern of the name form (`{user}@{account}@{server}`); `None` = the plain user.
-    pub form: Option<String>,
-    /// End servers behind a jump server that this password is also for.
-    pub also: Vec<String>,
-    /// Touch ID before use (D422).
+    /// The user's domain.
+    pub domain: Option<String>,
+    /// Where the password may go ([`ssh_to`], [`typed`]), the oldest first.
+    pub to: Vec<String>,
+    /// Touch ID before every use (D422).
     pub touch: bool,
     /// The password: not empty, one line.
     pub password: Secret,
+}
+
+/// The destination of a question of the local `ssh` about `host`.
+#[must_use]
+pub fn ssh_to(host: &str) -> String {
+    format!("ssh {}", host.to_ascii_lowercase())
+}
+
+/// The destination of a question below `command`, typed behind `route` (D446).
+#[must_use]
+pub fn typed(route: &str, command: &str) -> String {
+    format!("typed {route} > {command}")
+}
+
+/// One line of printable ASCII.
+#[must_use]
+pub fn valid_line(s: &str) -> bool {
+    !s.is_empty() && s.len() <= DESTINATION && s.bytes().all(|b| (b' '..=b'~').contains(&b))
+}
+
+fn valid_destination(s: &str) -> bool {
+    match s.split_once(' ') {
+        Some(("ssh", host)) => valid_host(host),
+        Some(("typed", rest)) => valid_line(rest) && rest.contains(" > "),
+        _ => false,
+    }
 }
 
 /// Why a payload is refused. Names the key, never a value.
@@ -49,7 +79,7 @@ pub fn valid_host(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b".-_:".contains(&b))
 }
 
-/// A user name, or the name form filled in.
+/// A login name: a user, or one with the next server in it.
 #[must_use]
 pub fn valid_user(s: &str) -> bool {
     !s.is_empty()
@@ -81,15 +111,14 @@ impl Item {
         if line() != Some(VERSION.as_bytes()) {
             return Err(Bad("version"));
         }
-        let (mut user, mut host, mut form, mut touch, mut password) =
-            (None, None, None, None, None);
-        let mut also = Vec::new();
+        let (mut user, mut domain, mut touch, mut password) = (None, None, None, None);
+        let mut to = Vec::new();
         while let Some(l) = line() {
             if password.is_some() {
                 return Err(Bad("password"));
             }
             if let Some(p) = l.strip_prefix(b"password=") {
-                if p.is_empty() || p.len() > 1024 || p.contains(&0) {
+                if p.is_empty() || p.len() > PASSWORD || p.contains(&0) {
                     return Err(Bad("password"));
                 }
                 password = Some(Secret::new(p.to_vec()));
@@ -100,12 +129,10 @@ impl Item {
             match k {
                 "user" if user.is_none() && valid_user(v) => user = Some(v.to_owned()),
                 "user" => return Err(Bad("user")),
-                "host" if host.is_none() && valid_host(v) => host = Some(v.to_owned()),
-                "host" => return Err(Bad("host")),
-                "form" if form.is_none() && valid_form(v) => form = Some(v.to_owned()),
-                "form" => return Err(Bad("form")),
-                "also" if valid_host(v) => also.push(v.to_owned()),
-                "also" => return Err(Bad("also")),
+                "domain" if domain.is_none() && valid_host(v) => domain = Some(v.to_owned()),
+                "domain" => return Err(Bad("domain")),
+                "for" if valid_destination(v) => to.push(v.to_owned()),
+                "for" => return Err(Bad("for")),
                 "touch" if touch.is_none() && (v == "0" || v == "1") => touch = Some(v == "1"),
                 "touch" => return Err(Bad("touch")),
                 _ => return Err(Bad("key")),
@@ -113,147 +140,68 @@ impl Item {
         }
         Ok(Self {
             user: user.ok_or(Bad("user"))?,
-            host: host.ok_or(Bad("host"))?,
-            form,
-            also,
+            domain,
+            to,
             touch: touch.ok_or(Bad("touch"))?,
             password: password.ok_or(Bad("password"))?,
         })
     }
 
-    /// The payload of this item.
+    /// The payload of this item. The oldest destinations go when it would be too long: they are
+    /// asked for again.
     #[must_use]
     pub fn payload(&self) -> Secret {
-        let mut out = Vec::with_capacity(MAX);
-        let mut put = |k: &str, v: &str| {
-            out.extend_from_slice(k.as_bytes());
-            out.push(b'=');
-            out.extend_from_slice(v.as_bytes());
-            out.push(b'\n');
-        };
-        put("user", &self.user);
-        put("host", &self.host);
-        if let Some(f) = &self.form {
-            put("form", f);
+        let mut head = format!("{VERSION}\nuser={}\n", self.user);
+        if let Some(d) = &self.domain {
+            head.extend(["domain=", d, "\n"]);
         }
-        for h in &self.also {
-            put("also", h);
+        let tail = format!("touch={}\npassword=", u8::from(self.touch));
+        let mut room = MAX.saturating_sub(head.len() + tail.len() + self.password.bytes().len());
+        let mut first = self.to.len();
+        while let Some(t) = first.checked_sub(1).and_then(|i| self.to.get(i)) {
+            let Some(left) = room.checked_sub("for=\n".len() + t.len()) else {
+                break;
+            };
+            room = left;
+            first -= 1;
         }
-        put("touch", if self.touch { "1" } else { "0" });
-        let mut all = Vec::with_capacity(out.len() + 1100);
-        all.extend_from_slice(VERSION.as_bytes());
-        all.push(b'\n');
-        all.extend_from_slice(&out);
-        all.extend_from_slice(b"password=");
+        for t in self.to.iter().skip(first) {
+            head.extend(["for=", t, "\n"]);
+        }
+        head += &tail;
+        // The room is there from the start: a buffer that grows leaves a copy behind.
+        let mut all = Vec::with_capacity(head.len() + self.password.bytes().len());
+        all.extend_from_slice(head.as_bytes());
         all.extend_from_slice(self.password.bytes());
         Secret::new(all)
     }
 
-    /// Whether the password is for the login `user` at `host`.
+    /// Whether the password may go to `destination` without a new yes of the person.
     #[must_use]
-    pub fn is_for(&self, user: &str, host: &str) -> bool {
-        if host.eq_ignore_ascii_case(&self.host) {
-            return match &self.form {
-                None => user == self.user,
-                Some(f) => fits(f, &self.user, user),
-            };
-        }
-        user == self.user && self.also.iter().any(|h| h.eq_ignore_ascii_case(host))
+    pub fn is_for(&self, destination: &str) -> bool {
+        self.to.iter().any(|t| t == destination)
     }
-}
 
-/// One part of a name form.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Part<'a> {
-    Text(&'a str),
-    User,
-    Account,
-    Server,
-    Port,
-}
-
-/// The parts of `form`; `None` for an unknown token or a lone brace.
-fn parts(form: &str) -> Option<Vec<Part<'_>>> {
-    let mut out = Vec::new();
-    let mut rest = form;
-    while !rest.is_empty() {
-        if let Some(r) = rest.strip_prefix('{') {
-            let (name, r) = r.split_once('}')?;
-            out.push(match name {
-                "user" => Part::User,
-                "account" => Part::Account,
-                "server" => Part::Server,
-                "port" => Part::Port,
-                _ => return None,
-            });
-            rest = r;
-        } else {
-            let end = rest.find('{').unwrap_or(rest.len());
-            out.push(Part::Text(&rest[..end]));
-            rest = &rest[end..];
+    /// The destinations of `old`, when it is the same person's login: a new password for it.
+    pub fn keep(&mut self, old: &Self) {
+        if (&old.user, &old.domain) == (&self.user, &self.domain) {
+            self.to.clone_from(&old.to);
         }
     }
-    Some(out)
-}
-
-/// A usable name form: known tokens, the user and the server once each, text between two tokens.
-#[must_use]
-pub fn valid_form(form: &str) -> bool {
-    let Some(p) = parts(form) else { return false };
-    let once = |x| p.iter().filter(|y| **y == x).count() == 1;
-    once(Part::User)
-        && once(Part::Server)
-        && p.iter()
-            .all(|x| !matches!(x, Part::Text(t) if !valid_text(t)))
-        && p.windows(2)
-            .all(|w| matches!(w[0], Part::Text(_)) || matches!(w[1], Part::Text(_)))
-}
-
-fn valid_text(t: &str) -> bool {
-    t.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"._-+@\\$#:".contains(&b))
-}
-
-/// Whether `name` is `form` with this user and a valid value for each other token.
-fn fits(form: &str, user: &str, name: &str) -> bool {
-    parts(form).is_some_and(|p| fits_parts(&p, user, name))
-}
-
-fn fits_parts(parts: &[Part<'_>], user: &str, name: &str) -> bool {
-    let Some((first, rest)) = parts.split_first() else {
-        return name.is_empty();
-    };
-    let ok: fn(&str) -> bool = match first {
-        Part::Text(t) => {
-            return name
-                .strip_prefix(t)
-                .is_some_and(|n| fits_parts(rest, user, n));
-        }
-        Part::User => {
-            return name
-                .strip_prefix(user)
-                .is_some_and(|n| fits_parts(rest, user, n));
-        }
-        // No `@`: the account must not take over the server's place.
-        Part::Account => |s| valid_user(s) && !s.contains('@'),
-        Part::Server => valid_host,
-        Part::Port => |s| s.parse::<u16>().is_ok_and(|p| p > 0),
-    };
-    (1..=name.len())
-        .filter(|i| name.is_char_boundary(*i))
-        .any(|i| ok(&name[..i]) && fits_parts(rest, user, &name[i..]))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn pam() -> Item {
+    fn login() -> Item {
         Item {
             user: "ink".into(),
-            host: "pam.example.net".into(),
-            form: Some("{user}@{account}@{server}".into()),
-            also: vec![],
+            domain: Some("corp.example".into()),
+            to: vec![
+                ssh_to("PAM.example.net"),
+                typed("ink@jump.example.net", "ssh ink@corp.example@10.0.0.11"),
+            ],
             touch: true,
             password: Secret::new(b"p=a ss\xc3\xa9".to_vec()),
         }
@@ -261,11 +209,11 @@ mod tests {
 
     #[test]
     fn payload_round_trip() {
-        let mut i = pam();
+        let mut i = login();
         assert_eq!(Item::parse(i.payload().bytes()), Ok(i.clone()));
-        i.form = None;
+        i.domain = None;
         i.touch = false;
-        i.also = vec!["10.0.0.11".into(), "10.0.0.12".into()];
+        i.to.clear();
         assert_eq!(Item::parse(i.payload().bytes()), Ok(i));
     }
 
@@ -273,14 +221,11 @@ mod tests {
     /// two crates share no code.
     #[test]
     fn reads_what_the_app_writes() {
-        let head = "v1\nuser=ink\nhost=pam.x\nform={user}@{server}\nalso=a\ntouch=1\npassword=";
+        let head = "v1\nuser=ink\ndomain=corp.example\ntouch=1\npassword=";
         let item = Item::parse(format!("{head}p=w").as_bytes()).unwrap();
-        assert_eq!(
-            (item.user.as_str(), item.host.as_str(), item.touch),
-            ("ink", "pam.x", true)
-        );
-        assert_eq!(item.form.as_deref(), Some("{user}@{server}"));
-        assert_eq!(item.also, ["a"]);
+        assert_eq!((item.user.as_str(), item.touch), ("ink", true));
+        assert_eq!(item.domain.as_deref(), Some("corp.example"));
+        assert!(item.to.is_empty());
         assert_eq!(item.password.bytes(), b"p=w");
     }
 
@@ -289,82 +234,73 @@ mod tests {
         for (text, why) in [
             ("", "version"),
             ("v2\nuser=a", "version"),
-            ("v1\nuser=a\nhost=b\ntouch=1", "password"),
-            ("v1\nuser=a\nhost=b\ntouch=1\npassword=", "password"),
-            (
-                "v1\nuser=a\nhost=b\ntouch=1\npassword=x\nalso=c",
-                "password",
-            ),
-            ("v1\nuser=a\nhost=b\npassword=x", "touch"),
-            (
-                "v1\nuser=-oProxyCommand\nhost=b\ntouch=1\npassword=x",
-                "user",
-            ),
-            ("v1\nuser=a\nhost=b c\ntouch=1\npassword=x", "host"),
-            ("v1\nuser=a\nhost=b\nhost=c\ntouch=1\npassword=x", "host"),
-            (
-                "v1\nuser=a\nhost=b\nform={user}{server}\ntouch=1\npassword=x",
-                "form",
-            ),
-            ("v1\nuser=a\nhost=b\nother=1\ntouch=1\npassword=x", "key"),
+            ("v1\nuser=a\ntouch=1", "password"),
+            ("v1\nuser=a\ntouch=1\npassword=", "password"),
+            ("v1\nuser=a\ntouch=1\npassword=x\nfor=ssh c", "password"),
+            ("v1\nuser=a\npassword=x", "touch"),
+            ("v1\nuser=-oProxyCommand\ntouch=1\npassword=x", "user"),
+            ("v1\nuser=a\ndomain=b c\ntouch=1\npassword=x", "domain"),
+            ("v1\nuser=a\nuser=c\ntouch=1\npassword=x", "user"),
+            ("v1\nuser=a\nfor=ssh a b\ntouch=1\npassword=x", "for"),
+            ("v1\nuser=a\nfor=typed a\ntouch=1\npassword=x", "for"),
+            ("v1\nuser=a\nfor=scp a\ntouch=1\npassword=x", "for"),
+            ("v1\nuser=a\nother=1\ntouch=1\npassword=x", "key"),
         ] {
             assert_eq!(Item::parse(text.as_bytes()), Err(Bad(why)), "{text:?}");
         }
     }
 
     #[test]
-    fn password_is_for_its_own_login_only() {
-        let i = pam();
-        assert!(i.is_for("ink@root@10.0.0.11", "pam.example.net"));
-        assert!(i.is_for("ink@root#corp.example@db-1.example", "PAM.example.net"));
-        for (user, host) in [
-            ("ink@root@10.0.0.11", "other.example.net"),
-            ("ink@root@10.0.0.11", "pam.example.net.evil"),
-            ("eve@root@10.0.0.11", "pam.example.net"),
-            ("ink2@root@10.0.0.11", "pam.example.net"),
-            ("ink", "pam.example.net"),
-            ("ink@10.0.0.11", "pam.example.net"),
-            ("ink@root@x@10.0.0.11", "pam.example.net"),
-            ("ink@root@", "pam.example.net"),
-            ("ink", "10.0.0.11"),
+    fn a_password_goes_where_it_was_allowed() {
+        let i = login();
+        assert!(i.is_for(&ssh_to("pam.example.net")));
+        assert!(i.is_for(&typed(
+            "ink@jump.example.net",
+            "ssh ink@corp.example@10.0.0.11"
+        )));
+        for to in [
+            ssh_to("pam.example.net.evil"),
+            ssh_to("10.0.0.11"),
+            typed("ink@other.example", "ssh ink@corp.example@10.0.0.11"),
+            typed("ink@jump.example.net", "ssh ink@corp.example@10.0.0.12"),
+            typed(
+                "ink@jump.example.net",
+                "cat; ssh ink@corp.example@10.0.0.11",
+            ),
         ] {
-            assert!(!i.is_for(user, host), "{user} {host}");
+            assert!(!i.is_for(&to), "{to}");
         }
     }
 
     #[test]
-    fn jump_server_also_answers_at_allowed_servers() {
-        let mut i = pam();
-        i.form = None;
-        i.also = vec!["10.0.0.11".into()];
-        assert!(i.is_for("ink", "pam.example.net"));
-        assert!(i.is_for("ink", "10.0.0.11"));
-        assert!(!i.is_for("ink", "10.0.0.12"));
-        assert!(!i.is_for("root", "10.0.0.11"));
+    fn a_new_password_keeps_the_destinations_of_the_same_login() {
+        let old = login();
+        let mut new = Item {
+            to: Vec::new(),
+            ..login()
+        };
+        new.keep(&old);
+        assert_eq!(new.to, old.to);
+        let mut other = Item {
+            domain: None,
+            to: Vec::new(),
+            ..login()
+        };
+        other.keep(&old);
+        assert!(other.to.is_empty());
     }
 
     #[test]
-    fn forms() {
-        for f in [
-            "{user}@{server}",
-            "{user}@{account}@{server}",
-            "{user}+{server}#{port}",
-        ] {
-            assert!(valid_form(f), "{f}");
-        }
-        for f in [
-            "",
-            "{user}",
-            "{server}",
-            "{user}@{x}@{server}",
-            "{user}@{server",
-            "{user} {server}",
-            "{user}@{user}@{server}",
-        ] {
-            assert!(!valid_form(f), "{f}");
-        }
-        assert!(fits("{user}+{server}#{port}", "ink", "ink+db-1#2222"));
-        assert!(!fits("{user}+{server}#{port}", "ink", "ink+db-1#0"));
+    fn a_full_item_forgets_the_oldest() {
+        let mut i = login();
+        i.to = (0..5000)
+            .map(|n| ssh_to(&format!("host-{n}.example")))
+            .collect();
+        let p = i.payload();
+        assert!(p.bytes().len() <= MAX);
+        let back = Item::parse(p.bytes()).unwrap();
+        assert!(back.to.len() > 1000 && back.to.last() == i.to.last());
+        assert_eq!(back.password, i.password);
     }
 
     /// The app keeps the same rules (`inkterm_config::hosts`) and reads the same table.
@@ -376,7 +312,7 @@ mod tests {
             let got = match kind {
                 Some("host") => valid_host(value),
                 Some("user") => valid_user(value),
-                Some("form") => valid_form(value),
+                // `form`: only the app has name forms.
                 _ => continue,
             };
             assert_eq!(got, yes == Some("yes"), "{line}");

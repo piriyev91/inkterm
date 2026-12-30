@@ -1,4 +1,4 @@
-//! The Keychain items (FR-HOST-6). An item is open only to the program that made it, known by its
+//! The Keychain items (FR-HOST-8). An item is open only to the program that made it, known by its
 //! code hash, so this helper both writes and reads them.
 //!
 //! The file-based Keychain calls are deprecated, but the newer ones need an entitlement that only a

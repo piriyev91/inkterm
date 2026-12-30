@@ -97,6 +97,8 @@ animations have their own switches in Settings, and macOS Reduce Motion is respe
   scrollback, kitty keyboard protocol, modifyOtherKeys, bracketed paste, mouse reporting.
 - **Work**: tabs, n-pane splits, a session sidebar with workspaces, profiles, live-reloaded TOML
   configuration, session restore (layout and working directories).
+- **Hosts**: servers behind jump servers and PAM gateways in the sidebar, one click to connect; passwords
+  stay in the macOS Keychain behind Touch ID ([how to set it up](docs/GUIDE.md)).
 - **Text**: selection with copy-on-select, search with regular expressions, links (OSC 8 and
   detected URLs), a paste guard for multi-line and control-character input.
 - **Shell integration**: OSC 133 marks, prompt jumps, result marks, command-finished

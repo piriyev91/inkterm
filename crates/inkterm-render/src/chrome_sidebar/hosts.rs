@@ -1,5 +1,5 @@
-//! HOSTS and GATEWAYS under the workspace rows (`docs/specs/hosts.md`, FR-HOST-1): titles, the
-//! search field, groups, hosts and gateways, in the colours and factors of the rows above them.
+//! HOSTS, GATEWAYS and LOGINS under the workspace rows (`docs/specs/hosts.md`, FR-HOST-1): titles, the
+//! search field, groups and entries, in the colours and factors of the rows above them.
 
 use super::{
     ACCENT_PT, CHIP_PAD_PT, CHIP_V_PT, DISCLOSURE_PT, DIVIDER_PT, DOT_PT, GAP_PT, HEADER_ALPHA,
@@ -11,7 +11,7 @@ use crate::chrome::{self, Metrics, colour, text, text_centred};
 use crate::model::geometry::Rect;
 use crate::window::{Chrome, ChromeText, ContrastFloor};
 
-/// What stands before the name of a host or a gateway.
+/// What stands before the name of an entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostsMark {
     /// A host without an open pane: a hollow ring.
@@ -20,6 +20,8 @@ pub enum HostsMark {
     Open,
     /// A gateway: a diamond.
     Gateway,
+    /// A login: a hollow diamond.
+    Login,
     /// The saved password of the row was refused: the error mark.
     Held,
 }
@@ -40,11 +42,11 @@ pub enum HostsBody {
     Group(String),
     /// "No match".
     Note(&'static str),
-    /// A host or a gateway.
+    /// A host, a gateway or a login.
     Item {
         /// Its name.
         label: String,
-        /// PAM, jump, direct or command.
+        /// PAM, jump, direct, cmd or key; empty: no chip.
         chip: &'static str,
         /// The mark before the name.
         mark: HostsMark,
@@ -187,7 +189,11 @@ fn item(
     let cx = r.x0 + m.pt(DISCLOSURE_PT + MARK_SLOT_PT / 2.0);
     let cy = r.y0 + r.h() / 2.0;
     match mark {
-        HostsMark::Gateway => diamond(ch, m, cx, cy, ink(spec, 1.0), mark_floor(spec, bg_k)),
+        HostsMark::Gateway | HostsMark::Login => {
+            let hollow = mark == HostsMark::Login;
+            let floor = mark_floor(spec, bg_k);
+            diamond(ch, m, (cx, cy), hollow, ink(spec, 1.0), floor);
+        }
         HostsMark::Idle => status_dot(ch, m, spec, None, false, cx, cy, bg_k),
         HostsMark::Open => {
             let on = Some(StatusMark::Running);
@@ -209,7 +215,7 @@ fn item(
     // The name comes first: in a narrow sidebar the chip gives way.
     let name_end = label_x + label.chars().count() as f32 * m.cell_w;
     let chip_w = chip.chars().count() as f32 * m.cell_w + m.pt(2.0 * CHIP_PAD_PT + GAP_PT);
-    if name_end + chip_w <= right {
+    if !chip.is_empty() && name_end + chip_w <= right {
         right = outline_chip(ch, m, spec, chip, right, &r, bg_k);
     }
     let cols = Some(cols_between(m, label_x, right));
@@ -257,23 +263,33 @@ fn outline_chip(
     outer.x0 - m.pt(GAP_PT)
 }
 
-/// A filled diamond, from 1 px strips as the disclosure triangle.
+/// A diamond, from 1 px strips as the disclosure triangle.
 fn diamond(
     ch: &mut Chrome,
     m: &Metrics,
-    cx: f32,
-    cy: f32,
+    (cx, cy): (f32, f32),
+    hollow: bool,
     col: [f32; 4],
     floor: Option<ContrastFloor>,
 ) {
     let half = m.pt(DOT_PT) / 2.0 + 0.5;
+    // The line of a hollow one, measured along a strip.
+    let line = m.pt(1.0).max(1.0) * std::f32::consts::SQRT_2;
     let n = (half * 2.0).ceil().max(1.0) as usize;
     let step = half * 2.0 / n as f32;
     for i in 0..n {
         let y = (i as f32 + 0.5) * step - half;
         let w = 2.0 * (half - y.abs());
-        let strip = chrome::rect(cx - w / 2.0, cy + y - step / 2.0, w, step);
-        lit_shape(ch, strip, 0.0, col, floor);
+        let mut strip = |x: f32, w: f32| {
+            let r = chrome::rect(x, cy + y - step / 2.0, w, step);
+            lit_shape(ch, r, 0.0, col, floor);
+        };
+        if hollow && w > 2.0 * line {
+            strip(cx - w / 2.0, line);
+            strip(cx + w / 2.0 - line, line);
+        } else {
+            strip(cx - w / 2.0, w);
+        }
     }
 }
 

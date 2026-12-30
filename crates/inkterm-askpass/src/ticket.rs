@@ -1,11 +1,12 @@
 //! One saved answer for each hop of a connection, and no second one while the first may have been
-//! refused (FR-HOST-7): a stale password must not lock the account.
+//! refused (FR-HOST-8): a stale password must not lock the account.
 //!
 //! The app makes a folder for each connection, `.../connect/<nonce>/` (0700), with one file
-//! `ticket.<n>` for each hop that has a saved password, in the order of the hops: three lines, the
-//! item's id, the user and the host. Answering renames it to `sent.<n>`. A login removes the mark
-//! (`LocalCommand`), and so does the question of a later hop. While a mark of an item is there, in
-//! any connection's folder, nothing is sent for that item.
+//! `ticket.<n>` for each question that has a saved password, in their order. It has three lines: the
+//! item's id, then the user and the host of a login of `ssh`, or `typed ROUTE` and the command that
+//! the app types. Answering renames it to `sent.<n>`. A login removes the mark (`LocalCommand`, or
+//! the app for a typed command), and so does a question that comes from a later server. While a mark of an item
+//! is there, in any connection's folder, nothing is sent for that item.
 //!
 //! When a pane ends with its mark still there, the app writes `hold.<item>` beside the folders and
 //! only then removes the folder. While that file is there the person types the password. The app
@@ -19,7 +20,8 @@ use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use crate::item::{valid_host, valid_user};
+use crate::item::{ssh_to, typed, valid_host, valid_line, valid_user};
+use crate::prompt::{asks_password, is_past};
 
 /// Longest wait for another connection's answer to be accepted.
 pub const PATIENCE: Duration = Duration::from_secs(if cfg!(feature = "test-keychain") {
@@ -27,20 +29,48 @@ pub const PATIENCE: Duration = Duration::from_secs(if cfg!(feature = "test-keych
 } else {
     20
 });
-/// Most hops of a connection.
+/// Most questions of a connection.
 const HOPS: u8 = 9;
 
 /// A login that still may get its saved password.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ticket {
-    /// Place of the hop, from 1.
+    /// Place of the question, from 1.
     pub n: u8,
     /// The Keychain item's id.
     pub item: String,
-    /// As in `ssh`'s question.
-    pub user: String,
-    /// As in `ssh`'s question.
-    pub host: String,
+    /// Whose question it is for.
+    pub to: To,
+}
+
+/// Where the answer goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum To {
+    /// To the local `ssh`, which asks for this login.
+    Ssh {
+        /// As in `ssh`'s question.
+        user: String,
+        /// As in `ssh`'s question.
+        host: String,
+    },
+    /// To the pane, below a command that the app typed there.
+    Typed {
+        /// How the session got to the shell.
+        route: String,
+        /// The command.
+        command: String,
+    },
+}
+
+impl To {
+    /// As the item writes it.
+    #[must_use]
+    pub fn destination(&self) -> String {
+        match self {
+            Self::Ssh { host, .. } => ssh_to(host),
+            Self::Typed { route, command } => typed(route, command),
+        }
+    }
 }
 
 /// An item id: what the app makes, a short name without a path in it.
@@ -54,12 +84,26 @@ pub fn valid_id(s: &str) -> bool {
 
 fn parse(n: u8, text: &str) -> Option<Ticket> {
     let mut l = text.lines();
-    let (item, user, host) = (l.next()?, l.next()?, l.next()?);
-    (l.next().is_none() && valid_id(item) && valid_user(user) && valid_host(host)).then(|| Ticket {
+    let (item, a, b) = (l.next()?, l.next()?, l.next()?);
+    if l.next().is_some() || !valid_id(item) {
+        return None;
+    }
+    // A user has no space in it.
+    let to = if let Some(route) = a.strip_prefix("typed ") {
+        (valid_line(route) && valid_line(b)).then(|| To::Typed {
+            route: route.to_owned(),
+            command: b.to_owned(),
+        })?
+    } else {
+        (valid_user(a) && valid_host(b)).then(|| To::Ssh {
+            user: a.to_owned(),
+            host: b.to_owned(),
+        })?
+    };
+    Some(Ticket {
         n,
         item: item.to_owned(),
-        user: user.to_owned(),
-        host: host.to_owned(),
+        to,
     })
 }
 
@@ -94,7 +138,7 @@ impl Connection {
         self.dir.join(format!("{kind}.{n}"))
     }
 
-    /// The tickets that are left, in the order of the hops. A faulty one counts as none.
+    /// The tickets that are left, in order. A faulty one counts as none.
     #[must_use]
     pub fn tickets(&self) -> Vec<Ticket> {
         (1..=HOPS)
@@ -102,11 +146,52 @@ impl Connection {
             .collect()
     }
 
-    /// A question of hop `n` shows that the hops before it have let the person in.
+    /// Leaves `question` for the app while the person is asked on the terminal (FR-HOST-9).
+    pub fn asks(&self, question: &str) {
+        let new = self.dir.join("ask.new");
+        if fs::write(&new, question).is_ok() {
+            let _ = fs::rename(new, self.dir.join("ask"));
+        }
+    }
+
+    /// The question is answered.
+    pub fn answered(&self) {
+        let _ = fs::remove_file(self.dir.join("ask"));
+    }
+
+    /// The question at place `n` shows that those before it have let the person in.
     pub fn passed_before(&self, n: u8) {
         for k in 1..n {
             let _ = fs::remove_file(self.file("sent", k));
         }
+    }
+
+    /// `ssh` asks `question`: the servers before the one that asks have let the person in, and a
+    /// server that asks for its password again has refused the saved one, which goes on hold at once.
+    pub fn passed_by(&self, question: &str) {
+        for n in 1..=HOPS {
+            let mark = self.file("sent", n);
+            let sent = fs::read_to_string(&mark).ok().and_then(|t| parse(n, &t));
+            let Some(sent) = sent else { continue };
+            let To::Ssh { user, host } = &sent.to else {
+                continue;
+            };
+            let refused = asks_password(question, user, host);
+            // The hold is there before the mark goes away; without it the mark stays.
+            if is_past(question, user, host) || (refused && self.hold(&sent.item)) {
+                let _ = fs::remove_file(mark);
+            }
+        }
+    }
+
+    /// The person answered in place of ticket `n`: the saved password is not sent there any more.
+    pub fn spend(&self, n: u8) {
+        let _ = fs::remove_file(self.file("ticket", n));
+    }
+
+    /// The answer of ticket `n` was not given after all.
+    pub fn take_back(&self, n: u8) {
+        let _ = fs::remove_file(self.file("sent", n));
     }
 
     /// Whether an answer for `item` is open in any connection. Unreadable folders count as open:
@@ -137,6 +222,11 @@ impl Connection {
     fn is_held(&self, item: &str) -> bool {
         let f = self.dir.with_file_name(format!("hold.{item}"));
         !fs::symlink_metadata(f).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    }
+
+    /// Puts the item on hold. The app finds the file and keeps it.
+    fn hold(&self, item: &str) -> bool {
+        fs::write(self.dir.with_file_name(format!("hold.{item}")), "").is_ok()
     }
 
     /// Waits until no answer for the item is open. `false` = one still is, or the item is on hold.
@@ -226,7 +316,7 @@ mod tests {
         let r = root();
         let c = conn(r.path(), "a", &["pam\nink\npam.example\n"]);
         let t = c.tickets().remove(0);
-        assert_eq!((t.n, t.user.as_str()), (1, "ink"));
+        assert_eq!((t.n, t.to.destination()), (1, "ssh pam.example".into()));
         assert!(c.claim(&t, NOW));
         assert!(c.tickets().is_empty());
         assert!(!c.claim(&t, NOW));
@@ -284,6 +374,20 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_command_has_a_ticket_too() {
+        let r = root();
+        let tickets = ["pam\nink\nj\n", "pam\ntyped ink@j\nssh ink@10.0.0.11\n"];
+        let c = conn(r.path(), "a", &tickets);
+        let t = c.tickets().remove(1);
+        assert_eq!(t.to.destination(), "typed ink@j > ssh ink@10.0.0.11");
+        assert!(c.claim(&t, NOW));
+        c.asks("one");
+        assert_eq!(fs::read_to_string(r.path().join("a/ask")).unwrap(), "one");
+        c.answered();
+        assert!(!r.path().join("a/ask").exists());
+    }
+
+    #[test]
     fn many_at_once_send_one() {
         let r = root();
         let all: Vec<_> = (0..8)
@@ -314,6 +418,8 @@ mod tests {
                 "pam\n-x\nh\n",
                 "pam\nink\n",
                 "pam\nink\nh\nmore\n",
+                "pam\ntyped \nssh h\n",
+                "pam\ntyped ink@h\n\n",
             ],
         );
         assert!(c.tickets().is_empty());

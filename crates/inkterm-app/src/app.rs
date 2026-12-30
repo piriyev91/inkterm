@@ -12,6 +12,7 @@
 //! phase (on by default, hard on/off, steady while typing, unfocused or occluded) redraws the
 //! cursor overlay only: no row is rebuilt.
 
+mod host_ask;
 mod host_form;
 mod hosts;
 
@@ -327,6 +328,8 @@ pub struct App {
     hosts_banner: Option<(String, bool)>,
     /// The open form of a host or a gateway.
     host_form: Option<host_form::OpenForm>,
+    /// The window with the question of a server.
+    host_ask: Option<host_ask::OpenAsk>,
     /// The global hotkey of the hotkey window (FR-HK-2).
     hotkeys: hotkey::Registry,
     /// The Secure Input note of the hotkey was shown.
@@ -422,6 +425,7 @@ impl App {
             hosts_watch: None,
             hosts_banner: None,
             host_form: None,
+            host_ask: None,
             hotkeys: hotkey::Registry::new(),
             hotkey_error: None,
             secure_noted: false,
@@ -1603,6 +1607,12 @@ impl App {
 
     /// A menu action for the Settings window; `false` when it is not one of its own.
     fn settings_menu(&mut self, action: inkterm_config::keys::Action) -> bool {
+        if let Some(ask) = self.host_ask.as_ref().filter(|a| a.is_key()) {
+            if settings_menu_action(action) == Some(SettingsMenu::Close) {
+                ask.close();
+            }
+            return true;
+        }
         if let Some(form) = self.host_form.as_ref().filter(|f| f.is_key()) {
             if settings_menu_action(action) == Some(SettingsMenu::Close) {
                 form.close();
@@ -2263,6 +2273,7 @@ impl App {
             .values()
             .filter_map(Win::sidebar_motion_deadline)
             .min();
+        let hosts = self.wins.values().filter_map(Win::hosts_deadline).min();
         let now = Instant::now();
         // The next background mirror, right after the events that are waiting (FR-SP-3).
         let mirrors = self.wins.values().any(Win::mirrors_due).then_some(now);
@@ -2303,6 +2314,7 @@ impl App {
         [
             shot, exit, paced, skin, session, relief, prewarm, selftest, soak, wanderer, mark,
             actor, title, scroll, preview, burst, sidebar, moving, mirrors, wake, key, window,
+            hosts,
         ]
         .into_iter()
         .flatten()
@@ -2320,6 +2332,7 @@ impl App {
             tracing::debug!(freed, "memory relief after an output burst");
         }
         for r in self.wins.values_mut() {
+            r.hosts_tick(now);
             if r.paced_redraw.is_some_and(|t| now >= t) {
                 r.paced_redraw = None;
                 r.redraw();
@@ -2807,6 +2820,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.hotkey_housekeeping();
         self.refresh_ptys();
         self.hosts_settle();
+        self.host_ask_settle();
         let now = Instant::now();
         self.apply_preview(now);
         #[cfg(feature = "e2e-hooks")]

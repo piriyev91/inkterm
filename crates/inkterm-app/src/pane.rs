@@ -124,6 +124,8 @@ pub(crate) struct Pane {
     pub(crate) profile: Option<String>,
     /// The host this pane belongs to (`docs/specs/hosts.md`), connected or not.
     pub(crate) host: Option<crate::hosts::HostPane>,
+    /// Its connection until the host is reached (`win/host_auto.rs`).
+    pub(crate) host_run: Option<Box<crate::hosts::run::Run>>,
     /// When the pane's shell started: the early label read counts from it (TS-5).
     pub(crate) started: Instant,
     /// The pane's first output; `None` until the reader wakes with it (TS-5).
@@ -193,7 +195,7 @@ pub(crate) fn lamp_plan(
 }
 
 impl Pane {
-    /// The host of a pane that is a connection (FR-HOST-4): its tab and window are named by it.
+    /// The host of a pane that is a connection (FR-HOST-6): its tab and window are named by it.
     pub(crate) fn host_name(&self) -> Option<&str> {
         self.host.as_ref().and(self.name.as_deref())
     }
@@ -260,6 +262,7 @@ impl Pane {
             name: None,
             profile: None,
             host: None,
+            host_run: None,
             started: Instant::now(),
             first_output: None,
             title_read: false,

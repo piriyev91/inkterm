@@ -19,7 +19,8 @@ unsafe extern "C" {
 }
 
 /// The question without control characters: a part of it comes from the server.
-fn printable(question: &str) -> String {
+#[must_use]
+pub fn printable(question: &str) -> String {
     question
         .chars()
         .filter(|c| *c == '\n' || !c.is_control())

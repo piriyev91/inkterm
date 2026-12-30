@@ -123,7 +123,7 @@ on `inkterm-term` and `inkterm-mux-proto`; no window, GPU or AppKit crate.
 
 ### inkterm-askpass
 
-The program that `ssh` asks for a saved password (`docs/specs/hosts.md`, draft). It alone reads and writes the Keychain items. macOS ties an item to the bytes of the program that
+The program that `ssh` asks for a saved password (`docs/specs/hosts.md`). It alone reads and writes the Keychain items. macOS ties an item to the bytes of the program that
 made it, so the helper has a version of its own, few dependencies and no crate of the app.
 
 ### inkterm-app

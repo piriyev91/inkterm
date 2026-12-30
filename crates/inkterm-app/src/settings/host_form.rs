@@ -1,10 +1,10 @@
-//! The window of a gateway's or a host's form (FR-HOST-2, FR-HOST-3): native AppKit in the paper
-//! look of the Settings window. It shows what `hosts::form` says and reports what the person does;
-//! it decides nothing itself.
+//! The window of a login's, a gateway's or a host's form and of a server's question (FR-HOST-2 to
+//! FR-HOST-4, FR-HOST-9): native AppKit in the paper look of the Settings window. It shows what
+//! `hosts::form` says and reports what the person does; it decides nothing itself.
 //!
 //! `unsafe` only for AppKit calls that need it, each with its SAFETY note.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use block2::RcBlock;
@@ -15,36 +15,39 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSAppearance, NSAppearanceCustomization as _,
-    NSAppearanceNameAqua, NSBackingStoreType, NSBox, NSButton, NSControl,
-    NSControlTextEditingDelegate, NSLayoutAttribute, NSLayoutConstraintOrientation, NSPopUpButton,
-    NSSecureTextField, NSStackView, NSTextAlignment, NSTextField, NSTextFieldDelegate, NSView,
-    NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSAppearanceNameAqua, NSBackingStoreType, NSBox, NSButton, NSControl, NSControlStateValueOff,
+    NSControlStateValueOn, NSControlTextEditingDelegate, NSLayoutAttribute, NSLayoutConstraint,
+    NSLayoutConstraintOrientation, NSPopUpButton, NSScreen, NSScrollView, NSSecureTextField,
+    NSStackView, NSTextField, NSTextFieldDelegate, NSView, NSWindow, NSWindowDelegate,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
 use super::build::{
     accessible, filled_box, label, mono_font, pin, size_constraint, stack, ui_font, v, wrapping,
 };
-use super::classes::srgb;
+use super::classes::{FlippedView, srgb};
 use super::logic::palette;
-use crate::hosts::form::{Act, Field, Input, Key, Values};
+use super::widgets::Segments;
+use crate::hosts::form::{Act, Field, Input, Key, Look, Values};
 
-const LABEL_W: f64 = 104.0;
-const FIELD_W: f64 = 250.0;
+const LABEL_W: f64 = 92.0;
+const FIELD_W: f64 = 318.0;
+/// The room between a card's edge and its rows.
+const CARD_PAD: f64 = 12.0;
 const PAD: f64 = 20.0;
 const WIDTH: f64 = LABEL_W + 10.0 + FIELD_W;
 /// An error: dark enough for text on the paper.
 const ERROR: (u8, u8, u8) = (0x8C, 0x1D, 0x18);
 
 thread_local! {
-    /// The form's `NSWindow` address (0 = none): the key-window test of the menu.
-    static WINDOW_PTR: Cell<usize> = const { Cell::new(0) };
+    /// The `NSWindow` addresses of the open form and question: the key-window test of the menu.
+    static WINDOWS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Whether `w` is the open form.
+/// Whether `w` is the open form or a server's question.
 pub(crate) fn is_host_form(w: &NSWindow) -> bool {
-    let p = WINDOW_PTR.with(Cell::get);
-    p != 0 && p == std::ptr::from_ref(w) as usize
+    WINDOWS.with(|p| p.borrow().contains(&(std::ptr::from_ref(w) as usize)))
 }
 
 struct TargetIvars {
@@ -64,6 +67,11 @@ define_class!(
         #[unsafe(method(picked:))]
         fn picked(&self, _sender: &NSControl) {
             self.post(Act::Changed);
+        }
+
+        #[unsafe(method(rowPressed:))]
+        fn row_pressed(&self, sender: &NSControl) {
+            self.press(sender.tag());
         }
 
         #[unsafe(method(savePressed:))]
@@ -113,6 +121,20 @@ impl Target {
         unsafe { msg_send![super(this), init] }
     }
 
+    /// The button of row `at`.
+    fn press(&self, at: isize) {
+        let Some(i) = self.ivars().owner.upgrade() else {
+            return;
+        };
+        let key = i.ui.get().and_then(|ui| {
+            let row = ui.rows.get(usize::try_from(at).ok()?)?;
+            Some(row.key)
+        });
+        if let Some(key) = key {
+            (i.post)(Act::Press(key));
+        }
+    }
+
     fn post(&self, act: Act) {
         if let Some(i) = self.ivars().owner.upgrade() {
             (i.post)(act);
@@ -123,6 +145,11 @@ impl Target {
 enum Control {
     Text(Retained<NSTextField>),
     Pick(Retained<NSPopUpButton>, Vec<String>),
+    Segments(Retained<Segments>, Vec<String>),
+    /// A title with its **Remove**.
+    Title(Retained<NSTextField>, Retained<NSButton>),
+    Button(Retained<NSButton>),
+    Check(Retained<NSButton>),
 }
 
 struct RowUi {
@@ -135,8 +162,14 @@ struct RowUi {
 struct Ui {
     content: Retained<NSBox>,
     column: Retained<NSStackView>,
+    doc: Retained<FlippedView>,
+    /// The height of the part that scrolls.
+    height: Retained<NSLayoutConstraint>,
+    foot: Retained<NSStackView>,
     rows: Vec<RowUi>,
-    way: Retained<NSTextField>,
+    /// The boxes of the servers, each with the key of its title.
+    cards: Vec<(Key, Retained<NSBox>)>,
+    summary: Retained<NSTextField>,
     error: Retained<NSTextField>,
     buttons: Vec<Retained<NSButton>>,
 }
@@ -151,20 +184,16 @@ struct Inner {
 
 /// What the window is built from.
 pub(crate) struct Spec {
-    pub(crate) title: &'static str,
+    pub(crate) title: String,
+    /// The lines over the fields.
+    pub(crate) intro: Vec<String>,
     pub(crate) fields: Vec<Field>,
+    /// The name of the button that saves.
+    pub(crate) save: &'static str,
     /// The entry is in the file: it can be deleted.
     pub(crate) delete: bool,
     /// The form has **Connect**.
     pub(crate) connect: bool,
-}
-
-/// What the rows show now.
-pub(crate) struct Shown {
-    pub(crate) key: Key,
-    pub(crate) on: bool,
-    pub(crate) note: Option<&'static str>,
-    pub(crate) hint: String,
 }
 
 /// The open window. Dropping it closes it.
@@ -191,7 +220,7 @@ impl FormWindow {
         };
         // SAFETY: `Retained` owns the window; closing must not release it once more.
         unsafe { window.setReleasedWhenClosed(false) };
-        window.setTitle(&NSString::from_str(spec.title));
+        window.setTitle(&NSString::from_str(&spec.title));
         window.setTitlebarAppearsTransparent(true);
         window.setBackgroundColor(Some(&srgb(palette::PAPER, 1.0)));
         window.setAutorecalculatesKeyViewLoop(true);
@@ -214,7 +243,8 @@ impl FormWindow {
         inner.window.setContentView(Some(&ui.content));
         let _ = inner.target.set(target);
         let _ = inner.ui.set(ui);
-        WINDOW_PTR.with(|p| p.set(Retained::as_ptr(&inner.window) as usize));
+        let address = Retained::as_ptr(&inner.window) as usize;
+        WINDOWS.with(|p| p.borrow_mut().push(address));
         Self { inner }
     }
 
@@ -222,47 +252,61 @@ impl FormWindow {
         self.inner.ui.get().map_or(&[], |u| &u.rows)
     }
 
-    /// Fills the fields in; the password stays as it is.
+    /// Fills the fields in; a secret stays as it is.
     pub(crate) fn set_values(&self, values: &Values) {
+        let place = |codes: &[String], value: &str| {
+            let at = codes.iter().position(|c| c == value).unwrap_or(0);
+            isize::try_from(at).unwrap_or(0)
+        };
         for row in self.rows() {
             let value = values.get(&row.key).map_or("", String::as_str);
             match &row.control {
-                Control::Text(_) if row.key == Key::Password => {}
-                Control::Text(f) => {
+                Control::Text(f) if !is_secret(row.key) => {
                     // The same text again would move the insertion point.
                     if f.stringValue().to_string() != value {
                         f.setStringValue(&NSString::from_str(value));
                     }
                 }
-                Control::Pick(p, codes) => {
-                    let at = codes.iter().position(|c| c == value).unwrap_or(0);
-                    p.selectItemAtIndex(isize::try_from(at).unwrap_or(0));
-                }
+                Control::Pick(p, codes) => p.selectItemAtIndex(place(codes, value)),
+                Control::Segments(c, codes) => c.set_selected_segment(place(codes, value)),
+                Control::Check(b) => b.setState(if value.is_empty() {
+                    NSControlStateValueOff
+                } else {
+                    NSControlStateValueOn
+                }),
+                Control::Text(_) | Control::Title(..) | Control::Button(_) => {}
             }
         }
     }
 
-    /// The fields as they are, without the password.
+    /// The fields as they are, without the secrets.
     pub(crate) fn values(&self) -> Values {
+        let code = |codes: &[String], at: isize| {
+            let at = usize::try_from(at).ok();
+            at.and_then(|i| codes.get(i).cloned()).unwrap_or_default()
+        };
         self.rows()
             .iter()
-            .filter(|r| r.key != Key::Password)
-            .map(|r| {
+            .filter(|r| !is_secret(r.key))
+            .filter_map(|r| {
                 let value = match &r.control {
                     Control::Text(f) => f.stringValue().to_string(),
-                    Control::Pick(p, codes) => usize::try_from(p.indexOfSelectedItem())
-                        .ok()
-                        .and_then(|i| codes.get(i).cloned())
-                        .unwrap_or_default(),
+                    Control::Pick(p, codes) => code(codes, p.indexOfSelectedItem()),
+                    Control::Segments(c, codes) => code(codes, c.selected_segment()),
+                    Control::Check(b) if b.state() == NSControlStateValueOn => "yes".to_owned(),
+                    Control::Check(_) => String::new(),
+                    Control::Title(..) | Control::Button(_) => return None,
                 };
-                (r.key, value)
+                Some((r.key, value))
             })
             .collect()
     }
 
-    /// The typed password. The caller clears it.
-    pub(crate) fn password(&self) -> String {
-        self.field(Key::Password)
+    /// The typed password or code. The caller clears it.
+    pub(crate) fn secret(&self) -> String {
+        [Key::Password, Key::Code]
+            .iter()
+            .find_map(|k| self.field(*k))
             .map_or_else(String::new, |f| f.stringValue().to_string())
     }
 
@@ -273,19 +317,40 @@ impl FormWindow {
         })
     }
 
-    /// Shows the rows as `rows` says, and the way of a host.
-    pub(crate) fn show_rows(&self, rows: &[Shown], way: Option<&str>) {
-        for (ui, s) in self.rows().iter().zip(rows) {
-            debug_assert_eq!(ui.key, s.key);
-            ui.root.setHidden(!s.on);
-            set_line(&ui.note, s.note);
-            if let Control::Text(f) = &ui.control {
-                f.setPlaceholderString(Some(&NSString::from_str(&s.hint)));
+    /// Shows the rows as `looks` says, and the lines under them.
+    pub(crate) fn show_rows(&self, looks: &[Look], summary: Option<&str>) {
+        let Some(ui) = self.inner.ui.get() else {
+            return;
+        };
+        for (row, look) in ui.rows.iter().zip(looks) {
+            row.root.setHidden(!look.on);
+            set_line(&row.note, look.note.as_deref());
+            let text = look.text.as_deref().map(NSString::from_str);
+            match (&row.control, text) {
+                (Control::Text(f), _) => {
+                    f.setPlaceholderString(Some(&NSString::from_str(&look.hint)));
+                }
+                (Control::Title(t, remove), text) => {
+                    if let Some(text) = text {
+                        accessible(remove, &format!("Remove {text}"), "");
+                        t.setStringValue(&text);
+                    }
+                    remove.setHidden(!look.remove);
+                }
+                (Control::Button(b), Some(text)) => b.setTitle(&text),
+                // What the empty choice means now.
+                (Control::Pick(p, _), Some(text)) => {
+                    if let Some(first) = p.itemAtIndex(0) {
+                        first.setTitle(&text);
+                    }
+                }
+                _ => {}
+            }
+            if let Some((_, card)) = ui.cards.iter().find(|(k, _)| *k == row.key) {
+                card.setHidden(!look.on);
             }
         }
-        if let Some(ui) = self.inner.ui.get() {
-            set_line(&ui.way, way);
-        }
+        set_line(&ui.summary, summary);
         self.fit();
     }
 
@@ -294,10 +359,11 @@ impl FormWindow {
         if let Some(ui) = self.inner.ui.get() {
             set_line(&ui.error, text);
         }
+        self.fit();
         if let Some(f) = key.and_then(|k| self.field(k)) {
             self.inner.window.makeFirstResponder(Some(f));
+            f.scrollRectToVisible(f.bounds());
         }
-        self.fit();
     }
 
     /// While the helper works nothing can be pressed.
@@ -307,18 +373,33 @@ impl FormWindow {
         }
     }
 
-    /// The window takes the height of its rows; its upper edge stays.
+    /// The window takes the height of its rows, up to that of the screen; its upper edge stays
+    /// when there is room.
     fn fit(&self) {
         let Some(ui) = self.inner.ui.get() else {
             return;
         };
-        ui.content.layoutSubtreeIfNeeded();
-        let h = ui.column.fittingSize().height;
         let w = &self.inner.window;
+        let screen = w.screen().or_else(|| NSScreen::mainScreen(self.inner.mtm));
+        let screen = screen.map(|s| s.visibleFrame());
         let frame = w.frame();
-        let top = NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height);
-        w.setContentSize(NSSize::new(WIDTH + 2.0 * PAD, h));
-        w.setFrameTopLeftPoint(top);
+        let bar = frame.size.height - w.contentRectForFrameRect(frame).size.height;
+        ui.doc.layoutSubtreeIfNeeded();
+        let all = ui.column.fittingSize().height;
+        ui.doc.setFrame(NSRect::new(
+            NSPoint::new(0.0, 0.0),
+            NSSize::new(WIDTH + 2.0 * PAD, all),
+        ));
+        let foot = ui.foot.fittingSize().height;
+        let most = screen.map_or(f64::MAX, |s| (s.size.height - bar - foot).max(200.0));
+        let h = all.min(most);
+        ui.height.setConstant(h);
+        let top = frame.origin.y + frame.size.height;
+        w.setContentSize(NSSize::new(WIDTH + 2.0 * PAD, h + foot));
+        // Never below the screen: the buttons are there.
+        let low = screen.map_or(f64::MIN, |s| s.origin.y + w.frame().size.height);
+        w.setFrameTopLeftPoint(NSPoint::new(frame.origin.x, top.max(low)));
+        ui.content.layoutSubtreeIfNeeded();
     }
 
     /// Brings the window to the front, in the middle of the screen, on its first field.
@@ -326,7 +407,11 @@ impl FormWindow {
         let w = &self.inner.window;
         if !w.isVisible() {
             w.center();
-            if let Some(Control::Text(f)) = self.rows().first().map(|r| &r.control) {
+            let first = self.rows().iter().find_map(|r| match &r.control {
+                Control::Text(f) if !r.root.isHidden() => Some(f),
+                _ => None,
+            });
+            if let Some(f) = first {
                 w.setInitialFirstResponder(Some(f));
             }
         }
@@ -369,7 +454,11 @@ impl FormWindow {
     pub(crate) fn fill(&self, key: Key, text: &str) {
         if let Some(f) = self.field(key) {
             f.setStringValue(&NSString::from_str(text));
+            return;
         }
+        let mut values = self.values();
+        values.insert(key, text.to_owned());
+        self.set_values(&values);
     }
 
     /// The window's content as a PNG.
@@ -384,13 +473,22 @@ impl FormWindow {
 impl Drop for FormWindow {
     fn drop(&mut self) {
         // The password does not stay in a view that waits for its release.
-        if let Some(f) = self.field(Key::Password) {
+        for f in [Key::Password, Key::Code]
+            .iter()
+            .filter_map(|k| self.field(*k))
+        {
             f.setStringValue(&NSString::from_str(""));
         }
-        WINDOW_PTR.with(|p| p.set(0));
+        let address = Retained::as_ptr(&self.inner.window) as usize;
+        WINDOWS.with(|p| p.borrow_mut().retain(|a| *a != address));
         self.inner.window.setDelegate(None);
         self.inner.window.close();
     }
+}
+
+/// A field whose text is never kept among the values.
+fn is_secret(key: Key) -> bool {
+    matches!(key, Key::Password | Key::Code)
 }
 
 /// Shows `text` in `f`, or takes the line away.
@@ -399,52 +497,156 @@ fn set_line(f: &NSTextField, text: Option<&str>) {
     f.setHidden(text.is_none());
 }
 
+/// Whether a row stands in the box of a server.
+fn in_card(key: Key) -> bool {
+    matches!(
+        key,
+        Key::At(_)
+            | Key::Account(_)
+            | Key::Fold(_)
+            | Key::Next(_)
+            | Key::First
+            | Key::Form(_)
+            | Key::Jump(_)
+            | Key::Typed(_)
+            | Key::Port(_)
+    )
+}
+
 fn build(mtm: MainThreadMarker, spec: &Spec, target: &Target) -> Ui {
-    let rows: Vec<RowUi> = spec
-        .fields
-        .iter()
-        .map(|f| build_row(mtm, f, target))
-        .collect();
-    let way = label(mtm, "", &mono_font(12.0, true), palette::INK);
-    way.setAlignment(NSTextAlignment::Center);
-    size_constraint(&way, Some(WIDTH), None);
+    let mut rows: Vec<RowUi> = Vec::new();
+    // The rows of each box, and the rows between the boxes.
+    let mut blocks: Vec<(Option<Key>, Vec<Retained<NSView>>)> = Vec::new();
+    for (f, tag) in spec.fields.iter().zip(0..) {
+        let card = matches!(f.key, Key::Card(_));
+        let inside = card || in_card(f.key);
+        let row = build_row(mtm, f, (target, tag), if inside { CARD_PAD } else { 0.0 });
+        let root = v(&row.root).retain();
+        match blocks.last_mut() {
+            Some((k, block)) if !card && k.is_some() == inside => block.push(root),
+            _ => blocks.push((card.then_some(f.key), vec![root])),
+        }
+        rows.push(row);
+    }
+    let mut views = build_intro(mtm, spec);
+    let mut cards = Vec::new();
+    for (key, block) in blocks {
+        let Some(key) = key else {
+            views.extend(block);
+            continue;
+        };
+        let refs: Vec<&NSView> = block.iter().map(|b| &**b).collect();
+        let inner = stack(mtm, &refs, true, 8.0);
+        inner.setAlignment(NSLayoutAttribute::Leading);
+        let card = filled_box(mtm, (0xFF, 0xFF, 0xFF), 0.35);
+        card.setCornerRadius(8.0);
+        card.setContentView(Some(v(&inner)));
+        pin(&inner, &card, (CARD_PAD, CARD_PAD, CARD_PAD, CARD_PAD));
+        size_constraint(&card, Some(WIDTH), None);
+        views.push(v(&card).retain());
+        cards.push((key, card));
+    }
+    let summary = wrapping(mtm, "", &mono_font(12.0, true), palette::INK, WIDTH);
+    size_constraint(&summary, Some(WIDTH), None);
+    views.push(v(&summary).retain());
+    let refs: Vec<&NSView> = views.iter().map(|b| &**b).collect();
+    let column = stack(mtm, &refs, true, 11.0);
+    column.setAlignment(NSLayoutAttribute::Leading);
+    column.setEdgeInsets(objc2_foundation::NSEdgeInsets {
+        top: 12.0,
+        left: PAD,
+        bottom: 12.0,
+        right: PAD,
+    });
+    let doc = FlippedView::new(mtm);
+    doc.addSubview(v(&column));
+    column.setTranslatesAutoresizingMaskIntoConstraints(false);
+    for c in [
+        column.topAnchor().constraintEqualToAnchor(&doc.topAnchor()),
+        column
+            .leadingAnchor()
+            .constraintEqualToAnchor(&doc.leadingAnchor()),
+    ] {
+        c.setActive(true);
+    }
+    let scroll = NSScrollView::new(mtm);
+    scroll.setHasVerticalScroller(true);
+    scroll.setAutohidesScrollers(true);
+    scroll.setDrawsBackground(false);
+    scroll.setDocumentView(Some(v(&doc)));
+    size_constraint(&scroll, Some(WIDTH + 2.0 * PAD), None);
+    let height = scroll.heightAnchor().constraintEqualToConstant(200.0);
+    height.setActive(true);
+
     let error = wrapping(mtm, "", &ui_font(12.0, true), ERROR, WIDTH);
     size_constraint(&error, Some(WIDTH), None);
     error.setHidden(true);
     let (line, buttons) = build_buttons(mtm, spec, target);
-
-    let mut views: Vec<&NSView> = rows.iter().map(|r| v(&r.root)).collect();
-    views.extend([v(&way), v(&error), v(&line)]);
-    let column = stack(mtm, &views, true, 11.0);
-    column.setAlignment(NSLayoutAttribute::Leading);
-    column.setCustomSpacing_afterView(18.0, &error);
-    column.setEdgeInsets(objc2_foundation::NSEdgeInsets {
-        top: 12.0,
+    let foot = stack(mtm, &[v(&error), v(&line)], true, 12.0);
+    foot.setAlignment(NSLayoutAttribute::Leading);
+    foot.setEdgeInsets(objc2_foundation::NSEdgeInsets {
+        top: 6.0,
         left: PAD,
         bottom: PAD,
         right: PAD,
     });
+    let outer = stack(mtm, &[v(&scroll), v(&foot)], true, 0.0);
+    outer.setAlignment(NSLayoutAttribute::Leading);
     let content = filled_box(mtm, palette::PAPER, 1.0);
-    content.setContentView(Some(v(&column)));
-    pin(&column, &content, (0.0, 0.0, 0.0, 0.0));
+    content.setContentView(Some(v(&outer)));
+    pin(&outer, &content, (0.0, 0.0, 0.0, 0.0));
     Ui {
         content,
         column,
+        doc,
+        height,
+        foot,
         rows,
-        way,
+        cards,
+        summary,
         error,
         buttons,
     }
 }
 
-fn build_row(mtm: MainThreadMarker, f: &Field, target: &Target) -> RowUi {
-    let name = label(mtm, f.label, &ui_font(13.0, false), palette::INK);
-    size_constraint(&name, Some(LABEL_W), None);
-    let control = match &f.input {
+/// The lines over the fields.
+fn build_intro(mtm: MainThreadMarker, spec: &Spec) -> Vec<Retained<NSView>> {
+    let line = |(i, text): (usize, &String)| {
+        let (font, colour) = if i == 0 {
+            (ui_font(13.0, false), palette::SECONDARY)
+        } else {
+            (ui_font(12.0, true), palette::INK)
+        };
+        let l = wrapping(mtm, text, &font, colour, WIDTH);
+        size_constraint(&l, Some(WIDTH), None);
+        v(&l).retain()
+    };
+    spec.intro.iter().enumerate().map(line).collect()
+}
+
+/// Sends the control's action to `target`.
+fn wire(control: &NSControl, target: &Target, tag: isize, action: objc2::runtime::Sel) {
+    control.setTag(tag);
+    // SAFETY: `Target` implements every action given here; the window state owns it for as long as
+    // the control exists.
+    unsafe {
+        control.setTarget(Some(target));
+        control.setAction(Some(action));
+    }
+}
+
+fn build_control(
+    mtm: MainThreadMarker,
+    f: &Field,
+    (target, tag): (&Target, isize),
+    width: f64,
+) -> Control {
+    let codes = |options: &[(String, String)]| options.iter().map(|(c, _)| c.clone()).collect();
+    match &f.input {
         Input::Pick(options) => {
             let p = NSPopUpButton::initWithFrame_pullsDown(
                 mtm.alloc(),
-                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(FIELD_W, 26.0)),
+                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, 26.0)),
                 false,
             );
             // Item by item: `addItemWithTitle` would drop one of two gateways of one name.
@@ -456,14 +658,49 @@ fn build_row(mtm: MainThreadMarker, f: &Field, target: &Target) -> RowUi {
                 }
             }
             p.setFont(Some(&mono_font(13.0, false)));
-            // SAFETY: `picked:` is implemented by `Target`, which the window state owns for as
-            // long as the control exists.
-            unsafe {
-                p.setTarget(Some(target));
-                p.setAction(Some(sel!(picked:)));
-            }
-            let codes = options.iter().map(|(c, _)| c.clone()).collect();
-            Control::Pick(p, codes)
+            wire(&p, target, tag, sel!(picked:));
+            Control::Pick(p, codes(options))
+        }
+        Input::Segments(options) => {
+            let titles: Vec<&str> = options.iter().map(|(_, t)| t.as_str()).collect();
+            let c = Segments::new(mtm, &titles);
+            wire(&c, target, tag, sel!(picked:));
+            Control::Segments(c, codes(options))
+        }
+        Input::Title(remove) => {
+            // SAFETY: no target and no action yet: `wire` sets them.
+            let b = unsafe {
+                NSButton::buttonWithTitle_target_action(
+                    &NSString::from_str("Remove"),
+                    None,
+                    None,
+                    mtm,
+                )
+            };
+            b.setControlSize(objc2_app_kit::NSControlSize::Small);
+            b.setHidden(!remove);
+            wire(&b, target, tag, sel!(rowPressed:));
+            Control::Title(label(mtm, "", &ui_font(13.0, true), palette::INK), b)
+        }
+        Input::Button => {
+            let b = NSButton::new(mtm);
+            b.setBordered(false);
+            b.setFont(Some(&ui_font(13.0, false)));
+            b.setContentTintColor(Some(&srgb(palette::INK, 1.0)));
+            wire(&b, target, tag, sel!(rowPressed:));
+            Control::Button(b)
+        }
+        Input::Check => {
+            // SAFETY: no target and no action: nothing is called.
+            let b = unsafe {
+                NSButton::checkboxWithTitle_target_action(
+                    &NSString::from_str(f.label),
+                    None,
+                    None,
+                    mtm,
+                )
+            };
+            Control::Check(b)
         }
         Input::Text | Input::Secret => {
             let t: Retained<NSTextField> = if f.input == Input::Secret {
@@ -477,19 +714,66 @@ fn build_row(mtm: MainThreadMarker, f: &Field, target: &Target) -> RowUi {
             unsafe { t.setDelegate(Some(ProtocolObject::from_ref(target))) };
             Control::Text(t)
         }
+    }
+}
+
+/// A row; `inset` is the room its box takes on each side.
+fn build_row(mtm: MainThreadMarker, f: &Field, to: (&Target, isize), inset: f64) -> RowUi {
+    let width = FIELD_W - 2.0 * inset;
+    let control = build_control(mtm, f, to, width);
+    // A title and a button have no label beside them, and an example command under them.
+    let wide = matches!(control, Control::Title(..) | Control::Button(_));
+    let full = WIDTH - 2.0 * inset;
+    let (font, room) = if wide {
+        (mono_font(11.0, false), full)
+    } else {
+        (ui_font(11.0, false), width)
     };
+    let note = wrapping(mtm, "", &font, palette::SECONDARY, room);
+    size_constraint(&note, Some(room), None);
+    note.setHidden(true);
     let view: Retained<NSView> = match &control {
         Control::Text(t) => v(t).retain(),
         Control::Pick(p, _) => v(p).retain(),
+        Control::Segments(c, _) => v(c).retain(),
+        Control::Button(b) | Control::Check(b) => v(b).retain(),
+        Control::Title(t, b) => {
+            let gap = NSView::new(mtm);
+            gap.setContentHuggingPriority_forOrientation(
+                1.0,
+                NSLayoutConstraintOrientation::Horizontal,
+            );
+            let line = stack(mtm, &[v(t), &gap, v(b)], false, 8.0);
+            size_constraint(&line, Some(full), None);
+            v(&line).retain()
+        }
     };
-    size_constraint(&view, Some(FIELD_W), None);
-    accessible(&view, f.label, "");
-    let note = wrapping(mtm, "", &ui_font(11.0, false), palette::SECONDARY, FIELD_W);
-    size_constraint(&note, Some(FIELD_W), None);
+    if matches!(control, Control::Text(_) | Control::Pick(..)) {
+        size_constraint(&view, Some(width), None);
+    }
+    if !f.label.is_empty() {
+        accessible(&view, f.label, "");
+    }
     let right = stack(mtm, &[&view, v(&note)], true, 3.0);
     right.setAlignment(NSLayoutAttribute::Leading);
-    let root = stack(mtm, &[v(&name), v(&right)], false, 10.0);
-    root.setAlignment(NSLayoutAttribute::FirstBaseline);
+    let root = if wide {
+        right
+    } else {
+        let text = if matches!(control, Control::Check(_)) {
+            ""
+        } else {
+            f.label
+        };
+        let name = label(mtm, text, &ui_font(13.0, false), palette::INK);
+        size_constraint(&name, Some(LABEL_W), None);
+        let root = stack(mtm, &[v(&name), v(&right)], false, 10.0);
+        root.setAlignment(if matches!(control, Control::Segments(..)) {
+            NSLayoutAttribute::Top
+        } else {
+            NSLayoutAttribute::FirstBaseline
+        });
+        root
+    };
     RowUi {
         key: f.key,
         root,
@@ -527,10 +811,10 @@ fn build_buttons(
     }
     let mut right = vec![button("Cancel", sel!(cancelPressed:), "\u{1b}")];
     if spec.connect {
-        right.push(button("Save", sel!(savePressed:), ""));
+        right.push(button(spec.save, sel!(savePressed:), ""));
         right.push(button("Connect", sel!(connectPressed:), "\r"));
     } else {
-        right.push(button("Save", sel!(savePressed:), "\r"));
+        right.push(button(spec.save, sel!(savePressed:), "\r"));
     }
     let gap = NSView::new(mtm);
     gap.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);

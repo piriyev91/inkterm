@@ -5,19 +5,23 @@
 mod folder;
 pub(crate) mod form;
 pub(crate) mod helper;
+pub(crate) mod run;
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use inkterm_config::diag::Diagnostic;
-use inkterm_config::hosts::{FILE, Host, Hosts, parse};
+use inkterm_config::hosts::{FILE, Host, Hosts, Login, parse};
 use inkterm_config::store::{Policy, SaveError, edit_text};
-use inkterm_core::hosts::connect::{Plan, alias, items, plan};
+use inkterm_core::hosts::connect::{
+    Hop, Plan, Typed, alias, item_head, items, login_item, names, plan,
+};
 
 use crate::cli::Options;
-use folder::Folders;
-use helper::{Answer, Order};
+use folder::{Folders, Question};
+use helper::{Answer, Order, Secret};
+use run::Reason;
 
 /// The program of a connection.
 const SSH: &str = "/usr/bin/ssh";
@@ -38,10 +42,14 @@ pub enum HostEvent {
     EditHost(Option<String>),
     /// Open the form of a gateway (`None`: a new one).
     EditGateway(Option<String>),
+    /// Open the form of a login (`None`: a new one).
+    EditLogin(Option<String>),
     /// Send the saved password of this item again.
     Release(String),
     /// The file changed on disk.
     Changed,
+    /// The password of this item was saved again: it is no longer on hold.
+    Kept(String),
     /// The helper ended the work of the open form.
     Saved(FormAnswer),
     /// Something happened in the form with this number.
@@ -82,7 +90,7 @@ pub(crate) struct HostPane {
     pub(crate) id: String,
     /// The connect folder; `None` when the pane is not connected or needs none.
     pub(crate) nonce: Option<String>,
-    /// The pane is held and Enter connects again (FR-HOST-8).
+    /// The pane is held and Enter connects again (FR-HOST-10).
     pub(crate) retry: bool,
 }
 
@@ -96,8 +104,21 @@ pub(crate) struct Start {
     /// The host's name, for the pane.
     pub(crate) name: String,
     pub(crate) pane: HostPane,
-    /// What the person should know: a password on hold, a helper that is not there.
+    /// What Inkterm follows until the host is reached; `None` for a command of one's own.
+    pub(crate) way: Option<Way>,
+    /// What the person should know: a helper that is not there.
     pub(crate) note: Option<String>,
+}
+
+/// The way of one connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Way {
+    /// The logins of the local `ssh`.
+    pub(crate) hops: Vec<Hop>,
+    /// What is typed behind them.
+    pub(crate) typed: Vec<Typed>,
+    /// The servers in order, the host last.
+    pub(crate) names: Vec<String>,
 }
 
 /// The programs of this run.
@@ -257,6 +278,75 @@ impl Hub {
         self.folders.borrow().is_held(item)
     }
 
+    /// The login of the Keychain item `item`.
+    pub(crate) fn login_of(&self, item: &str) -> Option<Login> {
+        let list = self.list();
+        list.logins
+            .iter()
+            .find(|l| login_item(&l.id) == item)
+            .cloned()
+    }
+
+    /// Whether the local `ssh` of a connection is logged in; `None` when its folder is gone.
+    pub(crate) fn logged_in(&self, nonce: &str) -> Option<bool> {
+        self.folders.borrow().logged_in(nonce)
+    }
+
+    /// The question the person is asked on the terminal of a connection now.
+    pub(crate) fn asks(&self, nonce: &str) -> Option<Question> {
+        self.folders.borrow().asks(nonce)
+    }
+
+    /// Why the person is asked for the password of `item`.
+    pub(crate) fn reason(&self, item: &str) -> Reason {
+        let mut folders = self.folders.borrow_mut();
+        if !folders.adopt().is_empty() {
+            self.touch();
+        }
+        if folders.is_held(item) {
+            Reason::Held
+        } else {
+            Reason::NotSaved
+        }
+    }
+
+    /// The typed answer `n` was accepted, or was not sent after all.
+    pub(crate) fn passed(&self, nonce: &str, n: usize) {
+        self.folders.borrow().passed(nonce, n);
+    }
+
+    /// The typed answer `n` was refused; `true`: it was the saved password, now on hold.
+    pub(crate) fn refused(&self, nonce: &str, n: usize) -> bool {
+        self.touch();
+        self.folders.borrow_mut().refused(nonce, n)
+    }
+
+    /// Asks the helper for the saved password of the typed command `n`.
+    pub(crate) fn give(&self, nonce: &str, n: usize) -> std::sync::mpsc::Receiver<Option<Secret>> {
+        helper::give(&self.programs.helper, &self.folders.borrow().dir(nonce), n)
+    }
+
+    /// Saves `password`, which a server has just accepted, in the login of `item` (D451).
+    pub(crate) fn keep(
+        &self,
+        item: String,
+        password: &Secret,
+        post: impl FnOnce(HostEvent) + Send + 'static,
+    ) {
+        let Some(login) = self.login_of(&item) else {
+            return;
+        };
+        let orders = vec![Order::Set(
+            item.clone(),
+            password.behind(&item_head(&login)),
+        )];
+        helper::run_all(self.programs.helper.clone(), orders, move |a| {
+            if a == Answer::Done {
+                post(HostEvent::Kept(item));
+            }
+        });
+    }
+
     /// The person wants the password of `item` sent again, or gave a new one.
     pub(crate) fn release(&self, item: &str) {
         self.folders.borrow_mut().release(item);
@@ -280,6 +370,7 @@ impl Hub {
                 id: host.id.clone(),
                 ..HostPane::default()
             },
+            way: None,
             note: None,
         };
         let ssh = self
@@ -287,16 +378,16 @@ impl Hub {
             .ssh
             .as_deref()
             .ok_or_else(|| "This run does not connect".to_owned())?;
-        let hops = match &way {
+        let (hops, typed) = match &way {
             Plan::Command(argv) => {
                 out.command.clone_from(argv);
                 return Ok(out);
             }
-            Plan::Ssh(hops) => hops,
+            Plan::Ssh { hops, typed } => (hops, typed),
         };
         let folders = self.folders.borrow();
         let nonce = folders
-            .make(hops)
+            .make(hops, typed)
             .map_err(|e| format!("The connection could not be prepared: {e}"))?;
         let dir = folders.dir(&nonce);
         out.command = vec![
@@ -306,13 +397,20 @@ impl Hub {
             alias(hops).unwrap_or_default().to_owned(),
         ];
         out.pane.nonce = Some(nonce);
-        let items = items(&way);
-        if items.is_empty() {
+        out.way = Some(Way {
+            hops: hops.clone(),
+            typed: typed.clone(),
+            names: names(&list, host),
+        });
+        // Without a login of the list everything is as `ssh` has it.
+        if hops.iter().all(|h| h.user.is_none()) {
             return Ok(out);
         }
         if !self.programs.helper.is_file() {
             tracing::warn!("hosts: the password helper is not beside the app");
-            out.note = Some("The password helper is missing: type the password".to_owned());
+            if !items(&way).is_empty() {
+                out.note = Some("The password helper is missing: type the password".to_owned());
+            }
             return Ok(out);
         }
         out.env = [
@@ -322,12 +420,6 @@ impl Hub {
         ]
         .map(|(k, v)| (k.to_owned(), v.to_string_lossy().into_owned()))
         .into();
-        if items.iter().any(|i| folders.is_held(i)) {
-            out.note = Some(
-                "The saved password was refused last time: type it, or right-click the row with the red mark"
-                    .to_owned(),
-            );
-        }
         Ok(out)
     }
 
@@ -364,7 +456,7 @@ pub(crate) fn checked_nonce(s: Option<&str>) -> Option<String> {
     s.filter(|n| folder::valid_nonce(n)).map(str::to_owned)
 }
 
-/// Whether the pane stays and offers to connect again (FR-HOST-8): `ssh` ends with 255 when it was
+/// Whether the pane stays and offers to connect again (FR-HOST-10): `ssh` ends with 255 when it was
 /// refused or cut off, and by a signal (no code) when the helper had no answer (D432).
 pub(crate) fn offers_retry(status: Option<i32>) -> bool {
     matches!(status, None | Some(255))
@@ -385,11 +477,14 @@ mod tests {
     use super::*;
 
     const LIST: &str = r#"
+[logins.main]
+user = "ink"
 [gateways.pam]
 name = "PAM"
-kind = "pam"
+login = "main"
+[[gateways.pam.steps]]
 address = "pam.example.net"
-user = "ink"
+next = "name"
 account = "root"
 [[hosts]]
 id = "app"
@@ -438,13 +533,15 @@ address = "edge.example.net"
         );
         assert_eq!(s.env[2].1, folder);
         assert_eq!(s.note, None);
-        // Refused: the next connection says so.
+        assert_eq!(s.way.as_ref().unwrap().names, ["PAM server", "10.0.0.11"]);
+        // Refused: the password is on hold.
         std::fs::rename(format!("{folder}/ticket.1"), format!("{folder}/sent.1")).unwrap();
         assert!(hub.end(&mut s.pane));
         assert!(!hub.end(&mut s.pane), "only once");
-        assert!(hub.start("app").unwrap().note.is_some());
-        hub.release("gw-pam");
-        assert_eq!(hub.start("app").unwrap().note, None);
+        assert!(hub.is_held("login-main"));
+        hub.release("login-main");
+        assert!(!hub.is_held("login-main"));
+        assert_eq!(hub.login_of("login-main").unwrap().user, "ink");
     }
 
     #[test]

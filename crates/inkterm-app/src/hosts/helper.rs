@@ -1,9 +1,13 @@
 //! The calls to `inkterm-askpass`, the only program that touches the saved passwords
-//! (FR-HOST-6). Each call runs on a thread of its own: the helper may ask for Touch ID.
+//! (FR-HOST-8). Each call runs on a thread of its own: the helper may ask for Touch ID.
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+
+/// Longest answer of the helper.
+const ANSWER: usize = 4096;
 
 /// One order for the helper.
 pub(crate) enum Order {
@@ -13,8 +17,6 @@ pub(crate) enum Order {
     Has(String),
     /// Removes an item.
     Delete(String),
-    /// One more end server for an item.
-    Allow(String, String),
     /// Touch ID before use.
     Touch(String, bool),
 }
@@ -30,6 +32,34 @@ impl Secret {
         v.extend_from_slice(head.as_bytes());
         v.extend_from_slice(password.as_bytes());
         Self(v)
+    }
+
+    /// The bytes; they are text of the person or of the Keychain.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// `head` and this secret behind it.
+    pub(crate) fn behind(&self, head: &str) -> Self {
+        let mut v = Vec::with_capacity(head.len() + self.0.len());
+        v.extend_from_slice(head.as_bytes());
+        v.extend_from_slice(&self.0);
+        Self(v)
+    }
+
+    /// This secret as a typed line.
+    pub(crate) fn line(&self) -> Self {
+        let mut v = Vec::with_capacity(self.0.len() + 1);
+        v.extend_from_slice(&self.0);
+        v.push(b'\r');
+        Self(v)
+    }
+}
+
+/// Never shows the content.
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(..)")
     }
 }
 
@@ -77,7 +107,6 @@ impl Order {
             Self::Set(..) => "set",
             Self::Has(_) => "has",
             Self::Delete(_) => "delete",
-            Self::Allow(..) => "allow",
             Self::Touch(..) => "touch",
         }
     }
@@ -88,7 +117,6 @@ impl Order {
         cmd.arg(self.name());
         match self {
             Self::Set(id, _) | Self::Has(id) | Self::Delete(id) => cmd.arg(id),
-            Self::Allow(id, host) => cmd.args([id, host]),
             Self::Touch(id, on) => cmd.args([id.as_str(), if *on { "on" } else { "off" }]),
         };
         cmd.stdout(Stdio::null()).stderr(Stdio::null());
@@ -121,6 +149,42 @@ impl Order {
         }
         answer
     }
+}
+
+/// Asks the helper on a thread for the saved password of the typed command `n` of the connection
+/// in `dir` (D447). `None` comes back when the person has to type it.
+pub(crate) fn give(helper: &Path, dir: &Path, n: usize) -> Receiver<Option<Secret>> {
+    let (tx, rx) = channel();
+    let mut cmd = Command::new(helper);
+    cmd.args(["give", &n.to_string()])
+        .env("INKTERM_CONNECT_DIR", dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let spawned = std::thread::Builder::new()
+        .name("hosts-helper".into())
+        .spawn(move || {
+            let _ = tx.send(given(&mut cmd));
+        });
+    if let Err(e) = spawned {
+        tracing::warn!("hosts: no thread for the password helper: {e}");
+    }
+    rx
+}
+
+fn given(cmd: &mut Command) -> Option<Secret> {
+    let mut child = cmd.spawn().ok()?;
+    // Larger than any answer: a buffer that grows would leave a copy behind.
+    let mut out = Secret(Vec::with_capacity(ANSWER));
+    let read = child
+        .stdout
+        .take()
+        .map(|p| p.take(ANSWER as u64 - 1).read_to_end(&mut out.0));
+    let ok = child.wait().is_ok_and(|s| s.success());
+    if out.0.last() == Some(&b'\n') {
+        out.0.pop();
+    }
+    (ok && matches!(read, Some(Ok(_))) && !out.0.is_empty()).then_some(out)
 }
 
 /// Runs `orders` in turn on a thread and gives the first answer that is not [`Answer::Done`], or
@@ -156,11 +220,12 @@ mod tests {
         std::fs::write(
             &stub,
             "#!/bin/sh\necho \"$@\" >> \"$0.log\"\ncase $1 in\nset) cat > \"$0.in\";;\nhas) exit 1;;\n\
-             delete) exit 3;;\nallow) exit 4;;\nesac\n",
+             delete) exit 3;;\ntouch) exit 4;;\n\
+             give) echo \"$INKTERM_CONNECT_DIR p w\";;\nesac\n",
         )
         .unwrap();
         std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let id = || "gw-pam".to_owned();
+        let id = || "login-a".to_owned();
         for (order, want) in [
             (
                 Order::Set(id(), Secret::new("v1\npassword=", "a b\u{e9}")),
@@ -168,14 +233,13 @@ mod tests {
             ),
             (Order::Has(id()), Answer::Missing),
             (Order::Delete(id()), Answer::Failed),
-            (Order::Allow(id(), "db".into()), Answer::Cancelled),
-            (Order::Touch(id(), false), Answer::Done),
+            (Order::Touch(id(), false), Answer::Cancelled),
         ] {
             assert_eq!(order.run(&stub), want, "{order:?}");
         }
         assert_eq!(
             std::fs::read_to_string(dir.path().join("helper.log")).unwrap(),
-            "set gw-pam\nhas gw-pam\ndelete gw-pam\nallow gw-pam db\ntouch gw-pam off\n"
+            "set login-a\nhas login-a\ndelete login-a\ntouch login-a off\n"
         );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("helper.in")).unwrap(),
@@ -185,5 +249,11 @@ mod tests {
             Order::Has(id()).run(&dir.path().join("missing")),
             Answer::Failed
         );
+        let got = give(&stub, Path::new("/d"), 2).recv().unwrap().unwrap();
+        assert_eq!(got.bytes(), b"/d p w");
+        assert_eq!(got.line().bytes(), b"/d p w\r");
+        assert_eq!(format!("{got:?}"), "Secret(..)");
+        let none = give(&dir.path().join("missing"), Path::new("/d"), 2);
+        assert!(none.recv().unwrap().is_none());
     }
 }

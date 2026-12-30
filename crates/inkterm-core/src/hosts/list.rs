@@ -1,6 +1,6 @@
-//! The rows of the two sections and the search (FR-HOST-1).
+//! The rows of the three sections and the search (FR-HOST-1).
 
-use inkterm_config::hosts::{Host, Hosts, Kind};
+use inkterm_config::hosts::{Gateway, Host, Hosts};
 
 /// One row, in the order it is shown. An index is a place in [`Hosts`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,9 +19,13 @@ pub enum Row {
     GatewaysTitle,
     /// A gateway.
     Gateway(usize),
+    /// The title of the logins, with the `+` of a new one.
+    LoginsTitle,
+    /// A login.
+    Login(usize),
 }
 
-/// The rows for the search text `query`; none at all without a host and a gateway (D429).
+/// The rows for the search text `query`; none at all without any entry (D429).
 #[must_use]
 pub fn rows(list: &Hosts, query: &str) -> Vec<Row> {
     if list.is_empty() {
@@ -46,6 +50,8 @@ pub fn rows(list: &Hosts, query: &str) -> Vec<Row> {
     }
     out.push(Row::GatewaysTitle);
     out.extend((0..list.gateways.len()).map(Row::Gateway));
+    out.push(Row::LoginsTitle);
+    out.extend((0..list.logins.len()).map(Row::Login));
     out
 }
 
@@ -85,17 +91,7 @@ pub fn matches(list: &Hosts, query: &str) -> Vec<usize> {
 /// The word on the chip of a host.
 #[must_use]
 pub fn chip(list: &Hosts, host: &Host) -> &'static str {
-    list.through(host).map_or("direct", |g| kind_word(g.kind))
-}
-
-/// The word on the chip of a gateway.
-#[must_use]
-pub fn kind_word(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Pam => "PAM",
-        Kind::Jump => "jump",
-        Kind::Command => "command",
-    }
+    list.through(host).map_or("direct", Gateway::word)
 }
 
 #[cfg(test)]
@@ -106,10 +102,13 @@ mod tests {
     fn list() -> Hosts {
         parse(
             r#"
-[gateways.pam]
-kind = "pam"
-address = "pam.example"
+[logins.main]
 user = "ink"
+[gateways.pam]
+login = "main"
+[[gateways.pam.steps]]
+address = "pam.example"
+next = "name"
 account = "root"
 [[hosts]]
 name = "app-01"
@@ -152,6 +151,8 @@ through = "pam"
                 Host(2),
                 GatewaysTitle,
                 Gateway(0),
+                LoginsTitle,
+                Login(0),
             ]
         );
         assert!(rows(&Hosts::default(), "x").is_empty());
@@ -170,7 +171,9 @@ through = "pam"
                 Row::Search,
                 Row::NoMatch,
                 Row::GatewaysTitle,
-                Row::Gateway(0)
+                Row::Gateway(0),
+                Row::LoginsTitle,
+                Row::Login(0)
             ]
         );
     }

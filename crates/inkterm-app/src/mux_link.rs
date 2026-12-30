@@ -110,7 +110,7 @@ pub(crate) fn plan_for(key: Option<u64>) -> bool {
     plan.is_some()
 }
 
-/// As [`plan_for`] for a host pane (FR-HOST-8): it attaches to a live pane, and in every other case
+/// As [`plan_for`] for a host pane (FR-HOST-10): it attaches to a live pane, and in every other case
 /// starts nothing. Returns whether it attaches.
 pub(crate) fn plan_host(key: Option<u64>) -> bool {
     plan_for(key);

@@ -23,13 +23,21 @@ but GitHub refuses to enforce the settings and CodeQL/dependency-review stop at 
 ## The password helper
 
 `inkterm-askpass` owns the saved passwords of hosts and gateways, and macOS ties them to its exact bytes
-(`docs/specs/hosts.md`, FR-HOST-6). `just dist` takes it from `target/askpass-pkg/` and builds it when it is
-not there, so **every hosted release would ship other bytes** and people would have to enter their
-passwords again. Before the first release with hosts:
+(`docs/specs/hosts.md`, FR-HOST-8). So it is not built with each release: one published file is used by
+all of them (D457). It is the asset of a release of its own, `askpass-<version>`, and `justfile` pins its
+SHA-256; `just askpass-fetch` downloads and checks it, and `just dist` stops when the file is not the pinned one.
 
-1. Try the login through the real PAM; the helper's rules may still change.
-2. Build it once (`just askpass-build`) and publish that file under a tag of its own, `askpass-v<version>`.
-3. Pin its SHA-256 in `just dist`, fetched and checked as Sparkle is.
+A new helper is needed only when `crates/inkterm-askpass` has to change. Everybody must then enter the saved
+passwords again, so say it in the release notes.
+
+1. Raise the version in `crates/inkterm-askpass/Cargo.toml`, run `just askpass-test`, then `just askpass-build`.
+2. Try that very file (`target/askpass-pkg/inkterm-askpass`) in a test build with a real login.
+3. Put its version, its SHA-256 and `just _askpass-source` into `justfile` and merge.
+4. Publish the file, **before** the release PR is merged:
+   `gh release create askpass-<version> target/askpass-pkg/inkterm-askpass --target <commit> --latest=false`
+
+`--latest=false` matters: Sparkle reads `releases/latest`, and the helper's release has no `appcast.xml`. The
+tag has no `v`, so release-plz does not take it for a version of the app.
 
 ## The ruleset
 

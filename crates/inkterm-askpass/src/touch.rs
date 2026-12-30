@@ -1,4 +1,4 @@
-//! Touch ID, or the Mac's password where there is no sensor to use (FR-HOST-7, D422).
+//! Touch ID, or the Mac's password where there is no sensor to use (FR-HOST-8, D422).
 
 use std::sync::mpsc;
 

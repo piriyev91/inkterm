@@ -137,27 +137,36 @@ These need the [shell integration](#shell-integration).
 
 ## Hosts and gateways
 
-One click opens a shell on a server behind a PAM or a jump server; the password is saved once.
+One click opens a shell on a server, also behind a jump server, a PAM or both. The way and your login are set
+up once.
 
-1. **Shell > New Gateway...**: the address of the PAM or jump server, your user and its password. For a PAM
-   the login name is built as `you@account@server`; change **Server goes in** if yours wants another form.
-2. **Shell > New Host...**: a name, the address of the end server and the gateway it goes through.
-3. Click the host in the sidebar, or use **Shell > Connect**. Touch ID asks before the password is used.
+1. **Shell > New Gateway...**: the way to your servers. Choose who you are under **Log in as** (**New
+   login...** the first time: domain, user, password), then **Jump**, **PAM**, **Jump + PAM** or **Own
+   command**, and fill the numbered servers in. The small line under each server shows the command that
+   runs there; open the line above it to change how the way goes on.
+2. **Shell > New Host...**: the address of the end server and the gateway it goes through. The way is
+   written at the bottom.
+3. Click the host in the sidebar, or use **Shell > Connect**. Touch ID asks before the password is used. When a
+   server wants a one-time code (OTP), a small window asks for it. Behind a PAM, Inkterm types the `ssh`
+   command and gives the password itself.
+
+A login is saved once and used by every gateway and host that names it: after a password change edit it in one
+place, under **LOGINS**.
 
 | Action | What it does |
 |---|---|
 | Click on a host | Connects in a new tab, or goes to the pane that is open. |
 | **Cmd+click** | Opens one more connection. |
-| Pencil, right button | Edits the host or the gateway. |
+| Pencil, right button | Edits the host, the gateway or the login. |
 | **Cmd+Shift+E**, then Down | Goes to the hosts; type to search, **Enter** connects. |
 | **Enter** on a connection that has ended | Connects again. |
 
 - The password is in the macOS Keychain and in no file. `hosts.toml`, beside `inkterm.toml`, holds only the
   list, so you can give it to a colleague.
-- One-time codes and the question about a new host key are always yours to answer, on the pane.
-- After a refused login the row whose password was refused gets a red mark and that password is not sent again by itself, so that
-  an old password cannot lock your account. Right button: **Try the Saved Password Again**, or **Edit...**
-  to type the new one.
+- One-time codes are never saved. The question about a new host key is always yours to answer, on the pane.
+- When Inkterm does not see the prompt it waits for, it types nothing, and a notice says what to type by hand.
+- A refused password is not sent again by itself, so that an old one cannot lock your account: its login gets a
+  red mark and a window asks for the new password. Right button on the login: **Try the Saved Password Again**.
 - Inkterm never checks whether a server is up; a filled dot means that you have a pane open there.
 
 ## Configuration

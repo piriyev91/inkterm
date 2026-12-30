@@ -968,7 +968,7 @@ impl Win {
         let mut started = 0;
         for (id, key, size, state) in lost {
             if state.host.is_some() {
-                // A host never connects by itself (FR-HOST-8).
+                // A host never connects by itself (FR-HOST-10).
                 self.offer_connect(id);
                 continue;
             }

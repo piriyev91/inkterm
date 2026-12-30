@@ -1,4 +1,4 @@
-//! Panes of hosts (`docs/specs/hosts.md`, FR-HOST-4, FR-HOST-8): connect, the end of a connection,
+//! Panes of hosts (`docs/specs/hosts.md`, FR-HOST-6, FR-HOST-10): connect, the end of a connection,
 //! connect again. The list, the folders and the holds are in `crate::hosts`.
 
 use std::rc::Rc;
@@ -11,7 +11,7 @@ use crate::layout::tree::PaneId;
 use super::Win;
 
 /// How long a note about a connection stays.
-const NOTE_FOR: Duration = Duration::from_secs(8);
+pub(super) const NOTE_FOR: Duration = Duration::from_secs(8);
 
 impl Win {
     /// Sends `event` to the application.
@@ -72,6 +72,7 @@ impl Win {
         if let Some(note) = &start.note {
             self.show_notice_for(id, &format!(" {note} "), NOTE_FOR);
         }
+        self.follow_host(id, start);
         self.hosts.touch();
     }
 
@@ -102,6 +103,7 @@ impl Win {
         if let Some(host) = &mut pane.host {
             host.retry = true;
         }
+        pane.host_run = None;
         pane.hold = Some(text);
         pane.snapshot_due = true;
         self.hosts.touch();

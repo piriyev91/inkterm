@@ -4,11 +4,11 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use crate::item::{Item, MAX, valid_host};
+use crate::item::{Item, MAX};
 use crate::keychain::{self, Error};
 use crate::prompt::{Answer, decide};
 use crate::secret::Secret;
-use crate::ticket::{Connection, PATIENCE, Ticket, valid_id};
+use crate::ticket::{Connection, PATIENCE, Ticket, To, valid_id};
 use crate::{parent, touch, tty};
 
 /// The folder of the connection, set by the app for `ssh`.
@@ -35,12 +35,8 @@ pub fn main() -> ExitCode {
         ["set", id] => set(id),
         ["has", id] if valid_id(id) => done(keychain::read(id).map(drop)),
         ["delete", id] if valid_id(id) => done(keychain::delete(id)),
-        ["allow", id, host] if valid_host(host) => change(id, |i| {
-            if !i.is_for(&i.user, host) {
-                i.also.push(host.to_owned());
-            }
-        }),
-        ["touch", id, on @ ("on" | "off")] => change(id, |i| i.touch = on == "on"),
+        ["touch", id, on @ ("on" | "off")] => set_touch(id, on == "on"),
+        ["give", n] => give_typed(n),
         _ => ExitCode::from(USAGE),
     }
 }
@@ -55,37 +51,81 @@ fn no_core_dump() {
     unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
 }
 
-/// Answers `ssh` (FR-HOST-7). Without an answer `ssh` is ended, not left to send an empty one.
+/// The folder of the connection this program was started for.
+fn connection() -> Option<Connection> {
+    Connection::open(Path::new(&std::env::var_os(DIR)?)).ok()
+}
+
+/// Answers `ssh` (FR-HOST-8). Without an answer `ssh` is ended, not left to send an empty one.
 fn answer(question: &str) -> ExitCode {
-    let connection = std::env::var_os(DIR).and_then(|d| Connection::open(Path::new(&d)).ok());
+    let connection = connection();
+    if let Some(c) = &connection {
+        c.passed_by(question);
+    }
     let tickets = connection.as_ref().map(Connection::tickets);
-    let logins: Vec<(&str, &str)> = tickets
+    let logins: Vec<(&Ticket, (&str, &str))> = tickets
         .iter()
         .flatten()
-        .map(|t| (t.user.as_str(), t.host.as_str()))
+        .filter_map(|t| match &t.to {
+            To::Ssh { user, host } => Some((t, (user.as_str(), host.as_str()))),
+            To::Typed { .. } => None,
+        })
         .collect();
+    let names: Vec<(&str, &str)> = logins.iter().map(|l| l.1).collect();
     let (mut echo, mut empty) = (false, false);
-    match decide(question, &logins) {
+    let mut instead = None;
+    match decide(question, &names) {
         Answer::Saved(i) => {
-            if let (Some(c), Some(t)) = (&connection, tickets.iter().flatten().nth(i)) {
+            if let (Some(c), Some((t, _)), true) = (&connection, logins.get(i), parent::is_ssh()) {
                 match saved(c, t) {
                     Saved::Password(p) => return give(&p),
                     Saved::Cancelled => {
                         parent::end_ssh();
                         return ExitCode::from(CANCELLED);
                     }
-                    Saved::None => {}
+                    Saved::None => instead = Some(t.n),
                 }
             }
         }
         Answer::Person { echo: e, empty: m } => (echo, empty) = (e, m),
     }
-    match tty::ask(question, echo) {
-        Some(typed) if empty || !typed.bytes().is_empty() => give(&typed),
+    // The question about a host key is only on the terminal: it needs the whole text (D421).
+    let shown = connection.filter(|_| !echo);
+    if let Some(c) = &shown {
+        c.asks(&tty::printable(question));
+    }
+    let typed = tty::ask(question, echo);
+    if let Some(c) = &shown {
+        c.answered();
+    }
+    match typed {
+        Some(typed) if empty || !typed.bytes().is_empty() => {
+            if let (Some(c), Some(n)) = (&shown, instead) {
+                c.spend(n);
+            }
+            give(&typed)
+        }
         _ => {
             parent::end_ssh();
             ExitCode::from(CANCELLED)
         }
+    }
+}
+
+/// Gives the app the password for the command it typed: ticket `n` (D447).
+fn give_typed(n: &str) -> ExitCode {
+    let Some(c) = connection() else {
+        return ExitCode::from(USAGE);
+    };
+    let all = c.tickets();
+    let typed = |t: &&Ticket| matches!(t.to, To::Typed { .. }) && t.n.to_string() == n;
+    let Some(t) = all.iter().find(typed) else {
+        return ExitCode::from(NO);
+    };
+    match saved(&c, t) {
+        Saved::Password(p) => give(&p),
+        Saved::Cancelled => ExitCode::from(CANCELLED),
+        Saved::None => ExitCode::from(NO),
     }
 }
 
@@ -98,27 +138,50 @@ enum Saved {
 }
 
 fn saved(c: &Connection, t: &Ticket) -> Saved {
-    if !parent::is_ssh() {
-        return Saved::None;
-    }
     c.passed_before(t.n);
     if !c.wait_clear(&t.item, PATIENCE) {
         return Saved::None;
     }
-    // The ticket comes from a file; the item has the last word on whom the password is for.
     let Ok(item) = keychain::read(&t.item) else {
         return Saved::None;
     };
-    if !item.is_for(&t.user, &t.host) {
-        return Saved::None;
-    }
-    if item.touch && !touch::confirmed(&format!("log in to {} as {}", t.host, t.user)) {
+    // The ticket comes from a file; the item has the last word on where the password may go, and
+    // the person on what is new in it (D445).
+    let to = t.to.destination();
+    let known = item.is_for(&to);
+    if (item.touch || !known) && !touch::confirmed(&reason(&t.to, known)) {
         return Saved::Cancelled;
     }
     if !c.claim(t, PATIENCE) {
         return Saved::None;
     }
+    // Read again: the person may have saved a new password while Touch ID was open or another
+    // connection had its answer open. The open mark keeps the other connections off the item.
+    let Ok(mut item) = keychain::read(&t.item) else {
+        c.take_back(t.n);
+        return Saved::None;
+    };
+    if !item.is_for(&to) {
+        item.to.push(to);
+        // Writing replaces the item, so a failure would lose the password: once more then.
+        if keychain::write(&t.item, &item).is_err() {
+            let _ = keychain::write(&t.item, &item);
+        }
+    }
     Saved::Password(item.password.clone())
+}
+
+/// What macOS writes behind "inkterm-askpass is trying to".
+fn reason(to: &To, known: bool) -> String {
+    let first = if known { "" } else { " for the first time" };
+    match to {
+        To::Ssh { user, host } => format!("log in to {host} as {user}{first}"),
+        To::Typed { route, command } => {
+            format!(
+                "give your saved password to \u{201c}{command}\u{201d}, typed behind {route}{first}"
+            )
+        }
+    }
 }
 
 fn give(answer: &Secret) -> ExitCode {
@@ -145,13 +208,19 @@ fn set(id: &str) -> ExitCode {
     let read = std::io::stdin().take(MAX as u64 + 1).read_to_end(&mut buf);
     let payload = Secret::new(buf);
     match (valid_id(id) && read.is_ok(), Item::parse(payload.bytes())) {
-        (true, Ok(item)) => done(keychain::write(id, &item)),
+        (true, Ok(mut item)) => {
+            if let Ok(old) = keychain::read(id) {
+                item.keep(&old);
+            }
+            done(keychain::write(id, &item))
+        }
         _ => ExitCode::from(USAGE),
     }
 }
 
-/// Changes an item without its password being typed again; the person confirms it.
-fn change(id: &str, f: impl FnOnce(&mut Item)) -> ExitCode {
+/// Changes when the person is asked, without the password being typed again. To be asked less
+/// often needs a yes itself.
+fn set_touch(id: &str, on: bool) -> ExitCode {
     if !valid_id(id) {
         return ExitCode::from(USAGE);
     }
@@ -159,14 +228,18 @@ fn change(id: &str, f: impl FnOnce(&mut Item)) -> ExitCode {
         Ok(i) => i,
         Err(e) => return done(Err(e)),
     };
-    let before = item.clone();
-    f(&mut item);
-    if item == before {
+    if item.touch == on {
         return ExitCode::SUCCESS;
     }
-    if before.touch && !touch::confirmed(&format!("change the saved login for {}", item.host)) {
+    if !on
+        && !touch::confirmed(&format!(
+            "use the saved password of {} without asking",
+            item.user
+        ))
+    {
         return ExitCode::from(CANCELLED);
     }
+    item.touch = on;
     done(keychain::write(id, &item))
 }
 

@@ -101,7 +101,7 @@ pub struct PaneState {
     /// panes of a monolithic run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<u64>,
-    /// The host of the pane (FR-HOST-8), by its id in `hosts.toml`. A build without hosts ignores
+    /// The host of the pane (FR-HOST-10), by its id in `hosts.toml`. A build without hosts ignores
     /// it and restores a shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,

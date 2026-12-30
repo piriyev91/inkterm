@@ -2,7 +2,7 @@
 name = "inkterm-askpass"
 description = "Inkterm's password helper: keeps the passwords of gateways in the Keychain and answers ssh's questions"
 # Its own version, not the workspace's: the helper is built once and shipped with unchanged bytes
-# (docs/specs/hosts.md, FR-HOST-6). A new build loses access to the saved passwords.
+# (docs/specs/hosts.md, FR-HOST-8). A new build loses access to the saved passwords.
 version = "1.0.0"
 edition.workspace = true
 rust-version.workspace = true

@@ -1,5 +1,5 @@
-//! The open form of a gateway or a host: what its buttons do (FR-HOST-2, FR-HOST-3). The rules are
-//! in `hosts::form`, the window in `settings::host_form`.
+//! The open form of a login, a gateway or a host: what its buttons do (FR-HOST-2 to FR-HOST-4). The
+//! rules are in `hosts::form`, the window in `settings::host_form`.
 
 use std::rc::Rc;
 
@@ -7,10 +7,13 @@ use objc2::MainThreadMarker;
 use winit::event_loop::ActiveEventLoop;
 
 use super::{App, UserEvent};
-use crate::hosts::form::{Act, Edit, Form, Job, Key};
+#[cfg(feature = "e2e-hooks")]
+use crate::hosts::form::Key;
+use crate::hosts::form::{Act, Form, Job, Kind, Look};
 use crate::hosts::helper::{Order, wipe};
+use crate::hosts::run::number;
 use crate::hosts::{FormAnswer, HostEvent};
-use crate::settings::host_form::{FormWindow, Shown, Spec};
+use crate::settings::host_form::{FormWindow, Spec};
 
 /// The form on the screen; one at a time.
 pub(super) struct OpenForm {
@@ -36,17 +39,9 @@ impl OpenForm {
     }
 }
 
-/// The next number for a form or for work of the helper.
-fn number() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
 impl App {
-    /// Opens the form of the gateway or host `id`, a new one without. A form that waits for the
-    /// helper stays.
-    pub(super) fn open_host_form(&mut self, id: Option<&str>, gateway: bool) {
+    /// Opens the form of the entry `id`, a new one without. A form that waits for the helper stays.
+    pub(super) fn open_host_form(&mut self, kind: Kind, id: Option<&str>) {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
@@ -55,7 +50,7 @@ impl App {
             inkterm_macos::macos::activate_app();
         }
         if let Some(open) = &self.host_form {
-            let same = open.form.id() == id && open.form.is_gateway() == gateway;
+            let same = open.form.id() == id && open.form.kind() == kind;
             if same || open.work.is_some() {
                 if !hidden {
                     open.view.show();
@@ -64,16 +59,19 @@ impl App {
             }
         }
         let list = self.hosts.list().clone();
-        let Some(form) = Form::new(&list, id, gateway, self.profile_names()) else {
+        let Some(form) = Form::new(&list, kind, id, self.profile_names()) else {
             return self.host_failed("This entry is no longer in the list");
         };
         let number = number();
         let proxy = self.proxy.clone();
+        let (title, intro) = form.title();
         let spec = Spec {
-            title: if gateway { "Gateway" } else { "Host" },
+            title: title.to_owned(),
+            intro: vec![intro.to_owned()],
+            save: "Save",
             fields: form.fields(&list),
             delete: form.id().is_some(),
-            connect: !gateway,
+            connect: kind == Kind::Host,
         };
         let view = FormWindow::new(
             mtm,
@@ -112,24 +110,21 @@ impl App {
 
     /// The rows follow the values.
     fn host_form_changed(&mut self) {
-        let Some(open) = &self.host_form else { return };
+        let Some(open) = &mut self.host_form else {
+            return;
+        };
         let list = self.hosts.list();
         let mut values = open.view.values();
-        open.form.settle(&list, &mut values);
+        open.form.settle(&mut values);
         open.view.set_values(&values);
-        let rows: Vec<Shown> = open
+        let looks: Vec<Look> = open
             .form
             .fields(&list)
             .iter()
-            .map(|f| Shown {
-                key: f.key,
-                on: open.form.shown(&list, &values, f.key),
-                note: open.form.note(&values, f.key),
-                hint: open.form.hint(&list, &values, f.key),
-            })
+            .map(|f| open.form.look(&list, &values, f.key))
             .collect();
-        open.view
-            .show_rows(&rows, open.form.way(&list, &values).as_deref());
+        let summary = open.form.summary(&list, &values);
+        open.view.show_rows(&looks, summary.as_deref());
     }
 
     /// Something happened in the form `id`.
@@ -147,15 +142,31 @@ impl App {
                 open.view.set_error(None, None);
                 self.host_form_changed();
             }
+            Act::Press(key) => {
+                let mut values = open.view.values();
+                open.form.press(key, &mut values);
+                open.view.set_values(&values);
+                open.view.set_error(None, None);
+                self.host_form_changed();
+            }
             Act::Save | Act::Connect => {
-                let mut password = open.view.password();
+                let mut password = open.view.secret();
                 let job = open
                     .form
                     .save(&self.hosts.list(), &open.view.values(), &password);
                 wipe(&mut password);
                 match job {
                     Ok(job) => self.host_form_run(el, job, act == Act::Connect),
-                    Err(p) => open.view.set_error(Some(&p.text), Some(Key::of(&p))),
+                    Err((key, text)) => {
+                        // It may be in a part that is closed.
+                        if let Some(key) = key {
+                            open.form.reveal(key);
+                        }
+                        self.host_form_changed();
+                        if let Some(open) = &self.host_form {
+                            open.view.set_error(Some(&text), key);
+                        }
+                    }
                 }
             }
             Act::Delete => {
@@ -235,7 +246,7 @@ impl App {
         if let Some(item) = &job.fresh {
             self.hosts.release(item);
         }
-        let edited = Rc::clone(&self.hosts).edit(|file| job.edit.apply(file));
+        let edited = Rc::clone(&self.hosts).edit(|file| job.apply(file));
         if let Err(text) = edited {
             tracing::warn!("hosts: the file was not changed");
             if let Some(open) = &self.host_form {
@@ -245,12 +256,12 @@ impl App {
         }
         self.host_form = None;
         self.hosts_shown();
-        if let (true, Edit::SetHost(h)) = (connect, &job.edit) {
-            self.host_connect(el, None, &h.id, false);
+        if let Some(host) = job.host().filter(|_| connect) {
+            self.host_connect(el, None, host, false);
         }
     }
 
-    /// `fill FIELD TEXT`, `act NAME` and `formshot FILE` of a scripted run.
+    /// `fill FIELD TEXT`, `press BUTTON`, `act NAME` and `formshot FILE` of a scripted run.
     #[cfg(feature = "e2e-hooks")]
     pub(super) fn host_form_step(&mut self, el: &ActiveEventLoop, word: &str, arg: &str) {
         let Some(open) = &self.host_form else {
@@ -261,17 +272,17 @@ impl App {
         match word {
             "fill" => {
                 let (key, text) = arg.split_once(' ').unwrap_or((arg, ""));
-                let key = match key {
-                    "name" => Key::Name,
-                    "address" => Key::Address,
-                    "user" => Key::User,
-                    "account" => Key::Account,
-                    "group" => Key::Group,
-                    "password" => Key::Password,
-                    _ => Key::Port,
+                let Some(key) = key_of(key) else {
+                    tracing::warn!(key, "hosts: unknown field");
+                    return;
                 };
                 open.view.fill(key, text);
                 self.host_form_act(el, id, Act::Changed);
+            }
+            "press" => {
+                if let Some(key) = key_of(arg) {
+                    self.host_form_act(el, id, Act::Press(key));
+                }
             }
             "act" => {
                 let act = match arg {
@@ -294,4 +305,31 @@ impl App {
             }
         }
     }
+}
+
+/// The field a script means: a name, for a server with its place behind it (`at.0`).
+#[cfg(feature = "e2e-hooks")]
+fn key_of(word: &str) -> Option<Key> {
+    let (name, at) = word.split_once('.').unwrap_or((word, "0"));
+    let i: u8 = at.parse().ok()?;
+    Some(match name {
+        "name" => Key::Name,
+        "address" => Key::Address,
+        "group" => Key::Group,
+        "through" => Key::Through,
+        "login" => Key::Login,
+        "domain" => Key::Domain,
+        "user" => Key::User,
+        "password" => Key::Password,
+        "way" => Key::Way,
+        "command" => Key::Command,
+        "at" => Key::At(i),
+        "account" => Key::Account(i),
+        "hosts" => Key::HostAccount,
+        "fold" => Key::Fold(i),
+        "remove" => Key::Card(i),
+        "add" => Key::Add,
+        "more" => Key::More,
+        _ => return None,
+    })
 }

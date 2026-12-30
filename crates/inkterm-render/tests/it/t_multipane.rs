@@ -1462,6 +1462,7 @@ fn tabbar_night() {
 
 /// The sidebar of the gallery: synthetic names only, one row per state. `hover` is the row
 /// under the pointer; `ic` turns Increase Contrast on.
+#[allow(clippy::too_many_lines, reason = "one row after the other")]
 fn gallery_sidebar(
     w: &Window,
     scheme: Scheme,
@@ -1545,6 +1546,7 @@ fn gallery_sidebar(
             x1: 220.0,
             y1: w.size.1 as f32 / SCALE,
         },
+        right: false,
         step: None,
         ready: None,
         body: SidebarBody::Expanded {
@@ -1610,6 +1612,7 @@ fn gallery_strip(w: &Window, scheme: Scheme) -> inkterm_render::chrome::SidebarS
             x1: 40.0,
             y1: w.size.1 as f32 / SCALE,
         },
+        right: false,
         step: None,
         ready: None,
         body: SidebarBody::Strip { cells },

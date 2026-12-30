@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::command::{Command, RowTarget};
 use crate::config::{
-    Detail, Presentation, STRIP_WIDTH_PT, SidebarConfig, clamp_width, presentation,
+    Detail, Presentation, STRIP_WIDTH_PT, Side, SidebarConfig, clamp_width, presentation,
 };
 use crate::error::Error;
 use crate::ids::{PaneRef, TabRef};
@@ -14,9 +14,10 @@ use crate::status::{
     self, Aggregate, Mark, PaneStatus, ProgramState, StatusTracker, WaitReason, format_elapsed,
 };
 use crate::view::{
-    BUTTON_DRAW_PT, BUTTON_HIT_PT, Button, DISCLOSURE_PT, Disclosure, HANDLE_HIT_PT, HEADER_TITLE,
-    Header, INDENT_PT, PILL_GAP_PT, PILL_PAD_PT, PILL_V_PT, ProgramText, ROW_GAP_PT, Rect, RowView,
-    STRIP_CELL_MIN_PT, SidebarView, StripCell, TITLE_X_PT, WaitingPill, row_height,
+    BUTTON_DRAW_PT, BUTTON_HIT_PT, Button, DISCLOSURE_PT, Disclosure, HANDLE_HIT_PT,
+    HANDLE_INSIDE_RIGHT_PT, HEADER_TITLE, Header, INDENT_PT, PILL_GAP_PT, PILL_PAD_PT, PILL_V_PT,
+    ProgramText, ROW_GAP_PT, Rect, RowView, STRIP_CELL_MIN_PT, SidebarView, StripCell, TITLE_X_PT,
+    WaitingPill, row_height,
 };
 
 /// The texts of a row, supplied by the app (tab titles, pane labels and cwds are app data).
@@ -326,7 +327,10 @@ impl Sidebar {
             presentation,
             width,
             rect: Rect::new(0.0, 0.0, width, input.content_h),
-            pane_origin_x: width,
+            pane_origin_x: match config.side {
+                Side::Left => width,
+                Side::Right => 0.0,
+            },
             tab_bar_hidden: presentation == Presentation::Expanded,
             handle: None,
             header: None,
@@ -340,7 +344,10 @@ impl Sidebar {
             Presentation::Strip => view.strip = self.strip_cells(input, row_h, width),
             Presentation::Expanded => {
                 view.handle = Some(Rect::new(
-                    width - HANDLE_HIT_PT / 2.0,
+                    match config.side {
+                        Side::Left => width - HANDLE_HIT_PT / 2.0,
+                        Side::Right => HANDLE_INSIDE_RIGHT_PT - HANDLE_HIT_PT,
+                    },
                     0.0,
                     HANDLE_HIT_PT,
                     input.content_h,
@@ -386,6 +393,7 @@ impl Sidebar {
                     .collect();
             }
         }
+        view.move_right(config.side.origin(input.window_w, width));
         view
     }
 

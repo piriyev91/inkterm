@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use inkterm_config::keys::Action;
+use inkterm_workspace::Side;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, class, msg_send};
@@ -223,6 +224,16 @@ fn script(scenario: &str) -> Option<Vec<(u64, Step)>> {
             (300, Report("dragging")),
             (100, Step::Key(Key::Escape)),
             (500, Report("escaped")),
+            (100, Release(Spot::Handle(40.0), 1)),
+            (500, Report("released")),
+            (100, Exit),
+        ],
+        // D461: a drag of the width handle, released.
+        "side-drag" => vec![
+            (1500, Report("start")),
+            (100, Press(Spot::Handle(0.0), 1)),
+            (50, Move(Spot::Handle(20.0))),
+            (50, Move(Spot::Handle(40.0))),
             (100, Release(Spot::Handle(40.0), 1)),
             (500, Report("released")),
             (100, Exit),
@@ -682,7 +693,14 @@ impl Win {
         let height = window.contentView()?.frame().size.height;
         let scale = self.window.scale_factor();
         let (x, y_top) = match spot {
-            Spot::Handle(dx) => (self.model.sidebar_width_pt() - 1.0 + dx, height / 2.0),
+            Spot::Handle(wider) => {
+                let side = self.model.sidebar_width_pt();
+                let x = match self.model.sidebar_side() {
+                    Side::Left => side - 1.0 + wider,
+                    Side::Right => window.contentView()?.frame().size.width - side + 1.0 - wider,
+                };
+                (x, height / 2.0)
+            }
             Spot::Tab(index) => {
                 let cell = self
                     .model
@@ -721,7 +739,11 @@ impl Win {
                 if self.model.tab_bar_visible() || side < 110.0 {
                     return None;
                 }
-                (side - 30.0, 14.0)
+                let x = match self.model.sidebar_side() {
+                    Side::Left => side - 30.0,
+                    Side::Right => window.contentView()?.frame().size.width - side + 30.0,
+                };
+                (x, 14.0)
             }
             Spot::Pane(dx, dy) => {
                 let geo = self.panes.active().geo;

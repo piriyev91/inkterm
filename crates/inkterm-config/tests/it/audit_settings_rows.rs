@@ -661,6 +661,7 @@ fn sidebar_rows_dim_with_the_mode_and_the_detail() {
     let mut r = rig("");
     for key in [
         "sidebar.mode",
+        "sidebar.side",
         "sidebar.collapsed",
         "sidebar.width",
         "sidebar.detail",
@@ -686,6 +687,7 @@ fn sidebar_rows_dim_with_the_mode_and_the_detail() {
     assert!(!dimmed(&r, "sidebar.elapsed"));
     r.s.apply(&Change::set("sidebar.mode", Val::Str("never".into())), None);
     for key in [
+        "sidebar.side",
         "sidebar.collapsed",
         "sidebar.width",
         "sidebar.detail",

@@ -24,7 +24,7 @@ use inkterm_render::model::look::{
 use inkterm_render::model::palette::ColorMode;
 use inkterm_render::model::ready::ReadyTheme;
 use inkterm_render::text::FontWeight;
-use inkterm_workspace::config::{Collapse, Detail, Mode, SidebarConfig, clamp_width};
+use inkterm_workspace::config::{Collapse, Detail, Mode, Side, SidebarConfig, clamp_width};
 
 use crate::cli::{CursorSkin, OnExit, Options, Tuning};
 use crate::convert::ColorPolicy;
@@ -372,6 +372,10 @@ pub(crate) fn sidebar_of(s: &schema::Sidebar) -> SidebarConfig {
             schema::SidebarMode::Auto => Mode::Auto,
             schema::SidebarMode::Always => Mode::Always,
             schema::SidebarMode::Never => Mode::Never,
+        },
+        side: match s.side {
+            schema::SidebarSide::Left => Side::Left,
+            schema::SidebarSide::Right => Side::Right,
         },
         collapsed: match s.collapsed {
             schema::SidebarCollapsed::Strip => Collapse::Strip,
@@ -1268,13 +1272,14 @@ mod tests {
         // The defaults of FR-SB-13 reach the workspace model unchanged.
         assert_eq!(state.sidebar_settings(), SidebarConfig::default());
         state.apply(inkterm_config::parse(
-            "[sidebar]\nmode = \"never\"\ncollapsed = \"hidden\"\nwidth = 300\n\
+            "[sidebar]\nmode = \"never\"\nside = \"right\"\ncollapsed = \"hidden\"\nwidth = 300\n\
              detail = \"minimal\"\nelapsed = true\n\
              status_motion = false\nstatus_detail = false\nlamp_points = false\n",
             Some(&file),
         ));
         let s = state.sidebar_settings();
         assert_eq!(s.mode, Mode::Never);
+        assert_eq!(s.side, Side::Right);
         assert_eq!(s.collapsed, Collapse::Hidden);
         assert!((s.width_pt - 300.0).abs() < f64::EPSILON);
         assert_eq!(s.detail, Detail::Minimal);

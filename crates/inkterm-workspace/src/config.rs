@@ -37,6 +37,37 @@ impl Mode {
     }
 }
 
+/// `sidebar.side`: the edge of the window the sidebar sits at (D460).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Side {
+    /// The left edge.
+    #[default]
+    Left,
+    /// The right edge.
+    Right,
+}
+
+impl Side {
+    /// Parses the config value. Unknown values give `None`.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            _ => None,
+        }
+    }
+
+    /// Where a sidebar `width` wide starts in a window `window_w` wide (points).
+    #[must_use]
+    pub fn origin(self, window_w: f64, width: f64) -> f64 {
+        match self {
+            Self::Left => 0.0,
+            Self::Right => (window_w - width).max(0.0),
+        }
+    }
+}
+
 /// `sidebar.collapsed`: what Cmd+B collapses to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Collapse {
@@ -90,6 +121,8 @@ impl Detail {
 pub struct SidebarConfig {
     /// `sidebar.mode`.
     pub mode: Mode,
+    /// `sidebar.side`.
+    pub side: Side,
     /// `sidebar.collapsed`.
     pub collapsed: Collapse,
     /// `sidebar.width`, in points, clamped to 160..400.
@@ -110,6 +143,7 @@ impl Default for SidebarConfig {
     fn default() -> Self {
         Self {
             mode: Mode::Auto,
+            side: Side::Left,
             collapsed: Collapse::Strip,
             width_pt: DEFAULT_WIDTH_PT,
             detail: Detail::Standard,

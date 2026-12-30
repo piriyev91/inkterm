@@ -353,6 +353,7 @@ mod tests {
             ink: 0x2A_1B_12,
             increase_contrast: false,
             rect: r(0.0, 0.0, 220.0, 600.0),
+            right: false,
             step: None,
             body: SidebarBody::Expanded {
                 header: SidebarHeader {

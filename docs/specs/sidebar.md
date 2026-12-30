@@ -311,7 +311,8 @@ its edge and remembered.
 
 ### FR-SB-5 Layout (D277)
 
-- Left edge of the window content, full content height, **beside** the pane area, never over
+- Left edge of the window content (or the right one, `sidebar.side`, `docs/specs/sidebar-side.md`), full
+  content height, **beside** the pane area, never over
   it: the viewport gains `sidebar_w` (pt); the pane area starts at `x = sidebar_w`. Every
   pane-relative placement (result marks, actors, wanderer, search pill, banners, scrollbar, lamp
   fixture, clear fall) therefore needs no change.
@@ -763,6 +764,7 @@ uses of these chords are unverified:
 ```toml
 [sidebar]
 # mode = "auto"          # "auto" (shown with 2+ workspaces), "always", "never"
+# side = "left"          # the window edge it sits at: "left" or "right" (D460)
 # collapsed = "strip"    # what Cmd+B collapses to: "strip" (40 pt status rail) or "hidden"
 # width = 220            # points, 160..400; dragging the edge changes the window's own width
 # detail = "standard"    # "standard" or "minimal" (marks only)

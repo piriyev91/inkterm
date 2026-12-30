@@ -130,7 +130,7 @@ These need the [shell integration](#shell-integration).
 | **Cmd+Ctrl+Arrows** | Resizes the pane. |
 | **Cmd+Shift+Enter** | Zooms the pane. |
 | **Cmd+1..9**, **Cmd+Shift+[ / ]** | Goes to a tab (hold Cmd to see the numbers in the sidebar). |
-| **Cmd+B** / **Cmd+Shift+E** | Shows / focuses the session sidebar. |
+| **Cmd+B** / **Cmd+Shift+E** | Shows / focuses the session sidebar. Settings > General > Sidebar keeps it open and puts it at the left or the right. |
 | **Cmd+J** | Goes to the session that waits for you the longest, in any window. |
 | **Cmd+Shift+N**, **Cmd+Ctrl+1..9** | New workspace, goes to a workspace. |
 | **Cmd+,** | Settings. |

@@ -527,6 +527,15 @@ pub static ROWS: &[Row] = &[
     Row::new(
         General,
         "Sidebar",
+        "Side",
+        "sidebar.side",
+        Segmented(&[("Left", "left"), ("Right", "right")]),
+    )
+    .hint("The edge of the window it sits at")
+    .dep(SIDEBAR_SHOWN),
+    Row::new(
+        General,
+        "Sidebar",
         "Collapse to",
         "sidebar.collapsed",
         Segmented(&[("Strip", "strip"), ("Hidden", "hidden")]),
@@ -1688,9 +1697,10 @@ mod tests {
 
     #[test]
     fn sidebar_keys_have_rows_in_one_group_after_the_ungrouped_rows() {
-        // FR-SB-13, FR-SP-8: eight rows, none file-only, one contiguous "Sidebar" group of General.
+        // FR-SB-13, FR-SP-8, D460: nine rows, none file-only, one contiguous "Sidebar" group of General.
         let keys = [
             "sidebar.mode",
+            "sidebar.side",
             "sidebar.collapsed",
             "sidebar.width",
             "sidebar.detail",

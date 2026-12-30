@@ -176,14 +176,19 @@ const BARLESS_EDITOR_PT: f64 = 220.0;
 const BARLESS_LEFT_PT: f64 = 78.0;
 
 /// Where the title editor goes when no tab cell shows the tab (one tab under `tab_bar = "auto"`,
-/// or `"never"`): in the title strip, `strip_h` points high, centred over the content right of
-/// the sidebar and never over the window buttons (bugfix-1 D-BF1-31). `(x, y_top, w, h)` in
-/// view points.
-pub(crate) fn barless_editor(view_w: f64, sidebar_w: f64, strip_h: f64) -> (f64, f64, f64, f64) {
-    let left = sidebar_w.max(BARLESS_LEFT_PT);
-    let room = (view_w - left).max(TAB_EDITOR_MIN_PT);
+/// or `"never"`): in the title strip, `strip_h` points high, centred over the content beside the
+/// sidebar and never over the window buttons (bugfix-1 D-BF1-31). `sidebar` is what the sidebar
+/// takes from the left and from the right. `(x, y_top, w, h)` in view points.
+pub(crate) fn barless_editor(
+    view_w: f64,
+    sidebar: (f64, f64),
+    strip_h: f64,
+) -> (f64, f64, f64, f64) {
+    let (from, end) = (sidebar.0, view_w - sidebar.1);
+    let left = from.max(BARLESS_LEFT_PT);
+    let room = (end - left).max(TAB_EDITOR_MIN_PT);
     let w = BARLESS_EDITOR_PT.min(room);
-    let centred = sidebar_w + (view_w - sidebar_w - w) / 2.0;
+    let centred = from + (end - from - w) / 2.0;
     (centred.max(left), 0.0, w, strip_h)
 }
 
@@ -301,7 +306,7 @@ impl Win {
             let view_w = f64::from(self.window.inner_size().width) / scale;
             let at = barless_editor(
                 view_w,
-                self.model.sidebar_width_pt(),
+                self.model.sidebar_insets_pt(),
                 f64::from(inkterm_render::model::geometry::TITLEBAR_PT),
             );
             return self.open_editor_at(at, text);
@@ -586,12 +591,29 @@ mod rename_tests {
     #[test]
     fn the_editor_without_a_bar_is_centred_in_the_title_strip() {
         // 900 pt wide, no sidebar: centred.
-        assert_eq!(barless_editor(900.0, 0.0, 28.0), (340.0, 0.0, 220.0, 28.0));
+        assert_eq!(
+            barless_editor(900.0, (0.0, 0.0), 28.0),
+            (340.0, 0.0, 220.0, 28.0)
+        );
         // The 40 pt strip of the sidebar: centred over the content right of it.
-        assert_eq!(barless_editor(900.0, 40.0, 28.0), (360.0, 0.0, 220.0, 28.0));
+        assert_eq!(
+            barless_editor(900.0, (40.0, 0.0), 28.0),
+            (360.0, 0.0, 220.0, 28.0)
+        );
+        // A sidebar at the right side: centred left of it.
+        assert_eq!(
+            barless_editor(900.0, (0.0, 220.0), 28.0),
+            (230.0, 0.0, 220.0, 28.0)
+        );
         // A narrow window: never over the window buttons, never narrower than the minimum.
-        assert_eq!(barless_editor(250.0, 0.0, 28.0), (78.0, 0.0, 172.0, 28.0));
-        assert_eq!(barless_editor(150.0, 0.0, 28.0), (78.0, 0.0, 120.0, 28.0));
+        assert_eq!(
+            barless_editor(250.0, (0.0, 0.0), 28.0),
+            (78.0, 0.0, 172.0, 28.0)
+        );
+        assert_eq!(
+            barless_editor(150.0, (0.0, 0.0), 28.0),
+            (78.0, 0.0, 120.0, 28.0)
+        );
     }
 
     #[test]

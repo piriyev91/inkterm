@@ -469,6 +469,9 @@ Implementation notes of the same change (no deviation from the SPEC): instance, 
 | D457 | FR-HOST-8, D418 | The helper is published once as `askpass-<version>`, pinned by SHA-256; `just dist` never builds it. | See the spec, section 9. | Builder, from D418; the file is the one of the trial |
 | D458 | 11 M6 build, D104 | `just dist` builds for macOS 14.0 on both architectures. | The Intel half stopped at launch; the owner keeps both platforms. | Builder |
 | D459 | 11 M6 CI, D409 | On the release PR only `gate` and `pr-title` run; `security`, `lint`, `codeql` and `dependency-review` are skipped like `test`. | It changes only the version and the changelog of a tested `main`; `gate` stays for `Cargo.lock`. | Owner (2026-12-30) |
+| D460 | FR-SS (`docs/specs/sidebar-side.md`) | `sidebar.side = "left" \| "right"`, default left. At the right side the sidebar is the same one moved, not mirrored. | The rows read the same at both sides, and the default look does not change. | Owner (2026-12-30), after a mock-up |
+| D461 | FR-SS (`docs/specs/sidebar-side.md`) | At the right side the width handle takes 8 pt of the sheet's margin and the 2 pt rule, not 5 and 5. | A centred one would take clicks from the disclosure triangles at that edge. | Builder default |
+| D462 | FR-SS (`docs/specs/sidebar-side.md`) | The Games pill keeps to the right end of the pane area, not of the window. | At the window's end it would cover the sidebar's header. | Owner (2026-12-30), in the mock-up |
 
 ## M6 closeout (WP13, 2026-11-18)
 

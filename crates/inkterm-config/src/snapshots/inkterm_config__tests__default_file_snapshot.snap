@@ -46,6 +46,8 @@ new_tab_cwd = "inherit"
 # When the sidebar shows: auto (two or more workspaces), always or never. One of: auto |
 # always | never.
 mode = "auto"
+# The window edge the sidebar sits at: left or right. One of: left | right.
+side = "left"
 # What Cmd+B collapses to: strip (a 40 pt status rail) or hidden. One of: strip | hidden.
 collapsed = "strip"
 # Width in points. Dragging the edge changes this window only. Range 160..400.

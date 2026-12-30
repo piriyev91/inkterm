@@ -85,6 +85,7 @@ const OUTSIDE_OPTIONS: &[&str] = &[
     // The sidebar state lives outside Options; the sidebar model reads these keys in P5/P6 via
     // `ConfigState::sidebar_settings`.
     "sidebar.mode",
+    "sidebar.side",
     "sidebar.collapsed",
     "sidebar.width",
     "sidebar.detail",

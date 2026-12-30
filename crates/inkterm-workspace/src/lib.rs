@@ -29,7 +29,7 @@ pub mod status;
 pub mod view;
 
 pub use command::{Command, RowTarget};
-pub use config::{Collapse, Detail, Mode, Presentation, SidebarConfig};
+pub use config::{Collapse, Detail, Mode, Presentation, Side, SidebarConfig};
 pub use error::Error;
 pub use ids::{PaneRef, SpaceId, TabRef};
 pub use nav::Dir;

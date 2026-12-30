@@ -86,9 +86,9 @@ impl Win {
         row_height(f64::from(geo.cell_h) / f64::from(geo.scale.max(0.5)))
     }
 
-    /// Lays the panel out for a sidebar whose rows start at `top` and need `spaces`, in a window
-    /// of height `full`. Returns where the workspace rows end.
-    pub(super) fn place_hosts(&self, width: f64, top: f64, full: f64, spaces: f64) -> f64 {
+    /// Lays the panel out for the sidebar at `side` (its x and width) whose rows start at `top` and
+    /// need `spaces`, in a window of height `full`. Returns where the workspace rows end.
+    pub(super) fn place_hosts(&self, side: (f64, f64), top: f64, full: f64, spaces: f64) -> f64 {
         let rows = self.host_rows();
         let ui = &self.hosts_ui;
         if rows.is_empty() {
@@ -101,7 +101,7 @@ impl Win {
         let h = panel::share(room, spaces, panel::extent(&rows, row_h));
         let y = (top + spaces).min(full - h).max(top);
         ui.reserve.set(full - y);
-        let area = PtRect::new(0.0, y, width, full - y);
+        let area = PtRect::new(side.0, y, side.1, full - y);
         *ui.panel.borrow_mut() = Some(panel::place(&rows, area, row_h, ui.scroll));
         y
     }

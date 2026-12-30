@@ -16,13 +16,13 @@ that follows the cursor. For using the app, read `docs/GUIDE.md`.
 
 `docs/handoff/` and `docs/specs/refactor-*.md` are history. Do not follow them as current state.
 
-## Current work (2026-12-28)
+## Current work (2026-12-30)
 
-- Released: v0.1.23 (the letter blast, a second game beside "Start game", D404..D408,
-  `docs/specs/letter-blast.md`; the user guide `docs/GUIDE.md`).
-- In the release after it: fewer macOS jobs in the hosted CI (D409); Break, the third choice of the
-  carried lamp (D410..D414, `docs/specs/break-glass.md`).
-- Next free decision number: D415.
+- Released: v0.1.24 (Break, the third choice of the carried lamp, D410..D414, `docs/specs/break-glass.md`;
+  fewer macOS jobs in the hosted CI, D409).
+- In the release after it: hosts, gateways and logins (D415..D458, `docs/specs/hosts.md`) with the pinned
+  password helper (`docs/RELEASING.md`).
+- Next free decision number: D459.
 
 Keep this section current. `git log` and `CHANGELOG.md` have the rest.
 
@@ -61,6 +61,8 @@ settings or its sessions.
 cargo fmt --all --check
 just clippy                # three feature sets
 cargo test --workspace --locked --offline
+just askpass-test          # after a change to the password helper; no network, no login keychain
+just e2e-hosts             # after a change to hosts and gateways; stubs, no network, no keychain
 just e2e-settings          # after a change to a setting
 just bundle                # target/release/Inkterm.app
 ```

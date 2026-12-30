@@ -20,6 +20,25 @@ but GitHub refuses to enforce the settings and CodeQL/dependency-review stop at 
    released nothing skips the job: release-plz lists every workspace crate, and the app's entry
    is the only one that means a real release.
 
+## The password helper
+
+`inkterm-askpass` owns the saved passwords of hosts and gateways, and macOS ties them to its exact bytes
+(`docs/specs/hosts.md`, FR-HOST-8). So it is not built with each release: one published file is used by
+all of them (D457). It is the asset of a release of its own, `askpass-<version>`, and `justfile` pins its
+SHA-256; `just askpass-fetch` downloads and checks it, and `just dist` stops when the file is not the pinned one.
+
+A new helper is needed only when `crates/inkterm-askpass` has to change. Everybody must then enter the saved
+passwords again, so say it in the release notes.
+
+1. Raise the version in `crates/inkterm-askpass/Cargo.toml`, run `just askpass-test`, then `just askpass-build`.
+2. Try that very file (`target/askpass-pkg/inkterm-askpass`) in a test build with a real login.
+3. Put its version, its SHA-256 and `just _askpass-source` into `justfile` and merge.
+4. Publish the file, **before** the release PR is merged:
+   `gh release create askpass-<version> target/askpass-pkg/inkterm-askpass --target <commit> --latest=false`
+
+`--latest=false` matters: Sparkle reads `releases/latest`, and the helper's release has no `appcast.xml`. The
+tag has no `v`, so release-plz does not take it for a version of the app.
+
 ## The ruleset
 
 ```

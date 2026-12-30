@@ -79,9 +79,30 @@ impl ConfigWatcher {
     ///
     /// # Errors
     /// The file-system watcher or the thread could not be created.
-    pub fn spawn<F>(path: PathBuf, on_reload: F) -> std::io::Result<Self>
+    pub fn spawn<F>(path: PathBuf, mut on_reload: F) -> std::io::Result<Self>
     where
         F: FnMut(LoadResult) + Send + 'static,
+    {
+        let file = path.clone();
+        Self::spawn_raw(path, move |read| {
+            on_reload(match read {
+                Ok((bytes, size)) => parse_sized(&bytes, size, Some(&file)),
+                Err(e) => Err(vec![Diagnostic::unplaced(
+                    Some(&file),
+                    format!("cannot read: {e}"),
+                )]),
+            });
+        })
+    }
+
+    /// As [`Self::spawn`] for any other text file (`hosts.toml`): `on_change` gets the bytes, at
+    /// most [`crate::MAX_CONFIG_BYTES`] of them, and the size of the file.
+    ///
+    /// # Errors
+    /// The file-system watcher or the thread could not be created.
+    pub fn spawn_raw<F>(path: PathBuf, on_change: F) -> std::io::Result<Self>
+    where
+        F: FnMut(std::io::Result<(Vec<u8>, u64)>) + Send + 'static,
     {
         let (tx, rx) = mpsc::channel();
         let fs_tx = tx.clone();
@@ -97,7 +118,7 @@ impl ConfigWatcher {
             watcher,
             watched: Vec::new(),
             last: Arc::clone(&last),
-            on_reload,
+            on_change,
         };
         worker.rewatch();
         let thread = std::thread::Builder::new()
@@ -136,7 +157,7 @@ struct Worker<F> {
     watcher: RecommendedWatcher,
     watched: Vec<PathBuf>,
     last: Delivered,
-    on_reload: F,
+    on_change: F,
 }
 
 /// The nearest existing directory at or above `dir`.
@@ -153,7 +174,7 @@ fn nearest_existing(dir: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-impl<F: FnMut(LoadResult)> Worker<F> {
+impl<F: FnMut(std::io::Result<(Vec<u8>, u64)>)> Worker<F> {
     fn targets(&self) -> Vec<PathBuf> {
         let mut out = Vec::new();
         let parent = self.path.parent().unwrap_or(Path::new("."));
@@ -231,8 +252,7 @@ impl<F: FnMut(LoadResult)> Worker<F> {
                     }
                     *last = Some(bytes.clone());
                 }
-                let result = parse_sized(&bytes, size, Some(&self.path));
-                (self.on_reload)(result);
+                (self.on_change)(Ok((bytes, size)));
             }
             // Deleted (or not created yet): keep the current configuration.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -240,10 +260,7 @@ impl<F: FnMut(LoadResult)> Worker<F> {
                 if let Ok(mut last) = self.last.lock() {
                     *last = None;
                 }
-                (self.on_reload)(Err(vec![Diagnostic::unplaced(
-                    Some(&self.path),
-                    format!("cannot read: {e}"),
-                )]));
+                (self.on_change)(Err(e));
             }
         }
     }

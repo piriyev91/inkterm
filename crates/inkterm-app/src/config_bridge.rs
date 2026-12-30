@@ -391,7 +391,7 @@ pub(crate) fn sidebar_of(s: &schema::Sidebar) -> SidebarConfig {
 
 /// The text of the banner for `diags` (the located diagnostics of a load), one line for the
 /// notice row: the first error (else the first warning) and how many more there are.
-fn banner_text(diags: &[Diagnostic], notes: &[String]) -> String {
+pub(crate) fn banner_text(diags: &[Diagnostic], notes: &[String]) -> String {
     let mut text = match diags.iter().find(|d| d.is_error()).or(diags.first()) {
         None => "config reloaded".to_owned(),
         Some(first) => match diags.len() - 1 {

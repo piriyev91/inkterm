@@ -1257,7 +1257,7 @@ pub(crate) fn flag() -> Option<ExitCode> {
 }
 
 /// A PNG of `view` at `scale` device pixels per point.
-fn png(view: &NSView, scale: f64) -> Result<Vec<u8>, String> {
+pub(super) fn png(view: &NSView, scale: f64) -> Result<Vec<u8>, String> {
     let rep = bitmap(view, scale)?;
     // SAFETY: an empty property dictionary is valid for PNG output.
     let data = unsafe {

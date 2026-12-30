@@ -286,7 +286,12 @@ pub fn key_window() -> KeyWindow {
         Some(w) if TERMINALS.with(|t| t.borrow().contains_key(&window_key(&w))) => {
             KeyWindow::Terminal
         }
-        Some(w) if crate::settings::is_settings_window(&w) => KeyWindow::Settings,
+        Some(w)
+            if crate::settings::is_settings_window(&w)
+                || crate::settings::host_form::is_host_form(&w) =>
+        {
+            KeyWindow::Settings
+        }
         Some(w) if GAMES.with(std::cell::Cell::get) == Some(window_key(&w)) => KeyWindow::Games,
         Some(_) => KeyWindow::Other,
     }

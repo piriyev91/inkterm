@@ -298,3 +298,18 @@ fn default_build_has_no_maze_hook() {
         cfg!(feature = "e2e-hooks")
     );
 }
+
+/// The hosts hook (`INKTERM_HOSTS_E2E`) and the paths that replace `ssh` and the password helper
+/// exist only with `e2e-hooks`: a shipped build cannot be pointed at another program.
+#[test]
+fn default_build_has_no_hosts_hook() {
+    let bin = std::fs::read(Path::new(env!("CARGO_BIN_EXE_inkterm"))).expect("read the binary");
+    for name in [
+        "INKTERM_HOSTS_E2E",
+        "INKTERM_SSH_EXE",
+        "INKTERM_ASKPASS_EXE",
+    ] {
+        let has = contains(&bin, name.as_bytes());
+        assert_eq!(has, cfg!(feature = "e2e-hooks"), "{name} present: {has}");
+    }
+}

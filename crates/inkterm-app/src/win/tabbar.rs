@@ -395,7 +395,8 @@ impl Win {
         was_open
     }
 
-    /// Label of a tab: its rename, else the focused pane's OSC 0/2 title, else the process.
+    /// Label of a tab: its rename, else the host of the focused pane, its OSC 0/2 title, or the
+    /// process.
     pub(crate) fn tab_label(&self, tab: &Tab) -> String {
         if let Some(t) = tab.title() {
             return t.to_owned();
@@ -403,6 +404,9 @@ impl Win {
         let Some(p) = self.pane_ref(tab.focused()) else {
             return String::new();
         };
+        if let Some(name) = p.host_name() {
+            return name.to_owned();
+        }
         if let Some(t) = &p.title {
             return t.clone();
         }

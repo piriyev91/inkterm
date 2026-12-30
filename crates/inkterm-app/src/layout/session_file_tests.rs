@@ -90,6 +90,7 @@ fn pane_info(models: &[Model]) -> HashMap<PaneId, PaneState> {
                     cwd: (n % 3 != 2).then(|| format!("/work/project-{n}")),
                     name: (n % 4 == 1).then(|| format!("pane {n}")),
                     key: None,
+                    ..PaneState::default()
                 },
             );
             n += 1;

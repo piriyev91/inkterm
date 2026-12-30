@@ -106,11 +106,10 @@ impl Win {
                 TermEvent::Title(t) => {
                     tracing::trace!(title = %t, "title");
                     let t = convert::sanitize_title(&t);
-                    if focused {
-                        self.window.set_title(&self.window_title(&t));
-                        self.title_rev.set(self.title_rev.get().wrapping_add(1));
-                    }
                     self.panes.at_mut(id).pane.title = Some(t);
+                    if focused {
+                        self.sync_window_title();
+                    }
                     self.force_frame = true;
                 }
                 TermEvent::ResetTitle => {
@@ -154,6 +153,9 @@ impl Win {
                             b.report(Instant::now()),
                             self.pace_line()
                         ));
+                    }
+                    if self.host_ended(id, status) {
+                        continue;
                     }
                     let close = match on_exit {
                         OnExit::Close => true,

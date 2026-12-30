@@ -5,7 +5,8 @@
 [Things to play with](#things-to-play-with) · [Lamp and page](#the-lamp-and-the-page) ·
 [Weather](#weather) · [Games](#games) · [Visitors](#visitors) · [Mouse](#mouse) ·
 [Commands and output](#commands-and-output) ·
-[Tabs, splits and workspaces](#tabs-splits-and-workspaces) · [Configuration](#configuration) ·
+[Tabs, splits and workspaces](#tabs-splits-and-workspaces) ·
+[Hosts and gateways](#hosts-and-gateways) · [Configuration](#configuration) ·
 [Shell integration](#shell-integration)
 
 On the first launch a short guide window shows the main gestures with clips; it opens again from
@@ -134,6 +135,73 @@ These need the [shell integration](#shell-integration).
 | **Cmd+Shift+N**, **Cmd+Ctrl+1..9** | New workspace, goes to a workspace. |
 | **Cmd+,** | Settings. |
 | **Cmd+Shift+/** | Opens the guide window (Help > Inkterm Guide). |
+
+## Hosts and gateways
+
+One click opens a shell on a server over SSH, also behind a jump server, a PAM or both. The way and your login
+are set up once. Three words are enough:
+
+| Word | What it is |
+|---|---|
+| **Login** | Who you are: domain, user, password. Saved once, used by every gateway and host that names it. |
+| **Gateway** | The way to your servers: the jump server, the PAM server, or both. |
+| **Host** | One server that you want to open. |
+
+### Set it up
+
+1. **Shell > New Gateway...** Give it a name. Under **Log in as** choose **New login...** the first time and
+   enter domain, user and password. Then choose **The way** and fill the numbered servers in:
+
+   | Choose | When you log in like this today |
+   |---|---|
+   | **Jump** | You log in to a jump server, and `ssh` goes through it to the host. |
+   | **PAM** | You log in to a PAM server, and the host stands in the login name: `ssh user@root@host@pam`. |
+   | **Jump + PAM** | The jump server takes you to the PAM server; there you type `ssh user@domain@host`. |
+   | **Own command** | A program of your own connects, for example `tsh`. |
+
+   **Account** is the user that the server before logs you in with, when it is not your own. The small line under each
+   server is the command that runs there: compare it with what you type today. Is it another one, for example
+   a PAM where you type `ssh` yourself? Click the line above it and change it.
+
+   ![The form of a gateway with a jump server and a PAM server, each with its address and the command that runs there](readme/hosts-gateway.webp)
+
+2. **Shell > New Host...** The address of the server, a name and a group if you like, and the gateway it goes
+   through (**None** for a server you reach directly). The whole way is written at the bottom.
+3. Click the host in the sidebar, or use **Shell > Connect**. Touch ID asks before the password is used. When a
+   server wants a one-time code (OTP), a small window asks for it. The rest goes by itself.
+
+### Every day
+
+| Action | What it does |
+|---|---|
+| Click on a host | Connects in a new tab, or goes to the pane that is open. |
+| **Cmd+click** | Opens one more connection. |
+| Pencil, right button | Edits the host, the gateway or the login. |
+| **Cmd+Shift+E**, then Down | Goes to the hosts; type to search, **Enter** connects. |
+| **Enter** on a connection that has ended | Connects again. |
+
+A filled dot means that you have a pane open there. Inkterm never checks whether a server is up.
+
+### Passwords
+
+- They are in the macOS Keychain and in no file. `hosts.toml`, beside `inkterm.toml`, holds only the list, with the
+  addresses and user names; a colleague who gets it enters a password of their own.
+- **Leave Touch ID on.** With **Never ask**, any program that runs under your user can get the password.
+- A new server or another command always asks for Touch ID first, whatever you chose.
+- One-time codes are never saved. The question about a new host key is always yours to answer, on the pane.
+- When macOS asks whether another program may read the item `dev.inkterm.Inkterm.login`, choose **Deny**.
+- Your password has changed? Pencil on the login under **LOGINS**, type the new one, **Save**. Once is enough.
+- To remove a password, delete the hosts and gateways that use the login, then the login itself.
+- Ask your company whether its password may be saved on your Mac.
+
+### When it does not connect
+
+| What you see | What to do |
+|---|---|
+| A red mark on the login | The password was refused, or nobody knows whether it was taken. It is not sent again by itself, so an old one cannot lock your account. Enter the new one, or right button on the login: **Try the Saved Password Again**. |
+| A notice that Inkterm stopped on the way | It did not see the prompt it waits for, or you began to type. Go on by hand; the notice says what to type. If it always stops there, set `prompt` for that server in `hosts.toml` ([the file](specs/hosts.md#fr-host-11-the-file)). |
+| The connection ends at once | Read what `ssh` wrote on the pane, then press **Enter** to try again. |
+| **Save** says "Choose the login of this gateway" although you chose one | Another gateway in `hosts.toml` names no login, or one that is not there. Correct or remove it there, then restart Inkterm. |
 
 ## Configuration
 

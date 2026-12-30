@@ -27,6 +27,7 @@ mod game;
 mod games_win;
 mod glass;
 mod guide;
+mod hosts;
 mod hotkey;
 mod hotkey_panel;
 #[cfg(test)]
@@ -275,6 +276,7 @@ pub fn run() -> ExitCode {
         app.set_menu(menu);
     }
     app.set_config(config);
+    app.hosts_init();
     // The global hotkey is registered before the event loop runs (see `App::register_hotkey`).
     if !app_hidden {
         app.register_hotkey();

@@ -794,6 +794,15 @@ impl Terminal {
         out
     }
 
+    /// The screen for a reader that draws nothing: the next snapshot of the renderer shows
+    /// everything as changed, so nothing is lost to it.
+    #[must_use]
+    pub fn peek(&self) -> Snapshot {
+        let out = self.snapshot();
+        self.shared.engine.lock().invalidate_damage();
+        out
+    }
+
     /// Events since the last call, in stream order.
     #[must_use]
     pub fn take_events(&self) -> Vec<TermEvent> {

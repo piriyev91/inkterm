@@ -23,7 +23,7 @@ impl Win {
                 .header
                 .as_ref()
                 .map_or(view.rect.y, |h| h.rect.y + h.rect.h);
-            let bottom = view.rect.y + view.rect.h;
+            let bottom = view.rect.y + view.rect.h - self.hosts_ui.reserve();
             Some((
                 row.label.clone(),
                 sidebar_rename::label_rect(row.rect, row.indent, top, bottom),

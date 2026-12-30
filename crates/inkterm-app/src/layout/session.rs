@@ -101,6 +101,13 @@ pub struct PaneState {
     /// panes of a monolithic run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<u64>,
+    /// The host of the pane (FR-HOST-10), by its id in `hosts.toml`. A build without hosts ignores
+    /// it and restores a shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// The connect folder of a host pane, so that a launch can tell it from a leftover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect: Option<String>,
 }
 
 /// The restored windows and the panes the caller must spawn.
@@ -217,6 +224,11 @@ fn build_node(
                     .filter(|c| !c.is_empty() && !c.contains('\0')),
                 name: state.name.as_deref().and_then(|n| sanitise_title(Some(n))),
                 key: state.key,
+                host: state
+                    .host
+                    .clone()
+                    .filter(|h| inkterm_config::hosts::valid_id(h)),
+                connect: crate::hosts::checked_nonce(state.connect.as_deref()),
             };
             panes.push((id, state));
             Some(Node::Leaf(id))

@@ -92,15 +92,26 @@ clippy:
     cargo clippy --workspace --all-targets --locked --offline -- -D warnings
     cargo clippy -p inkterm-app --all-targets --features soak --locked --offline -- -D warnings
     cargo clippy -p inkterm-app --all-targets --features e2e-hooks --locked --offline -- -D warnings
+    cargo clippy -p inkterm-askpass --all-targets --features test-keychain --locked --offline -- -D warnings
 
-# Both lines run even when the first fails (D251); the recipe still fails.
+# Every line runs even when an earlier one fails (D251); the recipe still fails.
 test:
     #!/usr/bin/env bash
     set -uo pipefail
     rc=0
     cargo test --workspace --locked --offline --no-fail-fast -- --nocapture || rc=1
     cargo test -p inkterm-app --features soak --locked --offline --no-fail-fast --lib soak:: -- --nocapture || rc=1
+    just askpass-test || rc=1
     exit "$rc"
+
+# T-HOST: the password helper with the real ssh over a pipe and a keychain file of its own. No port,
+# no network, and never the login keychain.
+askpass-test:
+    cargo test -p inkterm-askpass --features test-keychain --locked --offline
+
+# By hand: shows one Touch ID question on the screen, with a test password and no network.
+askpass-touch:
+    cargo test -p inkterm-askpass --features test-keychain --locked --offline --test it -- --ignored --nocapture touch_id_on_the_screen
 
 # `just ci fast` stage (D251): the workspace line of `clippy` only.
 clippy-fast:
@@ -224,6 +235,12 @@ e2e-actor:
 e2e-sidebar:
     cargo build --locked --offline -p inkterm-mux
     cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 sidebar_e2e::
+
+# T-HOST in the app: the real binary, hidden, with a stub for `ssh` and one for the password helper: connect, refusal
+# and hold, the forms, quit and reboot. No connection, no Keychain (needs a GUI session).
+e2e-hosts:
+    cargo build --locked --offline -p inkterm-mux
+    cargo test --locked --offline -p inkterm-app --features e2e-hooks --test it -- --ignored --test-threads=1 hosts_e2e::
 
 # Dock reopen (D-APP-REOPEN-1): the real binary, hidden, closes its last window the way the red X does and
 # the reopen request must open one again (needs a GUI session).
@@ -420,6 +437,7 @@ bundle:
     set -euo pipefail
     cargo build --release --locked -p inkterm-app -p inkterm-mux
     just sparkle
+    just askpass-fetch
     version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
     app=target/release/Inkterm.app
     rm -rf "$app"
@@ -430,6 +448,8 @@ bundle:
     cp target/release/inkterm "$app/Contents/MacOS/inkterm"
     # The session server beside the GUI (D-SS-71: the GUI starts `sibling_exe`).
     cp target/release/inkterm-mux "$app/Contents/MacOS/inkterm-mux"
+    # The password helper, byte for byte with its own signature (FR-HOST-8): it is not signed again below.
+    cp target/askpass-pin/inkterm-askpass "$app/Contents/MacOS/inkterm-askpass"
     cp assets/macos/Inkterm.icns "$app/Contents/Resources/Inkterm.icns"
     # Licences ship with the app (the OFL requires the font licence to travel with the font).
     install -m 0644 NOTICE LICENSE-MIT LICENSE-APACHE "$app/Contents/Resources/"
@@ -466,6 +486,7 @@ bundle:
     codesign --force --sign - --identifier dev.inkterm.Inkterm.mux --timestamp=none "$app/Contents/MacOS/inkterm-mux"
     codesign --force --sign - --timestamp=none "$app"
     codesign --verify --deep --strict "$app"
+    cmp target/askpass-pin/inkterm-askpass "$app/Contents/MacOS/inkterm-askpass"
     echo "bundle: $app $version ($(lipo -archs "$app/Contents/MacOS/inkterm"))"
 
 # D104, D110, SPEC 5.8: universal (arm64 + x86_64) Inkterm.app and a compressed DMG in target/dist-pkg/.
@@ -477,6 +498,9 @@ bundle:
 # `diskutil image` and is kept on purpose). The x86_64 slice is only inspected locally (no
 # Rosetta, D104); its smoke run is a CI job.
 dist_toolchain := "1.98.1"
+# As LSMinimumSystemVersion. Without it the x86_64 slice is built for a macOS so old that it looks for
+# the Swift libraries beside itself and stops at launch (D458).
+min_macos := "14.0"
 
 sparkle_version := "2.10.1"
 sparkle_sha256 := "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27"
@@ -497,11 +521,79 @@ sparkle:
     echo "{{sparkle_version}}" > "$dir/.version"
     echo "sparkle: {{sparkle_version}} in $dir"
 
+# FR-HOST-8: a saved password opens only to the bytes that saved it, so the helper is not built with
+# each release. This recipe makes a candidate; its published file, not a rebuild, is what ships.
+# Build the password helper (universal, ad-hoc signed) into target/askpass-pkg/ and print its hashes.
+askpass-build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+    export MACOSX_DEPLOYMENT_TARGET={{min_macos}}
+    export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo/registry/src=/cargo --remap-path-prefix=$(pwd -P)=/inkterm"
+    target="${CARGO_TARGET_DIR:-target}"
+    for t in aarch64-apple-darwin x86_64-apple-darwin; do
+        cargo +{{dist_toolchain}} build --profile dist --locked --offline -p inkterm-askpass --target "$t"
+    done
+    out="$target/askpass-pkg"
+    rm -rf "$out" && mkdir -p "$out"
+    bin="$out/inkterm-askpass"
+    lipo -create -output "$bin" "$target"/{aarch64,x86_64}-apple-darwin/dist/inkterm-askpass
+    codesign --force --sign - --identifier dev.inkterm.Inkterm.askpass --options runtime --timestamp=none "$bin"
+    codesign --verify --strict "$bin"
+    if grep -qa INKTERM_ASKPASS_TEST "$bin"; then echo "askpass: a test build"; exit 1; fi
+    if grep -qaF "$HOME" "$bin"; then echo "askpass: a home path is in the binary"; exit 1; fi
+    for a in arm64 x86_64; do
+        libs="$(otool -arch "$a" -L "$bin" | sed 1d)"
+        grep -q LocalAuthentication <<<"$libs" || { echo "askpass: no LocalAuthentication ($a)"; exit 1; }
+        if grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)' <<<"$libs"; then echo "askpass: a foreign library ($a)"; exit 1; fi
+        info="$(codesign -d --verbose=4 --arch "$a" "$bin" 2>&1)"
+        grep -q 'flags=.*runtime' <<<"$info" || { echo "askpass: no hardened runtime ($a)"; exit 1; }
+        echo "$a $(grep '^CDHash=' <<<"$info")"
+    done
+    shasum -a 256 "$bin"
+    just _askpass-source > "$out/source.sha256"
+
+# What the helper is built from, as one hash.
+_askpass-source:
+    @cat crates/inkterm-askpass/Cargo.toml $(find crates/inkterm-askpass/src -name '*.rs' | LC_ALL=C sort) | shasum -a 256 | cut -d' ' -f1
+
+askpass_version := "1.0.0"
+askpass_sha256 := "8541746e8d1e4ef56e24dfc05eb29c5aa84fc781eb17e459dec68880572c4c2d"
+# `just _askpass-source` of the sources it was built from.
+askpass_source := "51c673e0cfbf822ce0e9baf92d0ed5be10c043b160c1fda26a9b62c59d561dae"
+
+# `just bundle` runs it; CI runs it before the offline `just dist`. Other bytes would lose access to
+# the saved passwords (FR-HOST-8, D457), so a file with another hash is an error, never a rebuild.
+# Fetch the published password helper into target/askpass-pin/, pinned by SHA-256.
+askpass-fetch:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=target/askpass-pin
+    if ! just _askpass-check 2>/dev/null; then
+        rm -rf "$dir" && mkdir -p "$dir"
+        curl -fsSL -o "$dir/inkterm-askpass" "https://github.com/piriyev91/inkterm/releases/download/askpass-{{askpass_version}}/inkterm-askpass"
+        chmod 755 "$dir/inkterm-askpass"
+        just _askpass-check
+    fi
+    if [ "$(just _askpass-source)" != "{{askpass_source}}" ]; then
+        echo "askpass: WARNING: the sources have changed since the pinned helper {{askpass_version}} (docs/RELEASING.md)"
+    fi
+
+# The helper in target/askpass-pin/ is the published one.
+_askpass-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin=target/askpass-pin/inkterm-askpass
+    test -x "$bin" || { echo "run just askpass-fetch first" >&2; exit 1; }
+    echo "{{askpass_sha256}}  $bin" | shasum -a 256 -c - >/dev/null || { echo "askpass: $bin is not the pinned helper" >&2; exit 1; }
+    echo "askpass: {{askpass_version}} in $bin"
+
 # Build target/dist-pkg/Inkterm.app (universal, ad-hoc signed) and target/dist-pkg/Inkterm-<version>.dmg.
 dist:
     #!/usr/bin/env bash
     set -euo pipefail
     export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+    export MACOSX_DEPLOYMENT_TARGET={{min_macos}}
     # D124: no home or workspace path ships in the binary (panic locations, file!()).
     export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo/registry/src=/cargo --remap-path-prefix=$(pwd -P)=/inkterm"
     for t in aarch64-apple-darwin x86_64-apple-darwin; do
@@ -519,6 +611,9 @@ dist:
     # The session server beside the GUI (D-SS-71: the GUI starts `sibling_exe`).
     lipo -create -output "$app/Contents/MacOS/inkterm-mux" \
         target/aarch64-apple-darwin/dist/inkterm-mux target/x86_64-apple-darwin/dist/inkterm-mux
+    # The password helper, byte for byte with its own signature (FR-HOST-8): it is not signed again below.
+    just _askpass-check
+    cp target/askpass-pin/inkterm-askpass "$app/Contents/MacOS/inkterm-askpass"
     sed "s/@VERSION@/$version/g" assets/macos/Info.plist > "$app/Contents/Info.plist"
     plutil -lint -s "$app/Contents/Info.plist"
     printf 'APPL????' > "$app/Contents/PkgInfo"
@@ -559,6 +654,13 @@ dist:
     codesign --force --sign - --options runtime --identifier dev.inkterm.Inkterm.mux --timestamp=none "$app/Contents/MacOS/inkterm-mux"
     codesign --force --sign - --options runtime --entitlements assets/macos/Inkterm.entitlements --timestamp=none "$app"
     codesign --verify --deep --strict "$app"
+    cmp target/askpass-pin/inkterm-askpass "$app/Contents/MacOS/inkterm-askpass"
+    # D458: a library that is looked for beside the app and is not there stops it at launch.
+    for a in arm64 x86_64; do
+        for b in inkterm inkterm-mux; do
+            if otool -arch "$a" -L "$app/Contents/MacOS/$b" | grep -q "@rpath/libswift"; then echo "dist: $b ($a) wants its own Swift libraries"; exit 1; fi
+        done
+    done
     # D162 / SEC-7: the Settings window is native controls, no web view: WebKit is not linked.
     if otool -L "$app/Contents/MacOS/inkterm" | grep -q "WebKit"; then echo "dist: the binary links WebKit (SEC-7, D162)"; exit 1; fi
     # AC-1.5 / mux-guard: the server links no GUI framework and carries no test hook.

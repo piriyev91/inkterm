@@ -204,7 +204,8 @@ A daily-driver terminal for macOS that:
 - Kitty graphics animation and Unicode-placeholder placements; ReGIS; Tektronix.
 - Restoring scrollback content or running processes across restarts (layout and cwd only).
 - Full VoiceOver screen-reader support (see open question Q7).
-- Any network feature: no update check, telemetry, crash upload or font download.
+- Any network feature of its own: no telemetry, crash upload or font download (updates come through Sparkle,
+  connections to hosts through the system's `ssh`, SEC-7).
 - Copying anything from the reference app (section 3.1): no name, icons, artwork, fonts shipped
   by it, or sounds. The reference defines a mood, not assets.
 
@@ -1328,6 +1329,8 @@ Each requirement is testable; the test plan (section 10) references these IDs.
   and the Finder services "New Inkterm Window at Folder" / "New Inkterm Tab at Folder"
   (declared under `NSServices` in `Info.plist`) open a pane with that working directory. A
   file path opens its parent directory. Opened files are **never executed**.
+- **FR-CFG-8** Hosts, gateways and logins are in `hosts.toml` beside the config file, with the same
+  rules for reload and faults and no secret in it (`docs/specs/hosts.md`, FR-HOST-1..11, D415..D458).
 
 ### 4.7 Shell integration
 
@@ -2283,7 +2286,9 @@ Terminal output is untrusted input. Each item is a MUST with a test.
   `catch_unwind` and a parser fault closes only that pane with a visible message.
 - **SEC-7 No network.** The app opens no network sockets (no `AF_INET` / `AF_INET6`, no DNS).
   The only socket is the local IPC Unix socket of FR-CFG-6, restricted to the same uid. No
-  updater, telemetry, remote fonts or crash upload. A test runs the app under a sandbox
+  telemetry, remote fonts or crash upload. Two things reach the network outside the app's own code: Sparkle, which
+  looks for updates, and the system's `ssh`, which runs in a pane when the person connects to a host
+  (`docs/specs/hosts.md`, D416). Inkterm never checks by itself whether a host is up (D424). A test runs the app under a sandbox
   profile that denies network access and asserts normal operation. No web content either: no
   WebKit (`WKWebView`, `WebView`) and no URL loading; `just net-guard` (D138) also greps
   `WKWebView|NSURLRequest|NSURLSession` and lists `objc2-web-kit` in `net_crates`, and the dist
@@ -2294,7 +2299,8 @@ Terminal output is untrusted input. Each item is a MUST with a test.
   Logs never contain terminal content, pasted text or clipboard data unless
   `INKTERM_LOG=trace` is set explicitly. The Settings window writes only the config file
   (mode 0600, atomic rename, FR-SET-3) and its temporary file, and logs writes by outcome and key
-  name only, never the value (FR-SET-7).
+  name only, never the value (FR-SET-7). A saved password of a host or gateway is in the login Keychain and
+  nowhere else, read and written only by `inkterm-askpass` (`docs/specs/hosts.md`, FR-HOST-8).
 - **SEC-11 Environment hygiene.** The child gets no Inkterm-internal file descriptors (all
   CLOEXEC) and no build-machine paths.
 - **SEC-12 Supply chain.** `cargo deny check licenses bans sources` (offline) runs in

@@ -183,6 +183,11 @@ impl Win {
 
     /// Paste and drag-and-drop (SEC-3): bracketed when the application asked for it.
     pub(crate) fn paste_text(&mut self, text: &str) {
+        if self.hosts_ui.has_keys() {
+            // Into the search of the hosts, never into the shell behind it.
+            self.host_type(text);
+            return;
+        }
         if let Some(line) = paste::into_search(text, self.panes.active().pane.search.is_some()) {
             self.search_type(self.panes.active_id(), &line);
             return;

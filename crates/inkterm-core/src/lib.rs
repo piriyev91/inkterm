@@ -9,4 +9,5 @@
 //! - [`sidebar`]: the sidebar's pure decisions (drag and drop, keys, context menus, rename).
 #![forbid(unsafe_code)]
 
+pub mod hosts;
 pub mod sidebar;

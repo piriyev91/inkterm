@@ -16,7 +16,9 @@
 use std::fmt;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -508,6 +510,56 @@ pub fn restore(
     Ok(())
 }
 
+/// Changes a whole text file (`hosts.toml`) with `edit`, by the same checks and atomic replace as
+/// [`save`]. A missing file reads as an empty text and is made, with its folder (0700), only when
+/// `edit` succeeds. Returns the new text.
+///
+/// # Errors
+/// [`SaveError`]; an error of `edit` is [`SaveError::Edit`]. The file is untouched then.
+pub fn edit_text(
+    path: &Path,
+    policy: Policy,
+    mut edit: impl FnMut(&str) -> Result<String, String>,
+) -> Result<String, SaveError> {
+    let target = resolve(path);
+    for _ in 0..TRIES {
+        let (old, id) = match read_target(&target) {
+            Ok((text, stat, id)) => {
+                let dir_uid = std::fs::metadata(parent_of(&target)).map_or(policy.uid, |d| d.uid());
+                check(&stat, dir_uid, policy).map_err(SaveError::Refused)?;
+                (text, Some(id))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (String::new(), None),
+            Err(e) => return Err(SaveError::Refused(Refusal::Unreadable(e.to_string()))),
+        };
+        let new = edit(&old).map_err(SaveError::Edit)?;
+        if id.is_none() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent_of(&target))
+                .map_err(|e| SaveError::Io(io_text("create", parent_of(&target), &e)))?;
+        } else if new == old {
+            return Ok(new);
+        }
+        let tmp = write_temp(&target, &new)?;
+        let now = std::fs::metadata(&target).ok().map(|m| Identity::of(&m));
+        if now != id {
+            let _ = std::fs::remove_file(&tmp);
+            continue;
+        }
+        std::fs::rename(&tmp, &target).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            SaveError::Io(io_text("replace", &target, &e))
+        })?;
+        if let Ok(dir) = File::open(parent_of(&target)) {
+            let _ = dir.sync_all();
+        }
+        return Ok(new);
+    }
+    Err(SaveError::Changing)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -886,5 +938,44 @@ mod tests {
         let e = restore(&f, &saved.old, &saved.new, me(&d), &mut Real).unwrap_err();
         assert!(matches!(e, SaveError::Edit(_)), "{e:?}");
         assert!(std::fs::read_to_string(&f).unwrap().ends_with("# mine\n"));
+    }
+
+    #[test]
+    fn edit_text_makes_and_changes_a_private_file() {
+        let tmp = tempfile::Builder::new()
+            .prefix("ik-edit-")
+            .tempdir()
+            .unwrap();
+        let file = tmp.path().join("new").join("hosts.toml");
+        let policy = Policy {
+            uid: std::fs::metadata(tmp.path()).unwrap().uid(),
+        };
+        let refused = edit_text(&file, policy, |_| Err("no".to_owned()));
+        assert!(matches!(refused, Err(SaveError::Edit(m)) if m == "no"));
+        assert!(!file.exists(), "a refused edit makes nothing");
+        assert_eq!(
+            edit_text(&file, policy, |t| Ok(format!("{t}a"))).unwrap(),
+            "a"
+        );
+        assert_eq!(
+            edit_text(&file, policy, |t| Ok(format!("{t}b"))).unwrap(),
+            "ab"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "ab");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        // An outside edit between the read and the replace is read again, not lost.
+        let mut first = true;
+        let text = edit_text(&file, policy, |t| {
+            if std::mem::take(&mut first) {
+                std::fs::write(&file, "outside").unwrap();
+            }
+            Ok(format!("{t}+"))
+        });
+        assert_eq!(text.unwrap(), "outside+");
+        assert_eq!(
+            std::fs::read_dir(file.parent().unwrap()).unwrap().count(),
+            1
+        );
     }
 }

@@ -407,7 +407,7 @@ pub(crate) fn compose_title(workspaces: usize, workspace: Option<String>, title:
 }
 
 /// A view rectangle (points, top-left origin) as the renderer's rectangle.
-fn rect(r: PtRect) -> Rect {
+pub(super) fn rect(r: PtRect) -> Rect {
     Rect {
         x0: r.x as f32,
         y0: r.y as f32,
@@ -584,6 +584,7 @@ pub(crate) fn sidebar_spec(
         step: None,
         ready: None,
         body,
+        hosts: None,
     })
 }
 
@@ -689,9 +690,29 @@ impl Win {
     /// Builds the view of this window's sidebar now (FR-SB-5).
     pub(crate) fn build_sidebar_view(&self, pn: PaneId, now: Instant) -> SidebarView {
         let config = self.sidebar_config_here();
-        let input = self.sidebar_view_input(pn, &config, now);
+        let mut input = self.sidebar_view_input(pn, &config, now);
         let labels = WinLabels { win: self, now };
-        self.model.sidebar.view(&input, &labels)
+        let full = input.content_h + self.hosts_ui.reserve();
+        input.content_h = full;
+        if self.has_host_rows() {
+            // The hosts and gateways take the lower end (FR-HOST-1): the rows end where they start.
+            let (scroll, all) = (input.scroll, f64::from(f32::MAX));
+            (input.scroll, input.content_h) = (0.0, all);
+            let view = self.model.sidebar.view(&input, &labels);
+            let top = view.header.as_ref().map_or(0.0, |h| h.rect.y + h.rect.h);
+            let spaces = view.rows.last().map_or(0.0, |r| r.rect.y + r.rect.h - top);
+            input.scroll = scroll;
+            input.content_h = self.place_hosts(view.width, top, full, spaces);
+        } else {
+            self.place_hosts(0.0, 0.0, full, 0.0);
+        }
+        let mut view = self.model.sidebar.view(&input, &labels);
+        // The sidebar itself and its handle keep the window's height.
+        view.rect.h = full;
+        if let Some(handle) = &mut view.handle {
+            handle.h = full;
+        }
+        view
     }
 
     /// The view with every row (none scrolled out), for the keys that walk rows the pointer
@@ -721,7 +742,7 @@ impl Win {
         let narrow = self.model.sidebar_narrow();
         let hover = self.sidebar_paint.hover();
         let ghost = self.sidebar_paint.ghost();
-        let focus = self.sidebar_paint.focus();
+        let focus = self.sidebar_ring();
         let preview = self
             .sidebar_paint
             .row_drag()
@@ -743,6 +764,7 @@ impl Win {
                                 || !matches!(row.target, RowTarget::Space(_)))
                     };
                     spec.ready = eff.ready;
+                    spec.hosts = self.hosts_spec();
                     spec.step = step.filter(|_| view.rows.iter().any(moves));
                     self.sidebar_paint.moving.set(spec.step);
                     if let (Some((targets, glow)), SidebarBody::Expanded { rows, .. }) =
@@ -755,11 +777,13 @@ impl Win {
                     }
                     chrome::sidebar(ch, m, &spec);
                 }
-                if let Some(row) =
-                    focus.and_then(|target| view.rows.iter().find(|r| r.target == target))
-                {
+                let ring = focus
+                    .and_then(|target| view.rows.iter().find(|r| r.target == target))
+                    .map(|row| row.rect)
+                    .or_else(|| self.host_focus_rect());
+                if let Some(row) = ring {
                     let scale = f64::from(self.panes.active().geo.scale.max(0.5));
-                    for edge in focus_ring(row.rect, scale, colours.ink) {
+                    for edge in focus_ring(row, scale, colours.ink) {
                         ch.rect(edge);
                     }
                 }
@@ -792,7 +816,10 @@ impl Win {
         let Some(pane) = self.pane_ref(self.model.focused()) else {
             return;
         };
-        let title = pane.title.as_deref().unwrap_or(&pane.auto_title);
+        let title = pane
+            .host_name()
+            .or(pane.title.as_deref())
+            .unwrap_or(&pane.auto_title);
         self.window.set_title(&self.window_title(title));
         self.title_rev.set(self.title_rev.get().wrapping_add(1));
     }

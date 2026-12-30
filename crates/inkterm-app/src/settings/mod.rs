@@ -18,6 +18,7 @@ mod build;
 #[cfg(feature = "e2e-hooks")]
 pub(crate) mod burst;
 mod classes;
+pub(crate) mod host_form;
 pub(crate) mod logic;
 #[cfg(debug_assertions)]
 pub(crate) mod selftest;

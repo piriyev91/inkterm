@@ -122,6 +122,10 @@ pub(crate) struct Pane {
     /// The profile this pane was created with, `None` for the application's (SS-5). Saved with
     /// the pane, so a tab that moves to another window keeps it.
     pub(crate) profile: Option<String>,
+    /// The host this pane belongs to (`docs/specs/hosts.md`), connected or not.
+    pub(crate) host: Option<crate::hosts::HostPane>,
+    /// Its connection until the host is reached (`win/host_auto.rs`).
+    pub(crate) host_run: Option<Box<crate::hosts::run::Run>>,
     /// When the pane's shell started: the early label read counts from it (TS-5).
     pub(crate) started: Instant,
     /// The pane's first output; `None` until the reader wakes with it (TS-5).
@@ -191,6 +195,11 @@ pub(crate) fn lamp_plan(
 }
 
 impl Pane {
+    /// The host of a pane that is a connection (FR-HOST-6): its tab and window are named by it.
+    pub(crate) fn host_name(&self) -> Option<&str> {
+        self.host.as_ref().and(self.name.as_deref())
+    }
+
     /// The eased carry return steered the lamp to the cursor: store its stamp (`None`: the
     /// cursor is out of view, the stored one stays) and drop any pending reset (D245).
     pub(crate) fn lamp_returned(&mut self, stamp: Option<inkterm_render::skin::CursorStamp>) {
@@ -252,6 +261,8 @@ impl Pane {
             lamp_reset: false,
             name: None,
             profile: None,
+            host: None,
+            host_run: None,
             started: Instant::now(),
             first_output: None,
             title_read: false,

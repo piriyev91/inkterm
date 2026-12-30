@@ -631,6 +631,10 @@ pub enum Entry {
     Profiles(ProfileTarget),
     /// The "Hidden Windows" submenu (session mode, FR-SS-9), filled from the hidden windows.
     HiddenWindows,
+    /// The "Connect" submenu, filled from the hosts (`docs/specs/hosts.md`).
+    Hosts,
+    /// A command for hosts and gateways with its title.
+    Host(HostCommand, &'static str),
     /// A submenu.
     Submenu(&'static str, Vec<Entry>),
     /// A separator.
@@ -679,6 +683,11 @@ pub fn menu_bar() -> Vec<(&'static str, Vec<Entry>)> {
                 item(A::NewWorkspace),
                 Entry::Profiles(ProfileTarget::Window),
                 Entry::Profiles(ProfileTarget::Tab),
+                Separator,
+                Entry::Hosts,
+                Entry::Host(HostCommand::NewHost, "New Host..."),
+                Entry::Host(HostCommand::NewGateway, "New Gateway..."),
+                Entry::Host(HostCommand::NewLogin, "New Login..."),
                 Separator,
                 item(A::SplitRight),
                 item(A::SplitDown),
@@ -902,7 +911,68 @@ pub enum Command {
     ShowWindow(u64),
     /// "Show All Windows" of that submenu.
     ShowAllWindows,
+    /// Hosts and gateways.
+    Host(HostCommand),
 }
+
+/// What a menu item does with a host, a gateway or a login, by its id in `hosts.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostCommand {
+    /// Connects, or goes to the open pane of the host.
+    Connect(String),
+    /// Connects in one more tab.
+    Another(String),
+    /// Opens the form of a host.
+    EditHost(String),
+    /// Opens the form of a new host.
+    NewHost,
+    /// Opens the form of a gateway.
+    EditGateway(String),
+    /// Opens the form of a new gateway.
+    NewGateway,
+    /// Opens the form of a login.
+    EditLogin(String),
+    /// Opens the form of a new login.
+    NewLogin,
+    /// Sends a saved password (the name of its item) again after a refusal.
+    Release(String),
+}
+
+impl HostCommand {
+    fn menu_id(&self) -> String {
+        let (verb, id) = match self {
+            Self::Connect(i) => ("connect", i.as_str()),
+            Self::Another(i) => ("another", i.as_str()),
+            Self::EditHost(i) => ("edit_host", i.as_str()),
+            Self::NewHost => ("new_host", ""),
+            Self::EditGateway(i) => ("edit_gateway", i.as_str()),
+            Self::NewGateway => ("new_gateway", ""),
+            Self::EditLogin(i) => ("edit_login", i.as_str()),
+            Self::NewLogin => ("new_login", ""),
+            Self::Release(i) => ("release", i.as_str()),
+        };
+        format!("{HOST}{verb}:{id}")
+    }
+
+    fn decode(s: &str) -> Option<Self> {
+        let (verb, id) = s.split_once(':')?;
+        let some = |f: fn(String) -> Self| (!id.is_empty()).then(|| f(id.to_owned()));
+        match verb {
+            "connect" => some(Self::Connect),
+            "another" => some(Self::Another),
+            "edit_host" => some(Self::EditHost),
+            "edit_gateway" => some(Self::EditGateway),
+            "edit_login" => some(Self::EditLogin),
+            "release" => some(Self::Release),
+            "new_host" => id.is_empty().then_some(Self::NewHost),
+            "new_gateway" => id.is_empty().then_some(Self::NewGateway),
+            "new_login" => id.is_empty().then_some(Self::NewLogin),
+            _ => None,
+        }
+    }
+}
+
+const HOST: &str = "host:";
 
 const PROFILE_WINDOW: &str = "profile_window:";
 const SHOW_WINDOW: &str = "show_window:";
@@ -921,6 +991,7 @@ pub fn menu_id(cmd: &Command) -> String {
         Command::Profile(ProfileTarget::Tab, n) => format!("{PROFILE_TAB}{n}"),
         Command::ShowWindow(id) => format!("{SHOW_WINDOW}{id}"),
         Command::ShowAllWindows => SHOW_ALL_WINDOWS.to_owned(),
+        Command::Host(c) => c.menu_id(),
     }
 }
 
@@ -941,6 +1012,9 @@ pub fn decode(id: &str) -> Option<Command> {
     }
     if id == SHOW_ALL_WINDOWS {
         return Some(Command::ShowAllWindows);
+    }
+    if let Some(n) = id.strip_prefix(HOST) {
+        return HostCommand::decode(n).map(Command::Host);
     }
     if let Some(n) = id.strip_prefix(CONTEXT) {
         return ContextAction::ALL
@@ -969,6 +1043,7 @@ pub struct AppMenu {
     checks: Vec<(Action, CheckMenuItem)>,
     profiles: Vec<Submenu>,
     hidden_windows: Option<Submenu>,
+    hosts: Option<Submenu>,
     window_menu: Option<Submenu>,
     help_menu: Option<Submenu>,
     edit_menu: Option<Submenu>,
@@ -987,6 +1062,7 @@ struct Built {
     checks: Vec<(Action, CheckMenuItem)>,
     profiles: Vec<Submenu>,
     hidden_windows: Option<Submenu>,
+    hosts: Option<Submenu>,
 }
 
 fn system_item(s: System) -> PredefinedMenuItem {
@@ -1078,6 +1154,15 @@ fn fill(
                 built.hidden_windows = Some(sub.clone());
                 append(&sub)
             }
+            Entry::Hosts => {
+                let sub = Submenu::new("Connect", false);
+                built.hosts = Some(sub.clone());
+                append(&sub)
+            }
+            Entry::Host(cmd, title) => {
+                let id = menu_id(&Command::Host(cmd.clone()));
+                append(&MenuItem::with_id(MenuId::new(id), title, true, None))
+            }
             Entry::Submenu(title, children) => {
                 let sub = Submenu::new(*title, true);
                 fill(&|i| sub.append(i), children, shortcuts, state, built);
@@ -1129,6 +1214,7 @@ impl AppMenu {
             checks: built.checks,
             profiles: built.profiles,
             hidden_windows: built.hidden_windows,
+            hosts: built.hosts,
             window_menu,
             help_menu,
             edit_menu,
@@ -1221,6 +1307,27 @@ impl AppMenu {
                 .append(&PredefinedMenuItem::separator())
                 .and_then(|()| sub.append(&all))
             {
+                tracing::warn!("menu: {e}");
+            }
+        }
+        sub.set_enabled(!list.is_empty());
+    }
+
+    /// Replaces the items of the "Connect" submenu: one per host (`(id, title)`).
+    pub fn set_hosts(&self, list: &[(String, String)]) {
+        let Some(sub) = &self.hosts else {
+            return;
+        };
+        for old in sub.items().iter().filter_map(MenuItemKind::as_menuitem) {
+            if let Err(e) = sub.remove(old) {
+                tracing::warn!("menu: {e}");
+            }
+        }
+        for (id, title) in list {
+            let id = menu_id(&Command::Host(HostCommand::Connect(id.clone())));
+            // muda reads `&` as a mnemonic mark.
+            let title = title.replace('&', "&&");
+            if let Err(e) = sub.append(&MenuItem::with_id(MenuId::new(id), title, true, None)) {
                 tracing::warn!("menu: {e}");
             }
         }

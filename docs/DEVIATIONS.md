@@ -424,6 +424,50 @@ Implementation notes of the same change (no deviation from the SPEC): instance, 
 | D412 | FR-BG-6 | The room behind the glass takes its walls from the theme's paper under its light, made dark, and its light from the theme's lamp. | No colours to choose for each theme, and a new theme needs none. | Owner, from the builder's proposal |
 | D413 | FR-BG-10, 11 | The room scales with the window. | A break looks and costs the same at every size: about 300 pieces, 0.04 ms of motion and 2.2 ms of GPU time a frame (80 x 24 cells at 2x, release). | Builder default |
 | D414 | FR-BG-5 | Break is clear glass: the pieces are drawn from far to near and blended over the room; the paper is a film that lets light through, the ink stays. | The first version, with opaque pieces and rough bright edges, looked like ice. | Owner; the way is the builder's, from photographs of broken panes |
+| D415 | FR-HOST (`docs/specs/hosts.md`) | Hosts and gateways: the PAM or jump server is saved once, a host has only the end server's address, one click connects. | See the spec, section 9. | Owner |
+| D416 | FR-HOST (`docs/specs/hosts.md`) | The system's `ssh` makes the connection; no SSH library, no socket of the app's own (SEC-7). | See the spec, section 9. | Builder, proposed to the owner on 2026-12-29 |
+| D417 | FR-HOST (`docs/specs/hosts.md`) | Inkterm saves passwords, in the login Keychain only. | See the spec, section 9. | Owner, 2026-12-29 (OQ-3) |
+| D418 | FR-HOST (`docs/specs/hosts.md`) | A separate helper with pinned bytes owns the items. | See the spec, section 9. | Owner, 2026-12-29 (OQ-4) |
+| D419 | FR-HOST (`docs/specs/hosts.md`) | An item binds the password to one user and to the addresses the person agreed to. | See the spec, section 9. | Builder default. **Replaced by D445** |
+| D420 | FR-HOST (`docs/specs/hosts.md`) | One automatic answer per connection, then a hold: a stale password must not lock the account. | See the spec, section 9. | Builder default |
+| D421 | FR-HOST (`docs/specs/hosts.md`) | One-time codes and unknown host keys always go to the person. | See the spec, section 9. | Builder default |
+| D422 | FR-HOST (`docs/specs/hosts.md`) | Touch ID before use, once for each connection, on by default. | See the spec, section 9. | Owner, 2026-12-29 (OQ-1) |
+| D423 | FR-HOST (`docs/specs/hosts.md`) | A generated config for each connection, before the person's own. | See the spec, section 9. | Builder, from T6..T8 |
+| D424 | FR-HOST (`docs/specs/hosts.md`) | No reachability check of any kind. | See the spec, section 9. | Owner's rule |
+| D425 | FR-HOST (`docs/specs/hosts.md`) | `hosts.toml`, apart from `inkterm.toml` and `~/.ssh/config`: groups and gateways have no place in the latter. | See the spec, section 9. | Builder default |
+| D426 | FR-HOST (`docs/specs/hosts.md`) | A host pane never reconnects by itself after a reboot. | See the spec, section 9. | Builder default |
+| D427 | FR-HOST (`docs/specs/hosts.md`) | A host with a profile of its own opens a window: colours belong to a window. | See the spec, section 9. | Builder default; differs from the mock-up's "Theme" |
+| D428 | FR-HOST (`docs/specs/hosts.md`) | A host can have its own login, needed behind a jump server. | See the spec, section 9. | Builder default; not in the mock-up. **Replaced by D442** |
+| D429 | FR-HOST (`docs/specs/hosts.md`) | The sections are hidden until there is a host or a gateway. | See the spec, section 9. | Builder default (`golden_images`) |
+| D430 | FR-HOST (`docs/specs/hosts.md`) | A click on an open host goes to its pane. | See the spec, section 9. | Builder default |
+| D431 | FR-HOST (`docs/specs/hosts.md`) | The name form is `{user}@{account}@{server}` at the PAM's address; the account is set on the gateway and can differ for a host. | See the spec, section 9. | Owner (OQ-2); the fields are the builder's. **Replaced by D441; its pattern is the default of the way "in the login name"** |
+| D432 | FR-HOST (`docs/specs/hosts.md`) | Without an answer the helper ends `ssh` instead of letting it send an empty password. | See the spec, section 9. | Builder, from T13 |
+| D433 | FR-HOST (`docs/specs/hosts.md`) | The alias in the generated file is the address, not the host's name: a prompt then names what the item names. | See the spec, section 9. | Builder |
+| D434 | FR-HOST (`docs/specs/hosts.md`) | The two sections have a scroll of their own. | See the spec, section 9. | Builder default; the mock-up scrolls the whole sidebar |
+| D435 | FR-HOST (`docs/specs/hosts.md`) | The search field belongs to the sidebar's keyboard mode, not to AppKit. | See the spec, section 9. | Builder default |
+| D436 | FR-HOST (`docs/specs/hosts.md`) | The form is a window of its own with Delete, Cancel and Save, not a sheet in the page. | See the spec, section 9. | Builder default; differs from the mock-up |
+| D437 | FR-HOST (`docs/specs/hosts.md`) | A connection is named by its host everywhere, over the title the server sets. | See the spec, section 9. | Builder default |
+| D438 | FR-HOST (`docs/specs/hosts.md`) | Save: the helper first, the file second. | See the spec, section 9. | Builder default |
+| D439 | FR-HOST (`docs/specs/hosts.md`) | The search field has the tone of a selected row: on the tint of the `+` the text fell under 4.5:1 in seven schemes. | See the spec, section 9. | Builder, from the contrast table |
+| D440 | FR-HOST (`docs/specs/hosts.md`) | WP2 and WP3 before the login through the real PAM. | See the spec, section 9. | Owner, 2026-12-29 |
+| D441 | FR-HOST (`docs/specs/hosts.md`) | A gateway is a list of servers, each with one of three ways to the next: in the login name, `ProxyJump`, a typed command; or it is an own command. | It must fit other companies; the ways are the builder's. | Owner, 2026-12-29 |
+| D442 | FR-HOST (`docs/specs/hosts.md`) | A login (domain, user, password) is an entry of its own, saved once and used wherever it is needed. | See the spec, section 9. | Owner, 2026-12-29 |
+| D443 | FR-HOST (`docs/specs/hosts.md`) | Inkterm types the command on the server on the way and answers its password question. | See the spec, section 9. | Owner, 2026-12-29 |
+| D444 | FR-HOST (`docs/specs/hosts.md`) | Behind "in the login name" and "typed" only "typed" can follow. | The local `ssh` does not reach further. | Builder |
+| D445 | FR-HOST (`docs/specs/hosts.md`) | An item learns its destinations: the first use for each needs Touch ID, whatever the login says. | See the spec, section 9. | Builder default |
+| D446 | FR-HOST (`docs/specs/hosts.md`) | The destination of a typed password is the hop and the full command, not the end address alone. | See the spec, section 9. | Builder default |
+| D447 | FR-HOST (`docs/specs/hosts.md`) | For a typed question the helper hands the password to the app through a pipe. | The terminal belongs to the app. | Builder |
+| D448 | FR-HOST (`docs/specs/hosts.md`) | The typed part stops when the person types, when it is unsure and after a time limit; it fails by doing nothing. | See the spec, section 9. | Builder default |
+| D449 | FR-HOST (`docs/specs/hosts.md`) | A typed password follows the same marks and hold as one of `ssh`. | See the spec, section 9. | Builder default |
+| D450 | FR-HOST (`docs/specs/hosts.md`) | Codes and passwords are asked in a small window as well as on the pane. | See the spec, section 9. | Owner, 2026-12-29 |
+| D451 | FR-HOST (`docs/specs/hosts.md`) | A password from that window is saved only after it was accepted. | See the spec, section 9. | Builder default |
+| D452 | FR-HOST (`docs/specs/hosts.md`) | `{user}` at the first server, `{login}` with the domain behind it; both can be changed. | See the spec, section 9. | Owner's way; the tokens are the builder's |
+| D453 | FR-HOST (`docs/specs/hosts.md`) | At most four servers on a way. | See the spec, section 9. | Builder default |
+| D454 | FR-HOST (`docs/specs/hosts.md`) | A new login can be written in the gateway's and the host's form. | See the spec, section 9. | Builder default; the mock-up has it for the host |
+| D455 | FR-HOST (`docs/specs/hosts.md`) | The texts that find a prompt can be set in the file only. | See the spec, section 9. | Builder default |
+| D456 | FR-HOST (`docs/specs/hosts.md`) | No migration: the first version's file was never released. | See the spec, section 9. | Builder |
+| D457 | FR-HOST-8, D418 | The helper is published once as `askpass-<version>`, pinned by SHA-256; `just dist` never builds it. | See the spec, section 9. | Builder, from D418; the file is the one of the trial |
+| D458 | 11 M6 build, D104 | `just dist` builds for macOS 14.0 on both architectures. | The Intel half stopped at launch; the owner keeps both platforms. | Builder |
 
 ## M6 closeout (WP13, 2026-11-18)
 

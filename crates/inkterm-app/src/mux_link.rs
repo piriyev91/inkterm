@@ -110,6 +110,19 @@ pub(crate) fn plan_for(key: Option<u64>) -> bool {
     plan.is_some()
 }
 
+/// As [`plan_for`] for a host pane (FR-HOST-10): it attaches to a live pane, and in every other case
+/// starts nothing. Returns whether it attaches.
+pub(crate) fn plan_host(key: Option<u64>) -> bool {
+    plan_for(key);
+    NEXT.with(|n| {
+        let live = matches!(n.get(), Some(Plan::Attach(_)));
+        if !live {
+            n.set(Some(Plan::Placeholder));
+        }
+        live
+    })
+}
+
 /// The next spawn attaches to the live pane `key` (an orphan, D-SS-10).
 pub(crate) fn plan_attach(key: u64) {
     if let Ok(mut m) = MODEL.lock()

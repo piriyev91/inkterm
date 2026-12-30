@@ -17,7 +17,7 @@ integration.
 
 **[Download](https://github.com/piriyev91/inkterm/releases)** ·
 [Claude Code](#made-for-claude-code) · [Looks](#forty-one-looks) ·
-[Things to play with](#things-to-play-with) · [Install](#install)
+[SSH](#ssh-in-one-click) · [Things to play with](#things-to-play-with) · [Install](#install)
 
 ## Made for Claude Code
 
@@ -72,6 +72,22 @@ The picture turns soft and dim behind letters, so text stays easy to read. **Set
 Background** has the blur, the strength, that calm behind text, and how dark it gets where the lamp
 does not reach.
 
+## SSH in one click
+
+![Hosts, gateways and logins in the sidebar; the form of a host with the whole way written under it: jump server, PAM server, host](docs/readme/hosts.webp)
+
+Servers behind a jump server, a PAM gateway or both: set the way and your login up once, then click.
+
+- **One login, saved once.** Domain, user and password; every gateway and host uses it.
+- **The way is up to you.** Jump server, PAM, both, up to four servers, or a command of your own such as `tsh`.
+  Where a server wants the next `ssh` typed by hand, Inkterm types it.
+- **Only the one-time code is left to type**, in a small window. It is never saved.
+- **The password stays in the macOS Keychain**, behind Touch ID, and goes only to servers you have agreed to.
+  A refused one is not sent again, so an old password does not lock your account.
+
+Start with **Shell > New Gateway...**, or **Shell > New Host...** for a server you reach directly.
+[Step by step in the user guide](docs/GUIDE.md#hosts-and-gateways).
+
 ## Things to play with
 
 Clear the screen and the letters fall off the page. Pick the lamp up with the mouse and it becomes a
@@ -97,6 +113,8 @@ animations have their own switches in Settings, and macOS Reduce Motion is respe
   scrollback, kitty keyboard protocol, modifyOtherKeys, bracketed paste, mouse reporting.
 - **Work**: tabs, n-pane splits, a session sidebar with workspaces, profiles, live-reloaded TOML
   configuration, session restore (layout and working directories).
+- **Hosts**: servers behind jump servers and PAM gateways in the sidebar, one click to connect; passwords
+  stay in the macOS Keychain behind Touch ID ([how to set it up](docs/GUIDE.md#hosts-and-gateways)).
 - **Text**: selection with copy-on-select, search with regular expressions, links (OSC 8 and
   detected URLs), a paste guard for multi-line and control-character input.
 - **Shell integration**: OSC 133 marks, prompt jumps, result marks, command-finished

@@ -7,6 +7,7 @@ mod audit_e2e_features;
 mod audit_e2e_settings;
 mod fall_e2e;
 mod hook_guard;
+mod hosts_e2e;
 mod hotkey_lifecycle;
 mod lamp_e2e;
 mod lib_api;

@@ -106,6 +106,8 @@ pub(crate) enum Dispatch {
     Context(ContextAction),
     /// An item of a sidebar context menu on the clicked window.
     Sidebar(inkterm_core::sidebar::menu::Cmd),
+    /// Hosts and gateways (needs no terminal window).
+    Host(menu::HostCommand),
 }
 
 /// Routes a menu command (pure, so the table is tested without AppKit). Every id the menus
@@ -129,6 +131,7 @@ pub(crate) fn dispatch(cmd: &Command) -> Dispatch {
         Command::Action(a) => Dispatch::Window(*a),
         Command::Context(c) => Dispatch::Context(*c),
         Command::Sidebar(c) => Dispatch::Sidebar(*c),
+        Command::Host(c) => Dispatch::Host(c.clone()),
         Command::ShowWindow(id) => Dispatch::ShowWindow(*id),
         Command::ShowAllWindows => Dispatch::ShowAllWindows,
         // Tabs arrive with P3; a profile tab opens a window until then, as `Tab` requests do.
@@ -397,6 +400,11 @@ impl MenuBar {
         self.shared.menu.set_hidden_windows(list);
     }
 
+    /// The Shell menu's "Connect" group.
+    pub(crate) fn set_hosts(&self, list: &[(String, String)]) {
+        self.shared.menu.set_hosts(list);
+    }
+
     pub(crate) fn sync_key_window(&self, selection: bool, workspace: menu::WorkspaceMenu) {
         self.shared.selection.set(selection);
         self.shared.workspace.set(workspace);
@@ -530,6 +538,40 @@ pub(crate) fn show_sidebar_context(
     true
 }
 
+/// Pops the context menu of a host or a gateway: `items` are the command, the title and whether it
+/// is enabled; `None` is a separator. A chosen item arrives as [`UserEvent::Menu`].
+pub(crate) fn show_host_context(
+    window: &Window,
+    items: &[Option<(menu::HostCommand, &'static str, bool)>],
+    data: ContextData,
+    (x, y): (f64, f64),
+) {
+    let Some(view) = responder::ns_view(window) else {
+        return;
+    };
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    let menu = muda::Menu::new();
+    for item in items {
+        let added = match item {
+            Some((cmd, title, enabled)) => {
+                let id = menu::menu_id(&Command::Host(cmd.clone()));
+                menu.append(&MenuItem::with_id(MenuId::new(id), title, *enabled, None))
+            }
+            None => menu.append(&PredefinedMenuItem::separator()),
+        };
+        if let Err(e) = added {
+            tracing::warn!("hosts menu: {e}");
+        }
+    }
+    CONTEXT.with(|c| *c.borrow_mut() = Some(data));
+    // SAFETY: `view` is the live content view of `window` (borrowed for this call) and we are
+    // on the main thread (checked above).
+    unsafe { menu::show_context(&menu, view.as_ptr().cast_const(), x, y) };
+    CONTEXT.with(|c| *c.borrow_mut() = None);
+}
+
 /// Whether a mouse press is a context-menu click: a right press, or a Ctrl press (AppKit
 /// reports a Ctrl-click as a left press with Ctrl held) without Cmd (Cmd-click follows links,
 /// FR-LNK-1). Whether the application owns the mouse is [`Win::context_menu_wanted`]'s call.
@@ -560,6 +602,21 @@ mod tests {
                         out.push(menu::menu_id(&Command::ShowWindow(7)));
                         out.push(menu::menu_id(&Command::ShowAllWindows));
                     }
+                    Entry::Hosts => {
+                        use menu::HostCommand as H;
+                        let id = || "db-01".to_owned();
+                        for c in [
+                            H::Connect(id()),
+                            H::Another(id()),
+                            H::EditHost(id()),
+                            H::EditGateway(id()),
+                            H::EditLogin(id()),
+                            H::Release(id()),
+                        ] {
+                            out.push(menu::menu_id(&Command::Host(c)));
+                        }
+                    }
+                    Entry::Host(c, _) => out.push(menu::menu_id(&Command::Host(c.clone()))),
                     Entry::Submenu(_, children) => walk(children, out),
                     Entry::System(_) | Entry::Separator => {}
                 }
@@ -614,6 +671,7 @@ mod tests {
                 Dispatch::QuitEndSessions => {
                     assert_eq!(cmd, Command::Action(Action::QuitEndSessions));
                 }
+                Dispatch::Host(c) => assert_eq!(cmd, Command::Host(c)),
                 Dispatch::ShowWindow(id) => assert_eq!(cmd, Command::ShowWindow(id)),
                 Dispatch::ShowAllWindows => assert_eq!(cmd, Command::ShowAllWindows),
                 Dispatch::Settings => assert_eq!(cmd, Command::Action(Action::OpenSettings)),

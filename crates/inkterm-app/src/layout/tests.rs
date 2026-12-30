@@ -914,6 +914,22 @@ fn sidebar_offsets_bar_and_sheets_from_its_inner_edge() {
     );
 }
 
+/// D460: at the right side the bar and the sheets start at the window's left edge and end at the
+/// sidebar's inner edge, with the same sizes as at the left side.
+#[test]
+fn a_sidebar_at_the_right_side_leaves_the_left_part() {
+    let t = Tab::new(TabId(1), PaneId(1));
+    let mut v = vp(1200.0, 800.0, 2.0);
+    v.desk_margin = 12.0;
+    v.title_inset = 28.0;
+    v.tab_bar = true;
+    v.sidebar_w = 220.0;
+    v.sidebar_side = inkterm_workspace::Side::Right;
+    let c = t.layout(&v);
+    assert_eq!(c.tab_bar, Some(PxRect::new(0, 56, 1960, 60)));
+    assert_eq!(c.area, PxRect::new(24, 140, 1912, 1436));
+}
+
 /// A sidebar wider than the window cannot push the sheet past the window edge.
 #[test]
 fn sidebar_wider_than_window_leaves_an_empty_area() {

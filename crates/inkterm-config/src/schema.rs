@@ -1384,6 +1384,16 @@ config_enum! {
 }
 
 config_enum! {
+    /// `sidebar.side` (D460): the window edge the sidebar sits at.
+    SidebarSide default Left {
+        /// The left edge.
+        Left = "left",
+        /// The right edge.
+        Right = "right",
+    }
+}
+
+config_enum! {
     /// `sidebar.collapsed` (FR-SB-5): what Cmd+B collapses to.
     SidebarCollapsed default Strip {
         /// A 40 pt strip with one cell per workspace.
@@ -1412,6 +1422,8 @@ config_enum! {
 pub struct Sidebar {
     /// When the sidebar is shown.
     pub mode: SidebarMode,
+    /// The window edge the sidebar sits at.
+    pub side: SidebarSide,
     /// What Cmd+B collapses to.
     pub collapsed: SidebarCollapsed,
     /// Width in points.
@@ -1432,6 +1444,7 @@ impl Default for Sidebar {
     fn default() -> Self {
         Self {
             mode: SidebarMode::Auto,
+            side: SidebarSide::Left,
             collapsed: SidebarCollapsed::Strip,
             width: 220,
             detail: SidebarDetail::Standard,
@@ -1709,6 +1722,8 @@ pub static FIELDS: &[Field] = &[
         "Working directory of a new tab: the focused pane's or home."),
     field!("sidebar"."mode" => sidebar.mode: Kind::Enum(SidebarMode::NAMES),
         "When the sidebar shows: auto (two or more workspaces), always or never."),
+    field!("sidebar"."side" => sidebar.side: Kind::Enum(SidebarSide::NAMES),
+        "The window edge the sidebar sits at: left or right."),
     field!("sidebar"."collapsed" => sidebar.collapsed: Kind::Enum(SidebarCollapsed::NAMES),
         "What Cmd+B collapses to: strip (a 40 pt status rail) or hidden."),
     field!("sidebar"."width" => sidebar.width: int(160, 400),
@@ -2023,6 +2038,7 @@ mod tests {
     fn sidebar_defaults_are_the_spec_defaults() {
         let s = Config::default().sidebar;
         assert_eq!(s.mode, SidebarMode::Auto);
+        assert_eq!(s.side, SidebarSide::Left);
         assert_eq!(s.collapsed, SidebarCollapsed::Strip);
         assert_eq!(s.width, 220);
         assert_eq!(s.detail, SidebarDetail::Standard);
@@ -2032,13 +2048,14 @@ mod tests {
     #[test]
     fn sidebar_values_parse_clamp_and_reject_unknown_names() {
         let l = crate::parse::parse(
-            "[sidebar]\nmode = \"always\"\ncollapsed = \"hidden\"\nwidth = 900\n\
+            "[sidebar]\nmode = \"always\"\nside = \"right\"\ncollapsed = \"hidden\"\nwidth = 900\n\
              detail = \"minimal\"\nelapsed = true\n",
             None,
         )
         .expect("accepted");
         let s = &l.config.sidebar;
         assert_eq!(s.mode, SidebarMode::Always);
+        assert_eq!(s.side, SidebarSide::Right);
         assert_eq!(s.collapsed, SidebarCollapsed::Hidden);
         assert_eq!(s.width, 400);
         assert_eq!(s.detail, SidebarDetail::Minimal);
@@ -2049,6 +2066,7 @@ mod tests {
         let narrow = crate::parse::parse("[sidebar]\nwidth = 100\n", None).expect("accepted");
         assert_eq!(narrow.config.sidebar.width, 160);
         assert!(crate::parse::parse("[sidebar]\nmode = \"sometimes\"\n", None).is_err());
+        assert!(crate::parse::parse("[sidebar]\nside = \"top\"\n", None).is_err());
         assert!(crate::parse::parse("[sidebar]\ncollapsed = \"strip \"\n", None).is_err());
         assert!(crate::parse::parse("[sidebar]\nelapsed = 1\n", None).is_err());
     }

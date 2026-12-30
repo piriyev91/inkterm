@@ -112,6 +112,8 @@ restore=false
 new_tab_home=true
 [file sidebar.mode = "always"]
 (no change)
+[file sidebar.side = "right"]
+(no change)
 [file sidebar.collapsed = "hidden"]
 (no change)
 [file sidebar.width = 160]

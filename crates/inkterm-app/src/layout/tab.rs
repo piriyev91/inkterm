@@ -3,6 +3,7 @@
 use super::geom::{Axis, Direction, Edges, PxRect, Rect, to_px, to_px_ceil};
 use super::tree::{Divider, DividerId, PaneId, SplitTree};
 use super::{DIVIDER_HIT_PT, DIVIDER_PT, TAB_BAR_PT, TITLE_MAX_CHARS};
+use inkterm_workspace::Side;
 
 /// Identifier of a tab, unique across all windows of the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -24,9 +25,11 @@ pub struct Viewport {
     pub tab_bar: bool,
     /// Minimum sheet size (see [`super::min_pane_size`]).
     pub min_pane: (f64, f64),
-    /// Width of the sidebar at the window's left edge, in points (FR-SB-5). The pane area and
-    /// the tab bar start at its right edge; 0 when no sidebar is drawn.
+    /// Width of the sidebar, in points (FR-SB-5). The pane area and the tab bar take the rest of
+    /// the window; 0 when no sidebar is drawn.
     pub sidebar_w: f64,
+    /// The window edge the sidebar sits at (D460).
+    pub sidebar_side: Side,
 }
 
 impl Viewport {
@@ -42,6 +45,7 @@ impl Viewport {
             tab_bar: false,
             min_pane: (0.0, 0.0),
             sidebar_w: 0.0,
+            sidebar_side: Side::Left,
         }
     }
 
@@ -74,14 +78,18 @@ impl Viewport {
         let w = to_px(self.width, s);
         let h = to_px(self.height, s);
         let m = to_px(self.desk_margin.clamp(0.0, 40.0), s);
-        // FR-SB-5 / D-SB-x: the sidebar is flush at the left edge; the tab bar and the sheets
-        // start at its inner edge, and the sheet keeps its desk margin from there.
+        // FR-SB-5 / D-SB-x: the sidebar is flush at its window edge; the tab bar and the sheets
+        // end at its inner edge, and the sheet keeps its desk margin from there.
         let side = to_px(self.sidebar_w, s).clamp(0, w);
         let avail = w - side;
+        let left = match self.sidebar_side {
+            Side::Left => side,
+            Side::Right => 0,
+        };
         let inset = to_px(self.title_inset, s).min(h);
         let (bar, top) = if self.tab_bar {
             let tb = to_px(TAB_BAR_PT, s).min(h - inset);
-            (Some(PxRect::new(side, inset, avail, tb)), inset + tb + m)
+            (Some(PxRect::new(left, inset, avail, tb)), inset + tb + m)
         } else if m > 0 {
             (None, inset + m)
         } else {
@@ -91,7 +99,7 @@ impl Viewport {
         let top = top.min(h);
         let m_x = m.min(avail / 2);
         let area = PxRect::new(
-            side + m_x,
+            left + m_x,
             top,
             (avail - 2 * m_x).max(0),
             (h - top - m).max(0),

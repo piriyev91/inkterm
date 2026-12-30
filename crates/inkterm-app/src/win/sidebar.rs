@@ -20,7 +20,7 @@ use inkterm_render::window::Chrome;
 use inkterm_workspace::Presentation;
 use inkterm_workspace::space::cwd_name;
 use inkterm_workspace::view::{Rect as PtRect, RowView, StripCell};
-use inkterm_workspace::{Labels, Mark, PaneRef, RowTarget, SidebarView, Space, TabRef};
+use inkterm_workspace::{Labels, Mark, PaneRef, RowTarget, Side, SidebarView, Space, TabRef};
 
 use super::Win;
 use super::sidebar_focus::focus_ring;
@@ -58,17 +58,18 @@ struct Cached {
     view: SidebarView,
 }
 
-/// A press on the sidebar handle: where it landed and the offset that keeps the grab point
-/// under the pointer (`grab` = width minus the press x), so the width does not jump at the
-/// drag's start.
+/// A press on the sidebar handle: where it landed and the width then, so the width follows the
+/// pointer's travel and does not jump at the drag's start.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct HandlePress {
     /// The press x in points.
     pub(crate) x: f64,
     /// The press y in points.
     pub(crate) y: f64,
-    /// The width minus the press x, in points.
-    pub(crate) grab: f64,
+    /// The sidebar's width at the press, in points.
+    pub(crate) width: f64,
+    /// The sidebar's side: at the right one the width grows to the left (D461).
+    pub(crate) side: Side,
 }
 
 /// A press on a sidebar row: where it landed and which row it is (FR-SB-10).
@@ -544,6 +545,7 @@ fn cell(c: &StripCell) -> SidebarCell {
 /// becomes the index of its row in view.
 pub(crate) fn sidebar_spec(
     view: &SidebarView,
+    side: Side,
     colours: Colours,
     hover: Option<RowTarget>,
     chips: Chips,
@@ -581,6 +583,7 @@ pub(crate) fn sidebar_spec(
         ink: colours.ink,
         increase_contrast: colours.contrast,
         rect: rect(view.rect),
+        right: side == Side::Right,
         step: None,
         ready: None,
         body,
@@ -702,9 +705,9 @@ impl Win {
             let top = view.header.as_ref().map_or(0.0, |h| h.rect.y + h.rect.h);
             let spaces = view.rows.last().map_or(0.0, |r| r.rect.y + r.rect.h - top);
             input.scroll = scroll;
-            input.content_h = self.place_hosts(view.width, top, full, spaces);
+            input.content_h = self.place_hosts((view.rect.x, view.width), top, full, spaces);
         } else {
-            self.place_hosts(0.0, 0.0, full, 0.0);
+            self.place_hosts((0.0, 0.0), 0.0, full, 0.0);
         }
         let mut view = self.model.sidebar.view(&input, &labels);
         // The sidebar itself and its handle keep the window's height.
@@ -742,6 +745,7 @@ impl Win {
         let narrow = self.model.sidebar_narrow();
         let hover = self.sidebar_paint.hover();
         let ghost = self.sidebar_paint.ghost();
+        let side = self.model.sidebar_side();
         let focus = self.sidebar_ring();
         let preview = self
             .sidebar_paint
@@ -756,7 +760,9 @@ impl Win {
             narrow,
             || self.build_sidebar_view(self.panes.active_id(), now),
             |view| {
-                if let Some(mut spec) = sidebar_spec(view, colours, hover, self.sidebar_chips()) {
+                if let Some(mut spec) =
+                    sidebar_spec(view, side, colours, hover, self.sidebar_chips())
+                {
                     // Only the rows in view move, and only in the expanded sidebar (FR-SP-6).
                     let moves = |row: &RowView| {
                         matches!(row.mark, Some(Mark::Working | Mark::Waiting))
@@ -789,7 +795,7 @@ impl Win {
                 }
                 if let Some(width) = ghost {
                     let scale = f64::from(self.panes.active().geo.scale.max(0.5));
-                    ch.rect(ghost_line(view.rect, width, scale, colours.ink));
+                    ch.rect(ghost_line(view.rect, side, width, scale, colours.ink));
                 }
                 if let Some(preview) = preview {
                     let scale = f64::from(self.panes.active().geo.scale.max(0.5));
@@ -1050,7 +1056,8 @@ mod tests {
     fn a_running_single_pane_tab_shows_its_elapsed_time_on_its_row() {
         let sidebar = two_tabs();
         let view = view_of(&sidebar, Duration::from_secs(5), &Names);
-        let spec = sidebar_spec(&view, colours(Scheme::Paper), None, Chips::Off).expect("shown");
+        let spec = sidebar_spec(&view, Side::Left, colours(Scheme::Paper), None, Chips::Off)
+            .expect("shown");
         let tab = row_of(&spec, "tab2");
         assert_eq!(tab.elapsed.as_deref(), Some("5s"));
         assert_eq!(tab.mark, Some(StatusMark::Running));
@@ -1066,14 +1073,16 @@ mod tests {
         let sidebar = two_tabs();
         let view = view_of(&sidebar, Duration::ZERO, &Names);
         let hover = Some(RowTarget::Tab(TabRef::new(2)));
-        let spec = sidebar_spec(&view, colours(Scheme::Paper), hover, Chips::Off).expect("shown");
+        let spec = sidebar_spec(&view, Side::Left, colours(Scheme::Paper), hover, Chips::Off)
+            .expect("shown");
         let SidebarBody::Expanded { rows, hover, .. } = &spec.body else {
             panic!("expanded");
         };
         let index = rows.iter().position(|r| r.label == "tab2");
         assert_eq!(*hover, index);
         assert!(hover.is_some());
-        let none = sidebar_spec(&view, colours(Scheme::Paper), None, Chips::Off).expect("shown");
+        let none = sidebar_spec(&view, Side::Left, colours(Scheme::Paper), None, Chips::Off)
+            .expect("shown");
         let SidebarBody::Expanded { hover, .. } = &none.body else {
             panic!("expanded");
         };
@@ -1090,7 +1099,7 @@ mod tests {
             ink: 0x00E6_DAC6,
             contrast: true,
         };
-        let spec = sidebar_spec(&view, night, None, Chips::Off).expect("shown");
+        let spec = sidebar_spec(&view, Side::Left, night, None, Chips::Off).expect("shown");
         assert_eq!(spec.scheme, Scheme::Night);
         assert_eq!(spec.paper, 0x0015_100E);
         assert_eq!(spec.ink, 0x00E6_DAC6);
@@ -1117,7 +1126,8 @@ mod tests {
             })
             .expect("second space");
         let view = view_of(&sidebar, Duration::ZERO, &Names);
-        let spec = sidebar_spec(&view, colours(Scheme::Paper), None, Chips::Off).expect("shown");
+        let spec = sidebar_spec(&view, Side::Left, colours(Scheme::Paper), None, Chips::Off)
+            .expect("shown");
         let SidebarBody::Expanded { rows, .. } = &spec.body else {
             panic!("expanded");
         };
@@ -1162,7 +1172,9 @@ mod tests {
             now: Duration::ZERO,
         };
         let view = sidebar.view(&input, &Names);
-        assert!(sidebar_spec(&view, colours(Scheme::Paper), None, Chips::Off).is_none());
+        assert!(
+            sidebar_spec(&view, Side::Left, colours(Scheme::Paper), None, Chips::Off).is_none()
+        );
     }
 
     #[test]

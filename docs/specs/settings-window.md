@@ -130,6 +130,7 @@ rows follow them under sub-headings in the artboard's style ("Paper and ink", "K
 | Copy on select (artboard) | `selection.copy_on_select` | Toggle | |
 | *Sub-heading "Sidebar"* (FR-SB-13, WP-SB9; after the ungrouped rows, so the ungrouped block stays whole) | | | |
 | Show sidebar | `sidebar.mode` | Select Auto / Always / Never | |
+| Side | `sidebar.side` | Segmented Left / Right (D460) | `sidebar.mode` is Never |
 | Collapse to | `sidebar.collapsed` | Segmented Strip / Hidden | `sidebar.mode` is Never |
 | Width | `sidebar.width` | Slider 160..400 pt, step 10; live preview through the drag path (a real pixel change of the sidebar only) | `sidebar.mode` is Never |
 | Detail | `sidebar.detail` | Segmented Standard / Minimal | `sidebar.mode` is Never |

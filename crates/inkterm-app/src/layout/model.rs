@@ -13,7 +13,7 @@ use super::window::{Closed, Frame, TabBarMode, WindowId};
 use inkterm_render::model::geometry::{Geometry, LayoutOpts, Rect};
 use inkterm_workspace::Sidebar;
 use inkterm_workspace::config::{
-    Presentation, STRIP_WIDTH_PT, SidebarConfig, clamp_width, presentation, settle_narrow,
+    Presentation, STRIP_WIDTH_PT, Side, SidebarConfig, clamp_width, presentation, settle_narrow,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -138,9 +138,9 @@ pub(crate) struct Model {
     /// The window is narrower than the expanded sidebar plus the minimum pane area; it stays
     /// collapsed until the window is 32 px wider than that (FR-SB-5, D-SB-v).
     sidebar_narrow: bool,
-    /// The sidebar width in device pixels the last relayout used. A change of it is the only
-    /// sidebar reason to relayout (FR-SB-16 R5).
-    sidebar_px: i32,
+    /// The sidebar width in device pixels and the side the last relayout used (the left one while
+    /// it is hidden). A change of them is the only sidebar reason to relayout (FR-SB-16 R5).
+    sidebar_px: (i32, Side),
     pub metrics: Metrics,
     pub tab_bar: TabBarMode,
     /// Sizes last sent to each pane's PTY.
@@ -166,7 +166,7 @@ impl Model {
                 sidebar_rev: 0,
                 sidebar_config: SidebarConfig::default(),
                 sidebar_narrow: false,
-                sidebar_px: 0,
+                sidebar_px: (0, Side::Left),
                 metrics,
                 tab_bar,
                 sizes: HashMap::new(),
@@ -229,9 +229,23 @@ impl Model {
         }
     }
 
-    /// The sidebar's width in device pixels, for the pane area's offset and the quick bar.
+    /// The sidebar's width in device pixels.
     pub(crate) fn sidebar_offset_px(&self) -> i32 {
         to_px(self.sidebar_width_pt(), self.px_scale())
+    }
+
+    /// The window edge the sidebar sits at (`sidebar.side`, D460).
+    pub(crate) fn sidebar_side(&self) -> Side {
+        self.sidebar_config.side
+    }
+
+    /// What the sidebar takes from the left and from the right of the window, in points.
+    pub(crate) fn sidebar_insets_pt(&self) -> (f64, f64) {
+        let width = self.sidebar_width_pt();
+        match self.sidebar_side() {
+            Side::Left => (width, 0.0),
+            Side::Right => (0.0, width),
+        }
     }
 
     /// The backing scale the layout uses (the same floor as [`Self::viewport`]).
@@ -240,7 +254,8 @@ impl Model {
     }
 
     /// Settles the narrow-window state for the current window size (FR-SB-5, D-SB-v) and
-    /// returns whether the sidebar's width in device pixels changed since the last call. The
+    /// returns whether the room it takes in device pixels changed since the last call: its width,
+    /// or its side while it is shown. The
     /// collapse starts below the threshold and ends only 32 px past it, so a window resized
     /// around the edge does not flip on every step.
     pub(crate) fn sync_sidebar(&mut self) -> bool {
@@ -259,8 +274,13 @@ impl Model {
             band,
         );
         let px = to_px(self.sidebar_width_pt(), scale);
-        let changed = px != self.sidebar_px;
-        self.sidebar_px = px;
+        let side = if px == 0 {
+            Side::Left
+        } else {
+            self.sidebar_side()
+        };
+        let changed = (px, side) != self.sidebar_px;
+        self.sidebar_px = (px, side);
         changed
     }
 
@@ -281,6 +301,7 @@ impl Model {
         );
         vp.desk_margin = m.desk_margin_pt;
         vp.sidebar_w = self.sidebar_width_pt();
+        vp.sidebar_side = self.sidebar_side();
         // 3.9 (owner): the tab bar is merged into the transparent title bar, so with the bar
         // the strip is the bar and no separate inset is kept above it.
         vp.title_inset = if bar { 0.0 } else { m.title_inset_pt };
@@ -1122,6 +1143,64 @@ mod sidebar_tests {
         assert!(!first.resize.is_empty(), "0 to 220 pt is a change");
         let again = m.relayout(opts());
         assert!(again.resize.is_empty(), "no PTY resize without a change");
+    }
+
+    /// D460: the other side is the same width, so the side itself is a reason to relayout; not
+    /// while the sidebar is hidden.
+    #[test]
+    fn a_new_side_relayouts_only_a_shown_sidebar() {
+        let right = SidebarConfig {
+            side: Side::Right,
+            ..SidebarConfig::default()
+        };
+        let mut m = two_spaces(TabBarMode::Auto);
+        assert!(m.sync_sidebar());
+        assert_eq!(m.sidebar_insets_pt(), (DEFAULT_WIDTH_PT, 0.0));
+        m.set_sidebar_config(right);
+        assert!(m.sync_sidebar(), "left to right moves the panes");
+        assert!(!m.sync_sidebar());
+        assert_eq!(m.sidebar_insets_pt(), (0.0, DEFAULT_WIDTH_PT));
+        m.relayout(opts());
+        let area = m.computed.as_ref().expect("laid out").area;
+        let side = to_px(DEFAULT_WIDTH_PT, m.metrics.scale);
+        assert_eq!(area.x, 0);
+        assert_eq!(area.right(), m.metrics.width_px.cast_signed() - side);
+
+        let mut m = one_space();
+        assert!(!m.sync_sidebar());
+        m.set_sidebar_config(right);
+        assert!(!m.sync_sidebar(), "nothing is shown, nothing moves");
+        assert_eq!(m.sidebar_insets_pt(), (0.0, 0.0));
+    }
+
+    /// D462: with the strip at the right side the tab bar starts at the window's edge and its
+    /// tabs end before the strip and the Games pill.
+    #[test]
+    fn the_tab_bar_ends_at_a_strip_at_the_right_side() {
+        let mut m = two_spaces(TabBarMode::Always);
+        m.set_sidebar_config(SidebarConfig {
+            side: Side::Right,
+            collapsed: Collapse::Strip,
+            ..SidebarConfig::default()
+        });
+        m.sidebar
+            .apply(Command::SetShown(Some(false)))
+            .expect("collapse");
+        for _ in 0..30 {
+            m.new_tab().unwrap();
+        }
+        m.relayout(opts());
+        let scale = m.metrics.scale;
+        let bar = m.computed.as_ref().and_then(|c| c.tab_bar).expect("bar");
+        assert_eq!(bar.x, 0);
+        assert_eq!(
+            bar.right(),
+            m.metrics.width_px.cast_signed() - to_px(STRIP_WIDTH_PT, scale)
+        );
+        let cells = m.tab_cells();
+        assert_eq!(cells[0].rect.x, to_px(BAR_LEFT_PT, scale), "the lights");
+        let end = to_px(BAR_RIGHT_PT + crate::win::games_room_pt(500.0), scale);
+        assert!(cells.iter().all(|c| c.rect.right() <= bar.right() - end));
     }
 
     #[test]

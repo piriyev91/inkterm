@@ -264,8 +264,10 @@ pub struct SidebarSpec {
     /// Increase Contrast: full-ink secondary text, a 1 px outline on the selected row, no
     /// hover tint, a stronger separator.
     pub increase_contrast: bool,
-    /// The sidebar rectangle, flush at the window's left edge (points).
+    /// The sidebar rectangle, flush at its window edge (points).
     pub rect: Rect,
+    /// The sidebar sits at the window's right edge: the sheet is at its left (D460).
+    pub right: bool,
     /// The step of the working and waiting marks; `None` = they stand still (FR-SP-6).
     pub step: Option<u32>,
     /// The expanded list or the strip.
@@ -390,18 +392,24 @@ pub fn sidebar(ch: &mut Chrome, m: &Metrics, spec: &SidebarSpec) {
         SEPARATOR_ALPHA
     };
     let sep = m.pt(SEPARATOR_PT).round().max(1.0);
+    let sep_x = if spec.right { bar.x0 } else { bar.x1 - sep };
     chrome::fill(
         ch,
-        chrome::rect(bar.x1 - sep, bar.y0, sep, bar.h()),
+        chrome::rect(sep_x, bar.y0, sep, bar.h()),
         0.0,
         ink(spec, alpha),
         false,
     );
     let strip = m.pt(SHADOW_STRIP_PT);
     for (i, a) in SHADOW_ALPHAS.iter().enumerate() {
+        let x = if spec.right {
+            bar.x0 - (i + 1) as f32 * strip
+        } else {
+            bar.x1 + i as f32 * strip
+        };
         chrome::fill(
             ch,
-            chrome::rect(bar.x1 + i as f32 * strip, bar.y0, strip, bar.h()),
+            chrome::rect(x, bar.y0, strip, bar.h()),
             0.0,
             [0.0, 0.0, 0.0, *a],
             false,
@@ -1122,6 +1130,7 @@ mod tests {
             ink: INK,
             increase_contrast: false,
             rect: r(0.0, 0.0, 220.0, 600.0),
+            right: false,
             step: None,
             ready: None,
             body,
@@ -1647,6 +1656,22 @@ mod tests {
         let shadow = rects(&ch)[2];
         assert_eq!(shadow.rect.x0, 440.0);
         assert!(same(shadow.colour, [0.0, 0.0, 0.0, SHADOW_ALPHAS[0]]));
+    }
+
+    /// D460: at the right side the rule is at the sidebar's left edge and the shadow falls left.
+    #[test]
+    fn a_sidebar_at_the_right_side_has_its_separator_at_the_left() {
+        let mut s = spec(Scheme::Paper, expanded(vec![], None));
+        s.right = true;
+        s.rect = r(500.0, 0.0, 720.0, 600.0);
+        let ch = draw(&s);
+        let sep = rects(&ch)[1];
+        assert_eq!((sep.rect.x0, sep.rect.x1), (1000.0, 1004.0));
+        let shadows: Vec<Rect> = (0..SHADOW_ALPHAS.len())
+            .map(|i| rects(&ch)[2 + i].rect)
+            .collect();
+        assert_eq!(shadows[0].x1, 1000.0, "the darkest strip is at the rule");
+        assert!(shadows.windows(2).all(|w| w[1].x1 == w[0].x0));
     }
 
     #[test]

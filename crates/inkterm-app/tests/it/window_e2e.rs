@@ -28,6 +28,8 @@ struct Run {
     scenario: &'static str,
     /// `[sidebar] mode` of the configuration file.
     sidebar: &'static str,
+    /// `[sidebar] side` of the configuration file.
+    side: &'static str,
     /// On screen (`visible_*` tests) or hidden.
     visible: bool,
     /// Further command-line arguments.
@@ -39,6 +41,7 @@ impl Run {
         Self {
             scenario,
             sidebar: "auto",
+            side: "left",
             visible: false,
             args: &[],
         }
@@ -103,8 +106,8 @@ fn start(run: &Run, prepare: impl FnOnce(&Path)) -> Ran {
     std::fs::write(
         dir.join("cfg/inkterm.toml"),
         format!(
-            "[sidebar]\nmode = \"{}\"\n[shell_integration]\ninject = false\n",
-            run.sidebar
+            "[sidebar]\nmode = \"{}\"\nside = \"{}\"\n[shell_integration]\ninject = false\n",
+            run.sidebar, run.side
         ),
     )
     .unwrap();
@@ -283,6 +286,28 @@ fn hidden_escape_during_a_sidebar_drag_only_ends_the_drag() {
     assert_eq!(ran.field("escaped", "windows"), "1", "the window is gone");
     assert_eq!(ran.field("released", "sidebar"), width, "the width changed");
     assert_eq!(ran.field("released", "tabs"), "2");
+}
+
+/// D460, D461: the handle of a sidebar at either side makes it wider when it is dragged away from
+/// its window edge.
+#[test]
+#[ignore = "needs a logged-in GUI session (hidden windows); run with `just e2e-window`"]
+fn hidden_a_handle_drag_widens_the_sidebar_at_either_side() {
+    for side in ["left", "right"] {
+        let run = Run {
+            sidebar: "always",
+            side,
+            ..Run::hidden("side-drag")
+        };
+        let ran = start(&run, |_| {});
+        let width = |at| ran.field(at, "sidebar").parse::<f64>().unwrap();
+        assert!(
+            (width("released") - width("start") - 40.0).abs() < 0.6,
+            "{side}: {} to {}",
+            width("start"),
+            width("released")
+        );
+    }
 }
 
 /// SS-1 (D-BF1-20): a tab with a zoomed pane comes back from the session file. Before the fix

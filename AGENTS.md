@@ -18,11 +18,11 @@ that follows the cursor. For using the app, read `docs/GUIDE.md`.
 
 ## Current work (2026-12-30)
 
-- Released: v0.1.24 (Break, the third choice of the carried lamp, D410..D414, `docs/specs/break-glass.md`;
-  fewer macOS jobs in the hosted CI, D409).
-- In the release after it: hosts, gateways and logins (D415..D458, `docs/specs/hosts.md`) with the pinned
+- Released: v0.1.25 (hosts, gateways and logins, D415..D458, `docs/specs/hosts.md`) with the pinned
   password helper (`docs/RELEASING.md`).
-- Next free decision number: D460.
+- In the release after it: the sidebar at the left or the right side (D460..D462,
+  `docs/specs/sidebar-side.md`).
+- Next free decision number: D463.
 
 Keep this section current. `git log` and `CHANGELOG.md` have the rest.
 

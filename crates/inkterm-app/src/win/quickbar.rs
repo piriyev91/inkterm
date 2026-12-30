@@ -9,6 +9,7 @@ use inkterm_config::keys::Action;
 use inkterm_render::chrome::{self, Metrics, PillButton, QuickButton, QuickLayout, QuickState};
 use inkterm_render::model::look::{InkStyle, ThemeKind};
 use inkterm_render::window::Chrome;
+use inkterm_workspace::Side;
 use winit::dpi::PhysicalPosition;
 
 /// Window state of the overlays that take the pointer: the quick bar and the search pill.
@@ -49,9 +50,13 @@ pub(crate) fn style_level(s: InkStyle) -> u8 {
 
 impl Win {
     /// The quick bar, centred on the pane area beside the sidebar (FR-SB-5). The layout is
-    /// computed for the pane area's width and moved right by the sidebar's width.
+    /// computed for the pane area's width and moved right to where that area starts.
     fn quick_layout(&self) -> QuickLayout {
         let side = self.model.sidebar_offset_px() as f32;
+        let left = match self.model.sidebar_side() {
+            Side::Left => side,
+            Side::Right => 0.0,
+        };
         let mut l = chrome::quick_layout(
             self.panes.active().geo.window_w as f32 - side,
             self.panes.active().geo.window_h as f32,
@@ -59,8 +64,8 @@ impl Win {
         );
         let shift =
             |r: inkterm_render::model::geometry::Rect| inkterm_render::model::geometry::Rect {
-                x0: r.x0 + side,
-                x1: r.x1 + side,
+                x0: r.x0 + left,
+                x1: r.x1 + left,
                 ..r
             };
         l.pill = shift(l.pill);

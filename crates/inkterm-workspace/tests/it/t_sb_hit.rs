@@ -4,8 +4,8 @@
 
 use crate::common::{Names, input, sample};
 use inkterm_workspace::config::Collapse;
-use inkterm_workspace::view::{Hit, RowPart, drag_started};
-use inkterm_workspace::{Command, RowTarget, SidebarConfig, ViewInput};
+use inkterm_workspace::view::{HANDLE_INSIDE_RIGHT_PT, Hit, RowPart, drag_started};
+use inkterm_workspace::{Command, RowTarget, Side, SidebarConfig, ViewInput};
 
 /// T-SB-HIT: a point reports the row part under it.
 #[test]
@@ -140,4 +140,63 @@ fn t_sb_hit_strip_cells_switch_their_space() {
     let cell = view.strip[1].rect;
     assert_eq!(view.hit_test(cell.x + 2.0, cell.y + 2.0), Hit::Strip(s2));
     assert_eq!(view.hit_test(cell.x + 2.0, 5_000.0), Hit::Empty);
+}
+
+/// D460: a sidebar at the right side is the one at the left side moved: the same point of it hits
+/// the same thing, and the panes left of it are outside.
+#[test]
+fn t_sb_hit_right_side_is_the_left_side_moved() {
+    let (mut sb, ..) = sample();
+    for shown in [true, false] {
+        sb.apply(Command::SetShown(Some(shown))).expect("shown");
+        let left = SidebarConfig::default();
+        let right = SidebarConfig {
+            side: Side::Right,
+            ..left
+        };
+        let mut a = input(&left, 1200.0);
+        a.waiting = 2;
+        let b = ViewInput {
+            config: &right,
+            ..a
+        };
+        let (a, b) = (sb.view(&a, &Names), sb.view(&b, &Names));
+        let dx = 1200.0 - a.width;
+        assert_eq!((b.rect.x, b.width), (dx, a.width));
+        assert_eq!((a.pane_origin_x, b.pane_origin_x), (a.width, 0.0));
+        // The handles are at opposite edges, so both edges are left out.
+        let mut x = 7.0;
+        while x < a.width - 7.0 {
+            for y in 0..400 {
+                let y = f64::from(y) * 2.0;
+                assert_eq!(b.hit_test(x + dx, y), a.hit_test(x, y), "{x} {y}");
+            }
+            x += 1.0;
+        }
+        assert_eq!(b.hit_test(100.0, 100.0), Hit::Outside);
+        assert_eq!(b.hit_test(1200.0, 100.0), Hit::Outside);
+    }
+}
+
+/// D461: the handle at the right side covers the rule only, so the outermost disclosure triangle
+/// (3 pt inside) keeps its clicks.
+#[test]
+fn t_sb_hit_right_side_handle_leaves_the_triangles() {
+    let (sb, s1, ..) = sample();
+    let config = SidebarConfig {
+        side: Side::Right,
+        ..SidebarConfig::default()
+    };
+    let view = sb.view(&input(&config, 1200.0), &Names);
+    let y = view.rows[0].rect.y + 5.0;
+    assert_eq!(view.hit_test(view.rect.x - 8.0, y), Hit::Handle);
+    assert_eq!(view.hit_test(view.rect.x - 8.5, y), Hit::Outside);
+    assert_eq!(view.hit_test(view.rect.x + 1.0, y), Hit::Handle);
+    assert_eq!(
+        view.hit_test(view.rect.x + HANDLE_INSIDE_RIGHT_PT, y),
+        Hit::Row {
+            target: RowTarget::Space(s1),
+            part: RowPart::Disclosure
+        }
+    );
 }

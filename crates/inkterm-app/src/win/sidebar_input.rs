@@ -10,7 +10,7 @@ use inkterm_render::model::geometry::Rect;
 use inkterm_render::window::ChromeRect;
 use inkterm_workspace::config::clamp_width;
 use inkterm_workspace::view::{Rect as PtRect, RowView, drag_started, row_height};
-use inkterm_workspace::{Command, Hit, RowTarget, SpaceId, TabRef};
+use inkterm_workspace::{Command, Hit, RowTarget, Side, SpaceId, TabRef};
 use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 use winit::window::CursorIcon;
@@ -33,11 +33,16 @@ const GHOST_PX: f32 = 2.0;
 
 /// The width a handle press shows at pointer (`x`, `y`), or `None` while the press is still a
 /// click: the drag starts after the 4 pt threshold (FR-SB-10, shared with the rows) and then
-/// keeps the grab offset, so the width does not jump (FR-SB-5). `dragging` keeps a started drag
+/// follows the pointer's travel, so the width does not jump (FR-SB-5). `dragging` keeps a started drag
 /// going when the pointer comes back inside the threshold.
 #[must_use]
 pub(crate) fn drag_width(press: HandlePress, x: f64, y: f64, dragging: bool) -> Option<f64> {
-    (dragging || drag_started(x - press.x, y - press.y)).then(|| handle_width(x + press.grab))
+    let dx = x - press.x;
+    let wider = match press.side {
+        Side::Left => dx,
+        Side::Right => -dx,
+    };
+    (dragging || drag_started(dx, y - press.y)).then(|| handle_width(press.width + wider))
 }
 
 /// The dragged item a row stands for (FR-SB-10).
@@ -178,10 +183,21 @@ pub(crate) fn wheel_pt(delta: MouseScrollDelta, scale: f64, step_pt: f64) -> f64
     }
 }
 
-/// The handle's ghost line: a thin ink rule over the sidebar's height at `width_pt` (D-SB-u).
+/// The handle's ghost line: a thin ink rule over the sidebar's height where its inner edge would
+/// be at `width_pt` (D-SB-u).
 #[must_use]
-pub(crate) fn ghost_line(area: PtRect, width_pt: f64, scale: f64, ink: u32) -> ChromeRect {
-    let x = (width_pt * scale) as f32;
+pub(crate) fn ghost_line(
+    area: PtRect,
+    side: Side,
+    width_pt: f64,
+    scale: f64,
+    ink: u32,
+) -> ChromeRect {
+    let edge = match side {
+        Side::Left => area.x + width_pt,
+        Side::Right => area.x + area.w - width_pt,
+    };
+    let x = (edge * scale) as f32;
     let channel = |shift: u32| srgb_to_linear(((ink >> shift) & 0xff) as f32 / 255.0);
     ChromeRect {
         rect: Rect {
@@ -537,9 +553,12 @@ impl Win {
             return;
         }
         let (x, y) = self.sidebar_point(pos);
-        let grab = self.model.sidebar_width_pt() - x;
-        self.sidebar_paint
-            .set_handle_press(Some(HandlePress { x, y, grab }));
+        self.sidebar_paint.set_handle_press(Some(HandlePress {
+            x,
+            y,
+            width: self.model.sidebar_width_pt(),
+            side: self.model.sidebar_side(),
+        }));
     }
 
     /// Wheel over the sidebar scrolls its rows, clamped (FR-SB-5). Returns `true` when the
@@ -828,7 +847,8 @@ mod tests {
         let press = HandlePress {
             x: 220.0,
             y: 100.0,
-            grab: 0.0,
+            width: 220.0,
+            side: Side::Left,
         };
         assert_eq!(drag_width(press, 222.0, 101.0, false), None);
         assert_eq!(drag_width(press, 230.0, 100.0, false), Some(230.0));
@@ -840,11 +860,30 @@ mod tests {
         let press = HandlePress {
             x: 218.0,
             y: 0.0,
-            grab: 2.0,
+            width: 220.0,
+            side: Side::Left,
         };
         assert_eq!(drag_width(press, 218.0, 0.0, true), Some(220.0));
         assert_eq!(drag_width(press, 300.0, 0.0, true), Some(302.0));
         assert_eq!(drag_width(press, 900.0, 0.0, true), Some(400.0));
+    }
+
+    /// D461: at the right side the sidebar gets wider when the pointer goes left.
+    #[test]
+    fn a_drag_at_the_right_side_grows_to_the_left() {
+        let press = HandlePress {
+            x: 980.0,
+            y: 0.0,
+            width: 220.0,
+            side: Side::Right,
+        };
+        assert_eq!(drag_width(press, 978.0, 0.0, false), None);
+        assert_eq!(drag_width(press, 900.0, 0.0, false), Some(300.0));
+        assert_eq!(drag_width(press, 1000.0, 0.0, true), Some(200.0));
+        assert_eq!(drag_width(press, 0.0, 0.0, true), Some(400.0));
+        let area = PtRect::new(980.0, 0.0, 220.0, 500.0);
+        let line = ghost_line(area, Side::Right, 300.0, 2.0, 0);
+        assert_eq!(line.rect.x0, 1800.0 - GHOST_PX / 2.0);
     }
 
     #[test]
@@ -882,7 +921,7 @@ mod tests {
     #[test]
     fn the_ghost_line_follows_the_width_over_the_sidebar_height() {
         let area = PtRect::new(0.0, 0.0, 220.0, 500.0);
-        let line = ghost_line(area, 250.0, 2.0, 0x00ff_ffff);
+        let line = ghost_line(area, Side::Left, 250.0, 2.0, 0x00ff_ffff);
         assert_eq!(line.rect.x0, 500.0 - GHOST_PX / 2.0);
         assert_eq!(line.rect.x1, 500.0 + GHOST_PX / 2.0);
         assert_eq!(line.rect.y0, 0.0);

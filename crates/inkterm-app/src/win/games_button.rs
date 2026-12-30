@@ -27,7 +27,7 @@ const PANEL: u32 = 0x1E_18_15;
 const RING: u32 = 0xE8_B4_5A;
 const CREAM: u32 = 0xE6_DA_C6;
 
-/// The pill in points for a window `width_pt` wide, `right_pt` from its right edge in a band
+/// The pill in points for a title strip that ends at `width_pt`, `right_pt` from its end in a band
 /// `band_pt` high; `None` when the window is too narrow.
 fn pill_rect_pt(width_pt: f32, band_pt: f32, right_pt: f32) -> Option<Rect> {
     if width_pt < MIN_WINDOW_PT {
@@ -49,7 +49,9 @@ impl Win {
             return None;
         }
         let s = self.window.scale_factor() as f32;
-        let width_pt = self.window.inner_size().width as f32 / s;
+        // A sidebar at the right side ends the strip (D462).
+        let width_pt =
+            self.window.inner_size().width as f32 / s - self.model.sidebar_insets_pt().1 as f32;
         let (band, right) = if self.model.tab_bar_visible() {
             (crate::layout::TAB_BAR_PT as f32, BAR_RIGHT_PT)
         } else {

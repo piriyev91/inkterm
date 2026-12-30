@@ -24,8 +24,12 @@ pub const ROW_PAD_PT: f64 = 2.0;
 pub const STRIP_CELL_MIN_PT: f64 = 32.0;
 /// Gap above each space row after the first, in points.
 pub const ROW_GAP_PT: f64 = 2.0;
-/// Width of the resize handle's hit area, centred on the sidebar's right edge (points).
+/// Width of the resize handle's hit area (points). At the left side it is centred on the
+/// sidebar's inner edge.
 pub const HANDLE_HIT_PT: f64 = 10.0;
+/// How far the handle of a sidebar at the right side reaches into the sidebar (points): the rule
+/// only, so the disclosure triangles at that edge keep their clicks (D461).
+pub const HANDLE_INSIDE_RIGHT_PT: f64 = 2.0;
 /// Pointer travel that starts a drag, in points.
 pub const DRAG_THRESHOLD_PT: f64 = 4.0;
 /// Where the header's title starts, in points.
@@ -65,6 +69,15 @@ impl Rect {
         Self { x, y, w, h }
     }
 
+    /// The rectangle `dx` points further right.
+    #[must_use]
+    pub const fn right_by(self, dx: f64) -> Self {
+        Self {
+            x: self.x + dx,
+            ..self
+        }
+    }
+
     /// Whether a point lies inside (left and top edges included, right and bottom excluded).
     #[must_use]
     pub fn contains(&self, x: f64, y: f64) -> bool {
@@ -79,6 +92,15 @@ pub struct Button {
     pub draw: Rect,
     /// The hit rectangle (22 x 22 pt).
     pub hit: Rect,
+}
+
+impl Button {
+    const fn right_by(self, dx: f64) -> Self {
+        Self {
+            draw: self.draw.right_by(dx),
+            hit: self.hit.right_by(dx),
+        }
+    }
 }
 
 /// The disclosure triangle of a row.
@@ -184,11 +206,12 @@ pub struct StripCell {
 pub struct SidebarView {
     /// How the sidebar is drawn now.
     pub presentation: Presentation,
-    /// Width taken from the left of the content (0 when hidden).
+    /// Width taken from the content at the sidebar's side (0 when hidden).
     pub width: f64,
     /// The sidebar rectangle.
     pub rect: Rect,
-    /// Where the pane area starts (`x = sidebar_w`, FR-SB-5).
+    /// Where the pane area starts: `x = sidebar_w`, or 0 with the sidebar at the right side
+    /// (FR-SB-5).
     pub pane_origin_x: f64,
     /// Whether the tab bar is hidden (expanded sidebar, D297).
     pub tab_bar_hidden: bool,
@@ -253,17 +276,46 @@ pub struct DropPosition {
 }
 
 impl SidebarView {
+    /// Moves everything drawn and hit `dx` points to the right: the view is laid out at the
+    /// window's left edge, a sidebar at the right side is that view moved (D460).
+    pub(crate) fn move_right(&mut self, dx: f64) {
+        self.rect = self.rect.right_by(dx);
+        self.handle = self.handle.map(|r| r.right_by(dx));
+        if let Some(header) = &mut self.header {
+            header.rect = header.rect.right_by(dx);
+            header.plus = header.plus.right_by(dx);
+            if let Some(pill) = &mut header.waiting {
+                pill.rect = pill.rect.right_by(dx);
+            }
+        }
+        for row in &mut self.rows {
+            row.rect = row.rect.right_by(dx);
+            row.close = row.close.right_by(dx);
+            row.plus = row.plus.map(|b| b.right_by(dx));
+            if let Some(d) = &mut row.disclosure {
+                d.draw = d.draw.right_by(dx);
+                d.hit = d.hit.right_by(dx);
+            }
+        }
+        for cell in &mut self.strip {
+            cell.rect = cell.rect.right_by(dx);
+        }
+    }
+
     /// What a point hits. Points outside the sidebar hit [`Hit::Outside`].
     #[must_use]
     pub fn hit_test(&self, x: f64, y: f64) -> Hit {
-        // The resize handle is 10 pt wide, centred on the right edge, so its last 3 pt overlap
-        // the close button's 22 pt hit area: the handle wins there (checked first).
+        // The resize handle at the left side is 10 pt wide, centred on the right edge, so its last
+        // 3 pt overlap the close button's 22 pt hit area: the handle wins there (checked first).
         if let Some(handle) = self.handle
             && handle.contains(x, y)
         {
             return Hit::Handle;
         }
-        if self.presentation == Presentation::Hidden || x < 0.0 || x >= self.width {
+        if self.presentation == Presentation::Hidden
+            || x < self.rect.x
+            || x >= self.rect.x + self.width
+        {
             return Hit::Outside;
         }
         // The header is fixed above the scrolling rows: a point in it never reaches a row,
